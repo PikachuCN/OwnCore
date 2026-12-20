@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <!-- 唯一批准直接引用 Microsoft.Data.Sqlite 的基础设施适配器工程（PrivateAssets=compile 阻止上游编译期直接 using 驱动，运行期原生资产正常传递至 Host） -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.14" PrivateAssets="compile" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\OwnCore.Core\OwnCore.Core.csproj" />
+    <!-- 仅使用 OwnCore.Hosting.Storage 端口；Verifier 强制守卫 IL 与源码零 AspNetCore 引用 -->
+    <ProjectReference Include="..\OwnCore.Hosting\OwnCore.Hosting.csproj" />
+  </ItemGroup>
+</Project>

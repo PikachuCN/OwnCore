@@ -1,0 +1,58 @@
+/* OwnCore Design Tokens — 轻量、暖色、克制、零外部字体 CDN */
+:root {
+  --oc-bg: #f8f5ef;
+  --oc-surface: #fffdf9;
+  --oc-surface-subtle: #f1ece3;
+  --oc-border: #e5ddd0;
+  --oc-border-strong: #d3c7b4;
+
+  --oc-ink: #2b2622;
+  --oc-ink-secondary: #685f56;
+  --oc-ink-muted: #8f8478;
+
+  --oc-accent: #b35a38;
+  --oc-accent-hover: #99492a;
+  --oc-accent-soft: #f4e6de;
+
+  --oc-danger: #a63d3d;
+  --oc-danger-soft: #f9e8e8;
+  --oc-success: #3f6f52;
+  --oc-success-soft: #e7f2eb;
+
+  --oc-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --oc-font-serif: "Songti SC", "Noto Serif SC", Georgia, serif;
+  --oc-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --oc-space-1: 4px;
+  --oc-space-2: 8px;
+  --oc-space-3: 12px;
+  --oc-space-4: 16px;
+  --oc-space-5: 24px;
+  --oc-space-6: 32px;
+
+  --oc-radius-sm: 6px;
+  --oc-radius-md: 10px;
+  --oc-radius-lg: 14px;
+
+  --oc-shadow-sm: 0 1px 2px rgba(43, 38, 34, 0.05);
+  --oc-shadow-md: 0 8px 24px rgba(43, 38, 34, 0.06);
+
+  --oc-max-width: 960px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--oc-bg);
+  color: var(--oc-ink);
+  font-family: var(--oc-font-sans);
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}

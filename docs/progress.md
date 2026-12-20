@@ -1,0 +1,23 @@
+# OwnCore 里程碑与验证状态台账
+
+统一四态口径：`PASS`（真实执行并通过）、`FAIL`（真实执行未通过）、`BLOCKED`（环境/外部条件阻塞）、`NOT RUN`（尚未执行）。
+
+## 里程碑总览
+
+| 里程碑 | 状态 | 说明 |
+|---|---|---|
+| Architecture & Contract Freeze | `PASS` | 完成模块化单体架构、核心契约、安全模型与 8 份 ADR 定义 |
+| Foundation Baseline (`v0.1.0` 候选) | `PASS (Local) / BLOCKED (Docker)` | 6 个后端基座工程、工作台空壳、正式文档与契约样例、依赖锁文件及本机全部 6 项自动化验收均真实 `PASS`；Linux Docker 容器门禁因开发机无容器运行时显式标 `BLOCKED` |
+| Core Modules (`OwnCore.Memory` & `OwnCore.Blog`) | `NOT RUN` | 规划中；待工程基座正式定标后实施 |
+
+## Foundation Baseline 本机验收明细（实测记录）
+
+| 编号 | 验收项 | 状态 | 实测摘要 |
+|---|---|---|---|
+| V-1 | 前端依赖锁定、`tsc --noEmit` 与生产构建 | `PASS` | `pnpm 10.33.0` + `node v24.13.1`；`--frozen-lockfile` 退出码 `0`；`tsc --noEmit` 0 错误；`vite build` 产出 `index.html` 0.40 kB、CSS 3.99 kB、JS 233.44 kB（gzip 73.11 kB） |
+| V-2 | 后端锁定还原与 Release 构建 | `PASS` | SDK `11.0.101`（`global.json` `rollForward=disable`、`allowPrerelease=false`）构建 `net10.0`；`Microsoft.Data.Sqlite 10.0.14`（`PrivateAssets=compile`，修复 `CVE-2025-6965`）；`--locked-mode` 退出码 `0`；`Release --no-restore` 0 警告 0 错误 |
+| V-3 | 架构依赖守卫（含 15 项负向自证 + 子目录防误报） | `PASS` | `executed=24, failures=0, not_run=3`（覆盖 `src/`、`tests/`、`Directory.Build.props`、`packages.lock.json`、友元白名单、递归 `DbConnection` 类型图检查、`Hosting` 零造身份公开入口、前端物理路径跨模块解析与 `globalThis.localStorage`；尚未创建的业务模块显式标 `NOT RUN`） |
+| V-4 | 契约、模块图校验与不可变权限上下文测试 | `PASS` | `executed=48, failures=0, not_run=0`（开启 `JsonUnmappedMemberHandling.Disallow` 校验 9 份正式格式合成样例、主体强绑定 `MemoryAuthorizedBlockScope`、默认结构体拒绝、重复 `BlockId` 拒绝、模块图契约版本/未知配置/路径穿越拒绝） |
+| V-5 | 真实 SQLite 持久层验证 | `PASS` | `executed=22, failures=0, not_run=0`（建库、幂等迁移、`PRAGMA query_only=ON` 只读防绕过、回滚、4 路真实并发竞争 `SQLITE_CONSTRAINT(19)`、`ATTACH` 拦截、停写超时不留 `manifest.json`、自动发现禁用模块 `IMaintenanceExportModule`、磁盘 camelCase `manifest.json` 与快照/导出 SHA-256 复算） |
+| V-6 | 真实 Host 认证、安全与同源静态交付 | `PASS` | `executed=40, failures=0, not_run=0`（配置优先级 ENV/CLI 覆盖 `owncore.json`、缺失显式配置与非法会话时长 Fail-Closed、禁用模块零激活、`/api/auth/unlock` Login CSRF 防护与重复解锁撤销旧会话、Cookie+Bearer 混用隔离、受限 Bearer 退出不越权撤销 Cookie、假时钟实测会话过期、安全头含 `X-Frame-Options: DENY`、API 真 JSON 404 与同源 SPA 交付；未知套件退出码 `2`） |
+| V-7 | Linux Docker 多阶段构建与容器验收 | `BLOCKED` | 开发机未安装 `docker`/`podman`/`nerdctl`；`scripts/verify-docker.ps1` 明确输出 `[BLOCKED]` 并返回退出码 `2`，待独立 Linux Docker 主机补测 |

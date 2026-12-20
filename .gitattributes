@@ -1,0 +1,27 @@
+# 默认自动归一化，源码与跨平台文档统一 LF
+* text=auto eol=lf
+
+*.cs text eol=lf
+*.csproj text eol=lf
+*.sln text eol=lf
+*.props text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.sh text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+
+# Windows PowerShell 5.1 脚本保留 CRLF 并使用 GBK(CP936) 编码
+*.ps1 text eol=crlf
+
+# 二进制文件
+*.db binary
+*.png binary
+*.ico binary
+*.woff2 binary

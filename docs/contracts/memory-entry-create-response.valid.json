@@ -1,0 +1,35 @@
+{
+  "entryId": "mem_019b3c4d5e6f7a8b9c0d1e2f3a4b5c6d",
+  "revision": 1,
+  "schemaVersion": 1,
+  "createdAtUtc": "2026-12-20T16:00:00Z",
+  "updatedAtUtc": "2026-12-20T16:00:00Z",
+  "blockIdMappings": [
+    {
+      "clientTempId": "tmp_33333333444445558666777777777771",
+      "blockId": "blk_11111111222243338444555555555551"
+    },
+    {
+      "clientTempId": "tmp_33333333444445558666777777777772",
+      "blockId": "blk_11111111222243338444555555555552"
+    }
+  ],
+  "blocks": [
+    {
+      "blockId": "blk_11111111222243338444555555555551",
+      "kind": "paragraph",
+      "schemaVersion": 1,
+      "data": {
+        "text": "PUBLIC-EXAMPLE：今天启动 OwnCore，记录一条可以选出生成私有预览的架构思考。"
+      }
+    },
+    {
+      "blockId": "blk_11111111222243338444555555555552",
+      "kind": "paragraph",
+      "schemaVersion": 1,
+      "data": {
+        "text": "PRIVATE-CANARY：这是一段仅保存在个人记忆库中的私人随想，绝不得出现在未授权投影或博客预览中。"
+      }
+    }
+  ]
+}

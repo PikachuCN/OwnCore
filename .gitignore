@@ -1,0 +1,47 @@
+# OwnCore 本地运行实例、数据、备份与密钥（严禁入库）
+instances/
+data/
+backups/
+public/
+*.db
+*.db-wal
+*.db-shm
+*.secret
+*.key
+*.pfx
+*.pem
+.env
+.env.*
+owncore.json
+owncore.local.json
+credentials.local.json
+
+# Local private notes & unconfirmed drafts (never commit to public repository)
+.private/
+notes/private/
+*.private.md
+*.local.md
+
+# .NET 构建产物
+bin/
+obj/
+artifacts/
+TestResults/
+*.user
+*.suo
+*.cache
+.vs/
+
+# 前端依赖与构建产物
+web/workspace/node_modules/
+web/workspace/dist/
+web/workspace/.vite/
+web/workspace/*.tsbuildinfo
+src/OwnCore.Host/wwwroot/
+!src/OwnCore.Host/wwwroot/.gitkeep
+
+# 操作系统与编辑器临时文件
+.DS_Store
+Thumbs.db
+*.tmp
+*.log

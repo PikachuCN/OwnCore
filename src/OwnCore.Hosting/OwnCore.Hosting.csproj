@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\OwnCore.Core\OwnCore.Core.csproj" />
+    <!-- 仅 OwnCore.Host 组合根与认证管线可调用 internal TrustedAccessContextIssuer，业务模块无权伪造 AccessContext -->
+    <InternalsVisibleTo Include="OwnCore.Host" />
+  </ItemGroup>
+</Project>

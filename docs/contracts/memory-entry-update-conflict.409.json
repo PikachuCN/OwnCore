@@ -1,0 +1,7 @@
+{
+  "errorCode": "REVISION_CONFLICT",
+  "message": "Target entry has been modified by a newer revision; stale update rejected.",
+  "entryId": "mem_019b3c4d5e6f7a8b9c0d1e2f3a4b5c6d",
+  "expectedRevision": 1,
+  "currentRevision": 2
+}

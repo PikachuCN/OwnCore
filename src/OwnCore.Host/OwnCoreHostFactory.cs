@@ -1,0 +1,338 @@
+using System.Net;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Configuration.CommandLine;
+using Microsoft.Extensions.Configuration.EnvironmentVariables;
+using Microsoft.Extensions.Configuration.Json;
+using Microsoft.Extensions.FileProviders;
+using OwnCore.Host.Configuration;
+using OwnCore.Host.Endpoints;
+using OwnCore.Host.Orchestration;
+using OwnCore.Host.Security;
+using OwnCore.Hosting.Modules;
+using OwnCore.Hosting.Storage;
+using OwnCore.Storage.Sqlite;
+
+namespace OwnCore.Host;
+
+public sealed class OwnCoreHostOverrides
+{
+    public string? ConfigFilePath { get; init; }
+    public OwnCoreOptions? Options { get; init; }
+    public RuntimeCredentials? Credentials { get; init; }
+    public IReadOnlyList<IOwnCoreModuleDescriptorProvider>? RegisteredModules { get; init; }
+    public TimeProvider? TimeProvider { get; init; }
+}
+
+/// <summary>
+/// OwnCore 唯一组合根工厂。Program.cs 与 Verifier 共享完全一致的启动、认证、模块装配与静态托管管线。
+/// </summary>
+public static class OwnCoreHostFactory
+{
+    public static WebApplication CreateApplication(string[] args, OwnCoreHostOverrides? overrides = null)
+    {
+        var builder = WebApplication.CreateBuilder(args);
+
+        // 配置源标准优先级：appsettings*.json < owncore.json < 环境变量（含 Docker OwnCore__*） < 命令行参数
+        InsertOwnCoreJsonConfiguration(builder.Configuration, overrides?.ConfigFilePath);
+
+        var options = overrides?.Options ?? new OwnCoreOptions();
+        if (overrides?.Options is null)
+        {
+            builder.Configuration.GetSection(OwnCoreOptions.SectionName).Bind(options);
+        }
+
+        ValidateOptionsFailClosed(options);
+
+        // 网络边界：裸机严格只监听 127.0.0.1；仅在显式配置允许容器网卡时监听 Any
+        var bindAddress = ResolveBindAddress(options.Network);
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(bindAddress, options.Network.Port);
+        });
+
+        // 1. 模块元数据无副作用前置校验（基座默认空内置模块清单，不提前建假业务模块）
+        var registeredModules = overrides?.RegisteredModules ?? Array.Empty<IOwnCoreModuleDescriptorProvider>();
+        var enabledFlags = options.Modules.ToDictionary(
+            kv => kv.Key,
+            kv => kv.Value.Enabled,
+            StringComparer.Ordinal);
+        var modulePlan = ModuleBootstrapper.BuildPlan(registeredModules, enabledFlags);
+
+        // 2. 运行期凭据从环境变量或测试覆盖注入，绝不入库
+        var credentials = overrides?.Credentials ?? new RuntimeCredentials(
+            Environment.GetEnvironmentVariable(options.Security.OwnerCredentialEnvVar),
+            Environment.GetEnvironmentVariable(options.Security.OwnerApiTokenEnvVar),
+            Environment.GetEnvironmentVariable(options.Security.RestrictedTestTokenEnvVar),
+            options.Security.EnableRestrictedTestTokens);
+
+        // 3. 基础服务注册（零第三方 DI、零第三方认证包）
+        var timeProvider = overrides?.TimeProvider ?? TimeProvider.System;
+        var writePauseGate = new WritePauseGate();
+
+        builder.Services.AddSingleton(options);
+        builder.Services.AddSingleton(credentials);
+        builder.Services.AddSingleton(modulePlan);
+        builder.Services.AddSingleton(timeProvider);
+        builder.Services.AddSingleton<IWritePauseGate>(writePauseGate);
+        builder.Services.AddSingleton<SessionRevocationStore>();
+        builder.Services.AddSingleton<HostBackupOrchestrator>();
+
+        // 进程内瞬态 DataProtection 密钥：不污染宿主 OS 用户目录，隔离测试/生产实例，且重启或恢复备份绝不复活旧会话 Cookie
+        builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+
+        builder.Services.AddAuthentication(OwnCoreAuthConstants.CookieScheme)
+            .AddCookie(OwnCoreAuthConstants.CookieScheme, cookie =>
+            {
+                cookie.Cookie.Name = "owncore_session";
+                cookie.Cookie.HttpOnly = true;
+                cookie.Cookie.SameSite = SameSiteMode.Strict;
+                cookie.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                cookie.SlidingExpiration = false;
+                cookie.TimeProvider = timeProvider;
+                cookie.Events.OnRedirectToLogin = ctx =>
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return ctx.Response.WriteAsJsonAsync(new { errorCode = "UNAUTHENTICATED", message = "Authentication is required." });
+                };
+                cookie.Events.OnRedirectToAccessDenied = ctx =>
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return ctx.Response.WriteAsJsonAsync(new { errorCode = "FORBIDDEN", message = "Access denied." });
+                };
+            });
+
+        builder.Services.AddAntiforgery(anti =>
+        {
+            anti.HeaderName = OwnCoreAuthConstants.AntiforgeryHeaderName;
+            anti.Cookie.Name = "owncore_csrf";
+            anti.Cookie.HttpOnly = true;
+            anti.Cookie.SameSite = SameSiteMode.Strict;
+            anti.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        });
+
+        // 4. 仅对启用模块执行业务服务注册（禁用模块彻底零激活；业务模块亦在此完成强类型库绑定与迁移装配）
+        foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
+        {
+            if (enabledModule is IServiceRegistrarModule registrar)
+            {
+                var moduleConfig = builder.Configuration.GetSection($"{OwnCoreOptions.SectionName}:Modules:{enabledModule.Descriptor.ModuleId}");
+                registrar.RegisterServices(builder.Services, moduleConfig);
+            }
+        }
+
+        var app = builder.Build();
+
+        // 安全响应头基线（挂载 OnStarting，确保正常与 500/503 异常响应均携带完整安全头）
+        app.Use(async (ctx, next) =>
+        {
+            ctx.Response.OnStarting(() =>
+            {
+                ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+                ctx.Response.Headers["X-Frame-Options"] = "DENY";
+                return Task.CompletedTask;
+            });
+            await next().ConfigureAwait(false);
+        });
+
+        // 全局脱敏异常处理中间件：确保即使在开发环境下也绝不向外泄漏 Cookie/Authorization 头、堆栈或私密正文
+        app.Use(async (ctx, next) =>
+        {
+            try
+            {
+                await next().ConfigureAwait(false);
+            }
+            catch (BackupWritePausedException)
+            {
+                if (!ctx.Response.HasStarted)
+                {
+                    ctx.Response.Clear();
+                    ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    ctx.Response.Headers.CacheControl = "no-store";
+                    await ctx.Response.WriteAsJsonAsync(new
+                    {
+                        errorCode = "BACKUP_IN_PROGRESS",
+                        message = "System is temporarily paused for consistent backup; retry shortly."
+                    }).ConfigureAwait(false);
+                }
+            }
+            catch (Exception)
+            {
+                if (!ctx.Response.HasStarted)
+                {
+                    ctx.Response.Clear();
+                    ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                    ctx.Response.Headers.CacheControl = "no-store";
+                    await ctx.Response.WriteAsJsonAsync(new
+                    {
+                        errorCode = "INTERNAL_ERROR",
+                        message = "An unexpected internal error occurred."
+                    }).ConfigureAwait(false);
+                }
+            }
+        });
+
+        app.UseAuthentication();
+        app.UseMiddleware<OwnCoreAccessContextMiddleware>();
+
+        // 5. 挂载系统/认证端点与已启用模块的业务端点
+        app.MapSystemAndAuthEndpoints();
+        foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
+        {
+            if (enabledModule is IHttpEndpointModule httpModule)
+            {
+                httpModule.MapEndpoints(app);
+            }
+        }
+
+        // 6. API 未命中路由强制返回真实 JSON 404，绝不被 SPA fallback 吞掉
+        app.Map("/api/{**catchall}", (HttpContext ctx) =>
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            return Results.Json(new
+            {
+                errorCode = "NOT_FOUND",
+                message = "The requested API endpoint does not exist or its module is disabled."
+            }, statusCode: StatusCodes.Status404NotFound);
+        });
+
+        // 7. 同源静态托管前端工作台构建产物（仅非 /api/** 路径回退至 index.html；停机时释放文件监视句柄）
+        var workspaceDir = ResolveStaticWorkspaceDirectory(options.StaticWorkspaceDirectory, app.Environment.ContentRootPath);
+        if (workspaceDir is not null)
+        {
+            var fileProvider = new PhysicalFileProvider(workspaceDir);
+            app.Lifetime.ApplicationStopping.Register(() => fileProvider.Dispose());
+
+            app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = fileProvider });
+            app.UseStaticFiles(new StaticFileOptions { FileProvider = fileProvider });
+
+            var indexPath = Path.Combine(workspaceDir, "index.html");
+            if (File.Exists(indexPath))
+            {
+                app.MapFallback(async ctx =>
+                {
+                    if (ctx.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                        await ctx.Response.WriteAsJsonAsync(new
+                        {
+                            errorCode = "NOT_FOUND",
+                            message = "API endpoint not found."
+                        }).ConfigureAwait(false);
+                        return;
+                    }
+
+                    ctx.Response.ContentType = "text/html; charset=utf-8";
+                    ctx.Response.Headers.CacheControl = "no-cache";
+                    await ctx.Response.SendFileAsync(indexPath).ConfigureAwait(false);
+                });
+            }
+        }
+
+        return app;
+    }
+
+    private static void InsertOwnCoreJsonConfiguration(IConfigurationBuilder configBuilder, string? explicitOverridePath)
+    {
+        var envConfigPath = Environment.GetEnvironmentVariable("OWNCORE_CONFIG_PATH");
+        var explicitPath = !string.IsNullOrWhiteSpace(explicitOverridePath)
+            ? explicitOverridePath
+            : (!string.IsNullOrWhiteSpace(envConfigPath) ? envConfigPath : null);
+
+        string? resolvedConfigPath;
+        bool isExplicit;
+
+        if (explicitPath is not null)
+        {
+            resolvedConfigPath = Path.GetFullPath(explicitPath);
+            isExplicit = true;
+            if (!File.Exists(resolvedConfigPath))
+            {
+                throw new FileNotFoundException(
+                    $"Explicitly configured OwnCore configuration file was not found: '{resolvedConfigPath}'.",
+                    resolvedConfigPath);
+            }
+        }
+        else
+        {
+            var defaultPath = Path.GetFullPath("owncore.json");
+            if (!File.Exists(defaultPath))
+            {
+                return;
+            }
+
+            resolvedConfigPath = defaultPath;
+            isExplicit = false;
+        }
+
+        var jsonSource = new JsonConfigurationSource
+        {
+            Path = Path.GetFileName(resolvedConfigPath),
+            Optional = !isExplicit,
+            ReloadOnChange = false,
+            FileProvider = new PhysicalFileProvider(Path.GetDirectoryName(resolvedConfigPath)!)
+        };
+        jsonSource.ResolveFileProvider();
+
+        // 插入至环境变量与命令行配置源之前，确保 ENV / CLI 永远覆盖 owncore.json
+        var insertIndex = configBuilder.Sources.Count;
+        for (var i = 0; i < configBuilder.Sources.Count; i++)
+        {
+            var src = configBuilder.Sources[i];
+            if (src is EnvironmentVariablesConfigurationSource or CommandLineConfigurationSource)
+            {
+                insertIndex = i;
+                break;
+            }
+        }
+
+        configBuilder.Sources.Insert(insertIndex, jsonSource);
+    }
+
+    private static void ValidateOptionsFailClosed(OwnCoreOptions options)
+    {
+        if (options.Security.SessionLifetimeMinutes < 5)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"Security.SessionLifetimeMinutes must be >= 5. Invalid value: {options.Security.SessionLifetimeMinutes}.");
+        }
+
+        if (options.Backup.WriteDrainTimeoutSeconds < 1 || options.Backup.WriteDrainTimeoutSeconds > 300)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"Backup.WriteDrainTimeoutSeconds must be between 1 and 300. Invalid value: {options.Backup.WriteDrainTimeoutSeconds}.");
+        }
+    }
+
+    private static IPAddress ResolveBindAddress(NetworkOptions network)
+    {
+        if (network.AllowContainerWildcardBind
+            && (string.Equals(network.BindAddress, "0.0.0.0", StringComparison.Ordinal)
+                || string.Equals(network.BindAddress, "+", StringComparison.Ordinal)))
+        {
+            return IPAddress.Any;
+        }
+
+        if (IPAddress.TryParse(network.BindAddress, out var parsed) && IPAddress.IsLoopback(parsed))
+        {
+            return parsed;
+        }
+
+        throw new InvalidOperationException(
+            $"Refusing non-loopback bind address '{network.BindAddress}' when AllowContainerWildcardBind is false.");
+    }
+
+    private static string? ResolveStaticWorkspaceDirectory(string? configuredPath, string contentRoot)
+    {
+        if (!string.IsNullOrWhiteSpace(configuredPath))
+        {
+            var full = Path.GetFullPath(configuredPath);
+            return Directory.Exists(full) ? full : null;
+        }
+
+        var wwwroot = Path.Combine(contentRoot, "wwwroot");
+        return Directory.Exists(wwwroot) ? wwwroot : null;
+    }
+}

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <!-- 唯一允许构造和收窄可信 AccessContext 的友元基础设施程序集 -->
+    <InternalsVisibleTo Include="OwnCore.Hosting" />
+  </ItemGroup>
+</Project>

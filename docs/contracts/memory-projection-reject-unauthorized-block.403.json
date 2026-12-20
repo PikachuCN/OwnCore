@@ -1,0 +1,9 @@
+{
+  "errorCode": "BLOCK_OUT_OF_AUTHORIZED_SCOPE",
+  "message": "Requested block selection exceeds the server-determined authorized block scope for this principal.",
+  "entryId": "mem_019b3c4d5e6f7a8b9c0d1e2f3a4b5c6d",
+  "expectedRevision": 1,
+  "unauthorizedBlockIds": [
+    "blk_11111111222243338444555555555552"
+  ]
+}

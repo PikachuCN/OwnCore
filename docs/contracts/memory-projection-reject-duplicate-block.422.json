@@ -1,0 +1,7 @@
+{
+  "errorCode": "DUPLICATE_BLOCK_ID",
+  "message": "SelectedBlockIds contains duplicate block identifiers; silent deduplication is forbidden.",
+  "entryId": "mem_019b3c4d5e6f7a8b9c0d1e2f3a4b5c6d",
+  "expectedRevision": 1,
+  "duplicateBlockId": "blk_11111111222243338444555555555551"
+}

@@ -1,0 +1,23 @@
+{
+  "OwnCore": {
+    "InstanceName": "local-sample",
+    "DataDirectory": "instances/local-sample/data",
+    "BackupDirectory": "instances/local-sample/backups",
+    "Network": {
+      "BindAddress": "127.0.0.1",
+      "Port": 5080,
+      "AllowContainerWildcardBind": false
+    },
+    "Security": {
+      "SessionLifetimeMinutes": 60,
+      "EnableRestrictedTestTokens": false,
+      "OwnerCredentialEnvVar": "OWNCORE_OWNER_CREDENTIAL",
+      "OwnerApiTokenEnvVar": "OWNCORE_OWNER_API_TOKEN",
+      "RestrictedTestTokenEnvVar": "OWNCORE_TEST_RESTRICTED_TOKEN"
+    },
+    "Backup": {
+      "WriteDrainTimeoutSeconds": 10
+    },
+    "Modules": {}
+  }
+}

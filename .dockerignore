@@ -1,0 +1,16 @@
+.git
+.gitignore
+instances/
+data/
+backups/
+public/
+**/bin/
+**/obj/
+web/workspace/node_modules/
+web/workspace/dist/
+*.db
+*.db-wal
+*.db-shm
+*.secret
+*.key
+.env*
