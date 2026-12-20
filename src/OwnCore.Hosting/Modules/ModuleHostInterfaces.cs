@@ -23,7 +23,29 @@ public interface IServiceRegistrarModule : IOwnCoreModuleDescriptorProvider
 }
 
 /// <summary>
+/// 按需实现的强类型模块存储声明接口（仅启用模块在业务生命周期由 Host 绑定专属 IModuleSqlExecutor&lt;TModuleMarker&gt;）。
+/// Host 强制校验 TModuleMarker.ModuleId == Descriptor.ModuleId，杜绝跨模块绑定与全局任意选库。
+/// </summary>
+public interface IModuleStorageDeclaration : IOwnCoreModuleDescriptorProvider
+{
+    Type StorageMarkerType { get; }
+    string StorageMarkerModuleId { get; }
+}
+
+/// <summary>
+/// 强类型模块存储声明泛型接口：需要持久化独立数据库的模块只需实现本接口声明自身标记类型，
+/// 无需直接引用存储驱动或接触磁盘路径；禁用状态下 Host 绝不绑定执行器或建库。
+/// </summary>
+public interface IModuleStorageDeclaration<TModuleMarker> : IModuleStorageDeclaration
+    where TModuleMarker : IModuleStorageMarker
+{
+    Type IModuleStorageDeclaration.StorageMarkerType => typeof(TModuleMarker);
+    string IModuleStorageDeclaration.StorageMarkerModuleId => TModuleMarker.ModuleId;
+}
+
+/// <summary>
 /// 按需实现的数据库迁移接口（仅启用模块在业务生命周期调用；禁用模块绝不执行正常业务迁移）。
+/// 须与 IModuleStorageDeclaration&lt;TModuleMarker&gt; 配合使用，否则 Host 启动期 Fail-Closed 拒绝。
 /// </summary>
 public interface IStorageMigrationModule : IOwnCoreModuleDescriptorProvider
 {

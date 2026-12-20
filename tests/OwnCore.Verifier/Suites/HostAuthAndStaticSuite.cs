@@ -12,8 +12,12 @@ using Microsoft.Extensions.DependencyInjection;
 using OwnCore.Core.Modules;
 using OwnCore.Host;
 using OwnCore.Host.Configuration;
+using OwnCore.Host.Orchestration;
 using OwnCore.Host.Security;
 using OwnCore.Hosting.Modules;
+using OwnCore.Hosting.Security;
+using OwnCore.Hosting.Storage;
+using OwnCore.Storage.Sqlite;
 
 namespace OwnCore.Verifier.Suites;
 
@@ -39,6 +43,178 @@ public static class HostAuthAndStaticSuite
             MapEndpointsCalls++;
             endpoints.MapGet("/api/stub-disabled/ping", () => Results.Ok(new { pong = true }));
         }
+    }
+
+    // 以下最小持久化桩模块仅供 Verifier 实证 Host 启用存储绑定与迁移闭环，绝非正式业务模块
+    private sealed class VerifierNotesStorageMarker : IModuleStorageMarker
+    {
+        public static string ModuleId => "verifier-notes";
+    }
+
+    private sealed class VerifierNeverEnabledStorageMarker : IModuleStorageMarker
+    {
+        public static string ModuleId => "verifier-never-enabled";
+    }
+
+    private sealed record VerifierNoteInput(string Id, string Body);
+
+    private sealed class VerifierNotesMigrationV1 : IModuleMigration
+    {
+        public DbMigrationVersion Version => new(1);
+        public string Description => "Create verifier_notes table";
+        public int ApplyCalls { get; private set; }
+
+        public async Task ApplyAsync(ISqlTransactionSession session, CancellationToken ct = default)
+        {
+            ApplyCalls++;
+            await session.ExecuteNonQueryAsync("""
+                CREATE TABLE verifier_notes (
+                    note_id TEXT PRIMARY KEY,
+                    body TEXT NOT NULL
+                );
+                """, Array.Empty<SqlParam>(), ct).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class VerifierNotesFailingMigrationV2 : IModuleMigration
+    {
+        public DbMigrationVersion Version => new(2);
+        public string Description => "Intentional failing migration V2 to verify startup abort and rollback";
+        public int ApplyCalls { get; private set; }
+
+        public async Task ApplyAsync(ISqlTransactionSession session, CancellationToken ct = default)
+        {
+            ApplyCalls++;
+            await session.ExecuteNonQueryAsync(
+                "CREATE TABLE verifier_broken_v2 (id TEXT PRIMARY KEY);",
+                Array.Empty<SqlParam>(),
+                ct).ConfigureAwait(false);
+            await session.ExecuteNonQueryAsync(
+                "INSERT INTO verifier_broken_v2 (id) VALUES ('partial');",
+                Array.Empty<SqlParam>(),
+                ct).ConfigureAwait(false);
+            throw new InvalidOperationException("Simulated V2 migration failure.");
+        }
+    }
+
+    private sealed class VerifierNotesRepository(IModuleSqlExecutor<VerifierNotesStorageMarker> sqlExecutor)
+    {
+        public Task<int> InsertAsync(string id, string body, CancellationToken ct) =>
+            sqlExecutor.ExecuteInTransactionAsync(
+                (session, token) => session.ExecuteNonQueryAsync(
+                    "INSERT INTO verifier_notes (note_id, body) VALUES (@id, @body);",
+                    new[] { new SqlParam("@id", id), new SqlParam("@body", body) },
+                    token),
+                ct);
+
+        public Task<IReadOnlyList<string>> ListAsync(CancellationToken ct) =>
+            sqlExecutor.QueryAsync(
+                "SELECT note_id, body FROM verifier_notes ORDER BY note_id;",
+                Array.Empty<SqlParam>(),
+                r => $"{r.GetString(0)}:{r.GetString(1)}",
+                ct);
+    }
+
+    private sealed class VerifierNotesModule(IReadOnlyList<IModuleMigration> migrations)
+        : IModuleStorageDeclaration<VerifierNotesStorageMarker>,
+          IStorageMigrationModule,
+          IServiceRegistrarModule,
+          IHttpEndpointModule
+    {
+        public ModuleDescriptor Descriptor { get; } =
+            new("verifier-notes", "0.1.0", "1.0", declaredFeatures: new[] { "verifier.notes" });
+
+        public int RegisterServicesCalls { get; private set; }
+        public int GetMigrationsCalls { get; private set; }
+        public int MapEndpointsCalls { get; private set; }
+        public int EndpointInvocationCount { get; private set; }
+
+        public void RegisterServices(IServiceCollection services, IConfiguration moduleConfig)
+        {
+            RegisterServicesCalls++;
+            services.AddSingleton<VerifierNotesRepository>();
+        }
+
+        public IReadOnlyList<IModuleMigration> GetMigrations()
+        {
+            GetMigrationsCalls++;
+            return migrations;
+        }
+
+        public void MapEndpoints(IEndpointRouteBuilder endpoints)
+        {
+            MapEndpointsCalls++;
+
+            endpoints.MapPost("/api/verifier-notes/items", async (
+                VerifierNoteInput input,
+                HttpContext httpContext,
+                VerifierNotesRepository repo,
+                CancellationToken ct) =>
+            {
+                EndpointInvocationCount++;
+                if (!HttpContextAccessReader.TryGetAccessContext(httpContext, out var access) || access is null)
+                {
+                    return Results.Json(new { errorCode = "UNAUTHENTICATED" }, statusCode: StatusCodes.Status401Unauthorized);
+                }
+
+                await repo.InsertAsync(input.Id, input.Body, ct).ConfigureAwait(false);
+                return Results.Ok(new { saved = input.Id });
+            });
+
+            endpoints.MapGet("/api/verifier-notes/items", async (
+                HttpContext httpContext,
+                VerifierNotesRepository repo,
+                CancellationToken ct) =>
+            {
+                EndpointInvocationCount++;
+                if (!HttpContextAccessReader.TryGetAccessContext(httpContext, out var access) || access is null)
+                {
+                    return Results.Json(new { errorCode = "UNAUTHENTICATED" }, statusCode: StatusCodes.Status401Unauthorized);
+                }
+
+                var items = await repo.ListAsync(ct).ConfigureAwait(false);
+                return Results.Ok(new { items });
+            });
+        }
+    }
+
+    private sealed class VerifierNeverEnabledModule
+        : IModuleStorageDeclaration<VerifierNeverEnabledStorageMarker>,
+          IStorageMigrationModule,
+          IServiceRegistrarModule,
+          IHttpEndpointModule
+    {
+        public ModuleDescriptor Descriptor { get; } =
+            new("verifier-never-enabled", "0.1.0", "1.0", declaredFeatures: new[] { "verifier.never" });
+
+        public int RegisterServicesCalls { get; private set; }
+        public int GetMigrationsCalls { get; private set; }
+        public int MapEndpointsCalls { get; private set; }
+
+        public void RegisterServices(IServiceCollection services, IConfiguration moduleConfig) => RegisterServicesCalls++;
+
+        public IReadOnlyList<IModuleMigration> GetMigrations()
+        {
+            GetMigrationsCalls++;
+            return new IModuleMigration[] { new VerifierNotesMigrationV1() };
+        }
+
+        public void MapEndpoints(IEndpointRouteBuilder endpoints)
+        {
+            MapEndpointsCalls++;
+            endpoints.MapGet("/api/verifier-never-enabled/ping", () => Results.Ok(new { ok = true }));
+        }
+    }
+
+    private sealed class MigrationWithoutStorageModule : IStorageMigrationModule
+    {
+        public ModuleDescriptor Descriptor { get; } = new("missing-storage-decl", "0.1.0", "1.0");
+        public IReadOnlyList<IModuleMigration> GetMigrations() => Array.Empty<IModuleMigration>();
+    }
+
+    private sealed class MismatchedStorageMarkerModule : IModuleStorageDeclaration<VerifierNotesStorageMarker>
+    {
+        public ModuleDescriptor Descriptor { get; } = new("mismatched-storage-mod", "0.1.0", "1.0");
     }
 
     public static async Task RunAsync(VerifierContext ctx)
@@ -299,6 +475,335 @@ public static class HostAuthAndStaticSuite
         finally
         {
             await app.StopAsync();
+            VerifierContext.SafeDeleteMarkedTempDirectory(ctx.RepoRoot, tempDir);
+        }
+
+        // 5. 真实 Host 启用模块强类型存储绑定、建库迁移、重启幂等、迁移失败阻断业务与禁用重启保库
+        await VerifyEnabledModuleStorageLifecycleAsync(ctx, distDir);
+    }
+
+    private static async Task VerifyEnabledModuleStorageLifecycleAsync(VerifierContext ctx, string distDir)
+    {
+        const string ownerApiToken = "verifier-storage-owner-api-token";
+        var tempDir = VerifierContext.CreateMarkedTempDirectory(ctx.RepoRoot, "host-mod-storage");
+        var dataDir = Path.Combine(tempDir, "data");
+        var backupDir = Path.Combine(tempDir, "backups");
+        var notesDbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDir, "verifier-notes");
+        var neverEnabledDir = Path.Combine(dataDir, "verifier-never-enabled");
+
+        OwnCoreOptions BuildOptions(bool notesEnabled, bool includeNeverEnabled = false)
+        {
+            var modules = new Dictionary<string, ModuleToggleOptions>(StringComparer.Ordinal)
+            {
+                ["verifier-notes"] = new ModuleToggleOptions { Enabled = notesEnabled }
+            };
+            if (includeNeverEnabled)
+            {
+                modules["verifier-never-enabled"] = new ModuleToggleOptions { Enabled = false };
+            }
+
+            return new OwnCoreOptions
+            {
+                InstanceName = "verifier-storage-lifecycle",
+                DataDirectory = dataDir,
+                BackupDirectory = backupDir,
+                StaticWorkspaceDirectory = distDir,
+                Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0, AllowContainerWildcardBind = false },
+                Security = new SecurityOptions { EnableRestrictedTestTokens = false, SessionLifetimeMinutes = 10 },
+                Modules = modules
+            };
+        }
+
+        var creds = new RuntimeCredentials("verifier-storage-owner-secret", ownerApiToken, restrictedTestToken: null, restrictedTestTokensEnabled: false);
+
+        try
+        {
+            // 5.1 负向绑定守卫：有迁移无存储声明、或存储标记 ModuleId 跨模块失配均启动期 Fail-Closed
+            var missingDeclRejected = false;
+            try
+            {
+                var opts = new OwnCoreOptions
+                {
+                    DataDirectory = dataDir,
+                    Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0 },
+                    Modules = new Dictionary<string, ModuleToggleOptions>(StringComparer.Ordinal)
+                    {
+                        ["missing-storage-decl"] = new ModuleToggleOptions { Enabled = true }
+                    }
+                };
+                await using var _ = OwnCoreHostFactory.CreateApplication(
+                    Array.Empty<string>(),
+                    new OwnCoreHostOverrides
+                    {
+                        Options = opts,
+                        Credentials = creds,
+                        RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { new MigrationWithoutStorageModule() }
+                    });
+            }
+            catch (InvalidOperationException)
+            {
+                missingDeclRejected = true;
+            }
+            ctx.AssertTrue(missingDeclRejected, "模块存储绑定守卫：声明迁移却缺少 IModuleStorageDeclaration 启动期 Fail-Closed 拒绝");
+
+            var mismatchedMarkerRejected = false;
+            try
+            {
+                var opts = new OwnCoreOptions
+                {
+                    DataDirectory = dataDir,
+                    Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0 },
+                    Modules = new Dictionary<string, ModuleToggleOptions>(StringComparer.Ordinal)
+                    {
+                        ["mismatched-storage-mod"] = new ModuleToggleOptions { Enabled = true }
+                    }
+                };
+                await using var _ = OwnCoreHostFactory.CreateApplication(
+                    Array.Empty<string>(),
+                    new OwnCoreHostOverrides
+                    {
+                        Options = opts,
+                        Credentials = creds,
+                        RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { new MismatchedStorageMarkerModule() }
+                    });
+            }
+            catch (InvalidOperationException)
+            {
+                mismatchedMarkerRejected = true;
+            }
+            ctx.AssertTrue(mismatchedMarkerRejected, "模块存储绑定守卫：跨模块失配 TModuleMarker.ModuleId 启动期 Fail-Closed 拒绝");
+
+            // 5.2 Host #1：启用持久化模块走真实 Host 启动 -> 自动绑定强类型执行器、建库、迁移并经真实 HTTP 读写 + 联动停写栅栏 503
+            var v1Run1 = new VerifierNotesMigrationV1();
+            var notesMod1 = new VerifierNotesModule(new IModuleMigration[] { v1Run1 });
+            var neverMod1 = new VerifierNeverEnabledModule();
+
+            await using (var app1 = OwnCoreHostFactory.CreateApplication(
+                Array.Empty<string>(),
+                new OwnCoreHostOverrides
+                {
+                    Options = BuildOptions(notesEnabled: true, includeNeverEnabled: true),
+                    Credentials = creds,
+                    RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { notesMod1, neverMod1 }
+                }))
+            {
+                await app1.StartAsync();
+                try
+                {
+                    ctx.AssertTrue(
+                        notesMod1.RegisterServicesCalls == 1
+                        && notesMod1.GetMigrationsCalls == 1
+                        && v1Run1.ApplyCalls == 1
+                        && notesMod1.MapEndpointsCalls == 1,
+                        "真实 Host 启用链路：按模块完成 DI 注册、GetMigrations 首次迁移与端点挂载");
+
+                    ctx.AssertTrue(
+                        neverMod1.RegisterServicesCalls == 0
+                        && neverMod1.GetMigrationsCalls == 0
+                        && neverMod1.MapEndpointsCalls == 0
+                        && app1.Services.GetService<IModuleSqlExecutor<VerifierNeverEnabledStorageMarker>>() is null
+                        && !Directory.Exists(neverEnabledDir),
+                        "真实 Host 禁用隔离：未启用持久化模块零 DI 绑定、零迁移且不创建库目录");
+
+                    ctx.AssertTrue(
+                        File.Exists(notesDbPath)
+                        && await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(notesDbPath) == 1,
+                        "真实 Host 启用建库：verifier-notes.db 在独立模块目录真实落盘且最高迁移版本为 1");
+
+                    var baseUri1 = new Uri(app1.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
+                    using var client1 = new HttpClient { BaseAddress = baseUri1 };
+                    client1.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+
+                    var caps1 = await client1.GetFromJsonAsync<JsonElement>("/api/system/capabilities");
+                    var enabledMods1 = caps1.GetProperty("enabledModules").EnumerateArray().Select(e => e.GetString()).ToArray();
+                    var disabledMods1 = caps1.GetProperty("disabledModules").EnumerateArray().Select(e => e.GetString()).ToArray();
+                    ctx.AssertTrue(
+                        enabledMods1.Contains("verifier-notes") && disabledMods1.Contains("verifier-never-enabled"),
+                        "能力清单：/api/system/capabilities 准确反映已启用与已禁用持久化模块");
+
+                    var post1 = await client1.PostAsJsonAsync("/api/verifier-notes/items", new VerifierNoteInput("note-1", "persisted-via-host-di"));
+                    ctx.AssertEqual(HttpStatusCode.OK, post1.StatusCode, "真实 Host 持久化写入：通过 DI 绑定执行器写入首条记录返回 200");
+
+                    // 联动验证：Host 停写栅栏生效时，经 DI 绑定执行器的写端点返回 503 BACKUP_IN_PROGRESS
+                    var hostGate = app1.Services.GetRequiredService<IWritePauseGate>();
+                    using (await hostGate.PauseNewWritesAndDrainAsync(TimeSpan.FromSeconds(2)))
+                    {
+                        var pausedWriteRes = await client1.PostAsJsonAsync("/api/verifier-notes/items", new VerifierNoteInput("note-blocked", "must-503"));
+                        var pausedWriteBody = await pausedWriteRes.Content.ReadAsStringAsync();
+                        ctx.AssertTrue(
+                            pausedWriteRes.StatusCode == HttpStatusCode.ServiceUnavailable
+                            && pausedWriteBody.Contains("BACKUP_IN_PROGRESS", StringComparison.Ordinal),
+                            "真实 Host 停写联动：绑定执行器共享 Host 停写栅栏，停写期写接口返回 503 BACKUP_IN_PROGRESS");
+                    }
+
+                    var post2 = await client1.PostAsJsonAsync("/api/verifier-notes/items", new VerifierNoteInput("note-2", "after-write-resume"));
+                    ctx.AssertEqual(HttpStatusCode.OK, post2.StatusCode, "真实 Host 停写恢复：租约释放后写接口恢复 200");
+
+                    var list1 = await client1.GetFromJsonAsync<JsonElement>("/api/verifier-notes/items");
+                    var items1 = list1.GetProperty("items").EnumerateArray().Select(e => e.GetString()).ToArray();
+                    ctx.AssertTrue(
+                        items1.SequenceEqual(new[] { "note-1:persisted-via-host-di", "note-2:after-write-resume" }),
+                        "真实 Host 读回校验：已提交记录完整持久化且停写拦截项未写入");
+                }
+                finally
+                {
+                    await app1.StopAsync();
+                }
+            }
+
+            // 5.3 Host #2：同一数据目录重启（模块仍启用）-> 迁移幂等跳过、原有数据完整可读
+            var v1Run2 = new VerifierNotesMigrationV1();
+            var notesMod2 = new VerifierNotesModule(new IModuleMigration[] { v1Run2 });
+            await using (var app2 = OwnCoreHostFactory.CreateApplication(
+                Array.Empty<string>(),
+                new OwnCoreHostOverrides
+                {
+                    Options = BuildOptions(notesEnabled: true),
+                    Credentials = creds,
+                    RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { notesMod2 }
+                }))
+            {
+                await app2.StartAsync();
+                try
+                {
+                    ctx.AssertTrue(
+                        notesMod2.GetMigrationsCalls == 1 && v1Run2.ApplyCalls == 0,
+                        "真实 Host 重启幂等：已应用迁移不重复执行 (V1 ApplyCalls=0)");
+
+                    var baseUri2 = new Uri(app2.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
+                    using var client2 = new HttpClient { BaseAddress = baseUri2 };
+                    client2.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+
+                    var list2 = await client2.GetFromJsonAsync<JsonElement>("/api/verifier-notes/items");
+                    var items2 = list2.GetProperty("items").EnumerateArray().Select(e => e.GetString()).ToArray();
+                    ctx.AssertTrue(
+                        items2.SequenceEqual(new[] { "note-1:persisted-via-host-di", "note-2:after-write-resume" }),
+                        "真实 Host 重启持久化：跨实例重启后原有记录经真实 HTTP 完整读回");
+                }
+                finally
+                {
+                    await app2.StopAsync();
+                }
+            }
+
+            // 5.4 Host #3：迁移失败阻断启动 -> StartAsync 抛错、Kestrel 不开监听、不提供业务且失败迁移回滚
+            var v1Run3 = new VerifierNotesMigrationV1();
+            var failingV2Run3 = new VerifierNotesFailingMigrationV2();
+            var notesMod3 = new VerifierNotesModule(new IModuleMigration[] { v1Run3, failingV2Run3 });
+            var migrationAbortedStartup = false;
+            int boundAddressesAfterFail;
+
+            await using (var app3 = OwnCoreHostFactory.CreateApplication(
+                Array.Empty<string>(),
+                new OwnCoreHostOverrides
+                {
+                    Options = BuildOptions(notesEnabled: true),
+                    Credentials = creds,
+                    RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { notesMod3 }
+                }))
+            {
+                try
+                {
+                    await app3.StartAsync();
+                }
+                catch (InvalidOperationException ex) when (ex.Message.Contains("Simulated V2 migration failure", StringComparison.Ordinal))
+                {
+                    migrationAbortedStartup = true;
+                }
+
+                boundAddressesAfterFail = app3.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses.Count ?? 0;
+            }
+
+            ctx.AssertTrue(
+                migrationAbortedStartup
+                && v1Run3.ApplyCalls == 0
+                && failingV2Run3.ApplyCalls == 1
+                && boundAddressesAfterFail == 0
+                && notesMod3.EndpointInvocationCount == 0,
+                "迁移失败阻断业务：V2 迁移失败立即中止 Host 启动，Kestrel 零监听地址且绝不提供业务");
+
+            var versionAfterFail = await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(notesDbPath);
+            await using (var readerAfterFail = SqliteSingleDbBackupService.OpenReadOnlySnapshot("verifier-notes", notesDbPath))
+            {
+                var brokenTableCount = await readerAfterFail.QueryAsync(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='verifier_broken_v2';",
+                    Array.Empty<SqlParam>(),
+                    r => r.GetInt64(0));
+                ctx.AssertTrue(
+                    versionAfterFail == 1 && brokenTableCount.Single() == 0,
+                    "迁移失败原子回滚：失败 V2 未写入迁移表且中间 DDL 已彻底回滚");
+            }
+
+            // 5.5 Host #4：禁用后重启 -> 不执行迁移（即使存在会抛错的 V2）、不绑定执行器、接口真 404 且原库字节级无损保留
+            var hashBeforeDisabledRestart = await SqliteSingleDbBackupService.ComputeSha256HexAsync(notesDbPath);
+            var v1Run4 = new VerifierNotesMigrationV1();
+            var failingV2Run4 = new VerifierNotesFailingMigrationV2();
+            var notesMod4 = new VerifierNotesModule(new IModuleMigration[] { v1Run4, failingV2Run4 });
+
+            await using (var app4 = OwnCoreHostFactory.CreateApplication(
+                Array.Empty<string>(),
+                new OwnCoreHostOverrides
+                {
+                    Options = BuildOptions(notesEnabled: false),
+                    Credentials = creds,
+                    RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { notesMod4 }
+                }))
+            {
+                await app4.StartAsync();
+                try
+                {
+                    ctx.AssertTrue(
+                        notesMod4.RegisterServicesCalls == 0
+                        && notesMod4.GetMigrationsCalls == 0
+                        && v1Run4.ApplyCalls == 0
+                        && failingV2Run4.ApplyCalls == 0
+                        && notesMod4.MapEndpointsCalls == 0
+                        && app4.Services.GetService<IModuleSqlExecutor<VerifierNotesStorageMarker>>() is null,
+                        "禁用重启零激活：禁用后重启跳过 DI 绑定、跳过迁移（未触发 V2）且不挂载端点");
+
+                    var baseUri4 = new Uri(app4.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
+                    using var client4 = new HttpClient { BaseAddress = baseUri4 };
+                    client4.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+
+                    var disabledGetRes = await client4.GetAsync("/api/verifier-notes/items");
+                    var disabledGetBody = await disabledGetRes.Content.ReadAsStringAsync();
+                    ctx.AssertTrue(
+                        disabledGetRes.StatusCode == HttpStatusCode.NotFound
+                        && disabledGetBody.Contains("NOT_FOUND", StringComparison.Ordinal)
+                        && !disabledGetBody.Contains("<html", StringComparison.OrdinalIgnoreCase),
+                        "禁用重启路由隔离：原启用模块禁用后接口返回真实 JSON 404");
+
+                    var caps4 = await client4.GetFromJsonAsync<JsonElement>("/api/system/capabilities");
+                    var disabledMods4 = caps4.GetProperty("disabledModules").EnumerateArray().Select(e => e.GetString()).ToArray();
+                    var enabledMods4 = caps4.GetProperty("enabledModules").EnumerateArray().Select(e => e.GetString()).ToArray();
+                    ctx.AssertTrue(
+                        disabledMods4.Contains("verifier-notes") && !enabledMods4.Contains("verifier-notes"),
+                        "禁用重启能力清单：verifier-notes 仅出现在 disabledModules");
+                }
+                finally
+                {
+                    await app4.StopAsync();
+                }
+            }
+
+            var hashAfterDisabledRestart = await SqliteSingleDbBackupService.ComputeSha256HexAsync(notesDbPath);
+            var versionAfterDisabledRestart = await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(notesDbPath);
+            await using (var readerAfterDisabled = SqliteSingleDbBackupService.OpenReadOnlySnapshot("verifier-notes", notesDbPath))
+            {
+                var preservedRows = await readerAfterDisabled.QueryAsync(
+                    "SELECT note_id, body FROM verifier_notes ORDER BY note_id;",
+                    Array.Empty<SqlParam>(),
+                    r => $"{r.GetString(0)}:{r.GetString(1)}");
+                ctx.AssertTrue(
+                    File.Exists(notesDbPath)
+                    && string.Equals(hashBeforeDisabledRestart, hashAfterDisabledRestart, StringComparison.Ordinal)
+                    && versionAfterDisabledRestart == 1
+                    && preservedRows.SequenceEqual(new[] { "note-1:persisted-via-host-di", "note-2:after-write-resume" }),
+                    "禁用重启保库：原 verifier-notes.db 字节级零改动、版本维持 1 且历史记录完整保留");
+            }
+        }
+        finally
+        {
             VerifierContext.SafeDeleteMarkedTempDirectory(ctx.RepoRoot, tempDir);
         }
     }

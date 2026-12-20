@@ -62,6 +62,8 @@ public sealed class WritePauseGate : IWritePauseGate
                 "Drain timeout must be positive.");
         }
 
+        ct.ThrowIfCancellationRequested();
+
         Task? drainTask;
         lock (_sync)
         {

@@ -43,13 +43,13 @@
 ## 4. 禁用模块的业务生命周期 vs 维护生命周期
 
 - **业务生命周期（`Enabled = false`）**：Host 彻底跳过业务服务注册、HTTP 端点挂载、后台任务、正常业务迁移与运行期数据库打开；原磁盘库完整保留。
-- **受控维护生命周期（全量备份 / 离线导出）**：业务禁用**不得阻碍**受控全量备份与结构化导出。由 `OwnCore.Host` 维护编排器在不激活业务服务/端点/后台任务/正常业务迁移的前提下，对磁盘上已存在的禁用模块库执行只读 SQLite Backup API 快照，并在 `manifest.json` 明确记录 `moduleState: "disabled-offline-snapshot"`，绝不漏库仍报全量成功。
+- **受控维护生命周期（全量备份 / 离线导出）**：业务禁用**不得阻碍**受控全量备份与结构化导出。由 `OwnCore.Host` 维护编排器在不激活业务服务/端点/后台任务/正常业务迁移的前提下，对磁盘上已存在的禁用模块库执行只读 SQLite Backup API 快照，并通过 `IMaintenanceExportModule`（或显式注册导出器）完成基于冻结快照的结构化导出，在 `manifest.json` 明确记录 `moduleState: "disabled-offline-snapshot"`；若存在物理库但缺少导出器，全量备份必须 Fail-Closed 失败，绝不漏库或漏导出仍报全量成功。
 
 ## 5. 全系统一致性备份与双空目录独立恢复
 
 1. **停写与等待**：Host 进入停写栅栏（新写请求返回 `503`），最多等待 **10 秒**让在途写事务自然完成（绝不强杀事务）；超时/失败/取消均在 `finally` 释放停写，半成品目录绝不写入完成清单。
 2. **快照与复写**：完成所有启用库与禁用库维护态 SQLite Backup API 快照后**立即释放停写栅栏**。
-3. **结构化导出与原子提交**：各模块通过 `IModuleExportParticipant` 基于冻结快照生成引擎无关 Canonical JSON 导出（不由 `Storage.Sqlite` 解析领域结构）；最后原子写入 `manifest.json`。
+3. **结构化导出与原子提交**：全量模式下（`ExecuteConsistentBackupAsync`），各模块通过 `IModuleExportParticipant` 基于冻结快照生成引擎无关 Canonical JSON 导出（不由 `Storage.Sqlite` 解析领域结构）；凡存在物理库但缺少导出器、导出抛错或取消均立即失败（清理临时导出文件、恢复写入且绝不产出 `manifest.json`），无物理库模块记为 `exportStatus: "no-database"`；全部完成后原子写入 `manifest.json`（`backupMode: "full-consistent"`）。如确需仅快照能力，必须显式调用 `ExecuteSnapshotOnlyBackupAsync`，仅产出独立 `snapshot-only-manifest.json`（`backupMode: "snapshot-only"`），严禁默认降级或冒充全量完成标记。
 4. **双空目录独立恢复验证**：
    - 空目录 A：仅从 `db/` SQLite 快照恢复，验证全量数据与版本；
    - 空目录 B：仅从 `export/` Canonical JSON 导出恢复（零 `.db` 拷贝），验证引擎无关恢复完整性；

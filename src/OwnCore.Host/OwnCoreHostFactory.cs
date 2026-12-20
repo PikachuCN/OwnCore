@@ -110,7 +110,9 @@ public static class OwnCoreHostFactory
             anti.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
         });
 
-        // 4. 仅对启用模块执行业务服务注册（禁用模块彻底零激活；业务模块亦在此完成强类型库绑定与迁移装配）
+        // 4. 仅对启用模块执行强类型库绑定、启动前迁移注册与业务服务注册（禁用模块彻底零激活、零建库、零迁移）
+        ModuleStorageBinder.BindEnabledModules(builder.Services, modulePlan, options.DataDirectory, writePauseGate);
+
         foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
         {
             if (enabledModule is IServiceRegistrarModule registrar)

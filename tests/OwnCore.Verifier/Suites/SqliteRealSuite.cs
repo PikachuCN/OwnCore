@@ -104,6 +104,34 @@ public static class SqliteRealSuite
         public Task ImportIntoCleanStoreAsync(Stream utf8JsonInput, CancellationToken ct = default) => Task.CompletedTask;
     }
 
+    private sealed class ThrowingAlphaExporter : IModuleExportParticipant
+    {
+        public string ModuleId => "alpha";
+
+        public async Task ExportFromSnapshotAsync(IModuleReadOnlySnapshotReader snapshotReader, Stream utf8JsonOutput, CancellationToken ct = default)
+        {
+            await utf8JsonOutput.WriteAsync("[{\"partial\":true"u8.ToArray(), ct).ConfigureAwait(false);
+            await utf8JsonOutput.FlushAsync(ct).ConfigureAwait(false);
+            throw new InvalidOperationException("Simulated structured export failure.");
+        }
+
+        public Task ImportIntoCleanStoreAsync(Stream utf8JsonInput, CancellationToken ct = default) => Task.CompletedTask;
+    }
+
+    private sealed class CancelingAlphaExporter(CancellationTokenSource cts) : IModuleExportParticipant
+    {
+        public string ModuleId => "alpha";
+
+        public async Task ExportFromSnapshotAsync(IModuleReadOnlySnapshotReader snapshotReader, Stream utf8JsonOutput, CancellationToken ct = default)
+        {
+            await utf8JsonOutput.WriteAsync("[{\"canceling\":true"u8.ToArray(), ct).ConfigureAwait(false);
+            cts.Cancel();
+            ct.ThrowIfCancellationRequested();
+        }
+
+        public Task ImportIntoCleanStoreAsync(Stream utf8JsonInput, CancellationToken ct = default) => Task.CompletedTask;
+    }
+
     public static async Task RunAsync(VerifierContext ctx)
     {
         Console.WriteLine("=== Suite: sqlite-real (真实 SQLite 建库/迁移/只读防护/真实并发冲突/停写与磁盘清单校验) ===");
@@ -232,13 +260,15 @@ public static class SqliteRealSuite
 
             // 7. 停写栅栏超时：不强杀在途事务、释放停写，且失败备份绝不产出 manifest.json
             var betaStub = new DisabledBetaMaintenanceStub(new ModuleDescriptor("beta", "0.1.0", "1.0"));
+            var gammaStub = new DescriptorOnlyStub(new ModuleDescriptor("gamma", "0.1.0", "1.0"));
             var plan = ModuleBootstrapper.BuildPlan(
                 new IOwnCoreModuleDescriptorProvider[]
                 {
                     new DescriptorOnlyStub(new ModuleDescriptor("alpha", "0.1.0", "1.0")),
-                    betaStub
+                    betaStub,
+                    gammaStub
                 },
-                new Dictionary<string, bool> { ["alpha"] = true, ["beta"] = false });
+                new Dictionary<string, bool> { ["alpha"] = true, ["beta"] = false, ["gamma"] = false });
 
             var orchestrator = new HostBackupOrchestrator(gate, TimeProvider.System);
             var exporters = new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal)
@@ -260,7 +290,7 @@ public static class SqliteRealSuite
             inFlight!.Dispose();
 
             var manifestsAfterTimeout = Directory.Exists(backupDir)
-                ? Directory.GetFiles(backupDir, "manifest.json", SearchOption.AllDirectories)
+                ? Directory.GetFiles(backupDir, HostBackupOrchestrator.FullManifestFileName, SearchOption.AllDirectories)
                 : Array.Empty<string>();
             ctx.AssertTrue(backupTimedOut && !gate.IsPaused && manifestsAfterTimeout.Length == 0,
                 "停写超时保护：自动释放停写、不强杀在途事务、且绝不残留 manifest.json 完成标志");
@@ -281,11 +311,12 @@ public static class SqliteRealSuite
             }
             ctx.AssertTrue(!gate.IsPaused, "停写栅栏：租约释放后立即恢复写入");
 
-            // 8. 正常全系统一致性备份：验证自动发现禁用模块 IMaintenanceExportModule + 磁盘 camelCase manifest.json + SHA-256 复算
+            // 8. 正常全系统一致性备份：逐库验证启用库 (alpha)、禁用库 (beta) 与无物理库 (gamma) 的快照、导出文件、SHA-256 及合成记录
+            var fullBackupRoot = Path.Combine(backupDir, "full-ok");
             var manifest = await orchestrator.ExecuteConsistentBackupAsync(
                 "test-sqlite-real",
                 dataDir,
-                backupDir,
+                fullBackupRoot,
                 plan,
                 exporters,
                 TimeSpan.FromSeconds(10));
@@ -293,26 +324,71 @@ public static class SqliteRealSuite
             ctx.AssertEqual(1, betaStub.MaintenanceExporterCreatedCount,
                 "维护生命周期：编排器自动发现禁用模块 IMaintenanceExportModule 且未激活业务服务");
 
-            var manifestPath = Path.Combine(backupDir, manifest.BackupId, "manifest.json");
+            var manifestPath = Path.Combine(fullBackupRoot, manifest.BackupId, HostBackupOrchestrator.FullManifestFileName);
             ctx.AssertTrue(File.Exists(manifestPath), "一致性备份：manifest.json 真实原子落盘");
 
             using var diskManifestDoc = JsonDocument.Parse(await File.ReadAllTextAsync(manifestPath));
             var root = diskManifestDoc.RootElement;
             ctx.AssertEqual(1, root.GetProperty("manifestSchemaVersion").GetInt32(), "磁盘 manifest.json 使用 camelCase 且含 manifestSchemaVersion=1");
+            ctx.AssertEqual(HostBackupOrchestrator.FullConsistentModeLabel, root.GetProperty("backupMode").GetString(),
+                "磁盘 manifest.json 显式标识 backupMode=full-consistent");
             ctx.AssertTrue(!root.GetProperty("includesSessions").GetBoolean(), "磁盘 manifest.json 明确 includesSessions=false");
 
             var diskModules = root.GetProperty("modules").EnumerateArray().ToList();
-            ctx.AssertEqual(2, diskModules.Count, "磁盘 manifest.json 同时包含启用模块 (alpha) 与禁用模块 (beta)");
+            ctx.AssertEqual(3, diskModules.Count, "磁盘 manifest.json 完整覆盖启用库 (alpha)、禁用库 (beta) 与无物理库模块 (gamma)");
 
+            // 8a. 逐项校验启用库 alpha（快照 + 导出文件 + SHA-256 + 合成记录内容）
+            var diskAlpha = diskModules.Single(m => m.GetProperty("moduleId").GetString() == "alpha");
+            ctx.AssertEqual("enabled-live-snapshot", diskAlpha.GetProperty("moduleState").GetString(),
+                "磁盘 manifest.json 确认启用库 moduleState=enabled-live-snapshot");
+            ctx.AssertEqual("exported", diskAlpha.GetProperty("exportStatus").GetString(),
+                "磁盘 manifest.json 确认启用库完成结构化导出");
+            ctx.AssertEqual(1, diskAlpha.GetProperty("highestAppliedMigrationVersion").GetInt32(),
+                "磁盘 manifest.json 正确记录启用库最高迁移版本");
+
+            var alphaSnapPath = Path.Combine(fullBackupRoot, manifest.BackupId, diskAlpha.GetProperty("snapshotRelativePath").GetString()!);
+            var alphaExportPath = Path.Combine(fullBackupRoot, manifest.BackupId, diskAlpha.GetProperty("exportRelativePath").GetString()!);
+            ctx.AssertTrue(File.Exists(alphaSnapPath) && File.Exists(alphaExportPath),
+                "一致性备份：启用库快照与结构化导出 JSON 文件均真实落盘");
+            ctx.AssertEqual(diskAlpha.GetProperty("snapshotSha256").GetString(), await SqliteSingleDbBackupService.ComputeSha256HexAsync(alphaSnapPath),
+                "磁盘校验：启用库快照 SHA-256 与 manifest.json 一致");
+            ctx.AssertEqual(diskAlpha.GetProperty("exportSha256").GetString(), await SqliteSingleDbBackupService.ComputeSha256HexAsync(alphaExportPath),
+                "磁盘校验：启用库结构化导出 SHA-256 与 manifest.json 一致");
+
+            using (var alphaExportDoc = JsonDocument.Parse(await File.ReadAllTextAsync(alphaExportPath)))
+            {
+                var exportedAlphaRows = alphaExportDoc.RootElement.EnumerateArray().ToList();
+                ctx.AssertEqual(2, exportedAlphaRows.Count, "启用库结构化导出包含全部 2 条已提交合成记录（不含已回滚记录）");
+                ctx.AssertTrue(
+                    exportedAlphaRows[0].GetProperty("revision").GetInt64() == 1
+                    && exportedAlphaRows[0].GetProperty("payload").GetString() == "v1-data"
+                    && exportedAlphaRows[1].GetProperty("revision").GetInt64() == 2
+                    && (exportedAlphaRows[1].GetProperty("payload").GetString()?.StartsWith("concurrent-writer-", StringComparison.Ordinal) ?? false),
+                    "启用库结构化导出内容与已提交合成记录完全一致");
+            }
+
+            await using (var alphaReader = SqliteSingleDbBackupService.OpenReadOnlySnapshot("alpha", alphaSnapPath))
+            {
+                var alphaSnapPayloads = await alphaReader.QueryAsync(
+                    "SELECT payload FROM alpha_records ORDER BY revision;",
+                    Array.Empty<SqlParam>(),
+                    r => r.GetString(0));
+                ctx.AssertTrue(
+                    alphaSnapPayloads.Count == 2
+                    && alphaSnapPayloads[0] == "v1-data"
+                    && alphaSnapPayloads[1].StartsWith("concurrent-writer-", StringComparison.Ordinal),
+                    "一致性备份：启用库 alpha 快照复读记录与导出内容一致");
+            }
+
+            // 8b. 逐项校验禁用库 beta（快照 + 导出文件 + SHA-256 + 合成记录内容）
             var diskBeta = diskModules.Single(m => m.GetProperty("moduleId").GetString() == "beta");
             ctx.AssertEqual("disabled-offline-snapshot", diskBeta.GetProperty("moduleState").GetString(),
                 "磁盘 manifest.json 严格匹配文档约定 moduleState=disabled-offline-snapshot");
             ctx.AssertEqual("exported", diskBeta.GetProperty("exportStatus").GetString(),
                 "磁盘 manifest.json 确认禁用模块经维护态完成结构化导出");
 
-            // 复算磁盘快照与导出文件的真实 SHA-256
-            var betaSnapPath = Path.Combine(backupDir, manifest.BackupId, diskBeta.GetProperty("snapshotRelativePath").GetString()!);
-            var betaExportPath = Path.Combine(backupDir, manifest.BackupId, diskBeta.GetProperty("exportRelativePath").GetString()!);
+            var betaSnapPath = Path.Combine(fullBackupRoot, manifest.BackupId, diskBeta.GetProperty("snapshotRelativePath").GetString()!);
+            var betaExportPath = Path.Combine(fullBackupRoot, manifest.BackupId, diskBeta.GetProperty("exportRelativePath").GetString()!);
             var actualSnapHash = await SqliteSingleDbBackupService.ComputeSha256HexAsync(betaSnapPath);
             var actualExportHash = await SqliteSingleDbBackupService.ComputeSha256HexAsync(betaExportPath);
 
@@ -321,10 +397,233 @@ public static class SqliteRealSuite
             ctx.AssertEqual(diskBeta.GetProperty("exportSha256").GetString(), actualExportHash,
                 "磁盘校验：禁用库结构化导出 SHA-256 与 manifest.json 一致");
 
-            await using var betaReader = SqliteSingleDbBackupService.OpenReadOnlySnapshot("beta", betaSnapPath);
-            var betaNotes = await betaReader.QueryAsync("SELECT note FROM beta_items;", Array.Empty<SqlParam>(), r => r.GetString(0));
-            ctx.AssertTrue(betaNotes.SequenceEqual(new[] { "preserved-when-disabled" }),
-                "一致性备份：禁用库 beta 维护态快照复读数据完整无损");
+            using (var betaExportDoc = JsonDocument.Parse(await File.ReadAllTextAsync(betaExportPath)))
+            {
+                var exportedBetaRows = betaExportDoc.RootElement.EnumerateArray().ToList();
+                ctx.AssertTrue(
+                    exportedBetaRows.Count == 1
+                    && exportedBetaRows[0].GetProperty("itemId").GetString() == "item-1"
+                    && exportedBetaRows[0].GetProperty("note").GetString() == "preserved-when-disabled",
+                    "禁用库结构化导出内容与合成历史记录完全一致");
+            }
+
+            await using (var betaReader = SqliteSingleDbBackupService.OpenReadOnlySnapshot("beta", betaSnapPath))
+            {
+                var betaNotes = await betaReader.QueryAsync("SELECT note FROM beta_items;", Array.Empty<SqlParam>(), r => r.GetString(0));
+                ctx.AssertTrue(betaNotes.SequenceEqual(new[] { "preserved-when-disabled" }),
+                    "一致性备份：禁用库 beta 维护态快照复读数据完整无损");
+            }
+
+            // 8c. 无物理库模块 gamma：未注册导出器仍合法记为 no-database，且绝不误建 gamma.db
+            var diskGamma = diskModules.Single(m => m.GetProperty("moduleId").GetString() == "gamma");
+            var gammaDbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDir, "gamma");
+            ctx.AssertTrue(
+                !diskGamma.GetProperty("databaseExisted").GetBoolean()
+                && diskGamma.GetProperty("exportStatus").GetString() == "no-database"
+                && diskGamma.GetProperty("snapshotRelativePath").ValueKind == JsonValueKind.Null
+                && diskGamma.GetProperty("exportRelativePath").ValueKind == JsonValueKind.Null
+                && !File.Exists(gammaDbPath),
+                "无物理库边界：未建库模块 gamma 记录 databaseExisted=false 与 exportStatus=no-database 且不误建库文件");
+
+            // 9. 全量备份 Fail-Closed：全量模式下存在物理库但缺少导出器必须明确失败、恢复写入、绝不产出 manifest.json
+            // 9a. 启用库 alpha 缺失导出器
+            var missingEnabledRoot = Path.Combine(backupDir, "fail-missing-enabled-exporter");
+            var missingEnabledFailed = false;
+            string? missingEnabledModuleId = null;
+            try
+            {
+                await orchestrator.ExecuteConsistentBackupAsync(
+                    "test-missing-alpha-exporter",
+                    dataDir,
+                    missingEnabledRoot,
+                    plan,
+                    new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal),
+                    TimeSpan.FromSeconds(10));
+            }
+            catch (BackupIncompleteException ex)
+            {
+                missingEnabledFailed = true;
+                missingEnabledModuleId = ex.ModuleId;
+            }
+            var missingEnabledManifests = Directory.Exists(missingEnabledRoot)
+                ? Directory.GetFiles(missingEnabledRoot, HostBackupOrchestrator.FullManifestFileName, SearchOption.AllDirectories)
+                : Array.Empty<string>();
+            ctx.AssertTrue(
+                missingEnabledFailed && missingEnabledModuleId == "alpha" && !gate.IsPaused && missingEnabledManifests.Length == 0,
+                "全量备份 Fail-Closed（启用库缺导出器）：抛出 BackupIncompleteException(alpha)、写入恢复且零 manifest.json");
+
+            // 9b. 禁用库 beta 存在物理库但未实现 IMaintenanceExportModule 且无显式导出器
+            var missingDisabledPlan = ModuleBootstrapper.BuildPlan(
+                new IOwnCoreModuleDescriptorProvider[]
+                {
+                    new DescriptorOnlyStub(new ModuleDescriptor("alpha", "0.1.0", "1.0")),
+                    new DescriptorOnlyStub(new ModuleDescriptor("beta", "0.1.0", "1.0"))
+                },
+                new Dictionary<string, bool> { ["alpha"] = true, ["beta"] = false });
+            var missingDisabledRoot = Path.Combine(backupDir, "fail-missing-disabled-exporter");
+            var missingDisabledFailed = false;
+            string? missingDisabledModuleId = null;
+            try
+            {
+                await orchestrator.ExecuteConsistentBackupAsync(
+                    "test-missing-beta-exporter",
+                    dataDir,
+                    missingDisabledRoot,
+                    missingDisabledPlan,
+                    exporters,
+                    TimeSpan.FromSeconds(10));
+            }
+            catch (BackupIncompleteException ex)
+            {
+                missingDisabledFailed = true;
+                missingDisabledModuleId = ex.ModuleId;
+            }
+            var missingDisabledManifests = Directory.Exists(missingDisabledRoot)
+                ? Directory.GetFiles(missingDisabledRoot, HostBackupOrchestrator.FullManifestFileName, SearchOption.AllDirectories)
+                : Array.Empty<string>();
+            ctx.AssertTrue(
+                missingDisabledFailed && missingDisabledModuleId == "beta" && !gate.IsPaused && missingDisabledManifests.Length == 0,
+                "全量备份 Fail-Closed（禁用库缺导出器）：抛出 BackupIncompleteException(beta)、写入恢复且零 manifest.json");
+
+            // 10. 全量备份 Fail-Closed：导出器中途抛错时清理半成品导出临时文件、恢复写入且不产生 manifest.json
+            var throwingRoot = Path.Combine(backupDir, "fail-exporter-throws");
+            var exporterThrew = false;
+            try
+            {
+                await orchestrator.ExecuteConsistentBackupAsync(
+                    "test-exporter-throws",
+                    dataDir,
+                    throwingRoot,
+                    plan,
+                    new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal)
+                    {
+                        ["alpha"] = new ThrowingAlphaExporter()
+                    },
+                    TimeSpan.FromSeconds(10));
+            }
+            catch (InvalidOperationException)
+            {
+                exporterThrew = true;
+            }
+            var throwingManifests = Directory.Exists(throwingRoot)
+                ? Directory.GetFiles(throwingRoot, HostBackupOrchestrator.FullManifestFileName, SearchOption.AllDirectories)
+                : Array.Empty<string>();
+            var throwingAlphaExports = Directory.Exists(throwingRoot)
+                ? Directory.GetFiles(throwingRoot, "alpha.export.json*", SearchOption.AllDirectories)
+                : Array.Empty<string>();
+            ctx.AssertTrue(
+                exporterThrew && !gate.IsPaused && throwingManifests.Length == 0 && throwingAlphaExports.Length == 0,
+                "全量备份 Fail-Closed（导出器抛错）：异常透传、清理半成品导出、写入恢复且零 manifest.json");
+
+            // 验证失败后真实写入仍可立即成功执行
+            await alphaExec.ExecuteInTransactionAsync(async (s, ct) =>
+            {
+                return await s.ExecuteNonQueryAsync(
+                    "INSERT INTO alpha_records (entry_id, revision, payload) VALUES (@e, @r, @p);",
+                    new[] { new SqlParam("@e", "mem_019b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"), new SqlParam("@r", 3L), new SqlParam("@p", "post-failure-write-ok") },
+                    ct);
+            });
+            var countAfterRecoveryWrite = Convert.ToInt64(await alphaExec.ExecuteScalarAsync("SELECT COUNT(*) FROM alpha_records;", Array.Empty<SqlParam>()));
+            ctx.AssertEqual(3L, countAfterRecoveryWrite, "备份失败后恢复验证：主库立即可正常提交新事务");
+
+            // 11. 全量备份 Fail-Closed：取消路径（停写等待中取消 + 导出阶段取消）均释放停写且无成功清单
+            // 11a. 停写等待在途事务时触发 CancellationToken
+            var cancelDrainRoot = Path.Combine(backupDir, "fail-cancel-drain");
+            ctx.AssertTrue(gate.TryEnterWriteActivity(out var cancelDrainHandle) && cancelDrainHandle is not null,
+                "取消测试前置：获取在途写事务句柄");
+            var cancelDrainTriggered = false;
+            using (var drainCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(40)))
+            {
+                try
+                {
+                    await orchestrator.ExecuteConsistentBackupAsync(
+                        "test-cancel-drain",
+                        dataDir,
+                        cancelDrainRoot,
+                        plan,
+                        exporters,
+                        TimeSpan.FromSeconds(5),
+                        drainCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelDrainTriggered = true;
+                }
+            }
+            cancelDrainHandle!.Dispose();
+            var cancelDrainManifests = Directory.Exists(cancelDrainRoot)
+                ? Directory.GetFiles(cancelDrainRoot, HostBackupOrchestrator.FullManifestFileName, SearchOption.AllDirectories)
+                : Array.Empty<string>();
+            ctx.AssertTrue(
+                cancelDrainTriggered && !gate.IsPaused && cancelDrainManifests.Length == 0,
+                "全量备份取消保护（停写等待期）：抛出 OperationCanceledException、释放停写且零 manifest.json");
+
+            // 11b. 导出阶段触发 CancellationToken
+            var cancelExportRoot = Path.Combine(backupDir, "fail-cancel-export");
+            var cancelExportTriggered = false;
+            using (var exportCts = new CancellationTokenSource())
+            {
+                try
+                {
+                    await orchestrator.ExecuteConsistentBackupAsync(
+                        "test-cancel-export",
+                        dataDir,
+                        cancelExportRoot,
+                        plan,
+                        new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal)
+                        {
+                            ["alpha"] = new CancelingAlphaExporter(exportCts)
+                        },
+                        TimeSpan.FromSeconds(10),
+                        exportCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelExportTriggered = true;
+                }
+            }
+            var cancelExportManifests = Directory.Exists(cancelExportRoot)
+                ? Directory.GetFiles(cancelExportRoot, HostBackupOrchestrator.FullManifestFileName, SearchOption.AllDirectories)
+                : Array.Empty<string>();
+            var cancelExportTemps = Directory.Exists(cancelExportRoot)
+                ? Directory.GetFiles(cancelExportRoot, "alpha.export.json*", SearchOption.AllDirectories)
+                : Array.Empty<string>();
+            ctx.AssertTrue(
+                cancelExportTriggered && !gate.IsPaused && cancelExportManifests.Length == 0 && cancelExportTemps.Length == 0,
+                "全量备份取消保护（导出阶段）：抛出 OperationCanceledException、清理临时导出、写入恢复且零 manifest.json");
+
+            // 12. 显式仅快照模式区分：必须显式调用 ExecuteSnapshotOnlyBackupAsync，写独立 snapshot-only-manifest.json，不冒充全量 manifest.json
+            var snapshotOnlyRoot = Path.Combine(backupDir, "snapshot-only-explicit");
+            var maintenanceCallsBeforeSnapOnly = betaStub.MaintenanceExporterCreatedCount;
+            var snapOnlyManifest = await orchestrator.ExecuteSnapshotOnlyBackupAsync(
+                "test-snapshot-only",
+                dataDir,
+                snapshotOnlyRoot,
+                plan,
+                TimeSpan.FromSeconds(10));
+
+            var snapOnlyBackupDir = Path.Combine(snapshotOnlyRoot, snapOnlyManifest.BackupId);
+            var snapOnlyManifestPath = Path.Combine(snapOnlyBackupDir, HostBackupOrchestrator.SnapshotOnlyManifestFileName);
+            var fullManifestInSnapOnly = Path.Combine(snapOnlyBackupDir, HostBackupOrchestrator.FullManifestFileName);
+            ctx.AssertTrue(
+                File.Exists(snapOnlyManifestPath)
+                && !File.Exists(fullManifestInSnapOnly)
+                && !Directory.Exists(Path.Combine(snapOnlyBackupDir, "export"))
+                && betaStub.MaintenanceExporterCreatedCount == maintenanceCallsBeforeSnapOnly,
+                "显式仅快照模式隔离：产出 snapshot-only-manifest.json、绝不产出 manifest.json 且不调用导出器");
+
+            using (var snapOnlyDoc = JsonDocument.Parse(await File.ReadAllTextAsync(snapOnlyManifestPath)))
+            {
+                var snapRoot = snapOnlyDoc.RootElement;
+                var snapMods = snapRoot.GetProperty("modules").EnumerateArray().ToList();
+                ctx.AssertEqual(HostBackupOrchestrator.SnapshotOnlyModeLabel, snapRoot.GetProperty("backupMode").GetString(),
+                    "显式仅快照清单明确标注 backupMode=snapshot-only");
+                ctx.AssertTrue(
+                    snapMods.Single(m => m.GetProperty("moduleId").GetString() == "alpha").GetProperty("exportStatus").GetString() == "skipped-snapshot-only"
+                    && snapMods.Single(m => m.GetProperty("moduleId").GetString() == "beta").GetProperty("exportStatus").GetString() == "skipped-snapshot-only"
+                    && snapMods.Single(m => m.GetProperty("moduleId").GetString() == "gamma").GetProperty("exportStatus").GetString() == "no-database",
+                    "显式仅快照清单准确区分有库 skipped-snapshot-only 与无库 no-database");
+            }
         }
         finally
         {

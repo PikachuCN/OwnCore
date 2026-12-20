@@ -336,7 +336,7 @@ public static class ArchitectureGuardSuite
             .Where(v => !string.IsNullOrEmpty(v))
             .ToList();
         var projRefs = doc.Descendants("ProjectReference")
-            .Select(e => Path.GetFileNameWithoutExtension(e.Attribute("Include")?.Value ?? string.Empty))
+            .Select(e => ExtractProjectNameFromMsBuildInclude(e.Attribute("Include")?.Value))
             .Where(v => !string.IsNullOrEmpty(v))
             .ToList();
         var ivtFriends = doc.Descendants("InternalsVisibleTo")
@@ -487,6 +487,22 @@ public static class ArchitectureGuardSuite
         }
     }
 
+    /// <summary>
+    /// 跨平台提取 MSBuild ProjectReference Include 的工程名，统一兼容反斜杠、正斜杠与混合分隔符，避免 Linux 上漏拆 Windows 路径。
+    /// </summary>
+    internal static string ExtractProjectNameFromMsBuildInclude(string? includePath)
+    {
+        if (string.IsNullOrWhiteSpace(includePath))
+        {
+            return string.Empty;
+        }
+
+        var normalized = includePath.Trim().Replace('\\', '/');
+        var lastSlash = normalized.LastIndexOf('/');
+        var fileName = lastSlash >= 0 ? normalized[(lastSlash + 1)..] : normalized;
+        return string.IsNullOrEmpty(fileName) ? string.Empty : Path.GetFileNameWithoutExtension(fileName);
+    }
+
     private static IEnumerable<string> EnumerateSourceCsFiles(string projectDir)
     {
         foreach (var file in Directory.GetFiles(projectDir, "*.cs", SearchOption.AllDirectories))
@@ -548,6 +564,38 @@ public static class ArchitectureGuardSuite
                 """);
             WriteSample(tempDir, "src/OwnCore.Blog/BadReader.cs", "public class Bad { IMemoryProjectionReader? _r; }\n");
 
+            // 负向样例 3b：POSIX 正斜杠与混合路径斜杠跨实现/Host/Sqlite 违规引用
+            WriteSample(tempDir, "src/OwnCore.SamplePosixBad/OwnCore.SamplePosixBad.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <ItemGroup>
+                    <ProjectReference Include="../OwnCore.Memory/OwnCore.Memory.csproj" />
+                    <ProjectReference Include="../OwnCore.Storage.Sqlite/OwnCore.Storage.Sqlite.csproj" />
+                    <ProjectReference Include="../OwnCore.Host/OwnCore.Host.csproj" />
+                  </ItemGroup>
+                </Project>
+                """);
+            WriteSample(tempDir, "src/OwnCore.SampleMixedBad/OwnCore.SampleMixedBad.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <ItemGroup>
+                    <ProjectReference Include="..\modules/OwnCore.Memory\OwnCore.Memory.csproj" />
+                    <ProjectReference Include="../infra\OwnCore.Storage.Sqlite/OwnCore.Storage.Sqlite.csproj" />
+                    <ProjectReference Include="..\host/sub\OwnCore.Host.csproj" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            // 正向防误报样例：合法业务模块通过反斜杠、正斜杠与混合路径引用 OwnCore.Core / OwnCore.Hosting / *.Contracts
+            WriteSample(tempDir, "src/OwnCore.SampleValidModule/OwnCore.SampleValidModule.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <ItemGroup>
+                    <ProjectReference Include="..\OwnCore.Core\OwnCore.Core.csproj" />
+                    <ProjectReference Include="../OwnCore.Hosting/OwnCore.Hosting.csproj" />
+                    <ProjectReference Include="..\contracts/OwnCore.Memory.Contracts.csproj" />
+                    <ProjectReference Include="..\OwnCore.Memory.Contracts\OwnCore.Memory.Contracts.csproj" />
+                  </ItemGroup>
+                </Project>
+                """);
+
             // 负向样例 4：Storage.Sqlite 缺少 PrivateAssets=compile 且源码使用完全限定名 Microsoft.AspNetCore
             WriteSample(tempDir, "src/OwnCore.Storage.Sqlite/OwnCore.Storage.Sqlite.csproj", """
                 <Project Sdk="Microsoft.NET.Sdk">
@@ -589,9 +637,35 @@ public static class ArchitectureGuardSuite
             ctx.AssertTrue(detected.Any(v => v.StartsWith("MemoryContractsUnexpectedInternalsVisibleTo:OwnCore.Blog", StringComparison.Ordinal)),
                 "负向自证 5：拦截 Memory.Contracts 非法友元扩散至 Blog");
             ctx.AssertTrue(detected.Any(v => v.StartsWith("ModuleForbiddenCrossImplRef:OwnCore.Blog->OwnCore.Memory", StringComparison.Ordinal)),
-                "负向自证 6：拦截业务模块跨实现工程引用");
+                "负向自证 6：拦截业务模块跨实现工程引用（Windows 反斜杠路径）");
             ctx.AssertTrue(detected.Any(v => v.StartsWith("ModuleForbiddenHostProjectRef:OwnCore.Blog->OwnCore.Host", StringComparison.Ordinal)),
-                "负向自证 7：拦截业务模块反向引用 OwnCore.Host");
+                "负向自证 7：拦截业务模块反向引用 OwnCore.Host（Windows 反斜杠路径）");
+            ctx.AssertTrue(detected.Any(v => v.StartsWith("ModuleForbiddenSqliteProjectRef:OwnCore.Blog->OwnCore.Storage.Sqlite", StringComparison.Ordinal)),
+                "负向自证 7b：拦截业务模块直引 OwnCore.Storage.Sqlite（Windows 反斜杠路径）");
+
+            // 跨平台路径解析正反自证（正斜杠、反斜杠、混合路径与合法 Core/Hosting/Contracts）
+            ctx.AssertEqual("OwnCore.Memory", ExtractProjectNameFromMsBuildInclude(@"..\OwnCore.Memory\OwnCore.Memory.csproj"),
+                "跨平台路径解析：反斜杠 ProjectReference 提取工程名");
+            ctx.AssertEqual("OwnCore.Host", ExtractProjectNameFromMsBuildInclude("../OwnCore.Host/OwnCore.Host.csproj"),
+                "跨平台路径解析：POSIX 正斜杠 ProjectReference 提取工程名");
+            ctx.AssertEqual("OwnCore.Storage.Sqlite", ExtractProjectNameFromMsBuildInclude(@"..\infra/sub\OwnCore.Storage.Sqlite.csproj"),
+                "跨平台路径解析：混合斜杠 ProjectReference 提取工程名");
+            ctx.AssertEqual("OwnCore.Memory.Contracts", ExtractProjectNameFromMsBuildInclude(@"..\contracts/OwnCore.Memory.Contracts.csproj"),
+                "跨平台路径解析：混合斜杠 *.Contracts 引用提取工程名");
+
+            ctx.AssertTrue(
+                detected.Contains("ModuleForbiddenCrossImplRef:OwnCore.SamplePosixBad->OwnCore.Memory")
+                && detected.Contains("ModuleForbiddenSqliteProjectRef:OwnCore.SamplePosixBad->OwnCore.Storage.Sqlite")
+                && detected.Contains("ModuleForbiddenHostProjectRef:OwnCore.SamplePosixBad->OwnCore.Host"),
+                "负向自证 7c：POSIX 正斜杠路径准确拦截跨实现、Storage.Sqlite 与 Host 违规引用");
+            ctx.AssertTrue(
+                detected.Contains("ModuleForbiddenCrossImplRef:OwnCore.SampleMixedBad->OwnCore.Memory")
+                && detected.Contains("ModuleForbiddenSqliteProjectRef:OwnCore.SampleMixedBad->OwnCore.Storage.Sqlite")
+                && detected.Contains("ModuleForbiddenHostProjectRef:OwnCore.SampleMixedBad->OwnCore.Host"),
+                "负向自证 7d：混合斜杠路径准确拦截跨实现、Storage.Sqlite 与 Host 违规引用");
+            ctx.AssertTrue(
+                !detected.Any(v => v.Contains("OwnCore.SampleValidModule", StringComparison.Ordinal)),
+                "正向防误报自证（跨平台路径）：反斜杠/正斜杠/混合路径合法引用 Core、Hosting、Contracts 零误报");
             ctx.AssertTrue(detected.Any(v => v.StartsWith("BlogForbiddenProjectionReaderUsage:", StringComparison.Ordinal)),
                 "负向自证 8：拦截 Blog 源码解析/使用 IMemoryProjectionReader");
             ctx.AssertTrue(detected.Any(v => v.StartsWith("SqliteMissingPrivateAssetsCompile:", StringComparison.Ordinal)),
