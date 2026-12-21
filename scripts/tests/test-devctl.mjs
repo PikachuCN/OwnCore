@@ -34,7 +34,11 @@ import {
 } from '../core/lib/oci-inspect.mjs';
 import { runPush } from '../core/lib/push.mjs';
 import { createGitHubClient, runRelease } from '../core/lib/release.mjs';
-import { mergeAndValidatePlatformBundles, verifyGhcrIndexAgainstManifest } from '../core/lib/release-merge.mjs';
+import {
+  mergeAndValidatePlatformBundles,
+  publishGhcrIndexWithCandidateGate,
+  verifyGhcrIndexAgainstManifest,
+} from '../core/lib/release-merge.mjs';
 import { validateGitHubWorkflows } from '../core/lib/workflow-validator.mjs';
 
 const repoRoot = findRepoRoot();
@@ -1732,6 +1736,692 @@ async function main() {
       });
       assert.equal(rSwappedCfg.ok, false);
       assert.ok(rSwappedCfg.errors.some((e) => e.includes('config.digest 不匹配')));
+    } finally {
+      safeRemoveMarkedTempDir(testTempBase, tempDir);
+    }
+  });
+
+  // 10. R4-03：正式标签写入顺序门禁（旁路摘要强比对 / 唯一候选索引先建先验 / 验包失败不写正式标签 / draft-only 永不提升 / publish 提升前后 digest 严格一致）
+  await test('R4-03 候选优先 GHCR 索引与正式标签提升顺序（离线命令记录正反例：旁路不一致 / 候选映射错误 / 验包失败 / draft-only / publish 提升前后 digest 比对）', async () => {
+    const tempDir = createMarkedTempDir(testTempBase, 'r4-03-promote');
+    try {
+      const shaOk = 'a'.repeat(40);
+      const shortSha = shaOk.slice(0, 12);
+      const version = 'v0.1.0';
+      const imageRepo = 'ghcr.io/pikachucn/owncore';
+      const officialTags = [version, `sha-${shortSha}`];
+
+      // 构造真实的双平台独立产物目录（含 ghcr-digest-<arch>.txt 旁路文件）
+      async function buildDualPlatformBundles(subName, { mismatchSidecarArch = null, omitSidecarArch = null } = {}) {
+        const base = path.join(tempDir, subName);
+        const amdDir = path.join(base, 'incoming', 'amd64');
+        const armDir = path.join(base, 'incoming', 'arm64');
+        const outDir = path.join(base, 'final-release');
+        const amdM = await createVerifiedArtifactsFixture(amdDir, {
+          version,
+          commitSha: shaOk,
+          platformsOverride: [['linux/amd64', 'amd64', 'linux-x64']],
+        });
+        const armM = await createVerifiedArtifactsFixture(armDir, {
+          version,
+          commitSha: shaOk,
+          platformsOverride: [['linux/arm64', 'arm64', 'linux-arm64']],
+        });
+
+        const amdDigest = amdM.platforms[0].registryManifestDigest;
+        const armDigest = armM.platforms[0].registryManifestDigest;
+        const amdSidecar = path.join(amdDir, 'ghcr-digest-amd64.txt');
+        const armSidecar = path.join(armDir, 'ghcr-digest-arm64.txt');
+        if (omitSidecarArch !== 'amd64') {
+          fs.writeFileSync(
+            amdSidecar,
+            `${mismatchSidecarArch === 'amd64' ? `sha256:${'9'.repeat(64)}` : amdDigest}\n`,
+            'utf8'
+          );
+        }
+        if (omitSidecarArch !== 'arm64') {
+          fs.writeFileSync(
+            armSidecar,
+            `${mismatchSidecarArch === 'arm64' ? `sha256:${'8'.repeat(64)}` : armDigest}\n`,
+            'utf8'
+          );
+        }
+        return { base, amdDir, armDir, outDir, amdM, armM, amdSidecar, armSidecar };
+      }
+
+      // 创建离线 fake docker imagetools 命令执行器与命令记录器
+      function createOfflineDockerRegistrySimulator({
+        includeAttestationInIndex = true,
+        corruptCandidatePlatformDigest = false,
+        corruptCandidateConfigDigest = false,
+        tamperOfficialReadbackDigest = false,
+      } = {}) {
+        const commandLog = [];
+        const byRef = new Map();
+
+        // 按真实 platform manifest JSON 字节构造自洽平台 manifest 摘要并写入合并清单（让 raw 字节 SHA-256 校验 100% 真实生效）
+        function seedFromMergedManifest(manifestObj, artifactsDirPath) {
+          byRef.clear();
+          const platformRawMap = new Map();
+          for (const plat of manifestObj.platforms) {
+            const [osName, archName] = plat.platform.split('/');
+            const cfgDigest =
+              corruptCandidateConfigDigest && plat.platform === 'linux/arm64'
+                ? `sha256:${'e'.repeat(64)}`
+                : plat.imageConfigDigest;
+            const manBuf = Buffer.from(
+              JSON.stringify({
+                schemaVersion: 2,
+                mediaType: OCI_MANIFEST_MEDIA_TYPE,
+                config: { mediaType: 'application/vnd.oci.image.config.v1+json', digest: cfgDigest, size: 256 },
+                layers: [],
+              }),
+              'utf8'
+            );
+            const manDigest = sha256DigestBuffer(manBuf);
+            plat.registryManifestDigest = manDigest;
+            plat.repoDigest = `${imageRepo}@${manDigest}`;
+            if (manifestObj.ghcr?.expectedPlatformManifests) {
+              manifestObj.ghcr.expectedPlatformManifests[plat.platform] = manDigest;
+            }
+            byRef.set(`${imageRepo}@${manDigest}`, {
+              digest: manDigest,
+              rawBytes: manBuf,
+              platform: { os: osName, architecture: archName },
+              kind: 'manifest',
+            });
+            platformRawMap.set(plat.platform, { digest: manDigest, rawBytes: manBuf });
+          }
+          // 若指定篡改候选索引平台映射，额外放入一个错误 digest 的 arm64 manifest
+          if (corruptCandidatePlatformDigest) {
+            const rogueBuf = Buffer.from(
+              JSON.stringify({
+                schemaVersion: 2,
+                mediaType: OCI_MANIFEST_MEDIA_TYPE,
+                config: { mediaType: 'application/vnd.oci.image.config.v1+json', digest: `sha256:${'c'.repeat(64)}`, size: 256 },
+                layers: [],
+              }),
+              'utf8'
+            );
+            const rogueDigest = sha256DigestBuffer(rogueBuf);
+            byRef.set(`${imageRepo}@${rogueDigest}`, {
+              digest: rogueDigest,
+              rawBytes: rogueBuf,
+              platform: { os: 'linux', architecture: 'arm64' },
+              kind: 'manifest',
+            });
+            byRef.set('__rogue_arm64__', { digest: rogueDigest, rawBytes: rogueBuf });
+          }
+          fs.writeFileSync(path.join(artifactsDirPath, 'build-manifest.json'), `${JSON.stringify(manifestObj, null, 2)}\n`, 'utf8');
+          return platformRawMap;
+        }
+
+        function runDocker(args) {
+          const entry = { index: commandLog.length, args: [...args], action: null, targetTags: [], sources: [] };
+          if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'create') {
+            entry.action = 'create';
+            for (let i = 3; i < args.length; i++) {
+              if (args[i] === '-t' && i + 1 < args.length) {
+                entry.targetTags.push(args[++i]);
+              } else {
+                entry.sources.push(args[i]);
+              }
+            }
+            commandLog.push(entry);
+
+            // 若单一源已是既有 OCI Index（正式提升阶段）：精确碳复制原索引字节，digest 完全不变！
+            if (entry.sources.length === 1 && byRef.get(entry.sources[0])?.kind === 'index') {
+              const srcObj = byRef.get(entry.sources[0]);
+              for (const t of entry.targetTags) {
+                if (tamperOfficialReadbackDigest) {
+                  const driftedBuf = Buffer.from(
+                    JSON.stringify({ ...JSON.parse(srcObj.rawBytes.toString('utf8')), annotations: { drifted: '1' } }),
+                    'utf8'
+                  );
+                  const driftedDigest = sha256DigestBuffer(driftedBuf);
+                  byRef.set(t, { digest: driftedDigest, rawBytes: driftedBuf, kind: 'index' });
+                  byRef.set(`${imageRepo}@${driftedDigest}`, { digest: driftedDigest, rawBytes: driftedBuf, kind: 'index' });
+                } else {
+                  byRef.set(t, { digest: srcObj.digest, rawBytes: srcObj.rawBytes, kind: 'index' });
+                }
+              }
+              return { status: 0, stdout: `${srcObj.digest}\n`, stderr: '' };
+            }
+
+            // 多平台源合成新 OCI Image Index（候选创建阶段）
+            const descriptors = [];
+            for (const src of entry.sources) {
+              const found = byRef.get(src);
+              if (!found) {
+                return { status: 1, stdout: '', stderr: `manifest unknown: ${src}` };
+              }
+              let useDigest = found.digest;
+              let useSize = found.rawBytes.length;
+              if (corruptCandidatePlatformDigest && found.platform?.architecture === 'arm64') {
+                const rogue = byRef.get('__rogue_arm64__');
+                useDigest = rogue.digest;
+                useSize = rogue.rawBytes.length;
+              }
+              descriptors.push({
+                mediaType: OCI_MANIFEST_MEDIA_TYPE,
+                digest: useDigest,
+                size: useSize,
+                platform: found.platform,
+              });
+            }
+            if (includeAttestationInIndex && descriptors.length > 0) {
+              descriptors.push({
+                mediaType: OCI_MANIFEST_MEDIA_TYPE,
+                digest: `sha256:${'b'.repeat(64)}`,
+                size: 120,
+                platform: { os: 'unknown', architecture: 'unknown' },
+                annotations: {
+                  'vnd.docker.reference.type': 'attestation-manifest',
+                  'vnd.docker.reference.digest': descriptors[0].digest,
+                },
+              });
+            }
+            const indexBuf = Buffer.from(
+              JSON.stringify({ schemaVersion: 2, mediaType: OCI_INDEX_MEDIA_TYPE, manifests: descriptors }),
+              'utf8'
+            );
+            const indexDigest = sha256DigestBuffer(indexBuf);
+            const idxRec = { digest: indexDigest, rawBytes: indexBuf, kind: 'index' };
+            byRef.set(`${imageRepo}@${indexDigest}`, idxRec);
+            for (const t of entry.targetTags) {
+              byRef.set(t, idxRec);
+            }
+            return { status: 0, stdout: `${indexDigest}\n`, stderr: '' };
+          }
+
+          if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'inspect') {
+            if (args[3] === '--raw') {
+              entry.action = 'inspect-raw';
+              entry.ref = args[4];
+              commandLog.push(entry);
+              const found = byRef.get(args[4]);
+              if (!found) return { status: 1, stdout: '', stderr: `not found: ${args[4]}` };
+              return { status: 0, stdout: found.rawBytes.toString('utf8'), stderr: '' };
+            }
+            if (args[3] === '--format') {
+              entry.action = 'inspect-digest';
+              entry.ref = args[5];
+              commandLog.push(entry);
+              const found = byRef.get(args[5]);
+              if (!found) return { status: 1, stdout: '', stderr: `not found: ${args[5]}` };
+              return { status: 0, stdout: `${JSON.stringify(found.digest)}\n`, stderr: '' };
+            }
+          }
+
+          commandLog.push(entry);
+          return { status: 1, stdout: '', stderr: `unexpected docker args: ${args.join(' ')}` };
+        }
+
+        return { commandLog, byRef, runDocker, seedFromMergedManifest };
+      }
+
+      function officialWriteCommands(commandLog) {
+        return commandLog.filter(
+          (c) =>
+            c.action === 'create' &&
+            c.targetTags.some((t) => officialTags.some((ot) => t === `${imageRepo}:${ot}` || t.endsWith(':latest')))
+        );
+      }
+
+      // A1. merge-release-bundles 拦截旁路摘要不一致与缺失旁路摘要文件
+      const sidecarBadMerge = await buildDualPlatformBundles('a1-sidecar-bad', { mismatchSidecarArch: 'amd64' });
+      const badMergeRes = await mergeAndValidatePlatformBundles({
+        platformDirs: [sidecarBadMerge.amdDir, sidecarBadMerge.armDir],
+        outputDir: sidecarBadMerge.outDir,
+        expectedVersion: version,
+        expectedCommitSha: shaOk,
+        imageRepository: imageRepo,
+        requireSidecarDigest: true,
+        log: () => {},
+      });
+      assert.equal(badMergeRes.ok, false);
+      assert.ok(badMergeRes.errors.some((e) => e.includes('旁路摘要文件')));
+
+      const sidecarMissMerge = await buildDualPlatformBundles('a1-sidecar-miss', { omitSidecarArch: 'arm64' });
+      const missMergeRes = await mergeAndValidatePlatformBundles({
+        platformDirs: [sidecarMissMerge.amdDir, sidecarMissMerge.armDir],
+        outputDir: sidecarMissMerge.outDir,
+        expectedVersion: version,
+        expectedCommitSha: shaOk,
+        imageRepository: imageRepo,
+        requireSidecarDigest: true,
+        log: () => {},
+      });
+      assert.equal(missMergeRes.ok, false);
+      assert.ok(missMergeRes.errors.some((e) => e.includes('缺少必需旁路摘要文件')));
+
+      // 准备干净的合并产物供以下正反场景复用
+      async function prepareMergedCase(name, simOptions = {}) {
+        const b = await buildDualPlatformBundles(name);
+        const mRes = await mergeAndValidatePlatformBundles({
+          platformDirs: [b.amdDir, b.armDir],
+          outputDir: b.outDir,
+          expectedVersion: version,
+          expectedCommitSha: shaOk,
+          imageRepository: imageRepo,
+          requireSidecarDigest: true,
+          log: () => {},
+        });
+        assert.equal(mRes.ok, true, mRes.errors.join('; '));
+        const sim = createOfflineDockerRegistrySimulator(simOptions);
+        sim.seedFromMergedManifest(mRes.manifest, b.outDir);
+        await writeSha256Sums(b.outDir, ['build-manifest.json', ...mRes.manifest.platforms.map((p) => p.archiveFile)]);
+        // 同步更新旁路文件与自洽平台 manifest digest 一致
+        const amdPlat = mRes.manifest.platforms.find((p) => p.platform === 'linux/amd64');
+        const armPlat = mRes.manifest.platforms.find((p) => p.platform === 'linux/arm64');
+        fs.writeFileSync(b.amdSidecar, `${amdPlat.registryManifestDigest}\n`, 'utf8');
+        fs.writeFileSync(b.armSidecar, `${armPlat.registryManifestDigest}\n`, 'utf8');
+        return { ...b, manifest: mRes.manifest, sim };
+      }
+
+      // A2. 旁路摘要不一致 -> publish-ghcr-index 零写入阻断（既不建候选也不写正式标签）
+      const caseSidecarMismatch = await prepareMergedCase('a2-sidecar-mismatch');
+      fs.writeFileSync(caseSidecarMismatch.armSidecar, `sha256:${'7'.repeat(64)}\n`, 'utf8');
+      const resSidecarMismatch = await publishGhcrIndexWithCandidateGate({
+        artifactsDir: caseSidecarMismatch.outDir,
+        imageRepo,
+        version,
+        commitSha: shaOk,
+        publishMode: 'publish',
+        runId: '101-1',
+        sidecarDigestFiles: { 'linux/amd64': caseSidecarMismatch.amdSidecar, 'linux/arm64': caseSidecarMismatch.armSidecar },
+        runDocker: caseSidecarMismatch.sim.runDocker,
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(resSidecarMismatch.ok, false);
+      assert.equal(resSidecarMismatch.failedStep, 'sidecar-and-manifest-preflight');
+      assert.equal(resSidecarMismatch.promoted, false);
+      assert.equal(caseSidecarMismatch.sim.commandLog.length, 0, 'Sidecar mismatch MUST stop with ZERO docker write commands');
+
+      // 真实 CLI 旁路摘要不一致负例（直接运行 node scripts/core/owncore-devctl.mjs publish-ghcr-index）
+      const cliSidecarFail = runCommand(
+        process.execPath,
+        [
+          path.join(repoRoot, 'scripts', 'core', 'owncore-devctl.mjs'),
+          'publish-ghcr-index',
+          '--artifacts-dir',
+          caseSidecarMismatch.outDir,
+          '--image-repo',
+          imageRepo,
+          '--version',
+          version,
+          '--commit-sha',
+          shaOk,
+          '--publish-mode',
+          'publish',
+          '--run-id',
+          '101-cli',
+          '--sidecar-digests',
+          `linux/amd64=${caseSidecarMismatch.amdSidecar},linux/arm64=${caseSidecarMismatch.armSidecar}`,
+        ],
+        { allowFailure: true }
+      );
+      assert.equal(cliSidecarFail.status, EXIT_CODES.FAIL);
+      assert.ok((cliSidecarFail.stderr + cliSidecarFail.stdout).includes('旁路摘要与已核验合并清单不一致'));
+
+      // B1. 候选映射错误（arm64 指向错误 manifest digest）-> 仅创建候选，按 digest 回读失败，ZERO 正式标签写操作！
+      const caseBadMapping = await prepareMergedCase('b1-bad-mapping', { corruptCandidatePlatformDigest: true });
+      const resBadMapping = await publishGhcrIndexWithCandidateGate({
+        artifactsDir: caseBadMapping.outDir,
+        imageRepo,
+        version,
+        commitSha: shaOk,
+        publishMode: 'publish',
+        runId: '102-1',
+        sidecarDigestFiles: { 'linux/amd64': caseBadMapping.amdSidecar, 'linux/arm64': caseBadMapping.armSidecar },
+        runDocker: caseBadMapping.sim.runDocker,
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(resBadMapping.ok, false);
+      assert.equal(resBadMapping.failedStep, 'verify-candidate-index');
+      assert.equal(resBadMapping.promoted, false);
+      assert.equal(officialWriteCommands(caseBadMapping.sim.commandLog).length, 0, 'Candidate mapping mismatch MUST NOT write any official tag');
+      assert.equal(caseBadMapping.sim.commandLog.filter((c) => c.action === 'create').length, 1);
+
+      // B2. 候选索引下平台 manifest 的 config.digest 被替换 -> ZERO 正式标签写操作！
+      const caseBadConfig = await prepareMergedCase('b2-bad-config', { corruptCandidateConfigDigest: true });
+      const resBadConfig = await publishGhcrIndexWithCandidateGate({
+        artifactsDir: caseBadConfig.outDir,
+        imageRepo,
+        version,
+        commitSha: shaOk,
+        publishMode: 'publish',
+        runId: '103-1',
+        sidecarDigestFiles: { 'linux/amd64': caseBadConfig.amdSidecar, 'linux/arm64': caseBadConfig.armSidecar },
+        runDocker: caseBadConfig.sim.runDocker,
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(resBadConfig.ok, false);
+      assert.equal(resBadConfig.failedStep, 'verify-candidate-index');
+      assert.equal(resBadConfig.promoted, false);
+      assert.equal(officialWriteCommands(caseBadConfig.sim.commandLog).length, 0, 'Candidate config mismatch MUST NOT write any official tag');
+
+      // C. 候选索引通过，但离线制品包被篡改导致 verify-artifacts 失败 -> ZERO 正式标签写操作！
+      const caseBadArtifacts = await prepareMergedCase('c-bad-artifacts');
+      const amdArchivePath = path.join(
+        caseBadArtifacts.outDir,
+        caseBadArtifacts.manifest.platforms.find((p) => p.platform === 'linux/amd64').archiveFile
+      );
+      const rawArch = fs.readFileSync(amdArchivePath);
+      rawArch[rawArch.length - 1] ^= 0xff;
+      fs.writeFileSync(amdArchivePath, rawArch);
+      const resBadArtifacts = await publishGhcrIndexWithCandidateGate({
+        artifactsDir: caseBadArtifacts.outDir,
+        imageRepo,
+        version,
+        commitSha: shaOk,
+        publishMode: 'publish',
+        runId: '104-1',
+        sidecarDigestFiles: { 'linux/amd64': caseBadArtifacts.amdSidecar, 'linux/arm64': caseBadArtifacts.armSidecar },
+        runDocker: caseBadArtifacts.sim.runDocker,
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(resBadArtifacts.ok, false);
+      assert.equal(resBadArtifacts.failedStep, 'verify-artifacts-pre-promote');
+      assert.equal(resBadArtifacts.promoted, false);
+      assert.equal(officialWriteCommands(caseBadArtifacts.sim.commandLog).length, 0, 'Artifact verification failure MUST NOT write any official tag');
+
+      // D. draft-only 模式正常路径：仅创建并核验候选索引 + 制品，永不提升正式标签
+      const caseDraftOnly = await prepareMergedCase('d-draft-only');
+      const resDraftOnly = await publishGhcrIndexWithCandidateGate({
+        artifactsDir: caseDraftOnly.outDir,
+        imageRepo,
+        version,
+        commitSha: shaOk,
+        publishMode: 'draft-only',
+        runId: '105-1',
+        sidecarDigestFiles: { 'linux/amd64': caseDraftOnly.amdSidecar, 'linux/arm64': caseDraftOnly.armSidecar },
+        runDocker: caseDraftOnly.sim.runDocker,
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(resDraftOnly.ok, true, (resDraftOnly.errors || []).join('; '));
+      assert.equal(resDraftOnly.promoted, false);
+      assert.equal(resDraftOnly.candidateIndexTag, `draft-${version}-sha-${shortSha}-run-105-1`);
+      assert.equal(resDraftOnly.finalIndexTag, resDraftOnly.candidateIndexTag);
+      assert.equal(resDraftOnly.finalIndexDigest, resDraftOnly.candidateIndexDigest);
+      assert.deepEqual(resDraftOnly.officialTags, []);
+      assert.equal(officialWriteCommands(caseDraftOnly.sim.commandLog).length, 0, 'draft-only MUST NEVER promote official tags');
+
+      // E. publish 模式正常路径：先建唯一候选 -> 按 digest 回读两平台与配置 -> 验包 -> 仅随后将同一已验 digest 提升到正式标签 -> 回读比对提升前后 digest 完全一致！
+      const casePublishOk = await prepareMergedCase('e-publish-ok');
+      const timeline = [];
+      const wrappedVerifyArtifacts = async (opts) => {
+        timeline.push({ kind: 'verify-artifacts', commandCountBefore: casePublishOk.sim.commandLog.length });
+        return verifyArtifactsDir(opts);
+      };
+      const resPublishOk = await publishGhcrIndexWithCandidateGate({
+        artifactsDir: casePublishOk.outDir,
+        imageRepo,
+        version,
+        commitSha: shaOk,
+        publishMode: 'publish',
+        runId: '106-1',
+        sidecarDigestFiles: { 'linux/amd64': casePublishOk.amdSidecar, 'linux/arm64': casePublishOk.armSidecar },
+        runDocker: casePublishOk.sim.runDocker,
+        verifyArtifactsFn: wrappedVerifyArtifacts,
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(resPublishOk.ok, true, (resPublishOk.errors || []).join('; '));
+      assert.equal(resPublishOk.promoted, true);
+      assert.equal(resPublishOk.candidateIndexTag, `draft-${version}-sha-${shortSha}-run-106-1`);
+      assert.equal(resPublishOk.finalIndexTag, version);
+      assert.equal(resPublishOk.finalIndexDigest, resPublishOk.candidateIndexDigest, 'Promoted official digest MUST equal verified candidate digest');
+      assert.equal(resPublishOk.officialReadback[version].digest, resPublishOk.candidateIndexDigest);
+      assert.equal(resPublishOk.officialReadback[`sha-${shortSha}`].digest, resPublishOk.candidateIndexDigest);
+
+      // 审计离线命令顺序：1) 首次 create 仅写候选标签；2) 按 @sha256:... 回读校验与前置验包全部早于正式提升；3) 提升源必须为唯一已验候选 @digest；4) 提升后双正式标签均回读
+      const createCmds = casePublishOk.sim.commandLog.filter((c) => c.action === 'create');
+      assert.equal(createCmds.length, 2, 'Expected exactly 2 imagetools create calls: candidate first, then official promotion');
+      const [candidateCreateCmd, promoteCmd] = createCmds;
+      assert.deepEqual(candidateCreateCmd.targetTags, [`${imageRepo}:${resPublishOk.candidateIndexTag}`]);
+      assert.deepEqual(promoteCmd.targetTags, [`${imageRepo}:${version}`, `${imageRepo}:sha-${shortSha}`]);
+      assert.deepEqual(
+        promoteCmd.sources,
+        [`${imageRepo}@${resPublishOk.candidateIndexDigest}`],
+        'Official tag promotion MUST copy the exact verified candidate digest'
+      );
+
+      const candidateDigestReadback = casePublishOk.sim.commandLog.find(
+        (c) => c.action === 'inspect-raw' && c.ref === `${imageRepo}@${resPublishOk.candidateIndexDigest}`
+      );
+      assert.ok(candidateDigestReadback, 'Candidate index MUST be read back by immutable @sha256:... digest');
+      assert.ok(
+        candidateDigestReadback.index > candidateCreateCmd.index && candidateDigestReadback.index < promoteCmd.index,
+        'Candidate digest readback MUST happen after candidate creation and strictly before official tag promotion'
+      );
+      assert.ok(
+        timeline.length >= 2 && timeline[0].commandCountBefore <= promoteCmd.index,
+        'Pre-promotion verify-artifacts MUST complete strictly before official tag promotion'
+      );
+
+      const officialReadbackCmds = casePublishOk.sim.commandLog.filter(
+        (c) => c.index > promoteCmd.index && (c.action === 'inspect-digest' || c.action === 'inspect-raw')
+      );
+      assert.ok(officialReadbackCmds.some((c) => c.ref === `${imageRepo}:${version}`), 'Official version tag MUST be read back after promotion');
+      assert.ok(officialReadbackCmds.some((c) => c.ref === `${imageRepo}:sha-${shortSha}`), 'Official sha tag MUST be read back after promotion');
+
+      const recordedManifest = JSON.parse(fs.readFileSync(path.join(casePublishOk.outDir, 'build-manifest.json'), 'utf8'));
+      assert.equal(recordedManifest.ghcr.candidateIndexTag, resPublishOk.candidateIndexTag);
+      assert.equal(recordedManifest.ghcr.candidateIndexDigest, resPublishOk.candidateIndexDigest);
+      assert.equal(recordedManifest.ghcr.indexTag, version);
+      assert.equal(recordedManifest.ghcr.indexDigest, resPublishOk.candidateIndexDigest);
+      assert.deepEqual(recordedManifest.ghcr.promotedOfficialTags, [version, `sha-${shortSha}`]);
+
+      // F. 提升后正式标签回读发生 digest 漂移 -> 必须 fail-closed 拦截
+      const caseDriftedReadback = await prepareMergedCase('f-drifted-readback', { tamperOfficialReadbackDigest: true });
+      const resDrifted = await publishGhcrIndexWithCandidateGate({
+        artifactsDir: caseDriftedReadback.outDir,
+        imageRepo,
+        version,
+        commitSha: shaOk,
+        publishMode: 'publish',
+        runId: '107-1',
+        sidecarDigestFiles: { 'linux/amd64': caseDriftedReadback.amdSidecar, 'linux/arm64': caseDriftedReadback.armSidecar },
+        runDocker: caseDriftedReadback.sim.runDocker,
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(resDrifted.ok, false);
+      assert.equal(resDrifted.failedStep, 'readback-official-tags');
+
+      // G. POSIX（Linux/macOS）上额外运行真实 CLI 子进程 + 离线 PATH docker 命令记录桩（含 GITHUB_OUTPUT 输出校验）
+      if (process.platform !== 'win32') {
+        const caseCliPosix = await prepareMergedCase('g-cli-posix');
+        const shimDir = path.join(caseCliPosix.base, 'fake-bin');
+        const stateFile = path.join(caseCliPosix.base, 'fake-registry-state.json');
+        const cmdLogFile = path.join(caseCliPosix.base, 'docker-commands.jsonl');
+        const ghOutFile = path.join(caseCliPosix.base, 'github-output.txt');
+        fs.mkdirSync(shimDir, { recursive: true });
+
+        const initialEntries = {};
+        for (const [k, v] of caseCliPosix.sim.byRef.entries()) {
+          initialEntries[k] = { digest: v.digest, raw: v.rawBytes.toString('utf8'), platform: v.platform || null, kind: v.kind };
+        }
+        fs.writeFileSync(stateFile, JSON.stringify(initialEntries, null, 2), 'utf8');
+
+        const dockerShimPath = path.join(shimDir, 'docker');
+        const shimScript = `#!/usr/bin/env node
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const stateFile = process.env.FAKE_REG_STATE;
+const logFile = process.env.FAKE_CMD_LOG;
+const imageRepo = process.env.FAKE_IMAGE_REPO;
+fs.appendFileSync(logFile, JSON.stringify(args) + '\\n', 'utf8');
+const store = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+const sha = (s) => 'sha256:' + crypto.createHash('sha256').update(Buffer.from(s, 'utf8')).digest('hex');
+if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'create') {
+  const tags = [];
+  const srcs = [];
+  for (let i = 3; i < args.length; i++) {
+    if (args[i] === '-t') tags.push(args[++i]);
+    else srcs.push(args[i]);
+  }
+  if (srcs.length === 1 && store[srcs[0]] && store[srcs[0]].kind === 'index') {
+    for (const t of tags) store[t] = store[srcs[0]];
+    fs.writeFileSync(stateFile, JSON.stringify(store, null, 2), 'utf8');
+    process.stdout.write(store[srcs[0]].digest + '\\n');
+    process.exit(0);
+  }
+  const manifests = srcs.map((s) => {
+    const item = store[s];
+    if (!item) { process.stderr.write('missing ' + s); process.exit(1); }
+    return { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: item.digest, size: Buffer.byteLength(item.raw, 'utf8'), platform: item.platform };
+  });
+  const raw = JSON.stringify({ schemaVersion: 2, mediaType: 'application/vnd.oci.image.index.v1+json', manifests });
+  const digest = sha(raw);
+  const rec = { digest, raw, kind: 'index' };
+  store[imageRepo + '@' + digest] = rec;
+  for (const t of tags) store[t] = rec;
+  fs.writeFileSync(stateFile, JSON.stringify(store, null, 2), 'utf8');
+  process.stdout.write(digest + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'inspect') {
+  const ref = args[3] === '--raw' ? args[4] : args[5];
+  const item = store[ref];
+  if (!item) { process.stderr.write('not found ' + ref); process.exit(1); }
+  process.stdout.write(args[3] === '--raw' ? item.raw : JSON.stringify(item.digest) + '\\n');
+  process.exit(0);
+}
+process.exit(1);
+`;
+        fs.writeFileSync(dockerShimPath, shimScript, 'utf8');
+        fs.chmodSync(dockerShimPath, 0o755);
+
+        // 先测 draft-only 真实 CLI：绝不提升正式标签
+        const draftCmdLog = path.join(caseCliPosix.base, 'docker-commands-draft.jsonl');
+        const draftGhOut = path.join(caseCliPosix.base, 'github-output-draft.txt');
+        const cliDraftRes = runCommand(
+          process.execPath,
+          [
+            path.join(repoRoot, 'scripts', 'core', 'owncore-devctl.mjs'),
+            'publish-ghcr-index',
+            '--artifacts-dir',
+            caseCliPosix.outDir,
+            '--image-repo',
+            imageRepo,
+            '--version',
+            version,
+            '--commit-sha',
+            shaOk,
+            '--publish-mode',
+            'draft-only',
+            '--run-id',
+            'posix-199',
+            '--sidecar-digests',
+            `linux/amd64=${caseCliPosix.amdSidecar},linux/arm64=${caseCliPosix.armSidecar}`,
+            '--github-output',
+            draftGhOut,
+          ],
+          {
+            allowFailure: true,
+            env: {
+              ...process.env,
+              PATH: `${shimDir}:${process.env.PATH || ''}`,
+              FAKE_REG_STATE: stateFile,
+              FAKE_CMD_LOG: draftCmdLog,
+              FAKE_IMAGE_REPO: imageRepo,
+            },
+          }
+        );
+        assert.equal(cliDraftRes.status, 0, cliDraftRes.stderr + cliDraftRes.stdout);
+        const draftCreates = fs
+          .readFileSync(draftCmdLog, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .map((l) => JSON.parse(l))
+          .filter((a) => a[2] === 'create');
+        assert.equal(draftCreates.length, 1);
+        assert.ok(!draftCreates[0].includes(`${imageRepo}:${version}`));
+
+        const cliPubRes = runCommand(
+          process.execPath,
+          [
+            path.join(repoRoot, 'scripts', 'core', 'owncore-devctl.mjs'),
+            'publish-ghcr-index',
+            '--artifacts-dir',
+            caseCliPosix.outDir,
+            '--image-repo',
+            imageRepo,
+            '--version',
+            version,
+            '--commit-sha',
+            shaOk,
+            '--publish-mode',
+            'publish',
+            '--run-id',
+            'posix-200',
+            '--sidecar-digests',
+            `linux/amd64=${caseCliPosix.amdSidecar},linux/arm64=${caseCliPosix.armSidecar}`,
+            '--github-output',
+            ghOutFile,
+          ],
+          {
+            allowFailure: true,
+            env: {
+              ...process.env,
+              PATH: `${shimDir}:${process.env.PATH || ''}`,
+              FAKE_REG_STATE: stateFile,
+              FAKE_CMD_LOG: cmdLogFile,
+              FAKE_IMAGE_REPO: imageRepo,
+            },
+          }
+        );
+        assert.equal(cliPubRes.status, 0, cliPubRes.stderr + cliPubRes.stdout);
+        const ghOut = Object.fromEntries(
+          fs
+            .readFileSync(ghOutFile, 'utf8')
+            .trim()
+            .split(/\r?\n/)
+            .map((line) => {
+              const i = line.indexOf('=');
+              return [line.slice(0, i), line.slice(i + 1)];
+            })
+        );
+        assert.equal(ghOut.promoted, 'true');
+        assert.equal(ghOut.index_tag, version);
+        assert.equal(ghOut.index_digest, ghOut.candidate_index_digest);
+        const loggedArgs = fs
+          .readFileSync(cmdLogFile, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .map((l) => JSON.parse(l));
+        const cliCreates = loggedArgs.filter((a) => a[2] === 'create');
+        assert.equal(cliCreates.length, 2);
+        assert.ok(cliCreates[0].includes(`${imageRepo}:${ghOut.candidate_index_tag}`));
+        assert.ok(!cliCreates[0].includes(`${imageRepo}:${version}`));
+        assert.ok(cliCreates[1].includes(`${imageRepo}@${ghOut.candidate_index_digest}`));
+        assert.ok(cliCreates[1].includes(`${imageRepo}:${version}`));
+      }
+
+      // H. workflow-validator 负例回归：拒绝工作流内联直接写正式标签的旧写法
+      const fakeWfRepo = path.join(tempDir, 'fake-wf-repo');
+      fs.mkdirSync(path.join(fakeWfRepo, '.github', 'workflows'), { recursive: true });
+      fs.copyFileSync(
+        path.join(repoRoot, '.github', 'workflows', 'ci.yml'),
+        path.join(fakeWfRepo, '.github', 'workflows', 'ci.yml')
+      );
+      const currentRelYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8');
+      const badRelYml = currentRelYml.replace(
+        'node scripts/core/owncore-devctl.mjs publish-ghcr-index',
+        'docker buildx imagetools create -t "${IMAGE_NAME}:${INPUT_VERSION}" "${IMAGE_NAME}@${DIGEST_AMD64}"\n          # bypassed'
+      );
+      fs.writeFileSync(path.join(fakeWfRepo, '.github', 'workflows', 'release.yml'), badRelYml, 'utf8');
+      const badWfRes = validateGitHubWorkflows(fakeWfRepo);
+      assert.equal(badWfRes.ok, false, 'workflow-validator MUST reject inline docker buildx imagetools create bypassing publish-ghcr-index');
+      assert.ok(badWfRes.errors.some((e) => e.includes('publish-ghcr-index')));
     } finally {
       safeRemoveMarkedTempDir(testTempBase, tempDir);
     }

@@ -101,13 +101,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/owncore-release.ps1 
 2. **`archiveSha256`**：离线镜像归档（`*.docker.tar.gz`）压缩文件本身的 SHA-256。
 3. **`archiveIndexDigest` / `archivePlatformManifestDigest` / `imageConfigDigest`**：由共享解析器 `scripts/core/lib/oci-inspect.mjs` 按目标平台解析离线归档（`index.json` / `blobs/sha256/*`，严格排除 `attestation-manifest` 与 `unknown` 证明条目）并复算实际 config JSON blob 的 SHA-256 得出，同时比对 `config.os` / `config.architecture` 与 `rootfs.diff_ids`；`docker load` 后亦重新导出核验真实 `imageConfigDigest`，绝不以 `.Id` 自证。
 4. **`registryTopLevelDigest` / `registryIndexDigest` / `registryManifestDigest` / `registryManifestConfigDigest`**：直接推送上述已实测本地镜像至内部暂存标识后，由 `owncore-devctl.mjs resolve-registry-platform` 兼容解析远端**单 manifest 或含证明条目的 OCI index**，按目标平台定位唯一平台清单 digest 及其真实 `config.digest`，强制断言 `registryManifestConfigDigest === imageConfigDigest`。
-5. **`ghcr.indexDigest`**：仅在 `merge-release-bundles` 校验两平台真实验证状态、版本、提交 SHA、离线归档真实配置摘要及远端 config/manifest 一致性全部通过后，方才以两平台精准的 `registryManifestDigest` 经 `docker buildx imagetools create` 合并多架构索引，并经 `verify-registry-index` 排除证明条目回读两平台 manifest 与真实 `config.digest`。
+5. **`ghcr.candidateIndexDigest` → `ghcr.indexDigest`（候选优先、验后提升）**：仅在 `merge-release-bundles --require-sidecar-digests` 校验两平台真实验证状态、版本、提交 SHA、旁路 `ghcr-digest-*.txt`、离线归档真实配置摘要及远端 config/manifest 一致性全部通过后，由共享 `owncore-devctl.mjs publish-ghcr-index` 以合并清单为唯一输入并再次比对旁路摘要，**先**生成唯一候选索引 `draft-<version>-sha-<12位SHA>-run-<runId>`，按不可变 `@sha256:...` digest 回读校验双平台 manifest 与真实 `config.digest` 并完成 `verify-artifacts`；`draft-only` 永不提升正式标签；仅 `publish` 模式且前述全部核验通过后，才将**同一已验不可变 digest** 提升至正式 `:<version>` 与 `:sha-<12位SHA>` 标签并回读确认 digest 完全一致。
 
-### `draft-only` 模式的精确副作用说明（绝不静默推进正式版本标签）
-- `publish_mode=draft-only` 时：
-  1. 向 GHCR 推送单平台内部暂存镜像（`staging-<runId>-<12位SHA>-<arch>`）并仅创建候选多架构索引 `ghcr.io/pikachucn/owncore:draft-<version>-sha-<12位SHA>`，**绝不创建或推进正式 `:<version>` 或 `:sha-<12位SHA>` 镜像标签**。
-  2. 创建 GitHub **草稿（Draft）Release** 并完成全部附件上传、远端真实 SHA-256 摘要校验与候选 GHCR 索引关联核验；只要处于 Draft 状态，GitHub **不会创建公开 Git 标签 `refs/tags/<version>`**。
-- 仅当主人显式批准 `publish_mode=publish` 时，工作流才推进正式不可变镜像标签（`:<version>`、`:sha-<12位SHA>`，严禁 `:latest`）并走「草稿上传 → 发布前真实远端摘要与双架构 GHCR 索引校验 → 正式发布 → 发布后标签/URL/附件摘要/GHCR 索引全量回读」链路。
+### `draft-only` 与候选优先（Candidate-First）标签推进顺序
+- 无论 `publish_mode=draft-only` 还是 `publish_mode=publish`，工作流均**严禁在候选索引与制品验收前写入任何正式 `:<version>` 或 `:sha-<12位SHA>` 标签**：
+  1. `merge-release-bundles --require-sidecar-digests` 与 `publish-ghcr-index --sidecar-digests` 双重核对已验收合并清单与旁路 `ghcr-digest-*.txt`，任一不符立即零写入阻断。
+  2. 先使用合并清单中的不可变平台摘要创建唯一候选索引 `ghcr.io/pikachucn/owncore:draft-<version>-sha-<12位SHA>-run-<runId>`。
+  3. 按不可变 `@sha256:...` 回读候选索引（剥离证明条目，核验双平台 manifest 摘要与真实 `config.digest`），并执行 `verify-artifacts` 复核双架构离线归档与 `SHA256SUMS`。
+- **`publish_mode=draft-only`**：完成上述候选核验后即止步，**永不提升任何正式镜像标签**；随后创建 GitHub **草稿（Draft）Release** 并完成全部附件上传、远端真实 SHA-256 摘要校验与候选 GHCR 索引关联核验（Draft 不会创建公开 Git 标签 `refs/tags/<version>`）。
+- **`publish_mode=publish`**：仅在候选索引与全部离线制品验收通过后，才将**同一已验候选 digest** 提升至正式不可变镜像标签（`:<version>`、`:sha-<12位SHA>`，严禁 `:latest`）并回读确认两个正式标签指向完全一致的 digest，再走「草稿上传 → 发布前真实远端摘要与双架构 GHCR 索引校验 → 正式发布 → 发布后标签/URL/附件摘要/GHCR 索引全量回读」链路。
 - 任何附件存在**同长异内容**、**缺失摘要且无法下载复算**、**草稿残留额外旧附件**或 **GHCR 索引平台映射不符**，发布前即 Fail-Closed 阻断，保留草稿且**绝不调用发布接口**。
 
 ### 模拟（QEMU）与原生（Native ARM64）差异说明

@@ -18,7 +18,12 @@ import {
 } from './lib/oci-inspect.mjs';
 import { runPush } from './lib/push.mjs';
 import { runRelease } from './lib/release.mjs';
-import { isValidSha256Digest, mergeAndValidatePlatformBundles } from './lib/release-merge.mjs';
+import {
+  isValidSha256Digest,
+  mergeAndValidatePlatformBundles,
+  publishGhcrIndexWithCandidateGate,
+  verifyRegistryIndexByFetcher,
+} from './lib/release-merge.mjs';
 import { validateGitHubWorkflows } from './lib/workflow-validator.mjs';
 
 function printMainHelp() {
@@ -83,6 +88,8 @@ function printSubcommandHelp(sub) {
   检查仓库根路径及 git / node / pnpm / dotnet / docker / buildx / gh 前置工具链。`,
     'validate-workflows': `用法: owncore-devctl.mjs validate-workflows
   静态校验 .github/workflows/ci.yml 与 release.yml 的 SHA 固定、权限收窄、双架构与防双重创建规范。`,
+    'publish-ghcr-index': `用法: owncore-devctl.mjs publish-ghcr-index --artifacts-dir <dir> --image-repo <repo> --version <vX.Y.Z> --commit-sha <40位SHA> --publish-mode <draft-only|publish> [选项]
+  以已核验的合并清单为唯一输入并严格比对旁路摘要文件：先生成唯一候选索引 -> 按 digest 回读双平台映射与配置 -> 校验制品 -> 仅 publish 模式且全通后提升同一已验 digest 至正式标签并回读确认。`,
     menu: `用法: owncore-devctl.mjs menu
   启动交互式中文操作菜单（编译 / 推送 / 发布 / 工具链检查 / 工作流校验）。`,
   };
@@ -415,31 +422,79 @@ async function main() {
         };
       };
 
-      const errors = [];
-      const mappings = {};
-      for (const plat of manifest.platforms || []) {
-        const resolved = await resolveRegistryPlatformIdentity({
-          fetchRawManifest: fetchViaImagetools,
-          topLevelRef: indexDigest,
-          targetPlatform: plat.platform,
-          expectedConfigDigest: plat.imageConfigDigest,
-          expectedPlatformManifestDigest: plat.registryManifestDigest,
-        });
-        if (!resolved.ok) {
-          errors.push(...resolved.errors);
-        } else {
-          mappings[plat.platform] = {
-            platformManifestDigest: resolved.registryPlatformManifestDigest,
-            imageConfigDigest: resolved.registryPlatformConfigDigest,
-          };
+      const verified = await verifyRegistryIndexByFetcher({
+        fetchRawManifest: fetchViaImagetools,
+        indexRef: indexDigest,
+        expectedIndexDigest: indexDigest,
+        buildManifest: manifest,
+      });
+
+      if (!verified.ok) {
+        for (const e of verified.errors) console.error(`[FAIL] ${e}`);
+        process.exit(EXIT_CODES.FAIL);
+      }
+      console.log(`[PASS] 多架构远端索引回读与双平台 config.digest 校验通过 (${indexDigest}):`, verified.platformMappings);
+      process.exit(EXIT_CODES.OK);
+      break;
+    }
+
+    case 'publish-ghcr-index': {
+      if (
+        typeof flags['artifacts-dir'] !== 'string' ||
+        typeof flags['image-repo'] !== 'string' ||
+        typeof flags.version !== 'string' ||
+        typeof flags['commit-sha'] !== 'string' ||
+        typeof flags['publish-mode'] !== 'string'
+      ) {
+        console.error(
+          '[FAIL] publish-ghcr-index 需要参数：--artifacts-dir <dir> --image-repo <repo> --version <vX.Y.Z> --commit-sha <40位SHA> --publish-mode <draft-only|publish> [--run-id <id>] [--sidecar-digests linux/amd64=file1,linux/arm64=file2] [--github-output <file>]'
+        );
+        process.exit(EXIT_CODES.BLOCKED);
+      }
+
+      let sidecarDigestFiles = null;
+      if (typeof flags['sidecar-digests'] === 'string' && flags['sidecar-digests'].trim()) {
+        sidecarDigestFiles = {};
+        for (const pair of flags['sidecar-digests'].split(',').map((s) => s.trim()).filter(Boolean)) {
+          const eqIdx = pair.indexOf('=');
+          if (eqIdx <= 0 || eqIdx === pair.length - 1) {
+            console.error(`[FAIL] --sidecar-digests 参数格式无效：'${pair}'（预期 <platform>=<filePath>）`);
+            process.exit(EXIT_CODES.FAIL);
+          }
+          const plat = pair.slice(0, eqIdx).trim();
+          const filePath = pair.slice(eqIdx + 1).trim();
+          if (sidecarDigestFiles[plat]) {
+            console.error(`[FAIL] --sidecar-digests 包含重复平台声明：'${plat}'`);
+            process.exit(EXIT_CODES.FAIL);
+          }
+          sidecarDigestFiles[plat] = filePath;
         }
       }
 
-      if (errors.length > 0) {
-        for (const e of errors) console.error(`[FAIL] ${e}`);
+      const res = await publishGhcrIndexWithCandidateGate({
+        artifactsDir: flags['artifacts-dir'],
+        imageRepo: flags['image-repo'],
+        version: flags.version,
+        commitSha: flags['commit-sha'],
+        publishMode: flags['publish-mode'],
+        runId: typeof flags['run-id'] === 'string' ? flags['run-id'] : null,
+        sidecarDigestFiles,
+      });
+
+      if (!res.ok) {
         process.exit(EXIT_CODES.FAIL);
       }
-      console.log(`[PASS] 多架构远端索引回读与双平台 config.digest 校验通过 (${indexDigest}):`, mappings);
+
+      if (typeof flags['github-output'] === 'string' && flags['github-output'].trim()) {
+        const lines = [
+          `candidate_index_tag=${res.candidateIndexTag}`,
+          `candidate_index_digest=${res.candidateIndexDigest}`,
+          `index_tag=${res.finalIndexTag}`,
+          `index_digest=${res.finalIndexDigest}`,
+          `promoted=${res.promoted ? 'true' : 'false'}`,
+        ];
+        fs.appendFileSync(flags['github-output'].trim(), `${lines.join('\n')}\n`, 'utf8');
+      }
       process.exit(EXIT_CODES.OK);
       break;
     }
@@ -463,6 +518,7 @@ async function main() {
         expectedVersion: flags.version,
         expectedCommitSha: flags['commit-sha'],
         imageRepository: typeof flags['image-repo'] === 'string' ? flags['image-repo'] : 'ghcr.io/pikachucn/owncore',
+        requireSidecarDigest: Boolean(flags['require-sidecar-digests']),
       });
       if (!res.ok) {
         for (const e of res.errors) console.error(`[FAIL] ${e}`);

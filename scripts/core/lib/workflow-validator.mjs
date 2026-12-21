@@ -89,21 +89,32 @@ export function validateGitHubWorkflows(repoRoot) {
       if (!/resolve-registry-platform/.test(content)) {
         errors.push('release.yml: 必须通过 resolve-registry-platform 按目标平台解析远端单 manifest 或含证明条目的 OCI index，不得直接从顶层假设存在 config.digest。');
       }
-      if (!/verify-registry-index/.test(content)) {
-        errors.push('release.yml: 合并多架构索引后必须通过 verify-registry-index 剥离证明条目并回读两平台 manifest 与真实 config.digest。');
-      }
       if (/docker\s+tag\s+"?\$\{?TESTED_CONFIG_DIGEST\}?"?/.test(content)) {
         errors.push('release.yml: 禁止把 imageConfigDigest 当成本地 docker tag 定位引用（须使用 localImageId / imageTag）。');
       }
       if (!/merge-release-bundles/.test(content)) {
         errors.push('release.yml: 缺少调用共享 merge-release-bundles 读取真实验证结果与不可变摘要核验的步骤。');
       }
+      if (!/--require-sidecar-digests/.test(content)) {
+        errors.push('release.yml: merge-release-bundles 必须启用 --require-sidecar-digests 严格比对旁路摘要文件。');
+      }
+      if (/docker\s+buildx\s+imagetools\s+create\b/.test(content)) {
+        errors.push('release.yml: 禁止在工作流内联直接执行 docker buildx imagetools create 写正式标签，必须通过共享 publish-ghcr-index 先创建候选索引并完成按 digest 回读与制品核验后再提升。');
+      }
+      if (!/publish-ghcr-index/.test(content)) {
+        errors.push('release.yml: 缺少调用共享 publish-ghcr-index 执行候选索引生成、按 digest 回读核验、制品校验与正式标签提升的步骤。');
+      }
+      if (!/--sidecar-digests/.test(content) || !/--publish-mode/.test(content)) {
+        errors.push('release.yml: publish-ghcr-index 必须传入 --sidecar-digests 与 --publish-mode 以严格比对旁路摘要并隔离 draft-only。');
+      }
       const mergePos = content.indexOf('merge-release-bundles');
-      const imagetoolsPos = content.indexOf('imagetools create');
-      if (imagetoolsPos < 0) {
-        errors.push('release.yml: 缺少 GHCR 多架构清单合并步骤（docker buildx imagetools create）。');
-      } else if (mergePos < 0 || mergePos > imagetoolsPos) {
-        errors.push('release.yml: 必须先执行 merge-release-bundles 全量校验通过后才允许执行 imagetools create 推进标签。');
+      const publishIdxPos = content.indexOf('publish-ghcr-index');
+      const releaseStepPos = content.indexOf('owncore-devctl.mjs release');
+      if (mergePos >= 0 && publishIdxPos >= 0 && mergePos > publishIdxPos) {
+        errors.push('release.yml: 必须先执行 merge-release-bundles 全量校验通过后才允许执行 publish-ghcr-index。');
+      }
+      if (publishIdxPos >= 0 && releaseStepPos >= 0 && publishIdxPos > releaseStepPos) {
+        errors.push('release.yml: 必须先完成 publish-ghcr-index 候选核验与索引记录后再执行 Release 创建与发布。');
       }
       if (!/draft/i.test(content)) {
         errors.push('release.yml: 缺少草稿创建与校验后再发布步骤。');

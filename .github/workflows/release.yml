@@ -252,7 +252,8 @@ jobs:
             --output-dir "artifacts/final-release" \
             --version "${INPUT_VERSION}" \
             --commit-sha "${INPUT_COMMIT_SHA}" \
-            --image-repo "${IMAGE_LOWER}"
+            --image-repo "${IMAGE_LOWER}" \
+            --require-sidecar-digests
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -264,56 +265,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Create & readback-verify multi-arch GHCR index (draft-only uses candidate draft-* tag; never advances official version tag until publish)
+      - name: Create unique candidate GHCR index, verify by digest & artifacts BEFORE promoting verified digest to official tags
         id: merge
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
           INPUT_PUBLISH_MODE: ${{ inputs.publish_mode }}
           IMAGE_NAME: ${{ steps.gate.outputs.image }}
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          SHORT_SHA="${INPUT_COMMIT_SHA:0:12}"
-          DIGEST_AMD64="$(tr -d '\r\n' < artifacts/incoming/amd64/ghcr-digest-amd64.txt)"
-          DIGEST_ARM64="$(tr -d '\r\n' < artifacts/incoming/arm64/ghcr-digest-arm64.txt)"
-
-          if [ "${INPUT_PUBLISH_MODE}" = "publish" ]; then
-            INDEX_TAG="${INPUT_VERSION}"
-            docker buildx imagetools create \
-              -t "${IMAGE_NAME}:${INPUT_VERSION}" \
-              -t "${IMAGE_NAME}:sha-${SHORT_SHA}" \
-              "${IMAGE_NAME}@${DIGEST_AMD64}" \
-              "${IMAGE_NAME}@${DIGEST_ARM64}"
-          else
-            # draft-only 副作用隔离：绝不推送或推进正式 :<version> 标签，仅创建候选 draft-<version>-sha-<12位> 索引供核验
-            INDEX_TAG="draft-${INPUT_VERSION}-sha-${SHORT_SHA}"
-            docker buildx imagetools create \
-              -t "${IMAGE_NAME}:${INDEX_TAG}" \
-              "${IMAGE_NAME}@${DIGEST_AMD64}" \
-              "${IMAGE_NAME}@${DIGEST_ARM64}"
-          fi
-
-          INDEX_DIGEST="$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "${IMAGE_NAME}:${INDEX_TAG}" | tr -d '"')"
-
-          # 回读多架构索引并按目标平台剥离证明条目，同时校验平台 manifest digest 与真实 config.digest === imageConfigDigest
-          node scripts/core/owncore-devctl.mjs verify-registry-index \
+          # 严格按候选优先门禁执行（绝不先写正式版本/sha 标签）：
+          # 1) 以已核验合并清单为唯一输入，并严格交叉比对旁路 ghcr-digest-*.txt；
+          # 2) 先生成唯一候选索引 draft-<version>-sha-<12位>-run-<runId>；
+          # 3) 按不可变 @sha256:... 回读校验双平台 manifest、真实 config.digest 及离线制品包；
+          # 4) draft-only 永不提升；仅 publish 模式且全部通过后，才将同一已验 digest 提升至正式 :<version> 与 :sha-<12位> 并回读确认。
+          node scripts/core/owncore-devctl.mjs publish-ghcr-index \
+            --artifacts-dir "artifacts/final-release" \
             --image-repo "${IMAGE_NAME}" \
-            --index-digest "${INDEX_DIGEST}" \
-            --artifacts-dir artifacts/final-release
-
-          node scripts/core/owncore-devctl.mjs record-ghcr-index \
-            --artifacts-dir artifacts/final-release \
-            --index-digest "${INDEX_DIGEST}" \
-            --index-tag "${INDEX_TAG}"
-
-          node scripts/core/owncore-devctl.mjs verify-artifacts \
-            --artifacts-dir artifacts/final-release \
-            --expected-sha "${INPUT_COMMIT_SHA}" \
-            --expected-version "${INPUT_VERSION}" \
-            --require-dual-arch
-
-          echo "index_digest=${INDEX_DIGEST}" >> "${GITHUB_OUTPUT}"
-          echo "index_tag=${INDEX_TAG}" >> "${GITHUB_OUTPUT}"
+            --version "${INPUT_VERSION}" \
+            --commit-sha "${INPUT_COMMIT_SHA}" \
+            --publish-mode "${INPUT_PUBLISH_MODE}" \
+            --run-id "${RUN_ID}" \
+            --sidecar-digests "linux/amd64=artifacts/incoming/amd64/ghcr-digest-amd64.txt,linux/arm64=artifacts/incoming/arm64/ghcr-digest-arm64.txt" \
+            --github-output "${GITHUB_OUTPUT}"
 
       - name: Create verified Draft Release, verify remote asset digests & GHCR index before publish, and readback
         env:
