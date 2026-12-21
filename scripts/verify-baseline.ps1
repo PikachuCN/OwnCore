@@ -25,7 +25,7 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "=== 3. 运行全部 Verifier 套件（-c Release --no-build --no-restore）==="
-    foreach ($suite in @("arch-guard", "contracts", "sqlite-real", "host-auth")) {
+    foreach ($suite in @("arch-guard", "contracts", "sqlite-real", "host-auth", "ops-migration")) {
         Write-Host "--- Running Verifier suite: $suite ---"
         dotnet run --project tests/OwnCore.Verifier -c Release --no-build --no-restore -- --suite $suite
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

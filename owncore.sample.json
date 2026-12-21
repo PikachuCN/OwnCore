@@ -2,7 +2,9 @@
   "OwnCore": {
     "InstanceName": "local-sample",
     "DataDirectory": "instances/local-sample/data",
+    "AttachmentsDirectory": "instances/local-sample/attachments",
     "BackupDirectory": "instances/local-sample/backups",
+    "TempDirectory": "instances/local-sample/tmp",
     "Network": {
       "BindAddress": "127.0.0.1",
       "Port": 5080,
@@ -17,6 +19,13 @@
     },
     "Backup": {
       "WriteDrainTimeoutSeconds": 10
+    },
+    "Logging": {
+      "EnableFileLogging": true,
+      "LogDirectory": "instances/local-sample/logs",
+      "MaxFileSizeBytes": 10485760,
+      "MaxRetainedFiles": 10,
+      "MinimumLevel": "Information"
     },
     "Modules": {}
   }

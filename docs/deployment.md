@@ -1,56 +1,141 @@
-# OwnCore 部署、容器化与备份恢复说明
+# OwnCore 部署、容器编排、持久化、迁移与一键运维指南
 
-本文档维护实例配置、网络边界、Linux Docker 多阶段构建与全系统一致性备份/恢复规范。
+本文档维护正式 Docker Compose 部署方案、网络隔离边界、反向代理与 HTTPS 说明、宿主机托管存储与落盘脱敏日志、跨目录/异机迁移、异地副本、一键运维以及故障排查与版本兼容说明。
 
-## 1. 实例配置与目录隔离
+## 1. 宿主机托管目录、实例隔离与权限模型
 
-测试实例与生产实例必须使用完全独立的实例根目录与配置文件（均由 `.gitignore` 排除，严禁入库）：
+每个实例（测试、预发布、生产）必须使用完全独立的实例根目录与 Compose 项目名（`COMPOSE_PROJECT_NAME`），均被 `.gitignore` 排除，严禁入库或打入镜像：
 
 ```text
-<InstanceRoot>/
-  owncore.json                  # 单一应用配置（不含密钥）
-  data/
-    memory/
-      memory.db                 # Memory 独享库（Memory 模块启用后创建）
-    blog/
-      blog.db                   # Blog 独享库（禁用时不被业务打开）
-  backups/
+<InstanceRoot>/                  # 例如 ./instances/prod 或独立可迁移相对路径（权限 0750，禁止 777）
+  owncore.json                   # 只读挂载至 /app/config/owncore.json:ro（脱敏配置，不含密钥）
+  secrets.env                    # 独立凭据文件（权限 0600/0440，严禁入库或打入镜像）
+  instance-state.json            # 一键运维版本与升级前备份状态记录
+  data/                          # 挂载至 /app/data:rw（按模块物理分库及 -wal/-shm）
+    <moduleId>/<moduleId>.db
+  attachments/                   # 挂载至 /app/attachments:rw（托管附件，与多库同一停写切面备份）
+  backups/                       # 挂载至 /app/backups:rw（一致性备份与迁移包）
     <backupId>/
-      manifest.json             # 原子最后写入的完成清单（camelCase，含 snapshotSha256、exportSha256 与三类版本号）
-      db/                       # 独立恢复路径 A：各模块 SQLite Backup API 一致性快照
-      export/                   # 独立恢复路径 B：引擎无关 Canonical JSON 结构化导出
+      migration-manifest.json    # 或 manifest.json / ops-backup-manifest.json
+      config/owncore.template.json
+      db/                        # 独立恢复路径 A：SQLite Backup API 一致性快照
+      export/                    # 独立恢复路径 B：引擎无关 Canonical JSON 结构化导出
+      attachments/               # 同切面附件副本
+  logs/                          # 挂载至 /app/logs:rw（真实落盘、脱敏、按大小轮转与限额保留）
+    runtime.jsonl / runtime.1.jsonl ...
+    audit.jsonl   / audit.1.jsonl   ...
+  tmp/                           # 可写临时区（Compose 中另以 noexec,nosuid tmpfs 挂载 /tmp 与 /app/tmp）
 ```
 
-- **会话与数据保护密钥隔离**：首版会话撤销表与 ASP.NET Core `DataProtection` 密钥均运行于进程瞬态内存中（不写 `sessions.db` 或宿主 OS 用户目录），确保测试/生产实例密钥彻底隔离，且备份恢复至新实例时绝不复活任何旧会话或旧测试令牌。
-- **Linux 容器挂载卷权限**：运行镜像以非 root 用户 `app`（UID `1654`）执行，挂载 `/app/data` 与 `/app/backups` 宿主机卷时须确保 UID `1654` 具备读写权限。
-- **密钥注入**：所有者本机解锁口令与（仅隔离测试实例允许开启的）受限测试令牌通过环境变量（如 `OWNCORE_OWNER_CREDENTIAL`、`OWNCORE_TEST_RESTRICTED_TOKEN`）或未入库本地凭据文件注入，绝不写入 `owncore.json` 或 Git。
-- **配置优先级**：遵循标准顺序 `appsettings*.json` < `owncore.json` < 环境变量（含 `OwnCore__*`） < 命令行参数；显式设置 `OWNCORE_CONFIG_PATH` 但目标文件缺失时启动必须失败（Fail-Closed）。
-- **生产实例红线**：`Security.EnableRestrictedTestTokens` 默认为 `false`；生产实例严禁启用测试令牌，也不灌入演示数据。
+### 安全与最小权限红线
+- **非 root 最小权限**：容器固定以 `app`（`1654:1654`）运行，启用 `read_only: true`、`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]`；仅对宿主机受管目录授权 `1654:1654`（`0750`），**严禁使用 `chmod 777`、严禁挂载整个 `/app` 目录、严禁挂载 `/var/run/docker.sock`**。
+- **凭据独立注入**：支持独立 `secrets.env` 或 `*_FILE` 秘密文件（如 `OWNCORE_OWNER_CREDENTIAL_FILE`；配置 `*_FILE` 但目标文件缺失时启动 Fail-Closed 拒绝）。脱敏模板见 `deploy/owncore.docker.sample.json` 与 `deploy/secrets.sample.env`。
+- **会话与数据保护密钥隔离**：`DataProtection` 密钥与会话撤销表常驻进程瞬态内存；容器重启、升级、备份恢复或跨机迁移**绝不复活**旧 Cookie 会话或旧测试令牌。
+- **固定镜像版本或 Digest**：`compose.yaml` 强制要求设置 `OWNCORE_IMAGE` 为不可变版本号（如 `ghcr.io/pikachucn/owncore:v0.1.0`）或 `@sha256:<64位摘要>`，**严禁以 `:latest` 作为部署基准**。
 
-## 2. 网络边界（裸机 vs Docker）
+## 2. 落盘脱敏日志、轮转与限额
 
-- **裸机运行（Windows / Linux 开发与试验）**：默认仅监听 `http://127.0.0.1:<port>`，严禁默认监听 `0.0.0.0` 或公网地址。
-- **Docker 运行**：容器内部可监听容器网卡（如 `http://+:8080`），宿主机端口映射**必须**限定为 `-p 127.0.0.1:<hostPort>:8080`，并限制无关容器网络访问。
-- **同源静态托管**：前端静态资源构建后由 `OwnCore.Host` 同源提供，不配置宽泛 CORS；SPA fallback 严禁吞掉 `/api/**` 的真实 `401`/`403`/`404` 响应。
+OwnCore Host 内置零第三方依赖的 JSONL 落盘日志与审计日志（`OwnCore__Logging__*`）：
+- **双流落盘**：运行日志 `runtime.jsonl` 与安全/运维审计日志 `audit.jsonl`（记录启动/停机、解锁成功/失败、注销、诊断端点访问、迁移打包结果）直接写入宿主挂载的 `/app/logs`；**容器删除后宿主机日志依然完整可查**，不依赖临时 `docker logs` 导出。
+- **落盘前脱敏**：`LogRedactor` 在写入磁盘前自动抹除运行期注入的已知明文凭据、`Authorization: Bearer ...`、`Cookie`/`Set-Cookie`、`X-CSRF-TOKEN`、常见凭据键值、GitHub Token 及私钥 PEM 块。
+- **轮转与容量限额**：默认单文件上限 `10 MiB`（`MaxFileSizeBytes >= 1024`）、每流最多保留 `10` 个历史轮转文件（`MaxRetainedFiles` 范围 `1..100`），超出上限自动清理最旧归档以封顶磁盘占用。
 
-## 3. Linux Docker 多阶段构建规范
+## 3. 网络边界：解决「宿主机回环可达 + 应用禁止公网外发」
 
-- **前端构建层**：`node:24.13.1-slim` + `pnpm 10.33.0`（`--frozen-lockfile`、`typecheck`、`build`）。
-- **后端构建层**：`mcr.microsoft.com/dotnet/sdk:11.0.101`（与 `global.json` 精确匹配 `11.0.101`，`rollForward: disable`，构建 `<TargetFramework>net10.0</TargetFramework>`，采用 `--locked-mode` 与 `-c Release` 发布）。
-- **最终运行层**：`mcr.microsoft.com/dotnet/aspnet:10.0-noble`（**Ubuntu 24.04 Noble / glibc**；自 .NET 10 起官方默认 Linux 镜像为 Ubuntu Noble，不再提供 Debian 镜像）。最终运行镜像不含 Node.js、pnpm 或 `node_modules`。
-- **容器验证脚本**：使用 `scripts/verify-docker.ps1` 验证多阶段构建、零 Node 镜像、`127.0.0.1` 端口映射、健康检查、未认证 `401` 与同源 SPA 交付；缺少 Linux Docker 运行时应显式报告 `BLOCKED`。
+### 为什么单 `internal: true` 网络会导致 `compose port` 返回 `:0`
+在 Docker Engine（含 Docker 29 + Compose v5）中，若容器**仅**连接 `internal: true` 桥接网络，Docker `libnetwork` 会刻意跳过该网络上的宿主机端口发布（NAT/port-binding），因此即便配置了 `ports: ["127.0.0.1::8080"]` 且应用监听 `0.0.0.0:8080`，`docker compose port owncore 8080` 仍会返回 `:0`，宿主机无法经 `127.0.0.1` 访问。
 
-## 4. 禁用模块的业务生命周期 vs 维护生命周期
+### 正式 `compose.yaml` 双服务零外部镜像架构
+1. **`owncore`（主应用服务）**：仅挂在 `owncore_internal`（`internal: true`）。内核路由表**无默认网关、无 NAT 出网路径**，物理阻断公网外发（发起公网 TCP 连接立即失败），无需修改宿主机防火墙。内置零 `curl` 依赖健康探针 `dotnet /app/OwnCore.Host.dll --healthcheck`。
+2. **`owncore-ingress`（只读回环转发器）**：复用**同一固定 `${OWNCORE_IMAGE}`**（零第三方代理镜像，支持 100% 离线部署），以 `--loopback-ingress-proxy` 运行；`read_only: true`、`1654:1654`、`cap_drop: [ALL]`、零数据卷挂载、零凭据接触；等待 `owncore` `service_healthy` 后，仅在 `owncore_ingress`（关闭 `enable_ip_masquerade`）网络发布 `127.0.0.1:${OWNCORE_HOST_PORT:-5080}:8080` 并将 TCP 流透明转发至 `owncore:8080`。
 
-- **业务生命周期（`Enabled = false`）**：Host 彻底跳过业务服务注册、HTTP 端点挂载、后台任务、正常业务迁移与运行期数据库打开；原磁盘库完整保留。
-- **受控维护生命周期（全量备份 / 离线导出）**：业务禁用**不得阻碍**受控全量备份与结构化导出。由 `OwnCore.Host` 维护编排器在不激活业务服务/端点/后台任务/正常业务迁移的前提下，对磁盘上已存在的禁用模块库执行只读 SQLite Backup API 快照，并通过 `IMaintenanceExportModule`（或显式注册导出器）完成基于冻结快照的结构化导出，在 `manifest.json` 明确记录 `moduleState: "disabled-offline-snapshot"`；若存在物理库但缺少导出器，全量备份必须 Fail-Closed 失败，绝不漏库或漏导出仍报全量成功。
+### 反向代理、传输与 HTTPS 说明（默认不开放公网）
+OwnCore 容器默认**严格仅在宿主机 `127.0.0.1:<port>` 可达**。若未来确需通过个人域名或内网 VPN（如 Tailscale/WireGuard）接入 HTTPS：
+1. 在宿主机独立反向代理（Caddy / Nginx）终止 TLS 1.3，将反代上游严格指向 `http://127.0.0.1:<OWNCORE_HOST_PORT>`，切勿修改 `compose.yaml` 将端口改为 `0.0.0.0`。
+2. 反向代理必须透传 `Host`、`X-Forwarded-Proto` 且保留 `Set-Cookie`（`HttpOnly; SameSite=Strict`）与 `X-CSRF-TOKEN` 头，不得缓存 `/api/**` 响应。
+3. 公网暴露前须另行评估访问控制（mTLS / 零信任隧道 / IP 白名单）并保持 `EnableRestrictedTestTokens=false`。
 
-## 5. 全系统一致性备份与双空目录独立恢复
+## 4. 一键运维（部署 / 升级 / 备份 / 恢复 / 回滚）
 
-1. **停写与等待**：Host 进入停写栅栏（新写请求返回 `503`），最多等待 **10 秒**让在途写事务自然完成（绝不强杀事务）；超时/失败/取消均在 `finally` 释放停写，半成品目录绝不写入完成清单。
-2. **快照与复写**：完成所有启用库与禁用库维护态 SQLite Backup API 快照后**立即释放停写栅栏**。
-3. **结构化导出与原子提交**：全量模式下（`ExecuteConsistentBackupAsync`），各模块通过 `IModuleExportParticipant` 基于冻结快照生成引擎无关 Canonical JSON 导出（不由 `Storage.Sqlite` 解析领域结构）；凡存在物理库但缺少导出器、导出抛错或取消均立即失败（清理临时导出文件、恢复写入且绝不产出 `manifest.json`），无物理库模块记为 `exportStatus: "no-database"`；全部完成后原子写入 `manifest.json`（`backupMode: "full-consistent"`）。如确需仅快照能力，必须显式调用 `ExecuteSnapshotOnlyBackupAsync`，仅产出独立 `snapshot-only-manifest.json`（`backupMode: "snapshot-only"`），严禁默认降级或冒充全量完成标记。
-4. **双空目录独立恢复验证**：
-   - 空目录 A：仅从 `db/` SQLite 快照恢复，验证全量数据与版本；
-   - 空目录 B：仅从 `export/` Canonical JSON 导出恢复（零 `.db` 拷贝），验证引擎无关恢复完整性；
-   - 两条路径均**绝不复活**旧会话或测试令牌。
+Windows 与 Linux/CI 复用统一核心引擎 `scripts/core/owncore-ops.mjs`（Windows 双击 `scripts/一键运维.cmd` 或 `scripts/owncore-ops.ps1`，Linux 执行 `scripts/owncore-ops.sh`）：
+
+```bash
+# 1. 静态安全校验 Compose 与脱敏模板
+bash scripts/owncore-ops.sh validate-compose
+
+# 2. 前置检查（路径、磁盘空间、固定镜像版本、目录权限、实例标识、Docker/Compose 状态）
+bash scripts/owncore-ops.sh preflight --instance prod --image ghcr.io/pikachucn/owncore:v0.1.0
+
+# 3. 一键部署（先 --dry-run 预演；默认拒绝覆盖非空目标；禁止 :latest）
+bash scripts/owncore-ops.sh deploy --instance prod --image ghcr.io/pikachucn/owncore:v0.1.0 --port 5080 --dry-run
+bash scripts/owncore-ops.sh deploy --instance prod --image ghcr.io/pikachucn/owncore:v0.1.0 --port 5080
+
+# 4. 一键一致性备份（SHA-256 复验，不含会话与 secrets.env）
+bash scripts/owncore-ops.sh backup --instance prod
+
+# 5. 一键升级（升级前强制备份并校验；失败时仅在结构兼容时切回旧镜像，不兼容则要求配套备份恢复）
+bash scripts/owncore-ops.sh upgrade --instance prod --image ghcr.io/pikachucn/owncore:v0.2.0 --target-schema-version 2
+
+# 6. 一键恢复至全新空目录（支持 --mode snapshot 或 --mode json-export，后者严禁复制任何 .db）
+bash scripts/owncore-ops.sh restore --backup-dir instances/prod/backups/<id> --target-instance prod-restored --target-dir instances/prod-restored --mode snapshot
+
+# 7. 一键安全回滚（结构不兼容时强制拒绝仅切旧镜像，要求 --restore-backup-dir 与空目录 --restore-target-dir；绝不自动删卷）
+bash scripts/owncore-ops.sh rollback --instance prod --image ghcr.io/pikachucn/owncore:v0.1.0 --target-schema-version 1 \
+  --restore-backup-dir instances/prod/backups/<pre-upgrade-id> --restore-target-dir instances/prod-rollback-v1
+```
+
+## 5. 一致性迁移、双空实例独立恢复与异地副本
+
+### 迁移包结构与一致性保障
+`HostMigrationPackageService` 在同一停写窗口（`WritePauseGate`，默认等待在途写事务最多 10 秒）内同步完成全部启用/禁用模块 SQLite Backup API 快照与 `attachments/` 目录切面拷贝，随即释放停写；之后逐模块执行结构化 Canonical JSON 导出并复用流式单值完整 UTF-8 JSON 校验，最后原子写入 `migration-manifest.json`（含配置模板、模块启停及版本、结构迁移版本、附件及外部存储引用、全文件 `filesSha256`，且严格 `includesSessions=false`、`includesSecrets=false`）。
+
+### 双空实例独立恢复
+- **空实例 A（纯快照恢复）**：仅凭 `db/*.db` + `attachments/` + `config/owncore.template.json` 恢复至空目录，逐库执行 SHA-256 与只读 `PRAGMA integrity_check`；禁用模块物理库完整保留且启动时零业务激活。
+- **空实例 B（纯 Canonical JSON 恢复）**：**严格禁止读取或复制任何 `.db` 文件**（Verifier 自动化测试会先物理删除拷贝包内的 `db/` 目录再执行恢复），仅凭 `export/*.export.json` 重建模块库并恢复附件与脱敏配置。
+- 两条路径均验证：源实例字节级不变、损坏包与非空目标目录 Fail-Closed 拒绝、历史会话 Cookie 与旧凭据绝不复活。
+
+### 同机模拟迁移 vs 真实异机迁移差异
+
+| 维度 | 同机新目录模拟迁移 | 真实异机迁移 |
+|---|---|---|
+| 目录路径与校验 | 验证了相对路径隔离、非空保护、双路径恢复、不复用旧会话与源实例不变 | 需额外保证跨机传输完整性（传输前后比对 `migration-manifest.json` / `SHA256SUMS`） |
+| 文件属主与架构 | 同主机 UID/GID 与 CPU 架构一致 | 目标主机须确保 `1654:1654` 属主权限（非 `777`）；跨 `amd64 ↔ arm64` 须拉取或离线加载目标架构镜像，SQLite 文件格式与 Canonical JSON 均跨架构兼容 |
+| 凭据与外部存储引用 | 本地生成新 `secrets.env` | 严禁随迁移包明文传输凭据；须在目标机通过独立加密通道注入新凭据，并核对清单中 `externalStorageReferences` 指向的 NAS/对象存储在新主机可达性 |
+
+### 异地副本操作说明
+1. 执行一致性备份/迁移打包并确认输出清单完整性通过。
+2. 对单个备份目录打 tar 并使用独立离线密钥做端到端加密（例如 `age` 或 `gpg --symmetric --cipher-algo AES256`），**严禁把 `secrets.env` 与加密备份放在同一存储位置**。
+3. 上传加密包及校验和至异地存储（独立 NAS / 加密对象存储 / 离线加密硬盘），在异地读取核对密文 SHA-256。
+4. 定期在隔离测试空目录解密并演练 `restore`（纯快照与纯 JSON 双路径）确保异地副本可真实恢复。
+
+## 6. 版本兼容与故障排查
+
+### 版本兼容规则
+- **数据契约、表结构迁移与应用版本正交**：应用补丁升级不改变 `DbMigrationVersion` 时支持直接切回上一固定镜像；一旦执行向前 SQLite 迁移，回滚**必须**使用升级前已验证备份恢复至干净目录后再启动旧版镜像。
+- **禁用模块升级**：处于 `Enabled=false` 的模块在升级重启时不执行业务迁移，物理库原样保留；仍受维护态只读备份保护。
+
+### 常见故障排查
+
+| 现象 | 常见原因 | 排查与恢复方式 |
+|---|---|---|
+| `docker compose port` 返回 `:0` | 将业务容器仅连入 `internal: true` 网络却直接在该服务声明 `ports` | 使用仓库正式 `compose.yaml`（`owncore` 仅挂 `owncore_internal`，由 `owncore-ingress` 暴露 `127.0.0.1` 端口） |
+| 容器启动即退出（`Permission denied`） | 宿主挂载的 `data`/`attachments`/`backups`/`logs` 目录属主不是 `1654:1654` | 宿主机执行 `chown -R 1654:1654 <InstanceDir>/{data,attachments,backups,logs,tmp}` 与 `chmod 0750`，**切勿 `chmod 777`** |
+| 启动报 `Configured secret file was not found` | 配置了 `OWNCORE_*_FILE` 但容器内对应文件不存在或未挂载 | 检查只读秘密文件挂载路径与 `0440` 权限 |
+| `HEALTHCHECK` 持续 `unhealthy` | `owncore.json` 语法错误、迁移失败中止启动或 `OWNCORE_CONFIG_PATH` 缺失 | 检查宿主机 `<InstanceDir>/logs/runtime.jsonl` 与 `audit.jsonl`（容器停止后仍留存） |
+| 回滚被拦截报 `数据库结构不兼容` | 当前 `currentSchemaVersion > targetSchemaVersion` | 严禁强切旧镜像；使用升级前备份配合 `rollback --restore-backup-dir <dir> --restore-target-dir <emptyDir>` |
+
+## 7. Linux Docker Compose 自动化验收命令
+
+在具备 Linux Docker 与 Compose 的主机（例如 Docker 29.x + Compose v5.x）检出同一提交 SHA 后执行：
+
+```bash
+# 1. 基线构建与 Verifier（含 ops-migration 套件）
+bash scripts/verify-baseline.sh
+
+# 2. 一键运维与 Compose 静态/隔离测试
+node scripts/core/owncore-ops.mjs validate-compose
+node scripts/tests/test-ops.mjs
+
+# 3. 真实 Linux Docker Compose 端到端实测（含原样 Host + 容器内测试夹具）
+bash scripts/verify-compose-linux.sh
+```

@@ -30,7 +30,7 @@ for (var i = 0; i < args.Length; i++)
 
 if (string.IsNullOrWhiteSpace(requestedSuite))
 {
-    Console.Error.WriteLine("[FAIL] Missing required argument: --suite <arch-guard|contracts|sqlite-real|host-auth|all>");
+    Console.Error.WriteLine("[FAIL] Missing required argument: --suite <arch-guard|contracts|sqlite-real|host-auth|ops-migration|all>");
     return 2;
 }
 
@@ -53,11 +53,15 @@ try
         case "host-auth":
             await HostAuthAndStaticSuite.RunAsync(ctx);
             break;
+        case "ops-migration":
+            await PersistenceAndMigrationSuite.RunAsync(ctx);
+            break;
         case "all":
             ArchitectureGuardSuite.Run(ctx);
             ContractsAndSecuritySuite.Run(ctx);
             await SqliteRealSuite.RunAsync(ctx);
             await HostAuthAndStaticSuite.RunAsync(ctx);
+            await PersistenceAndMigrationSuite.RunAsync(ctx);
             break;
         default:
             Console.Error.WriteLine($"[FAIL] Unknown suite '{requestedSuite}'. Refusing to exit zero.");

@@ -505,7 +505,7 @@ export async function runBuild({
 
     // 6. Verifier 全套与未知套件负例
     log('=== 步骤 4/6：Verifier 全套套件与未知套件负例回归 ===');
-    for (const suite of ['arch-guard', 'contracts', 'sqlite-real', 'host-auth', 'all']) {
+    for (const suite of ['arch-guard', 'contracts', 'sqlite-real', 'host-auth', 'ops-migration', 'all']) {
       log(`  --- 运行 Verifier 套件：${suite} ---`);
       runCommand(
         'dotnet',

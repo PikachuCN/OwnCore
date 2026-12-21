@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.FileProviders;
 using OwnCore.Host.Configuration;
 using OwnCore.Host.Endpoints;
+using OwnCore.Host.Logging;
 using OwnCore.Host.Orchestration;
 using OwnCore.Host.Security;
 using OwnCore.Hosting.Modules;
@@ -58,24 +59,57 @@ public static class OwnCoreHostFactory
             StringComparer.Ordinal);
         var modulePlan = ModuleBootstrapper.BuildPlan(registeredModules, enabledFlags);
 
-        // 2. 运行期凭据从环境变量或测试覆盖注入，绝不入库
+        // 2. 运行期凭据从独立秘密文件（*_FILE）或环境变量/测试覆盖注入，绝不入库
         var credentials = overrides?.Credentials ?? new RuntimeCredentials(
-            Environment.GetEnvironmentVariable(options.Security.OwnerCredentialEnvVar),
-            Environment.GetEnvironmentVariable(options.Security.OwnerApiTokenEnvVar),
-            Environment.GetEnvironmentVariable(options.Security.RestrictedTestTokenEnvVar),
+            ResolveCredentialFromEnvOrFile(options.Security.OwnerCredentialEnvVar),
+            ResolveCredentialFromEnvOrFile(options.Security.OwnerApiTokenEnvVar),
+            ResolveCredentialFromEnvOrFile(options.Security.RestrictedTestTokenEnvVar),
             options.Security.EnableRestrictedTestTokens);
 
-        // 3. 基础服务注册（零第三方 DI、零第三方认证包）
+        // 3. 基础服务与落盘脱敏日志/审计日志注册（零第三方 DI、零第三方日志/认证包）
         var timeProvider = overrides?.TimeProvider ?? TimeProvider.System;
         var writePauseGate = new WritePauseGate();
+        var logRedactor = new LogRedactor(new[]
+        {
+            credentials.OwnerUnlockCredential,
+            credentials.OwnerApiToken,
+            credentials.RestrictedTestToken
+        });
 
+        string? resolvedLogDir = null;
+        if (options.Logging.EnableFileLogging)
+        {
+            resolvedLogDir = options.ResolveLogDirectory();
+            var minLevel = Enum.Parse<LogLevel>(options.Logging.MinimumLevel, ignoreCase: true);
+            var capturedLogDir = resolvedLogDir;
+            builder.Services.AddSingleton<ILoggerProvider>(_ => new OwnCoreRedactingFileLoggerProvider(
+                capturedLogDir,
+                options.InstanceName,
+                options.Logging.MaxFileSizeBytes,
+                options.Logging.MaxRetainedFiles,
+                minLevel,
+                logRedactor,
+                timeProvider));
+        }
+
+        var capturedAuditDir = resolvedLogDir;
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(credentials);
         builder.Services.AddSingleton(modulePlan);
         builder.Services.AddSingleton(timeProvider);
+        builder.Services.AddSingleton(logRedactor);
+        builder.Services.AddSingleton(_ => new OwnCoreAuditLogger(
+            capturedAuditDir,
+            options.Logging.EnableFileLogging,
+            options.InstanceName,
+            options.Logging.MaxFileSizeBytes,
+            options.Logging.MaxRetainedFiles,
+            logRedactor,
+            timeProvider));
         builder.Services.AddSingleton<IWritePauseGate>(writePauseGate);
         builder.Services.AddSingleton<SessionRevocationStore>();
         builder.Services.AddSingleton<HostBackupOrchestrator>();
+        builder.Services.AddSingleton<HostMigrationPackageService>();
 
         // 进程内瞬态 DataProtection 密钥：不污染宿主 OS 用户目录，隔离测试/生产实例，且重启或恢复备份绝不复活旧会话 Cookie
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
@@ -231,7 +265,47 @@ public static class OwnCoreHostFactory
             }
         }
 
+        var auditLogger = app.Services.GetRequiredService<OwnCoreAuditLogger>();
+        app.Lifetime.ApplicationStarted.Register(() =>
+        {
+            auditLogger.Record(
+                "host.lifecycle.started",
+                "ok",
+                "System",
+                "Internal",
+                $"enabledModules={modulePlan.EnabledModulesInOrder.Length}; disabledModules={modulePlan.DisabledModules.Length}");
+        });
+        app.Lifetime.ApplicationStopping.Register(() =>
+        {
+            auditLogger.Record("host.lifecycle.stopping", "ok", "System", "Internal");
+        });
+
         return app;
+    }
+
+    internal static string? ResolveCredentialFromEnvOrFile(string envVarName)
+    {
+        if (string.IsNullOrWhiteSpace(envVarName))
+        {
+            return null;
+        }
+
+        var filePath = Environment.GetEnvironmentVariable($"{envVarName}_FILE");
+        if (!string.IsNullOrWhiteSpace(filePath))
+        {
+            var fullPath = Path.GetFullPath(filePath.Trim());
+            if (!File.Exists(fullPath))
+            {
+                throw new FileNotFoundException(
+                    $"Configured secret file for '{envVarName}_FILE' was not found.",
+                    fullPath);
+            }
+
+            var content = File.ReadAllText(fullPath).Trim();
+            return string.IsNullOrEmpty(content) ? null : content;
+        }
+
+        return Environment.GetEnvironmentVariable(envVarName);
     }
 
     private static void InsertOwnCoreJsonConfiguration(IConfigurationBuilder configBuilder, string? explicitOverridePath)
@@ -305,6 +379,27 @@ public static class OwnCoreHostFactory
             throw new ArgumentOutOfRangeException(
                 nameof(options),
                 $"Backup.WriteDrainTimeoutSeconds must be between 1 and 300. Invalid value: {options.Backup.WriteDrainTimeoutSeconds}.");
+        }
+
+        if (options.Logging.MaxFileSizeBytes < 1024)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"Logging.MaxFileSizeBytes must be >= 1024. Invalid value: {options.Logging.MaxFileSizeBytes}.");
+        }
+
+        if (options.Logging.MaxRetainedFiles < 1 || options.Logging.MaxRetainedFiles > 100)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"Logging.MaxRetainedFiles must be between 1 and 100. Invalid value: {options.Logging.MaxRetainedFiles}.");
+        }
+
+        if (!Enum.TryParse<LogLevel>(options.Logging.MinimumLevel, ignoreCase: true, out _))
+        {
+            throw new ArgumentException(
+                $"Invalid Logging.MinimumLevel: '{options.Logging.MinimumLevel}'.",
+                nameof(options));
         }
     }
 

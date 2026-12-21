@@ -1,0 +1,38 @@
+# OwnCore 独立容器插件 Compose 扩展示例（覆盖文件，配合主 compose.yaml 使用）
+# 用法示例：
+#   docker compose -f compose.yaml -f deploy/compose.plugin-sidecar.example.yaml config
+#
+# 安全与数据边界声明：
+# 1. 外部容器插件仅接入 owncore_internal（internal: true），无公网直连，也不发布宿主机端口。
+# 2. 禁止向插件容器挂载 OwnCore 的 /app/data、/app/backups、/app/config 或 Docker socket；
+#    所有核心 SQLite 写入必须通过 OwnCore Host 单一权威写入点经显式受限契约接口完成。
+# 3. 插件如需自身缓存或状态，只能挂载完全独立的插件私有目录，数据归属与兼容边界详见 docs/plugins-and-distributed.md。
+
+services:
+  plugin-worker-example:
+    image: ${OWNCORE_PLUGIN_EXAMPLE_IMAGE:?Set OWNCORE_PLUGIN_EXAMPLE_IMAGE to a pinned plugin image version or @sha256 digest}
+    user: "1654:1654"
+    read_only: true
+    init: true
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    environment:
+      OWNCORE_API_BASE_URL: "http://owncore:8080"
+      PLUGIN_MODE: "read-only-example"
+    env_file:
+      - path: ${OWNCORE_PLUGIN_SECRETS_FILE:-./instances/prod/plugin-example.secrets.env}
+        required: true
+    volumes:
+      - type: bind
+        source: ${OWNCORE_INSTANCE_DIR:-./instances/prod}/plugins/example-data
+        target: /plugin/data
+    depends_on:
+      owncore:
+        condition: service_healthy
+    networks:
+      - owncore_internal

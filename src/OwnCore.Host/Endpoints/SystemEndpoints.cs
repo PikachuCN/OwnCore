@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using OwnCore.Core.Security;
 using OwnCore.Host.Configuration;
+using OwnCore.Host.Logging;
 using OwnCore.Host.Security;
 using OwnCore.Hosting.Modules;
 using OwnCore.Hosting.Security;
@@ -40,13 +41,15 @@ public static class SystemEndpoints
             RuntimeCredentials credentials,
             SessionRevocationStore sessionStore,
             OwnCoreOptions options,
-            TimeProvider timeProvider) =>
+            TimeProvider timeProvider,
+            OwnCoreAuditLogger auditLogger) =>
         {
             httpContext.Response.Headers.CacheControl = "no-store";
             if (request is null
                 || string.IsNullOrWhiteSpace(request.Credential)
                 || !SessionRevocationStore.FixedTimeSecretEquals(request.Credential, credentials.OwnerUnlockCredential))
             {
+                auditLogger.Record("auth.unlock", "denied", "Anonymous", OwnCoreAuthConstants.CookieScheme, "invalid_credential");
                 return Results.Json(new
                 {
                     errorCode = "INVALID_CREDENTIAL",
@@ -89,6 +92,8 @@ public static class SystemEndpoints
                     ExpiresUtc = session.ExpiresAtUtc
                 }).ConfigureAwait(false);
 
+            auditLogger.Record("auth.unlock", "succeeded", nameof(PrincipalKind.Owner), OwnCoreAuthConstants.CookieScheme);
+
             return Results.Ok(new
             {
                 authenticated = true,
@@ -101,11 +106,13 @@ public static class SystemEndpoints
         endpoints.MapPost("/api/auth/logout", async (
             HttpContext httpContext,
             SessionRevocationStore sessionStore,
-            TimeProvider timeProvider) =>
+            TimeProvider timeProvider,
+            OwnCoreAuditLogger auditLogger) =>
         {
             httpContext.Response.Headers.CacheControl = "no-store";
             if (!HttpContextAccessReader.TryGetAccessContext(httpContext, out var accessContext) || accessContext is null)
             {
+                auditLogger.Record("auth.logout", "unauthenticated");
                 return Results.Json(new
                 {
                     errorCode = "UNAUTHENTICATED",
@@ -141,6 +148,13 @@ public static class SystemEndpoints
                     }
                 }
             }
+
+            auditLogger.Record(
+                "auth.logout",
+                "succeeded",
+                accessContext.Principal.Kind.ToString(),
+                scheme,
+                correlationId: accessContext.ServerProvenance.CorrelationId);
 
             return Results.Ok(new { loggedOut = true });
         });
@@ -181,11 +195,13 @@ public static class SystemEndpoints
             HttpContext httpContext,
             ModuleBootstrapPlan plan,
             IWritePauseGate writePauseGate,
-            OwnCoreOptions options) =>
+            OwnCoreOptions options,
+            OwnCoreAuditLogger auditLogger) =>
         {
             httpContext.Response.Headers.CacheControl = "no-store";
             if (!HttpContextAccessReader.TryGetAccessContext(httpContext, out var accessContext) || accessContext is null)
             {
+                auditLogger.Record("system.diagnostics", "unauthenticated");
                 return Results.Json(new
                 {
                     errorCode = "UNAUTHENTICATED",
@@ -195,12 +211,25 @@ public static class SystemEndpoints
 
             if (!accessContext.HasCapability(OwnCoreCapabilities.SystemDiagnosticsRead))
             {
+                auditLogger.Record(
+                    "system.diagnostics",
+                    "forbidden",
+                    accessContext.Principal.Kind.ToString(),
+                    accessContext.ServerProvenance.AuthScheme,
+                    correlationId: accessContext.ServerProvenance.CorrelationId);
                 return Results.Json(new
                 {
                     errorCode = "FORBIDDEN_CAPABILITY",
                     message = "Missing required capability: system.diagnostics.read."
                 }, statusCode: StatusCodes.Status403Forbidden);
             }
+
+            auditLogger.Record(
+                "system.diagnostics",
+                "allowed",
+                accessContext.Principal.Kind.ToString(),
+                accessContext.ServerProvenance.AuthScheme,
+                correlationId: accessContext.ServerProvenance.CorrelationId);
 
             return Results.Ok(new
             {

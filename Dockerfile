@@ -41,7 +41,9 @@ LABEL org.opencontainers.image.title="OwnCore" \
       org.opencontainers.image.created="${OWNCORE_BUILD_TIME}"
 
 WORKDIR /app
-RUN mkdir -p /app/data /app/backups /app/wwwroot && chown -R app:app /app
+RUN mkdir -p /app/config /app/data /app/attachments /app/backups /app/logs /app/tmp /app/wwwroot \
+    && chown -R app:app /app \
+    && chmod 0750 /app/config /app/data /app/attachments /app/backups /app/logs /app/tmp
 COPY --from=dotnet-build /app/publish ./
 COPY --from=web-build /src/web/workspace/dist ./wwwroot
 
@@ -57,12 +59,20 @@ RUN set -eu; \
 # 不预设 OWNCORE_CONFIG_PATH，允许默认读取可选的 /app/owncore.json；所有 OwnCore__* 环境变量优先级高于 JSON 配置
 ENV ASPNETCORE_ENVIRONMENT=Production
 ENV OwnCore__DataDirectory=/app/data
+ENV OwnCore__AttachmentsDirectory=/app/attachments
 ENV OwnCore__BackupDirectory=/app/backups
+ENV OwnCore__Logging__EnableFileLogging=true
+ENV OwnCore__Logging__LogDirectory=/app/logs
+ENV OwnCore__TempDirectory=/app/tmp
 ENV OwnCore__StaticWorkspaceDirectory=/app/wwwroot
 ENV OwnCore__Network__BindAddress=0.0.0.0
 ENV OwnCore__Network__Port=8080
 ENV OwnCore__Network__AllowContainerWildcardBind=true
+ENV TMPDIR=/app/tmp
+ENV DOTNET_BUNDLE_EXTRACT_BASE_DIR=/app/tmp/dotnet
 
 USER app
 EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \
+  CMD ["dotnet", "/app/OwnCore.Host.dll", "--healthcheck"]
 ENTRYPOINT ["dotnet", "OwnCore.Host.dll"]

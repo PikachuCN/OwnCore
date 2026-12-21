@@ -1,0 +1,33 @@
+{
+  "OwnCore": {
+    "InstanceName": "prod",
+    "DataDirectory": "/app/data",
+    "AttachmentsDirectory": "/app/attachments",
+    "BackupDirectory": "/app/backups",
+    "TempDirectory": "/app/tmp",
+    "StaticWorkspaceDirectory": "/app/wwwroot",
+    "Network": {
+      "BindAddress": "0.0.0.0",
+      "Port": 8080,
+      "AllowContainerWildcardBind": true
+    },
+    "Security": {
+      "SessionLifetimeMinutes": 60,
+      "EnableRestrictedTestTokens": false,
+      "OwnerCredentialEnvVar": "OWNCORE_OWNER_CREDENTIAL",
+      "OwnerApiTokenEnvVar": "OWNCORE_OWNER_API_TOKEN",
+      "RestrictedTestTokenEnvVar": "OWNCORE_TEST_RESTRICTED_TOKEN"
+    },
+    "Backup": {
+      "WriteDrainTimeoutSeconds": 10
+    },
+    "Logging": {
+      "EnableFileLogging": true,
+      "LogDirectory": "/app/logs",
+      "MaxFileSizeBytes": 10485760,
+      "MaxRetainedFiles": 10,
+      "MinimumLevel": "Information"
+    },
+    "Modules": {}
+  }
+}

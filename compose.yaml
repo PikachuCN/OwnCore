@@ -1,0 +1,107 @@
+# OwnCore 正式 Docker Compose 部署定义
+# 设计要点：
+# 1. 镜像必须显式固定版本号或 @sha256 digest（严禁默认或使用 :latest）。
+# 2. 宿主机回环可达 + 应用容器物理无公网默认路由：
+#    - owncore 仅挂在 internal: true 网络（owncore_internal），内核无默认路由，彻底阻止公网外发；
+#    - owncore-ingress 复用同一固定镜像的 --loopback-ingress-proxy 模式，仅将宿主机 127.0.0.1 端口转发至 owncore:8080，
+#      零数据卷挂载、零凭据接触、零第三方镜像依赖，解决单 internal 网络下 Docker 不发布端口（compose port 返回 :0）的问题。
+# 3. 最小权限与只读根文件系统：非 root UID/GID 1654:1654、read_only: true、cap_drop: ALL、no-new-privileges、禁止 777、禁止挂载 /app 或 Docker socket。
+# 4. 测试/生产实例隔离：通过 COMPOSE_PROJECT_NAME、OWNCORE_INSTANCE_NAME、OWNCORE_INSTANCE_DIR 与 OWNCORE_HOST_PORT 完全独立。
+
+name: ${COMPOSE_PROJECT_NAME:-owncore-prod}
+
+services:
+  owncore:
+    image: ${OWNCORE_IMAGE:?Must set OWNCORE_IMAGE to a pinned version tag or @sha256 digest}
+    user: "1654:1654"
+    read_only: true
+    init: true
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /app/tmp:rw,noexec,nosuid,size=128m
+    env_file:
+      - path: ${OWNCORE_SECRETS_FILE:-./instances/prod/secrets.env}
+        required: true
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      OWNCORE_CONFIG_PATH: /app/config/owncore.json
+      OwnCore__InstanceName: ${OWNCORE_INSTANCE_NAME:-prod}
+      OwnCore__DataDirectory: /app/data
+      OwnCore__AttachmentsDirectory: /app/attachments
+      OwnCore__BackupDirectory: /app/backups
+      OwnCore__Logging__EnableFileLogging: "true"
+      OwnCore__Logging__LogDirectory: /app/logs
+      OwnCore__TempDirectory: /app/tmp
+      OwnCore__StaticWorkspaceDirectory: /app/wwwroot
+      OwnCore__Network__BindAddress: "0.0.0.0"
+      OwnCore__Network__Port: "8080"
+      OwnCore__Network__AllowContainerWildcardBind: "true"
+      TMPDIR: /app/tmp
+    volumes:
+      - type: bind
+        source: ${OWNCORE_INSTANCE_DIR:-./instances/prod}/owncore.json
+        target: /app/config/owncore.json
+        read_only: true
+      - type: bind
+        source: ${OWNCORE_INSTANCE_DIR:-./instances/prod}/data
+        target: /app/data
+      - type: bind
+        source: ${OWNCORE_INSTANCE_DIR:-./instances/prod}/attachments
+        target: /app/attachments
+      - type: bind
+        source: ${OWNCORE_INSTANCE_DIR:-./instances/prod}/backups
+        target: /app/backups
+      - type: bind
+        source: ${OWNCORE_INSTANCE_DIR:-./instances/prod}/logs
+        target: /app/logs
+    networks:
+      - owncore_internal
+    healthcheck:
+      test: ["CMD", "dotnet", "/app/OwnCore.Host.dll", "--healthcheck", "http://127.0.0.1:8080/api/system/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  owncore-ingress:
+    image: ${OWNCORE_IMAGE:?Must set OWNCORE_IMAGE to a pinned version tag or @sha256 digest}
+    command:
+      - "--loopback-ingress-proxy"
+      - "--listen-port"
+      - "8080"
+      - "--upstream-host"
+      - "owncore"
+      - "--upstream-port"
+      - "8080"
+    user: "1654:1654"
+    read_only: true
+    init: true
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    depends_on:
+      owncore:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${OWNCORE_HOST_PORT:-5080}:8080"
+    networks:
+      - owncore_internal
+      - owncore_ingress
+
+networks:
+  owncore_internal:
+    driver: bridge
+    internal: true
+  owncore_ingress:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"

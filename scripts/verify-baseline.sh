@@ -19,7 +19,7 @@ dotnet restore OwnCore.sln --locked-mode
 dotnet build OwnCore.sln -c Release --no-restore
 
 echo "=== 3. 运行全部 Verifier 套件（-c Release --no-build --no-restore）==="
-for suite in arch-guard contracts sqlite-real host-auth all; do
+for suite in arch-guard contracts sqlite-real host-auth ops-migration all; do
   echo "--- Running Verifier suite: ${suite} ---"
   dotnet run --project tests/OwnCore.Verifier -c Release --no-build --no-restore -- --suite "${suite}"
 done

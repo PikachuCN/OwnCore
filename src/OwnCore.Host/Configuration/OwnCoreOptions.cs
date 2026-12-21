@@ -6,12 +6,48 @@ public sealed class OwnCoreOptions
 
     public string InstanceName { get; set; } = "local";
     public string DataDirectory { get; set; } = "instances/local/data";
+    public string? AttachmentsDirectory { get; set; }
     public string BackupDirectory { get; set; } = "instances/local/backups";
+    public string? TempDirectory { get; set; }
     public string? StaticWorkspaceDirectory { get; set; }
     public NetworkOptions Network { get; set; } = new();
     public SecurityOptions Security { get; set; } = new();
     public BackupOptions Backup { get; set; } = new();
+    public LoggingOptions Logging { get; set; } = new();
     public Dictionary<string, ModuleToggleOptions> Modules { get; set; } = new(StringComparer.Ordinal);
+
+    public string ResolveAttachmentsDirectory()
+    {
+        if (!string.IsNullOrWhiteSpace(AttachmentsDirectory))
+        {
+            return Path.GetFullPath(AttachmentsDirectory);
+        }
+
+        var parent = Path.GetDirectoryName(Path.GetFullPath(DataDirectory)) ?? Path.GetFullPath(".");
+        return Path.Combine(parent, "attachments");
+    }
+
+    public string ResolveLogDirectory()
+    {
+        if (!string.IsNullOrWhiteSpace(Logging.LogDirectory))
+        {
+            return Path.GetFullPath(Logging.LogDirectory);
+        }
+
+        var parent = Path.GetDirectoryName(Path.GetFullPath(DataDirectory)) ?? Path.GetFullPath(".");
+        return Path.Combine(parent, "logs");
+    }
+
+    public string ResolveTempDirectory()
+    {
+        if (!string.IsNullOrWhiteSpace(TempDirectory))
+        {
+            return Path.GetFullPath(TempDirectory);
+        }
+
+        var parent = Path.GetDirectoryName(Path.GetFullPath(DataDirectory)) ?? Path.GetFullPath(".");
+        return Path.Combine(parent, "tmp");
+    }
 }
 
 public sealed class NetworkOptions
@@ -41,6 +77,15 @@ public sealed class SecurityOptions
 public sealed class BackupOptions
 {
     public int WriteDrainTimeoutSeconds { get; set; } = 10;
+}
+
+public sealed class LoggingOptions
+{
+    public bool EnableFileLogging { get; set; } = true;
+    public string? LogDirectory { get; set; }
+    public long MaxFileSizeBytes { get; set; } = 10 * 1024 * 1024;
+    public int MaxRetainedFiles { get; set; } = 10;
+    public string MinimumLevel { get; set; } = "Information";
 }
 
 public sealed class ModuleToggleOptions

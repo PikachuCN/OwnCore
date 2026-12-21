@@ -43,10 +43,12 @@ jobs:
       - name: Run baseline verification (frontend + backend + Verifier + unknown suite negative)
         run: bash scripts/verify-baseline.sh
 
-      - name: Run workflow static validator and devctl automated self-tests
+      - name: Run workflow, Compose static validators and devctl/ops automated self-tests
         run: |
           node scripts/core/owncore-devctl.mjs validate-workflows
+          node scripts/core/owncore-ops.mjs validate-compose
           node scripts/tests/test-devctl.mjs
+          node scripts/tests/test-ops.mjs
 
       - name: Build controlled Git artifact report (code-only)
         run: |
@@ -106,6 +108,11 @@ jobs:
             --mode local-fast \
             --platform "${{ matrix.platform }}" \
             --output-dir "artifacts/ci-${{ matrix.arch }}"
+
+      - name: Run Linux Compose loopback, egress-isolation, persistence and restart/recreate verification
+        if: matrix.platform == 'linux/amd64'
+        run: |
+          OWNCORE_VERIFY_IMAGE="owncore:0.0.0-sha.${GITHUB_SHA:0:12}-amd64" bash scripts/verify-compose-linux.sh
 
       - name: Upload CI platform offline image archive and SHA256SUMS
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
