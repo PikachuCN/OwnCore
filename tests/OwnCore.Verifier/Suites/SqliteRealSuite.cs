@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using OwnCore.Core.Modules;
 using OwnCore.Host.Orchestration;
@@ -127,6 +129,55 @@ public static class SqliteRealSuite
             await utf8JsonOutput.WriteAsync("[{\"canceling\":true"u8.ToArray(), ct).ConfigureAwait(false);
             cts.Cancel();
             ct.ThrowIfCancellationRequested();
+        }
+
+        public Task ImportIntoCleanStoreAsync(Stream utf8JsonInput, CancellationToken ct = default) => Task.CompletedTask;
+    }
+
+    private sealed class RawBytesExporter(string moduleId, byte[] rawBytes, bool querySnapshotFirst = false) : IModuleExportParticipant
+    {
+        public string ModuleId { get; } = moduleId;
+
+        public async Task ExportFromSnapshotAsync(IModuleReadOnlySnapshotReader snapshotReader, Stream utf8JsonOutput, CancellationToken ct = default)
+        {
+            if (querySnapshotFirst)
+            {
+                _ = await snapshotReader.QueryAsync(
+                    "SELECT 1;",
+                    Array.Empty<SqlParam>(),
+                    r => r.GetInt32(0),
+                    ct).ConfigureAwait(false);
+            }
+
+            if (rawBytes.Length > 0)
+            {
+                await utf8JsonOutput.WriteAsync(rawBytes, ct).ConfigureAwait(false);
+            }
+        }
+
+        public Task ImportIntoCleanStoreAsync(Stream utf8JsonInput, CancellationToken ct = default) => Task.CompletedTask;
+    }
+
+    private sealed class CustomMaintenanceStub(ModuleDescriptor descriptor, Func<IModuleExportParticipant> factory) : IMaintenanceExportModule
+    {
+        public ModuleDescriptor Descriptor { get; } = descriptor;
+        public int MaintenanceExporterCreatedCount { get; private set; }
+
+        public IModuleExportParticipant CreateMaintenanceExporter()
+        {
+            MaintenanceExporterCreatedCount++;
+            return factory();
+        }
+    }
+
+    private sealed class CancelAfterValidWriteAlphaExporter(CancellationTokenSource cts) : IModuleExportParticipant
+    {
+        public string ModuleId => "alpha";
+
+        public async Task ExportFromSnapshotAsync(IModuleReadOnlySnapshotReader snapshotReader, Stream utf8JsonOutput, CancellationToken ct = default)
+        {
+            await utf8JsonOutput.WriteAsync("[]"u8.ToArray(), ct).ConfigureAwait(false);
+            cts.Cancel();
         }
 
         public Task ImportIntoCleanStoreAsync(Stream utf8JsonInput, CancellationToken ct = default) => Task.CompletedTask;
@@ -624,10 +675,317 @@ public static class SqliteRealSuite
                     && snapMods.Single(m => m.GetProperty("moduleId").GetString() == "gamma").GetProperty("exportStatus").GetString() == "no-database",
                     "显式仅快照清单准确区分有库 skipped-snapshot-only 与无库 no-database");
             }
+
+            // 13. 结构化导出 JSON 完整性校验：Host 发布导出文件与完成清单前必须验证非空且为单个完整 UTF-8 JSON 值（覆盖启用与维护导出）
+            // 13a. 启用库 alpha 各类非法导出负向用例（无输出、空白、单字节/多形态截断、尾随垃圾、多根值、注释、跨块尾随垃圾、非法 UTF-8 与 BOM）
+            var invalidEnabledCases = new (string CaseName, string Label, byte[] Bytes, bool QueryFirst)[]
+            {
+                ("empty-0-bytes", "启用导出无输出(0字节)", Array.Empty<byte>(), true),
+                ("whitespace-only", "启用导出仅空白字符", "   \r\n\t  "u8.ToArray(), false),
+                ("single-brace", "启用导出单字节截断({)", "{"u8.ToArray(), true),
+                ("truncated-container", "启用导出未闭合容器", "[{\"id\":1"u8.ToArray(), false),
+                ("truncated-string", "启用导出未闭合字符串", "{\"note\":\"unterminated"u8.ToArray(), false),
+                ("trailing-comma", "启用导出尾随逗号", "[1,2,]"u8.ToArray(), false),
+                ("trailing-garbage", "启用导出尾随垃圾文本", "[] trailing-garbage"u8.ToArray(), false),
+                ("multiple-root-values", "启用导出双根值拼贴({} {})", "{} {}"u8.ToArray(), false),
+                ("multiple-root-arrays", "启用导出双数组拼贴([] [])", "[] []"u8.ToArray(), false),
+                ("trailing-comment", "启用导出尾随注释", "[] // trailing-comment"u8.ToArray(), false),
+                ("trailing-garbage-after-70kb-ws", "启用导出跨64KiB空白后尾随垃圾", BuildTrailingGarbageAfterLargeWhitespace(), false),
+                ("invalid-utf8-byte", "启用导出字符串内非法UTF-8字节", new byte[] { (byte)'[', (byte)'"', 0xFF, (byte)'"', (byte)']' }, false),
+                ("utf8-bom-prefix", "启用导出含UTF-8 BOM前缀", new byte[] { 0xEF, 0xBB, 0xBF, (byte)'[', (byte)']' }, false)
+            };
+
+            foreach (var invalidCase in invalidEnabledCases)
+            {
+                var caseRoot = Path.Combine(backupDir, $"json-invalid-enabled-{invalidCase.CaseName}");
+                var rejected = false;
+                string? rejectedModuleId = null;
+                var messageContainsModuleId = false;
+
+                try
+                {
+                    await orchestrator.ExecuteConsistentBackupAsync(
+                        $"test-json-{invalidCase.CaseName}",
+                        dataDir,
+                        caseRoot,
+                        plan,
+                        new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal)
+                        {
+                            ["alpha"] = new RawBytesExporter("alpha", invalidCase.Bytes, invalidCase.QueryFirst)
+                        },
+                        TimeSpan.FromSeconds(10));
+                }
+                catch (BackupIncompleteException ex)
+                {
+                    rejected = true;
+                    rejectedModuleId = ex.ModuleId;
+                    messageContainsModuleId = ex.Message.Contains("alpha", StringComparison.Ordinal);
+                }
+
+                var caseManifests = Directory.Exists(caseRoot)
+                    ? Directory.GetFiles(caseRoot, $"{HostBackupOrchestrator.FullManifestFileName}*", SearchOption.AllDirectories)
+                    : Array.Empty<string>();
+                var caseExportFiles = Directory.Exists(caseRoot)
+                    ? Directory.GetFiles(caseRoot, "*.export.json*", SearchOption.AllDirectories)
+                    : Array.Empty<string>();
+                var caseTempFiles = Directory.Exists(caseRoot)
+                    ? Directory.GetFiles(caseRoot, "*.tmp", SearchOption.AllDirectories)
+                    : Array.Empty<string>();
+
+                ctx.AssertTrue(
+                    rejected
+                    && rejectedModuleId == "alpha"
+                    && messageContainsModuleId
+                    && !gate.IsPaused
+                    && caseManifests.Length == 0
+                    && caseExportFiles.Length == 0
+                    && caseTempFiles.Length == 0,
+                    $"导出 JSON 校验拦截({invalidCase.Label})：抛 BackupIncompleteException(alpha)、无 manifest.json、无残留导出/临时文件且停写已释放");
+            }
+
+            // 13b. 禁用维护导出 IMaintenanceExportModule 共用同一 JSON 校验（alpha 合法而 beta 维护导出非法时，整体 Fail-Closed 且连同前置暂存一并清理）
+            var invalidMaintenanceCases = new (string CaseName, string Label, byte[] Bytes)[]
+            {
+                ("empty-0-bytes", "维护导出无输出(0字节)", Array.Empty<byte>()),
+                ("single-brace", "维护导出单字节截断({)", "{"u8.ToArray()),
+                ("trailing-garbage", "维护导出尾随垃圾", "[] extra"u8.ToArray())
+            };
+
+            foreach (var maintCase in invalidMaintenanceCases)
+            {
+                var badBetaStub = new CustomMaintenanceStub(
+                    new ModuleDescriptor("beta", "0.1.0", "1.0"),
+                    () => new RawBytesExporter("beta", maintCase.Bytes, querySnapshotFirst: true));
+                var badMaintPlan = ModuleBootstrapper.BuildPlan(
+                    new IOwnCoreModuleDescriptorProvider[]
+                    {
+                        new DescriptorOnlyStub(new ModuleDescriptor("alpha", "0.1.0", "1.0")),
+                        badBetaStub,
+                        gammaStub
+                    },
+                    new Dictionary<string, bool> { ["alpha"] = true, ["beta"] = false, ["gamma"] = false });
+
+                var caseRoot = Path.Combine(backupDir, $"json-invalid-maint-{maintCase.CaseName}");
+                var rejected = false;
+                string? rejectedModuleId = null;
+                var messageContainsModuleId = false;
+
+                try
+                {
+                    await orchestrator.ExecuteConsistentBackupAsync(
+                        $"test-json-maint-{maintCase.CaseName}",
+                        dataDir,
+                        caseRoot,
+                        badMaintPlan,
+                        exporters,
+                        TimeSpan.FromSeconds(10));
+                }
+                catch (BackupIncompleteException ex)
+                {
+                    rejected = true;
+                    rejectedModuleId = ex.ModuleId;
+                    messageContainsModuleId = ex.Message.Contains("beta", StringComparison.Ordinal);
+                }
+
+                var caseManifests = Directory.Exists(caseRoot)
+                    ? Directory.GetFiles(caseRoot, $"{HostBackupOrchestrator.FullManifestFileName}*", SearchOption.AllDirectories)
+                    : Array.Empty<string>();
+                var caseExportFiles = Directory.Exists(caseRoot)
+                    ? Directory.GetFiles(caseRoot, "*.export.json*", SearchOption.AllDirectories)
+                    : Array.Empty<string>();
+                var caseTempFiles = Directory.Exists(caseRoot)
+                    ? Directory.GetFiles(caseRoot, "*.tmp", SearchOption.AllDirectories)
+                    : Array.Empty<string>();
+
+                ctx.AssertTrue(
+                    rejected
+                    && badBetaStub.MaintenanceExporterCreatedCount == 1
+                    && rejectedModuleId == "beta"
+                    && messageContainsModuleId
+                    && !gate.IsPaused
+                    && caseManifests.Length == 0
+                    && caseExportFiles.Length == 0
+                    && caseTempFiles.Length == 0,
+                    $"维护导出共用 JSON 校验({maintCase.Label})：抛 BackupIncompleteException(beta)、零 manifest.json、清理全部导出/临时文件且停写已释放");
+            }
+
+            // 13c. 导出 JSON 校验失败后主库继续写入实证
+            await alphaExec.ExecuteInTransactionAsync(async (s, ct) =>
+            {
+                return await s.ExecuteNonQueryAsync(
+                    "INSERT INTO alpha_records (entry_id, revision, payload) VALUES (@e, @r, @p);",
+                    new[] { new SqlParam("@e", "mem_019b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"), new SqlParam("@r", 4L), new SqlParam("@p", "post-invalid-json-write-ok") },
+                    ct);
+            });
+            var countAfterInvalidJsonReject = Convert.ToInt64(await alphaExec.ExecuteScalarAsync("SELECT COUNT(*) FROM alpha_records;", Array.Empty<SqlParam>()));
+            ctx.AssertEqual(4L, countAfterInvalidJsonReject, "导出 JSON 校验失败恢复验证：连续拦截非法导出后主库仍可立即正常写入");
+
+            // 13d. 导出 JSON 校验正向用例：合法空集合（启用 []、维护 {} 及含前后空白的合法空集合）正常发布与摘要一致
+            var emptyCollectionCases = new (string CaseName, string Label, byte[] AlphaBytes, byte[] BetaBytes)[]
+            {
+                ("compact", "紧凑空集合([] / {})", "[]"u8.ToArray(), "{}"u8.ToArray()),
+                ("padded", "带前后空白空集合", "  \r\n [] \t\n "u8.ToArray(), " \t {} \r\n "u8.ToArray())
+            };
+
+            foreach (var emptyCase in emptyCollectionCases)
+            {
+                var emptyBetaStub = new CustomMaintenanceStub(
+                    new ModuleDescriptor("beta", "0.1.0", "1.0"),
+                    () => new RawBytesExporter("beta", emptyCase.BetaBytes));
+                var emptyPlan = ModuleBootstrapper.BuildPlan(
+                    new IOwnCoreModuleDescriptorProvider[]
+                    {
+                        new DescriptorOnlyStub(new ModuleDescriptor("alpha", "0.1.0", "1.0")),
+                        emptyBetaStub,
+                        gammaStub
+                    },
+                    new Dictionary<string, bool> { ["alpha"] = true, ["beta"] = false, ["gamma"] = false });
+
+                var emptyRoot = Path.Combine(backupDir, $"json-valid-empty-{emptyCase.CaseName}");
+                var emptyManifest = await orchestrator.ExecuteConsistentBackupAsync(
+                    $"test-json-empty-{emptyCase.CaseName}",
+                    dataDir,
+                    emptyRoot,
+                    emptyPlan,
+                    new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal)
+                    {
+                        ["alpha"] = new RawBytesExporter("alpha", emptyCase.AlphaBytes)
+                    },
+                    TimeSpan.FromSeconds(10));
+
+                var emptyBackupDir = Path.Combine(emptyRoot, emptyManifest.BackupId);
+                var emptyManifestPath = Path.Combine(emptyBackupDir, HostBackupOrchestrator.FullManifestFileName);
+                var emptyAlphaPath = Path.Combine(emptyBackupDir, "export", "alpha.export.json");
+                var emptyBetaPath = Path.Combine(emptyBackupDir, "export", "beta.export.json");
+                var emptyAlphaEntry = emptyManifest.Modules.Single(m => m.ModuleId == "alpha");
+                var emptyBetaEntry = emptyManifest.Modules.Single(m => m.ModuleId == "beta");
+
+                ctx.AssertTrue(
+                    File.Exists(emptyManifestPath)
+                    && File.Exists(emptyAlphaPath)
+                    && File.Exists(emptyBetaPath)
+                    && emptyAlphaEntry.ExportStatus == "exported"
+                    && emptyBetaEntry.ExportStatus == "exported"
+                    && emptyAlphaEntry.ExportSha256 == await SqliteSingleDbBackupService.ComputeSha256HexAsync(emptyAlphaPath)
+                    && emptyBetaEntry.ExportSha256 == await SqliteSingleDbBackupService.ComputeSha256HexAsync(emptyBetaPath),
+                    $"导出 JSON 合法空集合正例({emptyCase.Label})：启用与维护导出均正常落盘、摘要一致且生成全量清单");
+            }
+
+            // 13e. 大文件流式与多字节 UTF-8 跨 64 KiB 缓冲边界正例（含 > 80 KiB 单字符串令牌与跨块中文/表情）
+            var largeValidJsonBytes = BuildLargeCrossChunkUtf8Json();
+            ctx.AssertTrue(
+                largeValidJsonBytes.Length > 128 * 1024
+                && largeValidJsonBytes[65535] == 0xE4
+                && largeValidJsonBytes[65536] == 0xB8
+                && largeValidJsonBytes[65537] == 0xAD,
+                "大文件流式导出测试夹具自检：3 字节 UTF-8 中文字符真实横跨 64 KiB 读取边界");
+            var largeValidRoot = Path.Combine(backupDir, "json-valid-large-utf8");
+            var largeManifest = await orchestrator.ExecuteConsistentBackupAsync(
+                "test-json-large-utf8",
+                dataDir,
+                largeValidRoot,
+                plan,
+                new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal)
+                {
+                    ["alpha"] = new RawBytesExporter("alpha", largeValidJsonBytes)
+                },
+                TimeSpan.FromSeconds(10));
+
+            var largeExportPath = Path.Combine(largeValidRoot, largeManifest.BackupId, "export", "alpha.export.json");
+            var largeAlphaEntry = largeManifest.Modules.Single(m => m.ModuleId == "alpha");
+            var largeDiskHash = await SqliteSingleDbBackupService.ComputeSha256HexAsync(largeExportPath);
+            using (var largeDoc = JsonDocument.Parse(await File.ReadAllBytesAsync(largeExportPath)))
+            {
+                var hugeText = largeDoc.RootElement.GetProperty("hugeText").GetString();
+                var tailItems = largeDoc.RootElement.GetProperty("tailItems").GetArrayLength();
+                ctx.AssertTrue(
+                    largeAlphaEntry.ExportStatus == "exported"
+                    && largeAlphaEntry.ExportSha256 == largeDiskHash
+                    && hugeText is not null
+                    && hugeText.Contains("中文跨块校验😀", StringComparison.Ordinal)
+                    && tailItems == 64,
+                    "大文件流式导出正例：跨 64KiB 单字符串令牌与多字节 UTF-8 边界校验通过且流式 SHA-256 与磁盘复算完全一致");
+            }
+
+            // 13f. 校验前/校验中取消保护：导出器写完合法 JSON 后取消，以及直接以已取消令牌进入流式校验
+            var cancelBeforeValidateRoot = Path.Combine(backupDir, "json-cancel-after-write");
+            var cancelAfterWriteTriggered = false;
+            using (var postWriteCts = new CancellationTokenSource())
+            {
+                try
+                {
+                    await orchestrator.ExecuteConsistentBackupAsync(
+                        "test-json-cancel-after-write",
+                        dataDir,
+                        cancelBeforeValidateRoot,
+                        plan,
+                        new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal)
+                        {
+                            ["alpha"] = new CancelAfterValidWriteAlphaExporter(postWriteCts)
+                        },
+                        TimeSpan.FromSeconds(10),
+                        postWriteCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelAfterWriteTriggered = true;
+                }
+            }
+
+            var cancelAfterWriteManifests = Directory.Exists(cancelBeforeValidateRoot)
+                ? Directory.GetFiles(cancelBeforeValidateRoot, $"{HostBackupOrchestrator.FullManifestFileName}*", SearchOption.AllDirectories)
+                : Array.Empty<string>();
+            var cancelAfterWriteExports = Directory.Exists(cancelBeforeValidateRoot)
+                ? Directory.GetFiles(cancelBeforeValidateRoot, "*.export.json*", SearchOption.AllDirectories)
+                : Array.Empty<string>();
+            ctx.AssertTrue(
+                cancelAfterWriteTriggered && !gate.IsPaused && cancelAfterWriteManifests.Length == 0 && cancelAfterWriteExports.Length == 0,
+                "导出校验前取消保护：写完后取消抛出 OperationCanceledException、清理临时文件且零 manifest.json");
+
+            var directValidateCanceled = false;
+            using (var alreadyCanceledCts = new CancellationTokenSource())
+            {
+                alreadyCanceledCts.Cancel();
+                try
+                {
+                    await HostBackupOrchestrator.ValidateAndHashUtf8JsonExportAsync("alpha", largeExportPath, alreadyCanceledCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    directValidateCanceled = true;
+                }
+            }
+            ctx.AssertTrue(directValidateCanceled, "流式 JSON 校验取消响应：已取消令牌立即抛出 OperationCanceledException（不误判为成功或吞掉取消）");
         }
         finally
         {
             VerifierContext.SafeDeleteMarkedTempDirectory(ctx.RepoRoot, tempDir);
         }
+    }
+
+    private static byte[] BuildTrailingGarbageAfterLargeWhitespace()
+    {
+        var sb = new StringBuilder(72 * 1024);
+        sb.Append("[]");
+        sb.Append(' ', 70 * 1024);
+        sb.Append("garbage");
+        return Encoding.UTF8.GetBytes(sb.ToString());
+    }
+
+    private static byte[] BuildLargeCrossChunkUtf8Json()
+    {
+        // 精确构造跨越 64 KiB 缓冲边界的原始多字节 UTF-8（'中' = 0xE4 0xB8 0xAD 落于 65535..65537）与超长单字符串令牌（> 80 KiB）
+        var prefix = "{\"hugeText\":\"";
+        var padToBoundary = new string('a', (64 * 1024) - prefix.Length - 1);
+        var hugePayload = padToBoundary + "中文跨块校验😀" + new string('b', 20 * 1024);
+        var tailItems = Enumerable.Range(0, 64)
+            .Select(i => new { idx = i, text = $"item-{i}-记录-😀-" + new string('x', 1024) })
+            .ToArray();
+        var options = new JsonSerializerOptions
+        {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        };
+        var json = JsonSerializer.Serialize(new { hugeText = hugePayload, tailItems }, options) + "  \r\n";
+        return Encoding.UTF8.GetBytes(json);
     }
 }
