@@ -14,6 +14,7 @@ import { generateReleaseChangelog } from './changelog.mjs';
 import { verifyArtifactsDir } from './build.mjs';
 import { validateOriginUrls } from './push.mjs';
 import { isValidSha256Digest, verifyGhcrIndexAgainstManifest } from './release-merge.mjs';
+import { isAttestationDescriptor } from './oci-inspect.mjs';
 
 export const RELEASE_CHANNELS = Object.freeze(['ci-dispatch', 'github-api']);
 const DEFAULT_REPOSITORY_SLUG = 'PikachuCN/OwnCore';
@@ -210,7 +211,7 @@ export function createGitHubClient({
       const digest = res.headers.get('docker-content-digest') || null;
       const manifests = Array.isArray(data?.manifests) ? data.manifests : [];
       const platforms = manifests
-        .filter((m) => m?.platform?.os && m?.platform?.architecture && m.platform.os !== 'unknown')
+        .filter((m) => !isAttestationDescriptor(m) && m?.platform?.os && m?.platform?.architecture)
         .map((m) => `${m.platform.os}/${m.platform.architecture}`);
       const configDigest = data?.config?.digest || null;
       return {
@@ -221,6 +222,7 @@ export function createGitHubClient({
         platforms,
         manifests,
         configDigest,
+        body: data,
       };
     },
   };

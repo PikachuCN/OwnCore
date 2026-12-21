@@ -7,8 +7,13 @@ import {
   verifyGzipArchiveIntegrity,
   writeSha256Sums,
 } from './common.mjs';
+import {
+  inspectImageArchiveForPlatform,
+  isAttestationDescriptor,
+  isValidDigest,
+  resolveRegistryPlatformIdentity,
+} from './oci-inspect.mjs';
 
-const SHA256_DIGEST_REGEX = /^sha256:[0-9a-f]{64}$/;
 const REQUIRED_VERIFICATION_GATES = Object.freeze([
   'controlledGitSource',
   'frontend',
@@ -20,7 +25,7 @@ const REQUIRED_VERIFICATION_GATES = Object.freeze([
 ]);
 
 export function isValidSha256Digest(value) {
-  return typeof value === 'string' && SHA256_DIGEST_REGEX.test(value.trim());
+  return isValidDigest(value);
 }
 
 /**
@@ -119,8 +124,8 @@ export async function mergeAndValidatePlatformBundles({
       errors.push(`平台 ${p.platform} 未完成原生 SQLite 实测验证。`);
     }
 
-    // 区分并核验不可变标识：archiveSha256 / imageConfigDigest / registryManifestDigest / registryManifestConfigDigest
-    const imageConfigDigest = p.imageConfigDigest || p.imageId;
+    // 区分并核验不可变标识：localImageId / archiveSha256 / archiveIndexDigest / archivePlatformManifestDigest / imageConfigDigest / registryManifestDigest / registryManifestConfigDigest
+    const imageConfigDigest = p.imageConfigDigest;
     if (!isValidSha256Digest(imageConfigDigest)) {
       errors.push(`平台 ${p.platform} 缺少合法的不可变镜像 config digest (imageConfigDigest)：${imageConfigDigest}`);
     }
@@ -135,7 +140,7 @@ export async function mergeAndValidatePlatformBundles({
       );
     }
 
-    // 校验离线归档文件存在、大小、SHA-256 与 gzip 完整性
+    // 校验离线归档文件存在、大小、SHA-256、gzip 完整性及归档内真实 OCI 配置摘要
     const archivePath = p.archiveFile ? path.join(dir, p.archiveFile) : null;
     if (!archivePath || !fs.existsSync(archivePath)) {
       errors.push(`平台 ${p.platform} 离线镜像归档不存在：${p.archiveFile}`);
@@ -152,15 +157,39 @@ export async function mergeAndValidatePlatformBundles({
     const gzCheck = await verifyGzipArchiveIntegrity(archivePath);
     if (!gzCheck.ok) {
       errors.push(`平台 ${p.platform} 离线归档完整性失败：${gzCheck.error}`);
+    } else {
+      const archiveOci = await inspectImageArchiveForPlatform(archivePath, p.platform);
+      if (!archiveOci.ok) {
+        for (const e of archiveOci.errors) {
+          errors.push(`平台 ${p.platform} 离线归档 OCI 校验失败：${e}`);
+        }
+      } else {
+        if (isValidSha256Digest(imageConfigDigest) && archiveOci.imageConfigDigest !== imageConfigDigest) {
+          errors.push(
+            `平台 ${p.platform} 离线归档真实配置摘要与清单不符：manifest=${imageConfigDigest}, archive=${archiveOci.imageConfigDigest}`
+          );
+        }
+        if (p.archivePlatformManifestDigest && archiveOci.platformManifestDigest !== p.archivePlatformManifestDigest) {
+          errors.push(
+            `平台 ${p.platform} 离线归档平台清单摘要不符：manifest=${p.archivePlatformManifestDigest}, archive=${archiveOci.platformManifestDigest}`
+          );
+        }
+      }
     }
 
     mergedPlatforms.push({
       platform: p.platform,
       rid: p.rid,
       imageTag: p.imageTag,
-      imageId: imageConfigDigest,
+      localImageId: p.localImageId ?? null,
+      localDescriptorMediaType: p.localDescriptorMediaType ?? null,
+      archiveFormat: p.archiveFormat ?? 'oci',
+      archiveIndexDigest: p.archiveIndexDigest ?? null,
+      archivePlatformManifestDigest: p.archivePlatformManifestDigest ?? null,
       imageConfigDigest,
       rootfsDiffIds: Array.isArray(p.rootfsDiffIds) ? p.rootfsDiffIds : [],
+      registryTopLevelDigest: p.registryTopLevelDigest ?? p.registryManifestDigest,
+      registryIndexDigest: p.registryIndexDigest ?? null,
       registryManifestDigest: p.registryManifestDigest,
       registryManifestConfigDigest: p.registryManifestConfigDigest,
       repoDigest: `${imageRepository}@${p.registryManifestDigest}`,
@@ -268,11 +297,21 @@ export async function verifyGhcrIndexAgainstManifest({
   }
 
   const rawManifests = Array.isArray(indexRes.manifests) ? indexRes.manifests : [];
-  const remotePlatformToDigest = new Map();
+  // 先校验顶层索引不含同平台重复的非证明条目（排除 attestation-manifest / unknown platform）
+  const seenNonAttestation = new Map();
+  let skippedAttestations = 0;
   for (const m of rawManifests) {
-    if (m?.platform?.os && m?.platform?.architecture && m.platform.os !== 'unknown') {
+    if (isAttestationDescriptor(m)) {
+      skippedAttestations++;
+      continue;
+    }
+    if (m?.platform?.os && m?.platform?.architecture) {
       const key = `${m.platform.os}/${m.platform.architecture}`;
-      remotePlatformToDigest.set(key, m.digest);
+      if (seenNonAttestation.has(key)) {
+        errors.push(`GHCR 索引 '${tagOrDigest}' 对平台 ${key} 存在多条非证明清单（歧义拒绝）：${seenNonAttestation.get(key)}, ${m.digest}`);
+      } else {
+        seenNonAttestation.set(key, m.digest);
+      }
     }
   }
 
@@ -282,48 +321,49 @@ export async function verifyGhcrIndexAgainstManifest({
     errors.push('build-manifest.json 缺少平台列表，无法核对 GHCR 索引映射。');
   }
 
-  for (const plat of expectedPlatforms) {
-    const remoteDigest = remotePlatformToDigest.get(plat.platform);
-    if (!remoteDigest) {
-      errors.push(`GHCR 索引 '${tagOrDigest}' 缺少已验收平台映射：${plat.platform}`);
-      continue;
+  const fetchRawManifest = async (ref) => {
+    if (ref === tagOrDigest) {
+      return {
+        found: indexRes.found,
+        digest: indexRes.digest,
+        mediaType: indexRes.mediaType,
+        body: indexRes.body || { mediaType: indexRes.mediaType, manifests: indexRes.manifests, config: indexRes.configDigest ? { digest: indexRes.configDigest } : undefined },
+      };
     }
+    const r = await client.inspectGhcrManifest(ref);
+    if (!r.found) return { found: false };
+    return {
+      found: true,
+      digest: r.digest,
+      mediaType: r.mediaType,
+      body: r.body || { mediaType: r.mediaType, manifests: r.manifests, config: r.configDigest ? { digest: r.configDigest } : undefined },
+    };
+  };
 
+  for (const plat of expectedPlatforms) {
     const expectedPlatformDigest =
       plat.registryManifestDigest || buildManifest?.ghcr?.expectedPlatformManifests?.[plat.platform] || null;
-    if (expectedPlatformDigest && remoteDigest !== expectedPlatformDigest) {
-      errors.push(
-        `GHCR 索引平台 ${plat.platform} 映射 digest 不匹配（疑似替换镜像）：expected=${expectedPlatformDigest}, actual=${remoteDigest}`
-      );
-      continue;
-    }
-
-    // 进一步回读平台 manifest 校验 config.digest === imageConfigDigest
     const expectedConfigDigest =
-      plat.imageConfigDigest || plat.imageId || buildManifest?.ghcr?.expectedPlatformConfigs?.[plat.platform] || null;
-    let remoteConfigDigest = null;
-    if (expectedConfigDigest && typeof client.inspectGhcrManifest === 'function') {
-      const platManifest = await client.inspectGhcrManifest(remoteDigest);
-      if (!platManifest.found) {
-        errors.push(`GHCR 无法回读平台 ${plat.platform} 清单对象：${remoteDigest}`);
-        continue;
-      }
-      remoteConfigDigest = platManifest.configDigest || null;
-      if (!isValidSha256Digest(remoteConfigDigest)) {
-        errors.push(`GHCR 平台 ${plat.platform} 清单 (${remoteDigest}) 缺少合法 config.digest。`);
-        continue;
-      }
-      if (remoteConfigDigest !== expectedConfigDigest) {
-        errors.push(
-          `GHCR 平台 ${plat.platform} 镜像 config.digest 不匹配（测试对象与发布对象不一致）：expected=${expectedConfigDigest}, actual=${remoteConfigDigest}`
-        );
-        continue;
-      }
+      plat.imageConfigDigest || buildManifest?.ghcr?.expectedPlatformConfigs?.[plat.platform] || null;
+
+    const resolved = await resolveRegistryPlatformIdentity({
+      fetchRawManifest,
+      topLevelRef: tagOrDigest,
+      targetPlatform: plat.platform,
+      expectedConfigDigest,
+      expectedPlatformManifestDigest: expectedPlatformDigest,
+    });
+
+    if (!resolved.ok) {
+      errors.push(...resolved.errors);
+      continue;
     }
 
     verifiedMappings[plat.platform] = {
-      registryManifestDigest: remoteDigest,
-      imageConfigDigest: remoteConfigDigest || expectedConfigDigest,
+      registryTopLevelDigest: resolved.registryTopLevelDigest,
+      registryIndexDigest: resolved.registryIndexDigest,
+      registryManifestDigest: resolved.registryPlatformManifestDigest,
+      imageConfigDigest: resolved.registryPlatformConfigDigest,
     };
   }
 
@@ -332,6 +372,7 @@ export async function verifyGhcrIndexAgainstManifest({
     errors,
     indexDigest: indexRes.digest,
     mediaType: indexRes.mediaType,
+    skippedAttestations,
     platforms: Object.keys(verifiedMappings).sort(),
     platformMappings: verifiedMappings,
   };

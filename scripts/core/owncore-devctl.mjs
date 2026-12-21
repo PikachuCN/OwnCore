@@ -7,10 +7,15 @@ import {
   inspectToolchain,
   parseCliArgs,
   promptLine,
+  runCommand,
   writeSha256Sums,
 } from './lib/common.mjs';
 import { runBuild, verifyArtifactsDir } from './lib/build.mjs';
 import { generateReleaseChangelog } from './lib/changelog.mjs';
+import {
+  inspectImageArchiveForPlatform,
+  resolveRegistryPlatformIdentity,
+} from './lib/oci-inspect.mjs';
 import { runPush } from './lib/push.mjs';
 import { runRelease } from './lib/release.mjs';
 import { isValidSha256Digest, mergeAndValidatePlatformBundles } from './lib/release-merge.mjs';
@@ -296,6 +301,146 @@ async function main() {
         confirmRelease: typeof flags['confirm-release'] === 'string' ? flags['confirm-release'] : null,
       });
       process.exit(res.exitCode);
+      break;
+    }
+
+    case 'inspect-archive': {
+      if (typeof flags.archive !== 'string' || typeof flags.platform !== 'string') {
+        console.error('[FAIL] inspect-archive 需要参数：--archive <path.docker.tar.gz|.tar> --platform <linux/amd64|linux/arm64>');
+        process.exit(EXIT_CODES.BLOCKED);
+      }
+      const res = await inspectImageArchiveForPlatform(path.resolve(flags.archive), flags.platform);
+      if (!res.ok) {
+        for (const e of res.errors) console.error(`[FAIL] ${e}`);
+        process.exit(EXIT_CODES.FAIL);
+      }
+      console.log(JSON.stringify(res, null, 2));
+      process.exit(EXIT_CODES.OK);
+      break;
+    }
+
+    case 'resolve-registry-platform': {
+      if (
+        typeof flags['manifest-path'] !== 'string' ||
+        typeof flags['image-repo'] !== 'string' ||
+        typeof flags['staging-ref'] !== 'string' ||
+        typeof flags.platform !== 'string' ||
+        typeof flags['digest-out'] !== 'string'
+      ) {
+        console.error(
+          '[FAIL] resolve-registry-platform 需要参数：--manifest-path <build-manifest.json> --image-repo <repo> --staging-ref <ref> --platform <linux/amd64|linux/arm64> --digest-out <file>'
+        );
+        process.exit(EXIT_CODES.BLOCKED);
+      }
+      const manifestPath = path.resolve(flags['manifest-path']);
+      const manifestDir = path.dirname(manifestPath);
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      const platEntry = manifest.platforms?.find((p) => p.platform === flags.platform) || manifest.platforms?.[0];
+      if (!platEntry || !isValidSha256Digest(platEntry.imageConfigDigest)) {
+        console.error(`[FAIL] 清单缺少平台 ${flags.platform} 的合法真实配置摘要 imageConfigDigest。`);
+        process.exit(EXIT_CODES.FAIL);
+      }
+      const imageRepo = flags['image-repo'].trim();
+      const stagingRef = flags['staging-ref'].trim();
+
+      const fetchViaImagetools = async (ref) => {
+        const fullRef = ref.startsWith('sha256:') ? `${imageRepo}@${ref}` : ref;
+        const cmdRes = runCommand('docker', ['buildx', 'imagetools', 'inspect', '--raw', fullRef], { allowFailure: true });
+        if (cmdRes.status !== 0) {
+          return { found: false };
+        }
+        return {
+          found: true,
+          rawBytes: Buffer.from(cmdRes.stdout, 'utf8'),
+        };
+      };
+
+      const resolved = await resolveRegistryPlatformIdentity({
+        fetchRawManifest: fetchViaImagetools,
+        topLevelRef: stagingRef,
+        targetPlatform: flags.platform,
+        expectedConfigDigest: platEntry.imageConfigDigest,
+      });
+      if (!resolved.ok) {
+        for (const e of resolved.errors) console.error(`[FAIL] ${e}`);
+        process.exit(EXIT_CODES.FAIL);
+      }
+
+      platEntry.registryTopLevelDigest = resolved.registryTopLevelDigest;
+      platEntry.registryIndexDigest = resolved.registryIndexDigest;
+      platEntry.registryManifestDigest = resolved.registryPlatformManifestDigest;
+      platEntry.registryManifestConfigDigest = resolved.registryPlatformConfigDigest;
+      platEntry.repoDigest = `${imageRepo}@${resolved.registryPlatformManifestDigest}`;
+
+      fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+      fs.writeFileSync(path.resolve(flags['digest-out']), `${resolved.registryPlatformManifestDigest}\n`, 'utf8');
+      await writeSha256Sums(manifestDir, ['build-manifest.json', ...manifest.platforms.map((p) => p.archiveFile)]);
+
+      console.log(
+        `[PASS] 远端平台分层校验通过 (${flags.platform}, topLevelKind=${resolved.topLevelKind}):\n` +
+          `       registryTopLevelDigest=${resolved.registryTopLevelDigest}\n` +
+          `       registryIndexDigest=${resolved.registryIndexDigest ?? 'none'}\n` +
+          `       registryPlatformManifestDigest=${resolved.registryPlatformManifestDigest}\n` +
+          `       registryPlatformConfigDigest=${resolved.registryPlatformConfigDigest} (== tested imageConfigDigest)`
+      );
+      process.exit(EXIT_CODES.OK);
+      break;
+    }
+
+    case 'verify-registry-index': {
+      if (
+        typeof flags['image-repo'] !== 'string' ||
+        typeof flags['index-digest'] !== 'string' ||
+        typeof flags['artifacts-dir'] !== 'string'
+      ) {
+        console.error(
+          '[FAIL] verify-registry-index 需要参数：--image-repo <repo> --index-digest <sha256:...> --artifacts-dir <dir>'
+        );
+        process.exit(EXIT_CODES.BLOCKED);
+      }
+      const imageRepo = flags['image-repo'].trim();
+      const indexDigest = flags['index-digest'].trim();
+      const artDir = path.resolve(flags['artifacts-dir']);
+      const manifest = JSON.parse(fs.readFileSync(path.join(artDir, 'build-manifest.json'), 'utf8'));
+
+      const fetchViaImagetools = async (ref) => {
+        const fullRef = ref.startsWith('sha256:') ? `${imageRepo}@${ref}` : ref;
+        const cmdRes = runCommand('docker', ['buildx', 'imagetools', 'inspect', '--raw', fullRef], { allowFailure: true });
+        if (cmdRes.status !== 0) {
+          return { found: false };
+        }
+        return {
+          found: true,
+          rawBytes: Buffer.from(cmdRes.stdout, 'utf8'),
+        };
+      };
+
+      const errors = [];
+      const mappings = {};
+      for (const plat of manifest.platforms || []) {
+        const resolved = await resolveRegistryPlatformIdentity({
+          fetchRawManifest: fetchViaImagetools,
+          topLevelRef: indexDigest,
+          targetPlatform: plat.platform,
+          expectedConfigDigest: plat.imageConfigDigest,
+          expectedPlatformManifestDigest: plat.registryManifestDigest,
+        });
+        if (!resolved.ok) {
+          errors.push(...resolved.errors);
+        } else {
+          mappings[plat.platform] = {
+            platformManifestDigest: resolved.registryPlatformManifestDigest,
+            imageConfigDigest: resolved.registryPlatformConfigDigest,
+          };
+        }
+      }
+
+      if (errors.length > 0) {
+        for (const e of errors) console.error(`[FAIL] ${e}`);
+        process.exit(EXIT_CODES.FAIL);
+      }
+      console.log(`[PASS] 多架构远端索引回读与双平台 config.digest 校验通过 (${indexDigest}):`, mappings);
+      process.exit(EXIT_CODES.OK);
       break;
     }
 

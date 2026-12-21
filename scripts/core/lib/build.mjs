@@ -17,6 +17,7 @@ import {
   verifySha256Sums,
   writeSha256Sums,
 } from './common.mjs';
+import { inspectImageArchiveForPlatform, isValidDigest } from './oci-inspect.mjs';
 
 export const BUILD_MODES = Object.freeze(['local-fast', 'release-dual-arch', 'code-only']);
 
@@ -331,6 +332,34 @@ export async function verifyArtifactsDir({
       log(`  [PASS] 校验归档完整性与 SHA-256：${archiveFile} (${stat.size} bytes)`);
     }
 
+    // 解析归档内部 OCI/Docker 元数据，核验真实镜像配置摘要与平台清单摘要（严禁以本地 .Id 冒充 config digest）
+    if (gzCheck.ok) {
+      const archiveOci = await inspectImageArchiveForPlatform(archivePath, plat.platform);
+      if (!archiveOci.ok) {
+        for (const e of archiveOci.errors) {
+          errors.push(`平台 ${plat.platform} 归档 OCI 元数据解析失败（${archiveFile}）：${e}`);
+        }
+      } else {
+        if (!isValidDigest(plat.imageConfigDigest)) {
+          errors.push(`平台 ${plat.platform} 清单缺少合法的 imageConfigDigest：${plat.imageConfigDigest}`);
+        } else if (archiveOci.imageConfigDigest !== plat.imageConfigDigest) {
+          errors.push(
+            `平台 ${plat.platform} 归档真实配置摘要与 build-manifest.json 不符：expected=${plat.imageConfigDigest}, actual=${archiveOci.imageConfigDigest}`
+          );
+        }
+        if (plat.archivePlatformManifestDigest && archiveOci.platformManifestDigest !== plat.archivePlatformManifestDigest) {
+          errors.push(
+            `平台 ${plat.platform} 归档平台清单摘要不符：expected=${plat.archivePlatformManifestDigest}, actual=${archiveOci.platformManifestDigest}`
+          );
+        }
+        if (plat.archiveIndexDigest && archiveOci.archiveIndexDigest !== plat.archiveIndexDigest) {
+          errors.push(
+            `平台 ${plat.platform} 归档索引摘要不符：expected=${plat.archiveIndexDigest}, actual=${archiveOci.archiveIndexDigest}`
+          );
+        }
+      }
+    }
+
     if (requireReleaseEligible && plat.smokeTestStatus !== 'PASS') {
       errors.push(`平台 ${plat.platform} 原入口冒烟状态非 PASS（${plat.smokeTestStatus}）。`);
     }
@@ -339,7 +368,7 @@ export async function verifyArtifactsDir({
     }
 
     if (verifyDockerLoadAndRun && errors.length === 0) {
-      log(`  -> 正在执行离线镜像加载与原入口运行验证：${archiveFile} (${plat.platform})`);
+      log(`  -> 正在执行离线镜像加载、真实配置复核与原入口运行验证：${archiveFile} (${plat.platform})`);
       const loadRes = runCommand('docker', ['load', '-i', archivePath], { allowFailure: true });
       if (loadRes.status !== 0) {
         errors.push(`docker load 失败（${archiveFile}）：${loadRes.stderr || loadRes.stdout}`);
@@ -351,19 +380,72 @@ export async function verifyArtifactsDir({
         errors.push(`docker load 未返回可识别的镜像引用：${loadRes.stdout}`);
         continue;
       }
-      const inspectId = runCommand('docker', ['image', 'inspect', '--format', '{{.Id}}', loadedRef], {
-        allowFailure: true,
-      });
-      if (inspectId.status !== 0) {
-        errors.push(`无法检视已加载镜像 ${loadedRef}：${inspectId.stderr}`);
+      const inspectLoaded = runCommand(
+        'docker',
+        ['image', 'inspect', '--format', '{{.Id}}|{{.Os}}/{{.Architecture}}|{{json .RootFS.Layers}}', loadedRef],
+        { allowFailure: true }
+      );
+      if (inspectLoaded.status !== 0) {
+        errors.push(`无法检视已加载镜像 ${loadedRef}：${inspectLoaded.stderr}`);
         continue;
       }
-      const loadedImageId = inspectId.stdout.trim();
-      const expectedConfigDigest = plat.imageConfigDigest || plat.imageId;
-      if (expectedConfigDigest && loadedImageId !== expectedConfigDigest) {
-        errors.push(`加载镜像 config digest 不符（expected=${expectedConfigDigest}, actual=${loadedImageId}）`);
+      const [loadedLocalId, loadedOsArch, loadedLayersJson] = inspectLoaded.stdout.trim().split('|');
+      if (loadedOsArch && loadedOsArch !== plat.platform) {
+        errors.push(`加载镜像平台不符（expected=${plat.platform}, actual=${loadedOsArch}）`);
         continue;
       }
+      let loadedLayers = [];
+      try {
+        const parsed = JSON.parse(loadedLayersJson || '[]');
+        if (Array.isArray(parsed)) loadedLayers = parsed;
+      } catch {
+        loadedLayers = [];
+      }
+      if (Array.isArray(plat.rootfsDiffIds) && plat.rootfsDiffIds.length > 0 && loadedLayers.length > 0) {
+        if (JSON.stringify(loadedLayers) !== JSON.stringify(plat.rootfsDiffIds)) {
+          errors.push(`加载镜像 RootFS.Layers (diff_ids) 与已验收配置不符！`);
+          continue;
+        }
+      }
+
+      // 从已加载镜像重新导出临时 tar 并解析真实 config blob SHA-256（绝不以本地 .Id 自证！）
+      const reloadWorkDir = createMarkedTempDir(path.join(resolvedDir, '.reload-verify-work'), 'reload');
+      try {
+        const reloadTarPath = path.join(reloadWorkDir, 'reloaded.tar');
+        const reSaveRes = runCommand('docker', ['save', '-o', reloadTarPath, loadedRef], { allowFailure: true });
+        if (reSaveRes.status !== 0) {
+          errors.push(`加载后重导出验证失败（${loadedRef}）：${reSaveRes.stderr || reSaveRes.stdout}`);
+          continue;
+        }
+        const reloadedOci = await inspectImageArchiveForPlatform(reloadTarPath, plat.platform);
+        if (!reloadedOci.ok) {
+          errors.push(`加载后镜像真实配置解析失败：${reloadedOci.errors.join('; ')}`);
+          continue;
+        }
+        if (reloadedOci.imageConfigDigest !== plat.imageConfigDigest) {
+          errors.push(
+            `加载后镜像真实配置摘要不符（expected=${plat.imageConfigDigest}, actual=${reloadedOci.imageConfigDigest}, loadedLocalId=${loadedLocalId}）`
+          );
+          continue;
+        }
+        if (Array.isArray(plat.rootfsDiffIds) && plat.rootfsDiffIds.length > 0) {
+          if (JSON.stringify(reloadedOci.rootfsDiffIds) !== JSON.stringify(plat.rootfsDiffIds)) {
+            errors.push(`加载后镜像配置 rootfs.diff_ids 不符！`);
+            continue;
+          }
+        }
+        log(
+          `  [PASS] 加载后分层核对通过：localId=${loadedLocalId} | indexDigest=${reloadedOci.archiveIndexDigest ?? 'none'} | platformManifest=${reloadedOci.platformManifestDigest ?? 'none'} | realConfigDigest=${reloadedOci.imageConfigDigest}`
+        );
+      } finally {
+        safeRemoveMarkedTempDir(path.join(resolvedDir, '.reload-verify-work'), reloadWorkDir);
+        try {
+          fs.rmdirSync(path.join(resolvedDir, '.reload-verify-work'));
+        } catch {
+          // ignore if non-empty
+        }
+      }
+
       try {
         await runOriginalEntrypointSmokeTest(loadedRef, plat.platform, log);
         log(`  [PASS] 离线归档加载并启动原入口验证通过：${archiveFile}`);
@@ -636,7 +718,15 @@ export async function runBuild({
             );
           }
 
-          const imageId = runCommand('docker', ['image', 'inspect', '--format', '{{.Id}}', imageTag]).stdout.trim();
+          // 本地 daemon 定位引用（Docker 29 containerd 镜像库下 .Id 为 OCI index 摘要，绝不等价于配置摘要）
+          const localImageId = runCommand('docker', ['image', 'inspect', '--format', '{{.Id}}', imageTag]).stdout.trim();
+          const descMediaTypeRes = runCommand(
+            'docker',
+            ['image', 'inspect', '--format', '{{if .Descriptor}}{{.Descriptor.MediaType}}{{end}}', imageTag],
+            { allowFailure: true }
+          );
+          const localDescriptorMediaType = descMediaTypeRes.status === 0 ? (descMediaTypeRes.stdout.trim() || null) : null;
+
           const rootfsRaw = runCommand('docker', [
             'image',
             'inspect',
@@ -644,12 +734,12 @@ export async function runBuild({
             '{{json .RootFS.Layers}}',
             imageTag,
           ]).stdout.trim();
-          let rootfsDiffIds = [];
+          let daemonRootfsDiffIds = [];
           try {
             const parsedLayers = JSON.parse(rootfsRaw);
-            if (Array.isArray(parsedLayers)) rootfsDiffIds = parsedLayers;
+            if (Array.isArray(parsedLayers)) daemonRootfsDiffIds = parsedLayers;
           } catch {
-            rootfsDiffIds = [];
+            daemonRootfsDiffIds = [];
           }
           const repoDigestsRaw = runCommand('docker', [
             'image',
@@ -682,22 +772,47 @@ export async function runBuild({
           ]);
           await runContainerSqliteVerification(imageTag, srcDir, targetPlat, log);
 
-          // 导出可离线加载归档（docker save + gzip）
+          // 导出可离线加载归档（docker save + gzip），再从归档内真实解析 index / platform manifest / config blob 摘要
           runCommand('docker', ['save', '-o', rawTarPath, imageTag]);
           await gzipFileSync(rawTarPath, archivePath);
           fs.rmSync(rawTarPath, { force: true });
 
           const archiveStat = fs.statSync(archivePath);
           const archiveSha256 = await sha256File(archivePath);
-          log(`  [PASS] 已生成离线镜像归档：${archiveFile} (${archiveStat.size} bytes, sha256=${archiveSha256}, configDigest=${imageId})`);
+          const archiveOci = await inspectImageArchiveForPlatform(archivePath, targetPlat);
+          if (!archiveOci.ok) {
+            throw new Error(`解析离线归档 OCI 元数据失败 (${archiveFile})：${archiveOci.errors.join('; ')}`);
+          }
+
+          if (daemonRootfsDiffIds.length > 0 && archiveOci.rootfsDiffIds.length > 0) {
+            if (JSON.stringify(daemonRootfsDiffIds) !== JSON.stringify(archiveOci.rootfsDiffIds)) {
+              throw new Error(`本地 daemon RootFS.Layers 与离线归档配置 rootfs.diff_ids 不一致！`);
+            }
+          }
+
+          const effectiveDiffIds = archiveOci.rootfsDiffIds.length > 0 ? archiveOci.rootfsDiffIds : daemonRootfsDiffIds;
+          log(
+            `  [PASS] 已生成离线镜像归档并分层核验：${archiveFile} (${archiveStat.size} bytes)\n` +
+              `         localImageId=${localImageId} (mediaType=${localDescriptorMediaType ?? 'n/a'})\n` +
+              `         archiveSha256=${archiveSha256}\n` +
+              `         archiveIndexDigest=${archiveOci.archiveIndexDigest ?? 'none'}\n` +
+              `         archivePlatformManifestDigest=${archiveOci.platformManifestDigest ?? 'none'}\n` +
+              `         imageConfigDigest=${archiveOci.imageConfigDigest}`
+          );
 
           platformsOut.push({
             platform: targetPlat,
             rid,
             imageTag,
-            imageId,
-            imageConfigDigest: imageId,
-            rootfsDiffIds,
+            localImageId,
+            localDescriptorMediaType,
+            archiveFormat: archiveOci.archiveFormat,
+            archiveIndexDigest: archiveOci.archiveIndexDigest,
+            archivePlatformManifestDigest: archiveOci.platformManifestDigest,
+            imageConfigDigest: archiveOci.imageConfigDigest,
+            rootfsDiffIds: effectiveDiffIds,
+            registryTopLevelDigest: null,
+            registryIndexDigest: null,
             registryManifestDigest: null,
             registryManifestConfigDigest: null,
             repoDigest,

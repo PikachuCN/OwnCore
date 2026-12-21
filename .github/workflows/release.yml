@@ -159,9 +159,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push EXACT already-tested local image (no second rebuild) and verify registry config.digest matches tested imageConfigDigest
+      - name: Push EXACT already-tested local image (no second rebuild) and verify platform manifest & real config.digest
         env:
           ARCH: ${{ matrix.arch }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
           INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
           RUN_ID: ${{ github.run_id }}
         run: |
@@ -170,56 +171,28 @@ jobs:
           SHORT_SHA="${INPUT_COMMIT_SHA:0:12}"
           MANIFEST_PATH="artifacts/platform-${ARCH}/build-manifest.json"
 
-          TESTED_CONFIG_DIGEST="$(node --input-type=module -e '
+          # 严格使用本地可定位引用（localImageId / imageTag），绝不把 .Id 当成配置摘要
+          LOCAL_IMAGE_REF="$(node --input-type=module -e '
             import fs from "node:fs";
             const m = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            const d = m.platforms?.[0]?.imageConfigDigest || m.platforms?.[0]?.imageId || "";
-            if (!/^sha256:[0-9a-f]{64}$/.test(d)) process.exit(1);
-            process.stdout.write(d);
+            const p = m.platforms?.[0];
+            const ref = p?.localImageId || p?.imageTag || "";
+            if (!ref) process.exit(1);
+            process.stdout.write(ref);
           ' "${MANIFEST_PATH}")"
 
           # 推送同一已实测本地镜像至仅内部暂存标识（绝不触碰正式版本标签）
           STAGING_REF="${IMAGE_LOWER}:staging-${RUN_ID}-${SHORT_SHA}-${ARCH}"
-          docker tag "${TESTED_CONFIG_DIGEST}" "${STAGING_REF}"
+          docker tag "${LOCAL_IMAGE_REF}" "${STAGING_REF}"
           docker push "${STAGING_REF}"
 
-          # 从远端 registry 回读平台 manifest digest 与该 manifest 实际指向的 config.digest
-          REGISTRY_MANIFEST_DIGEST="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${STAGING_REF}" | awk -F'@' -v repo="${IMAGE_LOWER}" '$1==repo {print $2; exit}')"
-          if ! printf '%s' "${REGISTRY_MANIFEST_DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
-            echo "[FAIL] Failed to resolve pushed registry manifest digest for ${STAGING_REF}" >&2
-            exit 1
-          fi
-
-          RAW_MANIFEST="$(docker buildx imagetools inspect --raw "${IMAGE_LOWER}@${REGISTRY_MANIFEST_DIGEST}")"
-          REGISTRY_CONFIG_DIGEST="$(printf '%s' "${RAW_MANIFEST}" | node --input-type=module -e '
-            import fs from "node:fs";
-            const raw = JSON.parse(fs.readFileSync(0, "utf8"));
-            process.stdout.write(raw?.config?.digest || "");
-          ')"
-
-          if [ "${REGISTRY_CONFIG_DIGEST}" != "${TESTED_CONFIG_DIGEST}" ]; then
-            echo "[FAIL] Registry config.digest (${REGISTRY_CONFIG_DIGEST}) != tested imageConfigDigest (${TESTED_CONFIG_DIGEST})!" >&2
-            exit 1
-          fi
-
-          printf '%s\n' "${REGISTRY_MANIFEST_DIGEST}" > "artifacts/platform-${ARCH}/ghcr-digest-${ARCH}.txt"
-          ARCH="${ARCH}" \
-          IMAGE_LOWER="${IMAGE_LOWER}" \
-          REGISTRY_MANIFEST_DIGEST="${REGISTRY_MANIFEST_DIGEST}" \
-          REGISTRY_CONFIG_DIGEST="${REGISTRY_CONFIG_DIGEST}" \
-          node --input-type=module -e '
-            import fs from "node:fs";
-            import path from "node:path";
-            import { writeSha256Sums } from "./scripts/core/lib/common.mjs";
-            const dir = `artifacts/platform-${process.env.ARCH}`;
-            const p = path.join(dir, "build-manifest.json");
-            const m = JSON.parse(fs.readFileSync(p, "utf8"));
-            m.platforms[0].registryManifestDigest = process.env.REGISTRY_MANIFEST_DIGEST;
-            m.platforms[0].registryManifestConfigDigest = process.env.REGISTRY_CONFIG_DIGEST;
-            m.platforms[0].repoDigest = `${process.env.IMAGE_LOWER}@${process.env.REGISTRY_MANIFEST_DIGEST}`;
-            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
-            await writeSha256Sums(dir, ["build-manifest.json", m.platforms[0].archiveFile]);
-          '
+          # 按目标平台解析远端单 manifest 或含证明条目的 OCI index，剥离证明条目并核对真实 config.digest === imageConfigDigest
+          node scripts/core/owncore-devctl.mjs resolve-registry-platform \
+            --manifest-path "${MANIFEST_PATH}" \
+            --image-repo "${IMAGE_LOWER}" \
+            --staging-ref "${STAGING_REF}" \
+            --platform "${TARGET_PLATFORM}" \
+            --digest-out "artifacts/platform-${ARCH}/ghcr-digest-${ARCH}.txt"
 
       - name: Upload verified platform release bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -321,28 +294,12 @@ jobs:
           fi
 
           INDEX_DIGEST="$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "${IMAGE_NAME}:${INDEX_TAG}" | tr -d '"')"
-          RAW_INDEX="$(docker buildx imagetools inspect --raw "${IMAGE_NAME}@${INDEX_DIGEST}")"
 
-          # 回读索引内两平台映射，确保 linux/amd64 与 linux/arm64 精确指向已实测平台清单 digest
-          printf '%s' "${RAW_INDEX}" | DIGEST_AMD64="${DIGEST_AMD64}" DIGEST_ARM64="${DIGEST_ARM64}" node --input-type=module -e '
-            import fs from "node:fs";
-            const idx = JSON.parse(fs.readFileSync(0, "utf8"));
-            const map = new Map();
-            for (const m of (idx.manifests || [])) {
-              if (m?.platform?.os && m?.platform?.architecture) {
-                map.set(`${m.platform.os}/${m.platform.architecture}`, m.digest);
-              }
-            }
-            if (map.get("linux/amd64") !== process.env.DIGEST_AMD64) {
-              console.error("[FAIL] Index linux/amd64 digest mismatch:", map.get("linux/amd64"), process.env.DIGEST_AMD64);
-              process.exit(1);
-            }
-            if (map.get("linux/arm64") !== process.env.DIGEST_ARM64) {
-              console.error("[FAIL] Index linux/arm64 digest mismatch:", map.get("linux/arm64"), process.env.DIGEST_ARM64);
-              process.exit(1);
-            }
-            console.log("[PASS] Readback verified two-platform GHCR index mappings:", Object.fromEntries(map));
-          '
+          # 回读多架构索引并按目标平台剥离证明条目，同时校验平台 manifest digest 与真实 config.digest === imageConfigDigest
+          node scripts/core/owncore-devctl.mjs verify-registry-index \
+            --image-repo "${IMAGE_NAME}" \
+            --index-digest "${INDEX_DIGEST}" \
+            --artifacts-dir artifacts/final-release
 
           node scripts/core/owncore-devctl.mjs record-ghcr-index \
             --artifacts-dir artifacts/final-release \

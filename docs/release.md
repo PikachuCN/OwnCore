@@ -96,11 +96,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/owncore-release.ps1 
   - 全部外部 Action 均固定到完整 40 位提交 SHA。
 
 ### 单次构建不可变标识链（测试对象 == 离线包 == GHCR 发布对象）
-为杜绝「先构建测试一次、再用不同时间戳二次构建推送」导致测试对象与发布对象脱节，发布工作流强制每架构**只构建一次**并明确区分四类不可变摘要：
-1. **`archiveSha256`**：离线镜像归档（`*.docker.tar.gz`）文件内容 SHA-256。
-2. **`imageConfigDigest`**：本地构建并执行零 Node / 非 root / 原生 `sqlite-real` / 原入口 HTTP 冒烟与 `docker load` 复验后的镜像配置摘要（`docker image inspect --format '{{.Id}}'`）。
-3. **`registryManifestDigest` 与 `registryManifestConfigDigest`**：直接推送上述已实测本地镜像（绝不二次调用 `build-push-action` 重编）至内部暂存标识后，从 GHCR 回读的平台清单 digest 及其内部 `config.digest`，强制断言 `registryManifestConfigDigest === imageConfigDigest`。
-4. **`ghcrIndexDigest`**：仅在 `merge-release-bundles` 读取两平台真实验证状态、版本、提交 SHA、归档哈希与 config/manifest 一致性全部通过后，方才经 `docker buildx imagetools create` 合并多架构索引，并回读索引内 `linux/amd64` 与 `linux/arm64` 映射摘要。
+为杜绝「先构建测试一次、再用不同时间戳二次构建推送」导致测试对象与发布对象脱节，同时也兼容 Docker 29 containerd 镜像库下 `docker inspect .Id` 返回 OCI Index 摘要而非配置摘要的真实行为，发布流水线强制每架构**只构建一次**并严格分离五类标识：
+1. **`localImageId`（及 `localDescriptorMediaType`）**：仅作本地 Docker daemon 定位引用（如 `docker tag <localImageId> <stagingRef>`），**绝不与配置摘要混用**。
+2. **`archiveSha256`**：离线镜像归档（`*.docker.tar.gz`）压缩文件本身的 SHA-256。
+3. **`archiveIndexDigest` / `archivePlatformManifestDigest` / `imageConfigDigest`**：由共享解析器 `scripts/core/lib/oci-inspect.mjs` 按目标平台解析离线归档（`index.json` / `blobs/sha256/*`，严格排除 `attestation-manifest` 与 `unknown` 证明条目）并复算实际 config JSON blob 的 SHA-256 得出，同时比对 `config.os` / `config.architecture` 与 `rootfs.diff_ids`；`docker load` 后亦重新导出核验真实 `imageConfigDigest`，绝不以 `.Id` 自证。
+4. **`registryTopLevelDigest` / `registryIndexDigest` / `registryManifestDigest` / `registryManifestConfigDigest`**：直接推送上述已实测本地镜像至内部暂存标识后，由 `owncore-devctl.mjs resolve-registry-platform` 兼容解析远端**单 manifest 或含证明条目的 OCI index**，按目标平台定位唯一平台清单 digest 及其真实 `config.digest`，强制断言 `registryManifestConfigDigest === imageConfigDigest`。
+5. **`ghcr.indexDigest`**：仅在 `merge-release-bundles` 校验两平台真实验证状态、版本、提交 SHA、离线归档真实配置摘要及远端 config/manifest 一致性全部通过后，方才以两平台精准的 `registryManifestDigest` 经 `docker buildx imagetools create` 合并多架构索引，并经 `verify-registry-index` 排除证明条目回读两平台 manifest 与真实 `config.digest`。
 
 ### `draft-only` 模式的精确副作用说明（绝不静默推进正式版本标签）
 - `publish_mode=draft-only` 时：

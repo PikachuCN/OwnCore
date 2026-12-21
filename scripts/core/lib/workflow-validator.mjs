@@ -86,6 +86,15 @@ export function validateGitHubWorkflows(repoRoot) {
       if (/docker\/build-push-action/.test(content)) {
         errors.push('release.yml: 禁止在实测后通过 docker/build-push-action 二次构建，必须直接推送已实测的同一镜像。');
       }
+      if (!/resolve-registry-platform/.test(content)) {
+        errors.push('release.yml: 必须通过 resolve-registry-platform 按目标平台解析远端单 manifest 或含证明条目的 OCI index，不得直接从顶层假设存在 config.digest。');
+      }
+      if (!/verify-registry-index/.test(content)) {
+        errors.push('release.yml: 合并多架构索引后必须通过 verify-registry-index 剥离证明条目并回读两平台 manifest 与真实 config.digest。');
+      }
+      if (/docker\s+tag\s+"?\$\{?TESTED_CONFIG_DIGEST\}?"?/.test(content)) {
+        errors.push('release.yml: 禁止把 imageConfigDigest 当成本地 docker tag 定位引用（须使用 localImageId / imageTag）。');
+      }
       if (!/merge-release-bundles/.test(content)) {
         errors.push('release.yml: 缺少调用共享 merge-release-bundles 读取真实验证结果与不可变摘要核验的步骤。');
       }

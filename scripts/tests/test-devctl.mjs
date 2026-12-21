@@ -24,6 +24,14 @@ import {
 } from '../core/lib/common.mjs';
 import { runBuild, verifyArtifactsDir } from '../core/lib/build.mjs';
 import { generateReleaseChangelog } from '../core/lib/changelog.mjs';
+import {
+  OCI_INDEX_MEDIA_TYPE,
+  OCI_MANIFEST_MEDIA_TYPE,
+  buildPosixTarBuffer,
+  inspectImageArchiveForPlatform,
+  resolveRegistryPlatformIdentity,
+  sha256DigestBuffer,
+} from '../core/lib/oci-inspect.mjs';
 import { runPush } from '../core/lib/push.mjs';
 import { createGitHubClient, runRelease } from '../core/lib/release.mjs';
 import { mergeAndValidatePlatformBundles, verifyGhcrIndexAgainstManifest } from '../core/lib/release-merge.mjs';
@@ -53,13 +61,155 @@ function initGitRepo(dir) {
   runGit(dir, ['config', 'user.email', 'test@owncore.local']);
 }
 
-function createFakeGzipTar(targetFilePath, payloadText) {
-  // 构造最小合法 512 字节 ustar 块并用 gzip 压缩，验证归档与 SHA256 校验链路
-  const tarBlock = Buffer.alloc(1024, 0);
-  Buffer.from(payloadText, 'utf8').copy(tarBlock, 0, 0, Math.min(512, payloadText.length));
-  const gz = zlib.gzipSync(tarBlock);
+function createRealOciArchive(
+  targetFilePath,
+  {
+    osName = 'linux',
+    archName = 'amd64',
+    seed = 'default',
+    wrapInOciIndex = true,
+    includeAttestation = true,
+    extraPlatformManifests = [],
+    corruptConfigBlob = false,
+    omitConfigBlob = false,
+    spoofDescriptorArch = null,
+  } = {}
+) {
+  const layerDiffId = `sha256:${sha256Buffer(Buffer.from(`layer0-${osName}-${archName}-${seed}`))}`;
+  const configObj = {
+    architecture: archName,
+    os: osName,
+    config: { Entrypoint: ['dotnet', 'OwnCore.Host.dll'] },
+    rootfs: { type: 'layers', diff_ids: [layerDiffId] },
+  };
+  const configBuf = Buffer.from(JSON.stringify(configObj), 'utf8');
+  const configDigest = sha256DigestBuffer(configBuf);
+  const configHex = configDigest.slice('sha256:'.length);
+
+  const manifestObj = {
+    schemaVersion: 2,
+    mediaType: OCI_MANIFEST_MEDIA_TYPE,
+    config: {
+      mediaType: 'application/vnd.oci.image.config.v1+json',
+      digest: configDigest,
+      size: configBuf.length,
+    },
+    layers: [],
+  };
+  const manifestBuf = Buffer.from(JSON.stringify(manifestObj), 'utf8');
+  const manifestDigest = sha256DigestBuffer(manifestBuf);
+  const manifestHex = manifestDigest.slice('sha256:'.length);
+
+  const fileMap = {
+    'oci-layout': Buffer.from(JSON.stringify({ imageLayoutVersion: '1.0.0' }), 'utf8'),
+    [`blobs/sha256/${manifestHex}`]: manifestBuf,
+  };
+  if (!omitConfigBlob) {
+    fileMap[`blobs/sha256/${configHex}`] = corruptConfigBlob
+      ? Buffer.from(JSON.stringify({ ...configObj, tampered: true }), 'utf8')
+      : configBuf;
+  }
+
+  const primaryDesc = {
+    mediaType: OCI_MANIFEST_MEDIA_TYPE,
+    digest: manifestDigest,
+    size: manifestBuf.length,
+    platform: { os: osName, architecture: spoofDescriptorArch || archName },
+  };
+
+  const innerDescriptors = [primaryDesc];
+  for (const extra of extraPlatformManifests) {
+    const eCfgBuf = Buffer.from(
+      JSON.stringify({
+        architecture: extra.archName,
+        os: extra.osName || 'linux',
+        rootfs: { type: 'layers', diff_ids: [`sha256:${sha256Buffer(Buffer.from('extra-' + extra.seed))}`] },
+      }),
+      'utf8'
+    );
+    const eCfgDigest = sha256DigestBuffer(eCfgBuf);
+    const eManBuf = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        mediaType: OCI_MANIFEST_MEDIA_TYPE,
+        config: { mediaType: 'application/vnd.oci.image.config.v1+json', digest: eCfgDigest, size: eCfgBuf.length },
+        layers: [],
+      }),
+      'utf8'
+    );
+    const eManDigest = sha256DigestBuffer(eManBuf);
+    fileMap[`blobs/sha256/${eCfgDigest.slice('sha256:'.length)}`] = eCfgBuf;
+    fileMap[`blobs/sha256/${eManDigest.slice('sha256:'.length)}`] = eManBuf;
+    innerDescriptors.push({
+      mediaType: OCI_MANIFEST_MEDIA_TYPE,
+      digest: eManDigest,
+      size: eManBuf.length,
+      platform: { os: extra.osName || 'linux', architecture: extra.archName },
+    });
+  }
+
+  if (includeAttestation) {
+    const attBuf = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: OCI_MANIFEST_MEDIA_TYPE, config: { digest: `sha256:${'a'.repeat(64)}` }, layers: [] }), 'utf8');
+    const attDigest = sha256DigestBuffer(attBuf);
+    fileMap[`blobs/sha256/${attDigest.slice('sha256:'.length)}`] = attBuf;
+    innerDescriptors.push({
+      mediaType: OCI_MANIFEST_MEDIA_TYPE,
+      digest: attDigest,
+      size: attBuf.length,
+      platform: { os: 'unknown', architecture: 'unknown' },
+      annotations: {
+        'vnd.docker.reference.digest': manifestDigest,
+        'vnd.docker.reference.type': 'attestation-manifest',
+      },
+    });
+  }
+
+  let archiveIndexDigest = null;
+  if (wrapInOciIndex) {
+    const innerIndexObj = {
+      schemaVersion: 2,
+      mediaType: OCI_INDEX_MEDIA_TYPE,
+      manifests: innerDescriptors,
+    };
+    const innerIndexBuf = Buffer.from(JSON.stringify(innerIndexObj), 'utf8');
+    archiveIndexDigest = sha256DigestBuffer(innerIndexBuf);
+    fileMap[`blobs/sha256/${archiveIndexDigest.slice('sha256:'.length)}`] = innerIndexBuf;
+    fileMap['index.json'] = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        mediaType: OCI_INDEX_MEDIA_TYPE,
+        manifests: [
+          {
+            mediaType: OCI_INDEX_MEDIA_TYPE,
+            digest: archiveIndexDigest,
+            size: innerIndexBuf.length,
+          },
+        ],
+      }),
+      'utf8'
+    );
+  } else {
+    fileMap['index.json'] = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        mediaType: OCI_INDEX_MEDIA_TYPE,
+        manifests: innerDescriptors,
+      }),
+      'utf8'
+    );
+  }
+
+  const tarBuf = buildPosixTarBuffer(fileMap);
+  const gz = zlib.gzipSync(tarBuf);
   fs.writeFileSync(targetFilePath, gz);
-  return { size: gz.length, sha256: sha256Buffer(gz) };
+  return {
+    size: gz.length,
+    sha256: sha256Buffer(gz),
+    archiveIndexDigest,
+    platformManifestDigest: manifestDigest,
+    imageConfigDigest: configDigest,
+    rootfsDiffIds: [layerDiffId],
+  };
 }
 
 async function createVerifiedArtifactsFixture(dir, { version, commitSha, dualArch = true, releaseEligible = true, platformsOverride = null }) {
@@ -73,20 +223,33 @@ async function createVerifiedArtifactsFixture(dir, { version, commitSha, dualArc
       : [['linux/amd64', 'amd64', 'linux-x64']]);
 
   for (const [plat, arch, rid] of archList) {
+    const [osName, archName] = plat.split('/');
     const archiveFile = `owncore-${version}-${shortSha}-linux-${arch}.docker.tar.gz`;
     const full = path.join(dir, archiveFile);
-    const info = createFakeGzipTar(full, `owncore-fixture-${plat}-${commitSha}`);
-    const imageConfigDigest = `sha256:${sha256Buffer(Buffer.from('config-' + plat + commitSha))}`;
-    const registryManifestDigest = `sha256:${sha256Buffer(Buffer.from('manifest-' + plat + commitSha))}`;
+    // 构造真实可解析 OCI 归档（含外层 OCI index + 证明条目），模拟 Docker 29 containerd 镜像库下 localImageId != imageConfigDigest！
+    const info = createRealOciArchive(full, {
+      osName,
+      archName,
+      seed: `${version}-${commitSha}`,
+      wrapInOciIndex: true,
+      includeAttestation: true,
+    });
+    const registryManifestDigest = info.platformManifestDigest;
     platforms.push({
       platform: plat,
       rid,
       imageTag: `owncore:${version}-${arch}`,
-      imageId: imageConfigDigest,
-      imageConfigDigest,
-      rootfsDiffIds: [`sha256:${sha256Buffer(Buffer.from('layer0-' + plat))}`],
+      localImageId: info.archiveIndexDigest,
+      localDescriptorMediaType: OCI_INDEX_MEDIA_TYPE,
+      archiveFormat: 'oci',
+      archiveIndexDigest: info.archiveIndexDigest,
+      archivePlatformManifestDigest: info.platformManifestDigest,
+      imageConfigDigest: info.imageConfigDigest,
+      rootfsDiffIds: info.rootfsDiffIds,
+      registryTopLevelDigest: info.archiveIndexDigest,
+      registryIndexDigest: info.archiveIndexDigest,
       registryManifestDigest,
-      registryManifestConfigDigest: imageConfigDigest,
+      registryManifestConfigDigest: info.imageConfigDigest,
       repoDigest: `ghcr.io/pikachucn/owncore@${registryManifestDigest}`,
       archiveFile,
       archiveSizeBytes: info.size,
@@ -1327,6 +1490,249 @@ async function main() {
       assert.equal(mock.tags.has('v0.1.4'), false, 'draft-only MUST NOT create official Git tag');
     } finally {
       await mock.close();
+      safeRemoveMarkedTempDir(testTempBase, tempDir);
+    }
+  });
+
+  // 9. 分层摘要与 OCI 归档/远端平台解析（单 manifest / 含证明条目索引 / 旧版归档 / 错平台 / 缺失 / 歧义 / 替换配置 / CLI inspect-archive）
+  await test('OCI/Docker 分层摘要与平台解析（单 manifest / 含证明索引 / 错平台 / 缺失 / 歧义 / 替换配置 / 归档与远端一致性）', async () => {
+    const tempDir = createMarkedTempDir(testTempBase, 'oci-layered');
+    try {
+      // A. 本地归档：OCI index 含证明条目（模拟 Docker 29 buildx --load：localImageId == indexDigest != platformManifest != configDigest）
+      const indexedTar = path.join(tempDir, 'docker29-indexed.docker.tar.gz');
+      const idxBuilt = createRealOciArchive(indexedTar, {
+        osName: 'linux',
+        archName: 'amd64',
+        seed: 'docker29',
+        wrapInOciIndex: true,
+        includeAttestation: true,
+      });
+      assert.notEqual(idxBuilt.archiveIndexDigest, idxBuilt.platformManifestDigest);
+      assert.notEqual(idxBuilt.platformManifestDigest, idxBuilt.imageConfigDigest);
+      assert.notEqual(idxBuilt.archiveIndexDigest, idxBuilt.imageConfigDigest);
+
+      const parsedIdx = await inspectImageArchiveForPlatform(indexedTar, 'linux/amd64');
+      assert.equal(parsedIdx.ok, true, parsedIdx.errors.join('; '));
+      assert.equal(parsedIdx.archiveIndexDigest, idxBuilt.archiveIndexDigest);
+      assert.equal(parsedIdx.platformManifestDigest, idxBuilt.platformManifestDigest);
+      assert.equal(parsedIdx.imageConfigDigest, idxBuilt.imageConfigDigest);
+      assert.equal(parsedIdx.skippedAttestations, 1);
+
+      // CLI inspect-archive 正反测试
+      const cliOk = runCommand(
+        process.execPath,
+        [path.join(repoRoot, 'scripts', 'core', 'owncore-devctl.mjs'), 'inspect-archive', '--archive', indexedTar, '--platform', 'linux/amd64'],
+        { allowFailure: true }
+      );
+      assert.equal(cliOk.status, 0, cliOk.stderr + cliOk.stdout);
+      const cliJson = JSON.parse(cliOk.stdout);
+      assert.equal(cliJson.imageConfigDigest, idxBuilt.imageConfigDigest);
+      assert.equal(cliJson.platformManifestDigest, idxBuilt.platformManifestDigest);
+      assert.equal(cliJson.archiveIndexDigest, idxBuilt.archiveIndexDigest);
+
+      // 回归防线：若 build-manifest.json 误把 localImageId（OCI index 摘要）填进 imageConfigDigest，verifyArtifactsDir 必须拦截！
+      const fakeIdDir = path.join(tempDir, 'manifest-id-as-config');
+      const okFix = await createVerifiedArtifactsFixture(fakeIdDir, {
+        version: 'v0.1.9',
+        commitSha: '9'.repeat(40),
+        dualArch: false,
+      });
+      const mPath = path.join(fakeIdDir, 'build-manifest.json');
+      const mBad = JSON.parse(fs.readFileSync(mPath, 'utf8'));
+      mBad.platforms[0].imageConfigDigest = mBad.platforms[0].localImageId; // 故意把 OCI index ID 误填为 config digest
+      fs.writeFileSync(mPath, JSON.stringify(mBad, null, 2) + '\n', 'utf8');
+      await writeSha256Sums(fakeIdDir, ['build-manifest.json', okFix.platforms[0].archiveFile]);
+      const idAsCfgCheck = await verifyArtifactsDir({
+        artifactsDir: fakeIdDir,
+        expectedCommitSha: '9'.repeat(40),
+        expectedVersion: 'v0.1.9',
+        requireDualArch: false,
+        log: () => {},
+      });
+      assert.equal(idAsCfgCheck.ok, false, 'verifyArtifactsDir MUST reject manifest that conflates OCI index localImageId with imageConfigDigest');
+      assert.ok(idAsCfgCheck.errors.some((e) => e.includes('真实配置摘要')));
+
+      // B. 本地归档：单 manifest OCI（无外层 index）
+      const singleTar = path.join(tempDir, 'single-manifest.docker.tar.gz');
+      const singleBuilt = createRealOciArchive(singleTar, {
+        osName: 'linux',
+        archName: 'arm64',
+        seed: 'single',
+        wrapInOciIndex: false,
+        includeAttestation: false,
+      });
+      const parsedSingle = await inspectImageArchiveForPlatform(singleTar, 'linux/arm64');
+      assert.equal(parsedSingle.ok, true, parsedSingle.errors.join('; '));
+      assert.equal(parsedSingle.archiveIndexDigest, null);
+      assert.equal(parsedSingle.platformManifestDigest, singleBuilt.platformManifestDigest);
+      assert.equal(parsedSingle.imageConfigDigest, singleBuilt.imageConfigDigest);
+
+      // C. 本地归档：错平台拒绝（归档仅含 linux/arm64，请求 linux/amd64）
+      const wrongPlat = await inspectImageArchiveForPlatform(singleTar, 'linux/amd64');
+      assert.equal(wrongPlat.ok, false);
+      assert.ok(wrongPlat.errors.some((e) => e.includes('linux/amd64')));
+
+      // D. 本地归档：缺失 config blob 拒绝
+      const missingCfgTar = path.join(tempDir, 'missing-cfg.docker.tar.gz');
+      createRealOciArchive(missingCfgTar, { osName: 'linux', archName: 'amd64', seed: 'miss', omitConfigBlob: true });
+      const missRes = await inspectImageArchiveForPlatform(missingCfgTar, 'linux/amd64');
+      assert.equal(missRes.ok, false);
+      assert.ok(missRes.errors.some((e) => e.includes('缺少')));
+
+      // E. 本地归档：替换/损坏 config blob（字节 SHA-256 与 manifest.config.digest 不符）拒绝
+      const corruptCfgTar = path.join(tempDir, 'corrupt-cfg.docker.tar.gz');
+      createRealOciArchive(corruptCfgTar, { osName: 'linux', archName: 'amd64', seed: 'corrupt', corruptConfigBlob: true });
+      const corruptRes = await inspectImageArchiveForPlatform(corruptCfgTar, 'linux/amd64');
+      assert.equal(corruptRes.ok, false);
+      assert.ok(corruptRes.errors.some((e) => e.includes('校验失败')));
+
+      // F. 本地归档：歧义（同一 index 存在两条非证明 linux/amd64 清单）拒绝
+      const ambigTar = path.join(tempDir, 'ambig.docker.tar.gz');
+      createRealOciArchive(ambigTar, {
+        osName: 'linux',
+        archName: 'amd64',
+        seed: 'ambig-1',
+        wrapInOciIndex: true,
+        includeAttestation: true,
+        extraPlatformManifests: [{ osName: 'linux', archName: 'amd64', seed: 'ambig-2' }],
+      });
+      const ambigRes = await inspectImageArchiveForPlatform(ambigTar, 'linux/amd64');
+      assert.equal(ambigRes.ok, false);
+      assert.ok(ambigRes.errors.some((e) => e.includes('歧义')));
+
+      // G. 本地归档：伪造描述符平台与真实配置平台不符拒绝
+      const spoofTar = path.join(tempDir, 'spoof.docker.tar.gz');
+      createRealOciArchive(spoofTar, { osName: 'linux', archName: 'arm64', seed: 'spoof', spoofDescriptorArch: 'amd64' });
+      const spoofRes = await inspectImageArchiveForPlatform(spoofTar, 'linux/amd64');
+      assert.equal(spoofRes.ok, false);
+      assert.ok(spoofRes.errors.some((e) => e.includes('不一致')));
+
+      // H. 远端 Registry 解析：同时验证单 manifest、含证明条目的 OCI index、错平台、缺失、歧义与替换配置
+      const cfgAmdBuf = Buffer.from(JSON.stringify({ os: 'linux', architecture: 'amd64', rootfs: { type: 'layers', diff_ids: [] } }), 'utf8');
+      const cfgAmdDigest = sha256DigestBuffer(cfgAmdBuf);
+      const manAmdBuf = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: OCI_MANIFEST_MEDIA_TYPE, config: { digest: cfgAmdDigest }, layers: [] }), 'utf8');
+      const manAmdDigest = sha256DigestBuffer(manAmdBuf);
+
+      const cfgOtherBuf = Buffer.from(JSON.stringify({ os: 'linux', architecture: 'amd64', rootfs: { type: 'layers', diff_ids: ['sha256:' + '1'.repeat(64)] } }), 'utf8');
+      const cfgOtherDigest = sha256DigestBuffer(cfgOtherBuf);
+      const manOtherBuf = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: OCI_MANIFEST_MEDIA_TYPE, config: { digest: cfgOtherDigest }, layers: [] }), 'utf8');
+      const manOtherDigest = sha256DigestBuffer(manOtherBuf);
+
+      const idxWithAttBuf = Buffer.from(
+        JSON.stringify({
+          schemaVersion: 2,
+          mediaType: OCI_INDEX_MEDIA_TYPE,
+          manifests: [
+            { mediaType: OCI_MANIFEST_MEDIA_TYPE, digest: manAmdDigest, platform: { os: 'linux', architecture: 'amd64' } },
+            {
+              mediaType: OCI_MANIFEST_MEDIA_TYPE,
+              digest: `sha256:${'b'.repeat(64)}`,
+              platform: { os: 'unknown', architecture: 'unknown' },
+              annotations: { 'vnd.docker.reference.type': 'attestation-manifest', 'vnd.docker.reference.digest': manAmdDigest },
+            },
+          ],
+        }),
+        'utf8'
+      );
+      const idxWithAttDigest = sha256DigestBuffer(idxWithAttBuf);
+
+      const idxAmbigBuf = Buffer.from(
+        JSON.stringify({
+          schemaVersion: 2,
+          mediaType: OCI_INDEX_MEDIA_TYPE,
+          manifests: [
+            { mediaType: OCI_MANIFEST_MEDIA_TYPE, digest: manAmdDigest, platform: { os: 'linux', architecture: 'amd64' } },
+            { mediaType: OCI_MANIFEST_MEDIA_TYPE, digest: manOtherDigest, platform: { os: 'linux', architecture: 'amd64' } },
+          ],
+        }),
+        'utf8'
+      );
+
+      const remoteStore = new Map([
+        ['staging-single', { found: true, rawBytes: manAmdBuf }],
+        ['staging-index-att', { found: true, rawBytes: idxWithAttBuf }],
+        ['staging-ambig', { found: true, rawBytes: idxAmbigBuf }],
+        [manAmdDigest, { found: true, rawBytes: manAmdBuf }],
+        [manOtherDigest, { found: true, rawBytes: manOtherBuf }],
+      ]);
+      const remoteConfigStore = new Map([
+        [cfgAmdDigest, { found: true, rawBytes: cfgAmdBuf }],
+        [cfgOtherDigest, { found: true, rawBytes: cfgOtherBuf }],
+      ]);
+      const fetchRawManifest = async (ref) => remoteStore.get(ref) || { found: false };
+      const fetchConfigBlob = async (ref) => remoteConfigStore.get(ref) || { found: false };
+
+      // H1. 远端单 manifest 正例
+      const rSingle = await resolveRegistryPlatformIdentity({
+        fetchRawManifest,
+        fetchConfigBlob,
+        topLevelRef: 'staging-single',
+        targetPlatform: 'linux/amd64',
+        expectedConfigDigest: cfgAmdDigest,
+      });
+      assert.equal(rSingle.ok, true, rSingle.errors.join('; '));
+      assert.equal(rSingle.topLevelKind, 'single-manifest');
+      assert.equal(rSingle.registryIndexDigest, null);
+      assert.equal(rSingle.registryPlatformManifestDigest, manAmdDigest);
+      assert.equal(rSingle.registryPlatformConfigDigest, cfgAmdDigest);
+
+      // H2. 远端含证明条目 OCI index 正例（顶层无 config.digest，必须排除证明条目并下钻读取平台 manifest 的 config.digest）
+      const rIdx = await resolveRegistryPlatformIdentity({
+        fetchRawManifest,
+        fetchConfigBlob,
+        topLevelRef: 'staging-index-att',
+        targetPlatform: 'linux/amd64',
+        expectedConfigDigest: cfgAmdDigest,
+      });
+      assert.equal(rIdx.ok, true, rIdx.errors.join('; '));
+      assert.equal(rIdx.topLevelKind, 'index');
+      assert.equal(rIdx.registryIndexDigest, idxWithAttDigest);
+      assert.equal(rIdx.registryPlatformManifestDigest, manAmdDigest);
+      assert.equal(rIdx.registryPlatformConfigDigest, cfgAmdDigest);
+      assert.equal(rIdx.skippedAttestations, 1);
+
+      // H3. 远端错平台 / 缺失 / 歧义 / 替换配置全部拒绝
+      const rWrongPlat = await resolveRegistryPlatformIdentity({
+        fetchRawManifest,
+        fetchConfigBlob,
+        topLevelRef: 'staging-index-att',
+        targetPlatform: 'linux/arm64',
+      });
+      assert.equal(rWrongPlat.ok, false);
+
+      const rSingleWrongPlat = await resolveRegistryPlatformIdentity({
+        fetchRawManifest,
+        fetchConfigBlob,
+        topLevelRef: 'staging-single',
+        targetPlatform: 'linux/arm64',
+      });
+      assert.equal(rSingleWrongPlat.ok, false);
+
+      const rMissing = await resolveRegistryPlatformIdentity({
+        fetchRawManifest,
+        topLevelRef: 'nonexistent-ref',
+        targetPlatform: 'linux/amd64',
+      });
+      assert.equal(rMissing.ok, false);
+
+      const rAmbig = await resolveRegistryPlatformIdentity({
+        fetchRawManifest,
+        topLevelRef: 'staging-ambig',
+        targetPlatform: 'linux/amd64',
+      });
+      assert.equal(rAmbig.ok, false);
+      assert.ok(rAmbig.errors.some((e) => e.includes('歧义')));
+
+      const rSwappedCfg = await resolveRegistryPlatformIdentity({
+        fetchRawManifest,
+        fetchConfigBlob,
+        topLevelRef: 'staging-index-att',
+        targetPlatform: 'linux/amd64',
+        expectedConfigDigest: cfgOtherDigest,
+      });
+      assert.equal(rSwappedCfg.ok, false);
+      assert.ok(rSwappedCfg.errors.some((e) => e.includes('config.digest 不匹配')));
+    } finally {
       safeRemoveMarkedTempDir(testTempBase, tempDir);
     }
   });
