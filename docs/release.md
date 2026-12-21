@@ -38,11 +38,11 @@ Windows 与 Linux CI 均复用零第三方依赖的共享核心引擎 `scripts/c
 |---|---|---|---|
 | 本地快速构建（默认） | `scripts\owncore-build.ps1 --mode local-fast` | 当前主机对应单 Linux 平台（默认 `linux/amd64`），产出 `.docker.tar.gz`、`build-manifest.json`、`SHA256SUMS` 并执行 `docker load` 原入口冒烟 | 仅限本地/单平台验证 |
 | 正式双架构门禁 | `bash scripts/owncore-build.sh --mode release-dual-arch --version v0.1.0` | 同时构建、断网验证原生 SQLite 与原入口冒烟 `linux/amd64` + `linux/arm64`，产出双平台归档、`build-manifest.json`、`SHA256SUMS` | `releaseEligible: true`（可用于正式发布） |
-| 受控代码自检 | `scripts\owncore-build.ps1 --mode code-only` | 从 `git archive` 干净导出并跑完前后端锁定构建 + 全套 Verifier + 未知套件负例，不构建容器 | `releaseEligible: false`（禁止用于正式发布） |
+| 受控代码自检 | `scripts\owncore-build.ps1 --mode code-only` | 从独立临时 Git 索引（`read-tree + checkout-index`）干净导出受控提交并跑完前后端锁定构建 + 全套 Verifier + 未知套件负例，不构建容器 | `releaseEligible: false`（禁止用于正式发布） |
 
 每次一键编译强制执行：
 1. 检验工作树完全干净（拒绝未提交/未跟踪文件）并记录完整 40 位 SHA 与工具链版本。
-2. 通过 `git archive` 将目标提交导出至带 `.owncore-temp-test-marker` 的隔离临时目录，确保仅从受控 Git 内容构建。
+2. 通过独立临时索引文件执行 `git read-tree + checkout-index` 将目标提交导出至带 `.owncore-temp-test-marker` 的隔离临时目录（零污染 `.git/index`，完整兼容中文/空格文件名与 `.gitattributes`），确保仅从受控 Git 内容构建。
 3. 依次执行前端 `--frozen-lockfile` / `typecheck` / `build`、后端 `--locked-mode` / `Release`、全部 Verifier 套件（`arch-guard`、`contracts`、`sqlite-real`、`host-auth`、`all`）及未知套件负向回归。
 4. 在具备 Linux Docker 时构建多阶段镜像（校验目标架构 `runtimes/linux-x64|linux-arm64/native/libe_sqlite3.so`、零 Node.js、非 root `app 1654`、容器内断网运行 `sqlite-real`、导出离线 `.docker.tar.gz`、生成 `build-manifest.json` 与 `SHA256SUMS`，随后通过 `docker load -i` 重新加载并启动原 `ENTRYPOINT ["dotnet", "OwnCore.Host.dll"]` 验证 HTTP 健康、`401` 拦截与同源 SPA）。
 

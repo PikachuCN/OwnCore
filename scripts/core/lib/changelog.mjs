@@ -29,13 +29,27 @@ export function findPreviousReleaseTag(repoRoot, targetVersion, targetSha) {
     return null;
   }
 
-  const tags = res.stdout
+  let tags = res.stdout
     .split(/\r?\n/)
     .map((t) => t.trim())
     .filter((t) => t && t !== targetVersion && validateSemVerTag(t).valid);
 
   if (tags.length === 0) {
     return null;
+  }
+
+  // 若配置了 origin 且可访问，优先仅把已发布到远端的标签视为“上次发布”，避免本地未推送标签（如候选基线）误判首次发布
+  const remoteTagsRes = runGit(repoRoot, ['ls-remote', '--tags', 'origin'], { allowFailure: true });
+  if (remoteTagsRes.status === 0) {
+    const remoteTagNames = new Set();
+    for (const line of remoteTagsRes.stdout.split(/\r?\n/)) {
+      const m = /refs\/tags\/([^\s^]+)/.exec(line);
+      if (m) remoteTagNames.add(m[1]);
+    }
+    tags = tags.filter((t) => remoteTagNames.has(t));
+    if (tags.length === 0) {
+      return null;
+    }
   }
 
   const targetParsed = validateSemVerTag(targetVersion);

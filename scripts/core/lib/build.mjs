@@ -97,13 +97,23 @@ export function extractControlledGitSource(repoRoot, commitSha, workRoot) {
   if (!isFullSha(commitSha)) {
     throw new Error(`无效完整提交 SHA：${commitSha}`);
   }
-  const tarPath = path.join(workRoot, 'source.tar');
   const srcDir = path.join(workRoot, 'src');
   fs.mkdirSync(srcDir, { recursive: true });
 
-  runGit(repoRoot, ['archive', '--format=tar', `--output=${tarPath}`, commitSha]);
-  runCommand('tar', ['-xf', tarPath, '-C', srcDir], { cwd: workRoot });
-  fs.rmSync(tarPath, { force: true });
+  // 使用独立临时索引文件执行 read-tree + checkout-index：
+  // 1) 严格仅导出目标 Git 提交内容，零污染仓库 .git/index；
+  // 2) 原生跨平台支持中文/空格文件名与 .gitattributes 换行及可执行位，规避 Windows bsdtar CP936 解包 UTF-8 路径乱码。
+  const tempIndexPath = path.join(workRoot, 'git-export.index');
+  const gitEnv = { ...process.env, GIT_INDEX_FILE: tempIndexPath };
+  const prefix = `${srcDir.replaceAll('\\', '/')}/`;
+  try {
+    runGit(repoRoot, ['read-tree', commitSha], { env: gitEnv });
+    runGit(repoRoot, ['-c', 'core.quotepath=false', 'checkout-index', '-a', '-f', `--prefix=${prefix}`], {
+      env: gitEnv,
+    });
+  } finally {
+    fs.rmSync(tempIndexPath, { force: true });
+  }
   return srcDir;
 }
 
@@ -457,7 +467,7 @@ export async function runBuild({
 
   try {
     // 3. 从受控 Git 内容导出隔离构建副本
-    log('=== 步骤 1/6：从受控 Git 提交导出干净构建树（git archive）===');
+    log('=== 步骤 1/6：从受控 Git 提交导出干净构建树（独立临时索引 read-tree + checkout-index）===');
     const srcDir = extractControlledGitSource(repoRoot, commitSha, workDir);
     verification.controlledGitSource = { status: 'PASS', exitCode: 0 };
     log(`  [PASS] 已导出完整受控源码树至隔离目录`);

@@ -870,12 +870,21 @@ async function main() {
       assert.equal(dupResume.exitCode, EXIT_CODES.FAIL);
       assert.equal(dupResume.duplicate, true);
 
-      // J. 增量变更日志测试（从 v0.1.0 到新提交 v0.2.0）
-      runGit(workRepo, ['tag', 'v0.1.0', pushedSha]);
+      // J. 增量变更日志测试（仅未推送本地标签不算已发布；推送到远端 origin 的 v0.1.0 才作为增量基准）
+      runGit(workRepo, ['tag', 'v0.1.0-local-unpushed', pushedSha]);
       fs.writeFileSync(path.join(workRepo, 'v2.cs'), '// v2\n');
       runGit(workRepo, ['add', '.']);
       runGit(workRepo, ['commit', '-m', '新增(发布): 支持增量更新日志']);
       const v2Sha = runGit(workRepo, ['rev-parse', 'HEAD']).stdout.trim();
+      const firstOnlyCl = generateReleaseChangelog({
+        repoRoot: workRepo,
+        version: 'v0.2.0',
+        targetSha: v2Sha,
+      });
+      assert.equal(firstOnlyCl.isFirstRelease, true);
+
+      runGit(workRepo, ['tag', 'v0.1.0', pushedSha]);
+      runGit(workRepo, ['push', 'origin', 'refs/tags/v0.1.0']);
       const incCl = generateReleaseChangelog({
         repoRoot: workRepo,
         version: 'v0.2.0',
