@@ -280,6 +280,7 @@ async function main() {
     try {
       const srcDir = path.join(tempDir, 'src-demo');
       fs.mkdirSync(path.join(srcDir, 'data', 'demo'), { recursive: true });
+      fs.mkdirSync(path.join(srcDir, 'attachments'), { recursive: true });
       fs.mkdirSync(path.join(srcDir, 'backups'), { recursive: true });
       fs.copyFileSync(path.join(repoRoot, 'deploy', 'owncore.docker.sample.json'), path.join(srcDir, 'owncore.json'));
 
@@ -906,6 +907,7 @@ async function main() {
       // (a) 同结构回滚离线演练（精准复现独立审查 CLI 场景）
       const demoDir = path.join(tempDir, 'demo-same-schema');
       fs.mkdirSync(path.join(demoDir, 'data', 'alpha'), { recursive: true });
+      fs.mkdirSync(path.join(demoDir, 'attachments'), { recursive: true });
       fs.mkdirSync(path.join(demoDir, 'backups'), { recursive: true });
       fs.copyFileSync(path.join(repoRoot, 'deploy', 'owncore.docker.sample.json'), path.join(demoDir, 'owncore.json'));
 
@@ -1612,6 +1614,190 @@ async function main() {
       ]);
       assert.notEqual(upgCliBlocked.status, 0, 'CLI upgrade MUST exit non-zero when pre-upgrade cold backup fails on custom mydata');
       assert.equal(fs.readFileSync(path.join(upgCustomNoExpDir, 'instance-state.json'), 'utf8'), upgStateBefore2);
+
+      // (i) B07 剩余项：标准 Compose 映射附件源缺失 vs 合法空目录正反对照 + 状态保护 + 升级阻断 + 目录恢复后读回原附件
+      //     （使用 deploy/owncore.docker.sample.json，空目录正对照，移走 attachments -> offline 模拟源不可用负对照）
+      const compEmptyPosDir = path.join(tempDir, 'compose-empty-att-positive');
+      fs.mkdirSync(path.join(compEmptyPosDir, 'data'), { recursive: true });
+      fs.mkdirSync(path.join(compEmptyPosDir, 'attachments'), { recursive: true });
+      fs.mkdirSync(path.join(compEmptyPosDir, 'backups'), { recursive: true });
+      fs.copyFileSync(path.join(repoRoot, 'deploy', 'owncore.docker.sample.json'), path.join(compEmptyPosDir, 'owncore.json'));
+
+      const compPosFull = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', compEmptyPosDir, '--backup-source', 'cold-stopped', '--backup-mode', 'full-consistent']);
+      assert.equal(compPosFull.status, 0, `Compose existing empty attachments full-consistent must pass: ${compPosFull.stderr} ${compPosFull.stdout}`);
+      const compPosSnap = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', compEmptyPosDir, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.equal(compPosSnap.status, 0, `Compose existing empty attachments snapshot-only must pass: ${compPosSnap.stderr} ${compPosSnap.stdout}`);
+
+      // 负对照 1（空 data + 写入 attachments/test.txt=SYNTHETIC 后移走至 offline 模拟源不可用）
+      const compMovedDir = path.join(tempDir, 'compose-moved-att-offline');
+      fs.mkdirSync(path.join(compMovedDir, 'data'), { recursive: true });
+      fs.mkdirSync(path.join(compMovedDir, 'attachments'), { recursive: true });
+      fs.mkdirSync(path.join(compMovedDir, 'backups'), { recursive: true });
+      fs.copyFileSync(path.join(repoRoot, 'deploy', 'owncore.docker.sample.json'), path.join(compMovedDir, 'owncore.json'));
+      fs.writeFileSync(path.join(compMovedDir, 'attachments', 'test.txt'), 'SYNTHETIC', 'utf8');
+      fs.renameSync(path.join(compMovedDir, 'attachments'), path.join(compMovedDir, 'offline'));
+
+      writeInstanceState(compMovedDir, {
+        schemaVersion: 2,
+        instanceName: 'demo',
+        instanceDir: compMovedDir,
+        verified: { image: 'owncore:v1', schemaVersion: 1, instanceDir: compMovedDir, verifiedAtUtc: '2026-12-21T00:00:00Z' },
+        previousVerified: null,
+        pendingOperation: null,
+        lastFailedOperation: null,
+        lastBackupDir: null,
+        history: [],
+      });
+      const movedStateBefore = fs.readFileSync(path.join(compMovedDir, 'instance-state.json'), 'utf8');
+
+      // 两模式冷备均必须非零拒绝、零成功清单、绝不自动创建 attachments/、不改 lastBackupDir
+      const movedFull = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', compMovedDir, '--backup-source', 'cold-stopped', '--backup-mode', 'full-consistent']);
+      assert.notEqual(movedFull.status, 0, 'Compose missing attachments MUST fail closed in full-consistent');
+      assert.equal(fs.existsSync(path.join(compMovedDir, 'attachments')), false, 'Cold backup MUST NOT auto-create missing Compose attachments directory');
+      assert.equal(fs.readdirSync(path.join(compMovedDir, 'backups')).length, 0, 'Missing attachments MUST NOT create backup package or manifest');
+      assert.equal(fs.readFileSync(path.join(compMovedDir, 'instance-state.json'), 'utf8'), movedStateBefore, 'Failed backup MUST NOT update lastBackupDir or instance-state.json');
+
+      const movedSnap = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', compMovedDir, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.notEqual(movedSnap.status, 0, 'Compose missing attachments MUST fail closed in snapshot-only');
+      assert.equal(fs.existsSync(path.join(compMovedDir, 'attachments')), false);
+      assert.equal(fs.readdirSync(path.join(compMovedDir, 'backups')).length, 0);
+      assert.equal(fs.readFileSync(path.join(compMovedDir, 'instance-state.json'), 'utf8'), movedStateBefore);
+
+      // 升级 CLI（--state-only）与 runUpgrade（追踪 applyCompose===0）均必须阻断，且 lastBackupDir 保持 null
+      const movedUpgCli = runOpsCli([
+        'upgrade',
+        '--instance',
+        'demo',
+        '--instance-dir',
+        compMovedDir,
+        '--image',
+        'owncore:v2',
+        '--backup-source',
+        'cold-stopped',
+        '--backup-mode',
+        'full-consistent',
+        '--state-only',
+        '--non-interactive',
+        '--confirm-upgrade',
+        'demo:owncore:v2',
+      ]);
+      assert.notEqual(movedUpgCli.status, 0, 'CLI upgrade MUST fail closed when Compose attachments directory is missing');
+      assert.equal(fs.readFileSync(path.join(compMovedDir, 'instance-state.json'), 'utf8'), movedStateBefore);
+      assert.equal(fs.readdirSync(path.join(compMovedDir, 'backups')).length, 0);
+
+      let movedApplyCalls = 0;
+      const movedUpgHook = await runUpgrade({
+        repoRoot,
+        instanceName: 'demo',
+        instanceDir: compMovedDir,
+        newImageRef: 'owncore:v2',
+        targetSchemaVersion: 1,
+        backupMode: BACKUP_MODES.FULL_CONSISTENT,
+        backupSource: BACKUP_SOURCES.COLD_STOPPED,
+        nonInteractive: true,
+        confirmValue: 'demo:owncore:v2',
+        runtimeHooks: { applyCompose: async () => { movedApplyCalls++; }, verifyHealth: async () => {} },
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(movedUpgHook.exitCode, EXIT_CODES.FAIL);
+      assert.equal(movedUpgHook.backupFailed, true);
+      assert.equal(movedApplyCalls, 0, 'Missing Compose attachments MUST block upgrade with applyCompose calls === 0');
+      assert.equal(readInstanceState(compMovedDir).lastBackupDir, null);
+      assert.equal(fs.readFileSync(path.join(compMovedDir, 'instance-state.json'), 'utf8'), movedStateBefore);
+
+      // 负对照 2（含 demo.db=42 且 attachments 移走至 offline）：snapshot-only 同样必须非零拒绝，绝不生成缺附件快照包
+      seedDemoDbAndAttachment(path.join(compMovedDir, 'data'), path.join(compMovedDir, 'offline'), { idValue: 42, attContent: 'SYNTHETIC' });
+      const movedWithDbSnap = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', compMovedDir, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.notEqual(movedWithDbSnap.status, 0, 'Compose missing attachments with demo.db present MUST still fail closed in snapshot-only');
+      assert.equal(fs.readdirSync(path.join(compMovedDir, 'backups')).length, 0);
+      assert.equal(readInstanceState(compMovedDir).lastBackupDir, null);
+
+      // 将 offline 恢复回 attachments 后：snapshot-only 成功，更新 lastBackupDir，并完整恢复读回 42 与 SYNTHETIC
+      fs.renameSync(path.join(compMovedDir, 'offline'), path.join(compMovedDir, 'attachments'));
+      const restoredOnlineSnap = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', compMovedDir, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.equal(restoredOnlineSnap.status, 0, `Restoring attachments online must allow snapshot-only backup: ${restoredOnlineSnap.stderr} ${restoredOnlineSnap.stdout}`);
+      const onlinePkgName = fs.readdirSync(path.join(compMovedDir, 'backups')).find((d) => d.startsWith('snp_'));
+      assert.ok(onlinePkgName);
+      const onlinePkgDir = path.join(compMovedDir, 'backups', onlinePkgName);
+      assert.equal(readInstanceState(compMovedDir).lastBackupDir, onlinePkgDir);
+      const onlineMan = JSON.parse(fs.readFileSync(path.join(onlinePkgDir, 'snapshot-only-manifest.json'), 'utf8'));
+      assert.equal(onlineMan.modules.length, 1);
+      assert.equal(onlineMan.attachments.length, 1);
+      assert.equal(onlineMan.attachments[0].relativePath, 'test.txt');
+
+      const onlineRestoreTarget = path.join(tempDir, 'restore-compose-att-reattached');
+      const onlineRestore = runOpsCli([
+        'restore', '--backup-dir', onlinePkgDir, '--target-instance', 'comp-reatt', '--target-dir', onlineRestoreTarget,
+        '--mode', 'snapshot', '--non-interactive', '--confirm-restore', `${onlineMan.packageId}:comp-reatt`,
+      ]);
+      assert.equal(onlineRestore.status, 0, onlineRestore.stderr + onlineRestore.stdout);
+      assertDemoRestoredValues(onlineRestoreTarget, '42', 'SYNTHETIC');
+
+      // (j) 原生配置省略 AttachmentsDirectory（推导同级 attachments）：缺失目录必拒且阻断升级，恢复目录后正常读回 42 与 SYNTHETIC
+      const derivedAttInst = path.join(tempDir, 'native-omitted-att-derived');
+      fs.mkdirSync(path.join(derivedAttInst, 'mydata', 'demo'), { recursive: true });
+      fs.mkdirSync(path.join(derivedAttInst, 'backups'), { recursive: true });
+      const derivedCfg = JSON.parse(sampleCfgText);
+      derivedCfg.OwnCore.InstanceName = 'demo';
+      derivedCfg.OwnCore.DataDirectory = path.join(derivedAttInst, 'mydata');
+      delete derivedCfg.OwnCore.AttachmentsDirectory;
+      derivedCfg.OwnCore.BackupDirectory = path.join(derivedAttInst, 'backups');
+      fs.writeFileSync(path.join(derivedAttInst, 'owncore.json'), `${JSON.stringify(derivedCfg, null, 2)}\n`, 'utf8');
+      writeInstanceState(derivedAttInst, {
+        schemaVersion: 2,
+        instanceName: 'demo',
+        instanceDir: derivedAttInst,
+        verified: { image: 'owncore:v1', schemaVersion: 1, instanceDir: derivedAttInst, verifiedAtUtc: '2026-12-21T00:00:00Z' },
+        previousVerified: null,
+        pendingOperation: null,
+        lastFailedOperation: null,
+        lastBackupDir: null,
+        history: [],
+      });
+      const derivedStateBefore = fs.readFileSync(path.join(derivedAttInst, 'instance-state.json'), 'utf8');
+
+      // 推导同级 attachments/ 不存在 -> 两模式均非零失败、不建目录、不更新 lastBackupDir、阻断升级
+      const derivedMissFull = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', derivedAttInst, '--backup-source', 'cold-stopped', '--backup-mode', 'full-consistent']);
+      assert.notEqual(derivedMissFull.status, 0, 'Native omitted AttachmentsDirectory with missing sibling dir MUST fail full-consistent');
+      const derivedMissSnap = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', derivedAttInst, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.notEqual(derivedMissSnap.status, 0, 'Native omitted AttachmentsDirectory with missing sibling dir MUST fail snapshot-only');
+      assert.equal(fs.existsSync(path.join(derivedAttInst, 'attachments')), false);
+      assert.equal(fs.readdirSync(path.join(derivedAttInst, 'backups')).length, 0);
+      assert.equal(fs.readFileSync(path.join(derivedAttInst, 'instance-state.json'), 'utf8'), derivedStateBefore);
+
+      let derivedApplyCalls = 0;
+      const derivedUpgBlocked = await runUpgrade({
+        repoRoot,
+        instanceName: 'demo',
+        instanceDir: derivedAttInst,
+        newImageRef: 'owncore:v2',
+        targetSchemaVersion: 1,
+        backupMode: BACKUP_MODES.SNAPSHOT_ONLY,
+        backupSource: BACKUP_SOURCES.COLD_STOPPED,
+        nonInteractive: true,
+        confirmValue: 'demo:owncore:v2',
+        runtimeHooks: { applyCompose: async () => { derivedApplyCalls++; }, verifyHealth: async () => {} },
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(derivedUpgBlocked.exitCode, EXIT_CODES.FAIL);
+      assert.equal(derivedUpgBlocked.backupFailed, true);
+      assert.equal(derivedApplyCalls, 0);
+      assert.equal(fs.readFileSync(path.join(derivedAttInst, 'instance-state.json'), 'utf8'), derivedStateBefore);
+
+      // 建立同级 attachments 并写入 42 + SYNTHETIC 后恢复正常采集与恢复
+      seedDemoDbAndAttachment(path.join(derivedAttInst, 'mydata'), path.join(derivedAttInst, 'attachments'), { idValue: 42, attContent: 'SYNTHETIC' });
+      const derivedOkSnap = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', derivedAttInst, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.equal(derivedOkSnap.status, 0, derivedOkSnap.stderr + derivedOkSnap.stdout);
+      const derivedPkg = path.join(derivedAttInst, 'backups', fs.readdirSync(path.join(derivedAttInst, 'backups')).find((d) => d.startsWith('snp_')));
+      const derivedMan = JSON.parse(fs.readFileSync(path.join(derivedPkg, 'snapshot-only-manifest.json'), 'utf8'));
+      const derivedRestoreTarget = path.join(tempDir, 'restore-native-derived-att');
+      assert.equal(
+        runOpsCli(['restore', '--backup-dir', derivedPkg, '--target-instance', 'nat-der', '--target-dir', derivedRestoreTarget, '--mode', 'snapshot', '--non-interactive', '--confirm-restore', `${derivedMan.packageId}:nat-der`]).status,
+        0
+      );
+      assertDemoRestoredValues(derivedRestoreTarget, '42', 'SYNTHETIC');
     } finally {
       if (liveCustomHost) await liveCustomHost.stop();
       safeRemoveMarkedTempDir(testTempBase, tempDir);

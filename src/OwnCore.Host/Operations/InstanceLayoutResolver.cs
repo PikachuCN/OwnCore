@@ -139,7 +139,7 @@ public static class InstanceLayoutResolver
                 : Path.Combine(fullInst, "backups");
 
             EnsureExistingDirectory(resolvedDataDir, "DataDirectory", configPath);
-            EnsureNotAFile(resolvedAttachmentsDir, "AttachmentsDirectory", configPath);
+            EnsureExistingDirectory(resolvedAttachmentsDir, "AttachmentsDirectory", configPath);
         }
         else
         {
@@ -176,9 +176,11 @@ public static class InstanceLayoutResolver
             }
             else
             {
+                // 原生配置省略 AttachmentsDirectory 时与 OwnCoreOptions.ResolveAttachmentsDirectory() 一致，推导为 DataDirectory 同级 attachments；
+                // 为区分合法空目录与源目录丢失/未挂载，推导目录同样必须已存在，严禁静默当作空附件通过或自动创建。
                 var parent = Path.GetDirectoryName(resolvedDataDir) ?? fullInst;
                 resolvedAttachmentsDir = Path.Combine(parent, "attachments");
-                EnsureNotAFile(resolvedAttachmentsDir, "AttachmentsDirectory", configPath);
+                EnsureExistingDirectory(resolvedAttachmentsDir, "AttachmentsDirectory (derived sibling)", configPath);
             }
 
             if (!string.IsNullOrWhiteSpace(explicitOutputRoot))

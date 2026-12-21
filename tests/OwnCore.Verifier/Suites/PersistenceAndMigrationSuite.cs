@@ -1613,6 +1613,76 @@ public static class PersistenceAndMigrationSuite
             "cold-backup", "--instance-dir", emptyInst, "--mode", "full-consistent"
         }).ConfigureAwait(false);
         ctx.AssertEqual(0, emptyFullExit, "B07 合法空实例保留：已存在的空自定义目录 full-consistent 正常返回 0");
+
+        // 7. 标准 Compose 映射（/app/data + /app/attachments）：区分已存在空附件目录（PASS）与附件目录缺失（FAIL 且绝不自动创建）
+        var compAttInst = Path.Combine(b07Root, "compose-missing-attachments");
+        Directory.CreateDirectory(Path.Combine(compAttInst, "data"));
+        Directory.CreateDirectory(Path.Combine(compAttInst, "attachments"));
+        Directory.CreateDirectory(Path.Combine(compAttInst, "backups"));
+        await File.WriteAllTextAsync(
+            Path.Combine(compAttInst, "owncore.json"),
+            JsonSerializer.Serialize(new
+            {
+                OwnCore = new
+                {
+                    InstanceName = "comp-att",
+                    DataDirectory = "/app/data",
+                    AttachmentsDirectory = "/app/attachments",
+                    BackupDirectory = "/app/backups"
+                }
+            })).ConfigureAwait(false);
+        var compEmptyAttOk = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", compAttInst, "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        ctx.AssertEqual(0, compEmptyAttOk, "B07 标准 Compose 合法空附件目录：存在空 attachments 目录时正常返回 0");
+
+        var compAttPath = Path.Combine(compAttInst, "attachments");
+        var compOfflinePath = Path.Combine(compAttInst, "offline");
+        Directory.Move(compAttPath, compOfflinePath);
+        var compMissFullExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", compAttInst, "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        var compMissSnapExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", compAttInst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(
+            compMissFullExit != 0 && compMissSnapExit != 0 && !Directory.Exists(compAttPath),
+            "B07 标准 Compose 映射附件源缺失：full-consistent 与 snapshot-only 均非零拒绝且绝不自动创建空 attachments 目录");
+
+        // 8. 原生配置省略 AttachmentsDirectory（推导同级 attachments）：目录缺失必拒且不自动创建，已存在空目录放行
+        var nativeDerivedInst = Path.Combine(b07Root, "native-derived-attachments");
+        var nativeDerivedData = Path.Combine(nativeDerivedInst, "mydata");
+        var nativeDerivedAtt = Path.Combine(nativeDerivedInst, "attachments");
+        Directory.CreateDirectory(nativeDerivedData);
+        Directory.CreateDirectory(Path.Combine(nativeDerivedInst, "backups"));
+        await File.WriteAllTextAsync(
+            Path.Combine(nativeDerivedInst, "owncore.json"),
+            JsonSerializer.Serialize(new
+            {
+                OwnCore = new
+                {
+                    InstanceName = "native-derived",
+                    DataDirectory = nativeDerivedData,
+                    BackupDirectory = Path.Combine(nativeDerivedInst, "backups")
+                }
+            })).ConfigureAwait(false);
+        var derivedMissExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", nativeDerivedInst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(
+            derivedMissExit != 0 && !Directory.Exists(nativeDerivedAtt),
+            "B07 原生省略 AttachmentsDirectory 推导目录缺失：非零拒绝且绝不自动创建空 attachments 目录");
+
+        Directory.CreateDirectory(nativeDerivedAtt);
+        var derivedOkExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", nativeDerivedInst, "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        ctx.AssertEqual(0, derivedOkExit, "B07 原生推导附件目录已存在（合法空目录）：full-consistent 正常返回 0");
     }
 
     private static void CopyDirectoryRecursive(string sourceDir, string destDir)
