@@ -90,7 +90,7 @@ bash scripts/owncore-ops.sh rollback --instance prod --image ghcr.io/pikachucn/o
 
 ### 迁移包结构与一致性保障
 - **活机一致性备份端点**（`POST /api/system/maintenance/migration-backup`，仅 Owner / `system.backup.execute` 能力）：`HostMigrationPackageService` 在统一 `WritePauseGate` 停写窗口内同步完成全部启用/禁用及磁盘已有模块库的 SQLite Online Backup API 快照（含未 checkpoint `-wal`）与 `attachments/` 附件切面拷贝，随即释放停写；之后逐模块执行结构化 Canonical JSON 导出并复用流式单值完整 UTF-8 JSON 校验，最后原子写入 `migration-manifest.json`（`jsonRestoreCapable=true`、`includesSessions=false`、`includesSecrets=false`）。若存在无导出器的物理库，默认 `full-consistent` 必然返回 `409 BACKUP_INCOMPLETE` Fail-Closed；仅在显式指定 `snapshot-only` 时产出 `snapshot-only-manifest.json`（`jsonRestoreCapable=false`），绝不冒充全量清单。
-- **停机排他锁冷备**（`OwnCore.Host.dll --ops-maintenance cold-backup`）：Host 启动期与冷备进程共享 OS 级独占文件锁 `data/.owncore-host.lock`（置于可写 `data/` 目录内以兼容 `read_only` Docker 容器）。活 Host 运行时冷备必然非零拒绝；停机后冷备通过隔离暂存合并未 checkpoint `-wal` 且绝不改写源库。
+- **停机排他锁冷备**（`OwnCore.Host.dll --ops-maintenance cold-backup`）：通过单一来源解析器 `InstanceLayoutResolver` 先读取实例 `owncore.json` 确认有效布局（区分标准 Compose 容器到宿主映射 `/app/data` → `<instance>/data`、`/app/attachments` → `<instance>/attachments`、`/app/backups` → `<instance>/backups` 与原生宿主绝对/实例内相对路径），再按实际有效的 `DataDirectory` 获取 OS 级独占文件锁 `<DataDirectory>/.owncore-host.lock` 并枚举数据库与附件。对缺失 `owncore.json`、未映射容器路径（如 `/app/mydata`）、混用容器/宿主路径、越界或歧义相对路径、缺失/重叠源目录一律 Fail-Closed 非零拒绝（绝不静默退回默认空目录、不产出成功清单、不更新最近备份并阻断升级）；对有效配置指向的已存在空目录保留合法空实例支持。活 Host 运行时冷备必然非零拒绝；停机后冷备通过隔离暂存合并未 checkpoint `-wal` 且绝不改写源库。
 
 ### 双空实例独立恢复
 - **空实例 A（纯快照恢复）**：写目标前先核验清单与全部 SHA-256；仅凭 `db/*.db` + `attachments/` + `config/owncore.template.json` 恢复至空目录，逐库执行只读 `PRAGMA integrity_check`；禁用模块物理库完整保留且启动时零业务激活。

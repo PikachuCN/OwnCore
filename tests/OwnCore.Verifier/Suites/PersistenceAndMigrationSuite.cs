@@ -244,6 +244,7 @@ public static class PersistenceAndMigrationSuite
             await VerifyLiveConsistentBackupEndpointAndLockAsync(ctx, tempDir).ConfigureAwait(false);
             await VerifyMigrationPackageAndDualEmptyRestoreAsync(ctx, tempDir).ConfigureAwait(false);
             await VerifySchemaUpgradeFailureAndRollbackAsync(ctx, tempDir).ConfigureAwait(false);
+            await VerifyColdBackupLayoutResolutionAsync(ctx, tempDir).ConfigureAwait(false);
         }
         finally
         {
@@ -1053,6 +1054,27 @@ public static class PersistenceAndMigrationSuite
             }
         };
 
+        var liveCfgJson = JsonSerializer.Serialize(new
+        {
+            OwnCore = new
+            {
+                InstanceName = opts.InstanceName,
+                DataDirectory = dataDir,
+                AttachmentsDirectory = attDir,
+                BackupDirectory = backupDir,
+                Network = new { BindAddress = "127.0.0.1", Port = 0, AllowContainerWildcardBind = false },
+                Security = new { SessionLifetimeMinutes = 60, EnableRestrictedTestTokens = true },
+                Logging = new { EnableFileLogging = true, LogDirectory = logDir },
+                Modules = new Dictionary<string, object>
+                {
+                    ["fixture-alpha"] = new { enabled = true },
+                    ["fixture-beta"] = new { enabled = false },
+                    ["fixture-empty"] = new { enabled = true }
+                }
+            }
+        });
+        await File.WriteAllTextAsync(Path.Combine(liveRoot, "owncore.json"), liveCfgJson).ConfigureAwait(false);
+
         var alphaMod = new global::OwnCore.Verifier.FixtureAlphaModule(new IModuleMigration[] { new FixtureAlphaMigrationV1(), new FixtureAlphaMigrationV2() });
         var betaMod = new global::OwnCore.Verifier.FixtureBetaModule();
         var emptyMod = new global::OwnCore.Verifier.FixtureEmptyModule();
@@ -1421,6 +1443,176 @@ public static class PersistenceAndMigrationSuite
             await rbApp.StopAsync().ConfigureAwait(false);
             await rbApp.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    private static async Task VerifyColdBackupLayoutResolutionAsync(VerifierContext ctx, string tempDir)
+    {
+        var b07Root = Path.Combine(tempDir, "b07-cold-layout");
+        Directory.CreateDirectory(b07Root);
+
+        // 1. 自定义原生目录 mydata / myfiles：先确认布局，锁在 mydata/.owncore-host.lock（不在 data/），快照捕获 1/1，缺导出器全量必拒
+        var customInst = Path.Combine(b07Root, "custom-mydata-myfiles");
+        var customData = Path.Combine(customInst, "mydata");
+        var customAtt = Path.Combine(customInst, "myfiles");
+        var customBkp = Path.Combine(customInst, "backups");
+        Directory.CreateDirectory(customData);
+        Directory.CreateDirectory(customAtt);
+        Directory.CreateDirectory(customBkp);
+
+        var demoDb = HostBackupOrchestrator.ResolveModuleDatabasePath(customData, "demo");
+        var demoExec = new SqliteModuleSqlExecutor<FixtureBetaMarker>(demoDb, new WritePauseGate());
+        await demoExec.ExecuteInTransactionAsync(async (s, ct) =>
+        {
+            await s.ExecuteNonQueryAsync("CREATE TABLE t (id INTEGER); INSERT INTO t VALUES (42);", Array.Empty<SqlParam>(), ct).ConfigureAwait(false);
+            return 0;
+        }).ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(customAtt, "test.txt"), "SYNTHETIC").ConfigureAwait(false);
+
+        await File.WriteAllTextAsync(
+            Path.Combine(customInst, "owncore.json"),
+            JsonSerializer.Serialize(new
+            {
+                OwnCore = new
+                {
+                    InstanceName = "demo",
+                    DataDirectory = customData,
+                    AttachmentsDirectory = customAtt,
+                    BackupDirectory = customBkp
+                }
+            })).ConfigureAwait(false);
+
+        var layout = InstanceLayoutResolver.ResolveForColdBackup(customInst);
+        ctx.AssertEqual(InstanceLayoutResolver.NativeHostLayout, layout.LayoutKind, "B07 单一来源解析：原生自定义布局识别为 native-host");
+        ctx.AssertEqual(Path.GetFullPath(customData), layout.DataDirectory, "B07 单一来源解析：DataDirectory 指向 mydata");
+        ctx.AssertEqual(Path.GetFullPath(customAtt), layout.AttachmentsDirectory, "B07 单一来源解析：AttachmentsDirectory 指向 myfiles");
+
+        var fullNoExp = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", customInst, "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(fullNoExp != 0, "B07 自定义目录全量冷备：无导出器 demo.db 必然非零 Fail-Closed");
+        ctx.AssertTrue(
+            Directory.GetFiles(customBkp, HostMigrationPackageService.ManifestFileName, SearchOption.AllDirectories).Length == 0,
+            "B07 自定义目录全量失败：绝不产出 migration-manifest.json");
+
+        var snapOk = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", customInst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertEqual(0, snapOk, "B07 自定义目录快照冷备：退出 0");
+        ctx.AssertTrue(File.Exists(Path.Combine(customData, InstanceProcessLock.LockFileName)), "B07 排他锁位置：锁文件位于实际 mydata/.owncore-host.lock");
+        ctx.AssertTrue(!Directory.Exists(Path.Combine(customInst, "data")), "B07 排他锁位置：绝不在未配置的默认 data/ 目录建锁或建空目录");
+        var snapManifests = Directory.GetFiles(customBkp, HostMigrationPackageService.SnapshotOnlyManifestFileName, SearchOption.AllDirectories);
+        ctx.AssertEqual(1, snapManifests.Length, "B07 自定义目录快照冷备：产出 1 份 snapshot-only-manifest.json");
+        using (var snapDoc = JsonDocument.Parse(await File.ReadAllTextAsync(snapManifests[0]).ConfigureAwait(false)))
+        {
+            ctx.AssertEqual(1, snapDoc.RootElement.GetProperty("modules").GetArrayLength(), "B07 自定义目录快照冷备：包含 1 个模块 (demo)");
+            ctx.AssertEqual(1, snapDoc.RootElement.GetProperty("attachments").GetArrayLength(), "B07 自定义目录快照冷备：包含 1 个附件 (test.txt)");
+        }
+
+        // 2. 缺失 owncore.json -> Fail-Closed，绝不自动建 data/
+        var noCfgInst = Path.Combine(b07Root, "missing-config");
+        Directory.CreateDirectory(noCfgInst);
+        var noCfgExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", noCfgInst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(noCfgExit != 0 && !Directory.Exists(Path.Combine(noCfgInst, "data")), "B07 缺失 owncore.json：非零拒绝且不自动创建空 data 目录");
+
+        // 3. 未映射容器路径 /app/mydata -> Fail-Closed
+        var unmappedInst = Path.Combine(b07Root, "unmapped-container");
+        Directory.CreateDirectory(Path.Combine(unmappedInst, "data"));
+        await File.WriteAllTextAsync(
+            Path.Combine(unmappedInst, "owncore.json"),
+            JsonSerializer.Serialize(new
+            {
+                OwnCore = new
+                {
+                    InstanceName = "demo",
+                    DataDirectory = "/app/mydata",
+                    AttachmentsDirectory = "/app/attachments",
+                    BackupDirectory = "/app/backups"
+                }
+            })).ConfigureAwait(false);
+        var unmappedExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", unmappedInst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(unmappedExit != 0, "B07 未映射容器路径 /app/mydata：非零拒绝，不退回默认 data");
+
+        // 4. 配置的数据目录不存在 -> Fail-Closed 且绝不自动创建空目录
+        var missingDataInst = Path.Combine(b07Root, "missing-data-dir");
+        Directory.CreateDirectory(missingDataInst);
+        var nonexistentData = Path.Combine(missingDataInst, "typo-data");
+        var existingAtt = Path.Combine(missingDataInst, "attachments");
+        Directory.CreateDirectory(existingAtt);
+        await File.WriteAllTextAsync(
+            Path.Combine(missingDataInst, "owncore.json"),
+            JsonSerializer.Serialize(new
+            {
+                OwnCore = new
+                {
+                    InstanceName = "demo",
+                    DataDirectory = nonexistentData,
+                    AttachmentsDirectory = existingAtt,
+                    BackupDirectory = Path.Combine(missingDataInst, "backups")
+                }
+            })).ConfigureAwait(false);
+        var missingDataExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", missingDataInst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(missingDataExit != 0 && !Directory.Exists(nonexistentData), "B07 缺失配置数据目录：非零拒绝且绝不自动建空目录");
+
+        // 5. 歧义相对路径（实例下与工作目录下同时存在同名不同目录）-> Fail-Closed
+        var ambigBase = Path.Combine(b07Root, "ambig-cwd");
+        var ambigInst = Path.Combine(b07Root, "ambig-inst");
+        Directory.CreateDirectory(Path.Combine(ambigBase, "mydata"));
+        Directory.CreateDirectory(Path.Combine(ambigInst, "mydata"));
+        Directory.CreateDirectory(Path.Combine(ambigInst, "attachments"));
+        await File.WriteAllTextAsync(
+            Path.Combine(ambigInst, "owncore.json"),
+            JsonSerializer.Serialize(new
+            {
+                OwnCore = new
+                {
+                    InstanceName = "demo",
+                    DataDirectory = "mydata",
+                    AttachmentsDirectory = "attachments",
+                    BackupDirectory = "backups"
+                }
+            })).ConfigureAwait(false);
+        var ambigExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", ambigInst, "--base-dir", ambigBase, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(ambigExit != 0, "B07 歧义相对路径：实例目录与工作目录同时存在同名目录时非零拒绝");
+
+        // 6. 合法空实例（配置指向已存在的空目录）-> 保留支持，full-consistent 正常返回 0
+        var emptyInst = Path.Combine(b07Root, "valid-empty-instance");
+        var emptyData = Path.Combine(emptyInst, "mydata");
+        var emptyAtt = Path.Combine(emptyInst, "myfiles");
+        var emptyBkp = Path.Combine(emptyInst, "backups");
+        Directory.CreateDirectory(emptyData);
+        Directory.CreateDirectory(emptyAtt);
+        Directory.CreateDirectory(emptyBkp);
+        await File.WriteAllTextAsync(
+            Path.Combine(emptyInst, "owncore.json"),
+            JsonSerializer.Serialize(new
+            {
+                OwnCore = new
+                {
+                    InstanceName = "empty-ok",
+                    DataDirectory = emptyData,
+                    AttachmentsDirectory = emptyAtt,
+                    BackupDirectory = emptyBkp
+                }
+            })).ConfigureAwait(false);
+        var emptyFullExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", emptyInst, "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        ctx.AssertEqual(0, emptyFullExit, "B07 合法空实例保留：已存在的空自定义目录 full-consistent 正常返回 0");
     }
 
     private static void CopyDirectoryRecursive(string sourceDir, string destDir)

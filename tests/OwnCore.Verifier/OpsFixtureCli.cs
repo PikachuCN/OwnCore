@@ -494,9 +494,11 @@ public static class OpsFixtureCli
         var instDir = Path.GetFullPath(RequireFlag(flags, "instance-dir"));
         var instName = flags.TryGetValue("instance-name", out var n) && !string.IsNullOrWhiteSpace(n) ? n : "fixture-src";
         var leaveWal = flags.ContainsKey("leave-uncheckpointed-wal");
+        var dataSubdir = flags.TryGetValue("data-subdir", out var ds) && !string.IsNullOrWhiteSpace(ds) ? ds.Trim() : "data";
+        var attSubdir = flags.TryGetValue("attachments-subdir", out var asd) && !string.IsNullOrWhiteSpace(asd) ? asd.Trim() : "attachments";
 
-        var dataDir = Path.Combine(instDir, "data");
-        var attDir = Path.Combine(instDir, "attachments");
+        var dataDir = Path.Combine(instDir, dataSubdir);
+        var attDir = Path.Combine(instDir, attSubdir);
         Directory.CreateDirectory(dataDir);
         Directory.CreateDirectory(attDir);
         Directory.CreateDirectory(Path.Combine(instDir, "backups"));
@@ -723,49 +725,46 @@ public static class OpsFixtureCli
     private static async Task<int> RunFixtureColdBackupAsync(Dictionary<string, string> flags, CancellationToken ct)
     {
         var instDir = Path.GetFullPath(RequireFlag(flags, "instance-dir"));
-        var outputRoot = flags.TryGetValue("output-root", out var o) && !string.IsNullOrWhiteSpace(o)
-            ? Path.GetFullPath(o)
-            : Path.Combine(instDir, "backups");
+        var explicitOutputRoot = flags.TryGetValue("output-root", out var o) && !string.IsNullOrWhiteSpace(o)
+            ? o.Trim()
+            : null;
+        var baseDir = flags.TryGetValue("base-dir", out var bd) && !string.IsNullOrWhiteSpace(bd)
+            ? bd.Trim()
+            : null;
         var mode = flags.TryGetValue("mode", out var m) && !string.IsNullOrWhiteSpace(m) ? m.Trim().ToLowerInvariant() : "full-consistent";
-        var instName = flags.TryGetValue("instance-name", out var n) && !string.IsNullOrWhiteSpace(n) ? n : Path.GetFileName(instDir);
+        var instName = flags.TryGetValue("instance-name", out var n) && !string.IsNullOrWhiteSpace(n) ? n.Trim() : null;
         var pinnedImage = flags.TryGetValue("pinned-image", out var img) ? img : null;
         var omitAlphaExporter = flags.ContainsKey("omit-alpha-exporter");
 
-        var dataDir = Path.Combine(instDir, "data");
-        using var exclusiveLock = InstanceProcessLock.AcquireForDataDirectory(dataDir, "fixture-cold-backup");
+        // 与生产冷备共用同一单一来源 InstanceLayoutResolver：先确认有效布局与目录存在，再加锁与枚举
+        var layout = InstanceLayoutResolver.ResolveForColdBackup(
+            instDir,
+            explicitOutputRoot: explicitOutputRoot,
+            instanceNameOverride: instName,
+            baseWorkingDirectory: baseDir);
+
+        var dataDir = layout.DataDirectory;
+        var outputRoot = layout.BackupDirectory;
+        var options = layout.BoundOptions;
+
+        using var exclusiveLock = InstanceProcessLock.AcquireForDataDirectory(
+            dataDir,
+            "fixture-cold-backup",
+            createDirectoryIfMissing: false);
 
         var alphaMod = new FixtureAlphaModule(new IModuleMigration[] { new FixtureAlphaMigrationV1(), new FixtureAlphaMigrationV2() });
         var betaMod = new FixtureBetaModule();
         var emptyMod = new FixtureEmptyModule();
 
-        var options = new OwnCoreOptions
-        {
-            InstanceName = instName,
-            DataDirectory = dataDir,
-            AttachmentsDirectory = Path.Combine(instDir, "attachments"),
-            BackupDirectory = outputRoot,
-            Logging = new LoggingOptions { EnableFileLogging = false }
-        };
-        var cfgPath = Path.Combine(instDir, "owncore.json");
         var toggles = new Dictionary<string, bool>(StringComparer.Ordinal)
         {
             ["fixture-alpha"] = true,
             ["fixture-beta"] = false,
             ["fixture-empty"] = true
         };
-        if (File.Exists(cfgPath))
+        foreach (var kv in layout.ModuleEnabledFlags)
         {
-            var cfgRoot = new ConfigurationBuilder().AddJsonFile(cfgPath, optional: false, reloadOnChange: false).Build();
-            cfgRoot.GetSection(OwnCoreOptions.SectionName).Bind(options);
-            options.InstanceName = instName;
-            options.DataDirectory = dataDir;
-            options.AttachmentsDirectory = Path.Combine(instDir, "attachments");
-            options.BackupDirectory = outputRoot;
-            options.Logging.EnableFileLogging = false;
-            foreach (var kv in options.Modules)
-            {
-                toggles[kv.Key] = kv.Value.Enabled;
-            }
+            toggles[kv.Key] = kv.Value;
         }
 
         var plan = ModuleBootstrapper.BuildPlan(new IOwnCoreModuleDescriptorProvider[] { alphaMod, betaMod, emptyMod }, toggles);
@@ -793,7 +792,11 @@ public static class OpsFixtureCli
                 jsonRestoreCapable = snapManifest.JsonRestoreCapable,
                 manifestFile = HostMigrationPackageService.SnapshotOnlyManifestFileName,
                 moduleCount = snapManifest.Modules.Count,
-                attachmentCount = snapManifest.Attachments.Count
+                attachmentCount = snapManifest.Attachments.Count,
+                layoutKind = layout.LayoutKind,
+                resolvedDataDirectory = layout.DataDirectory,
+                resolvedAttachmentsDirectory = layout.AttachmentsDirectory,
+                lockFilePath = exclusiveLock.LockFilePath
             }, JsonOptions));
             return 0;
         }
@@ -827,7 +830,11 @@ public static class OpsFixtureCli
             jsonRestoreCapable = fullManifest.JsonRestoreCapable,
             manifestFile = HostMigrationPackageService.ManifestFileName,
             moduleCount = fullManifest.Modules.Count,
-            attachmentCount = fullManifest.Attachments.Count
+            attachmentCount = fullManifest.Attachments.Count,
+            layoutKind = layout.LayoutKind,
+            resolvedDataDirectory = layout.DataDirectory,
+            resolvedAttachmentsDirectory = layout.AttachmentsDirectory,
+            lockFilePath = exclusiveLock.LockFilePath
         }, JsonOptions));
         return 0;
     }

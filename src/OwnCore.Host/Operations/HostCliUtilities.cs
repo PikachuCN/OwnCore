@@ -41,10 +41,22 @@ public sealed class InstanceProcessLock : IDisposable
         return AcquireForDataDirectory(dataDir, ownerLabel);
     }
 
-    public static InstanceProcessLock AcquireForDataDirectory(string dataDirectory, string ownerLabel)
+    public static InstanceProcessLock AcquireForDataDirectory(
+        string dataDirectory,
+        string ownerLabel,
+        bool createDirectoryIfMissing = true)
     {
         var fullDataDir = Path.GetFullPath(dataDirectory);
-        Directory.CreateDirectory(fullDataDir);
+        if (createDirectoryIfMissing)
+        {
+            Directory.CreateDirectory(fullDataDir);
+        }
+        else if (!Directory.Exists(fullDataDir))
+        {
+            throw new DirectoryNotFoundException(
+                $"DataDirectory '{fullDataDir}' does not exist; refusing to create empty directory during cold maintenance.");
+        }
+
         var lockPath = Path.Combine(fullDataDir, LockFileName);
 
         try
@@ -394,15 +406,18 @@ public static class HostMaintenanceCli
         }
 
         var fullInst = Path.GetFullPath(instanceDir);
-        var outputRoot = flags.TryGetValue("output-root", out var outDir) && !string.IsNullOrWhiteSpace(outDir)
-            ? Path.GetFullPath(outDir)
-            : Path.Combine(fullInst, "backups");
+        var explicitOutputRoot = flags.TryGetValue("output-root", out var outDir) && !string.IsNullOrWhiteSpace(outDir)
+            ? outDir.Trim()
+            : null;
+        var baseDir = flags.TryGetValue("base-dir", out var bd) && !string.IsNullOrWhiteSpace(bd)
+            ? bd.Trim()
+            : null;
         var mode = flags.TryGetValue("mode", out var modeVal) && !string.IsNullOrWhiteSpace(modeVal)
             ? modeVal.Trim().ToLowerInvariant()
             : "full-consistent";
         var instanceName = flags.TryGetValue("instance-name", out var instName) && !string.IsNullOrWhiteSpace(instName)
             ? instName.Trim()
-            : Path.GetFileName(fullInst);
+            : null;
         var pinnedImage = flags.TryGetValue("pinned-image", out var img) ? img : null;
         var appVersion = flags.TryGetValue("app-version", out var ver) && !string.IsNullOrWhiteSpace(ver) ? ver : "0.1.0";
 
@@ -412,53 +427,35 @@ public static class HostMaintenanceCli
             return 2;
         }
 
-        // 强制获取排他 OS 文件锁（data/.owncore-host.lock）：若活 Host 正在运行持有该锁则立即拒绝，证明冷备排他停写！
-        var dataDir = Path.Combine(fullInst, "data");
-        using var exclusiveLock = InstanceProcessLock.AcquireForDataDirectory(dataDir, "cold-backup");
+        // 单一来源解析有效实例目录（区分标准 Compose 映射与原生宿主路径；无法确认/冲突/缺失目录立即 Fail-Closed，绝不静默退回空目录）
+        var layout = InstanceLayoutResolver.ResolveForColdBackup(
+            fullInst,
+            explicitOutputRoot: explicitOutputRoot,
+            instanceNameOverride: instanceName,
+            baseWorkingDirectory: baseDir);
 
-        var attachmentsDir = Path.Combine(fullInst, "attachments");
+        var dataDir = layout.DataDirectory;
+        var outputRoot = layout.BackupDirectory;
+        var options = layout.BoundOptions;
+        var moduleEnabledFlags = new Dictionary<string, bool>(layout.ModuleEnabledFlags, StringComparer.Ordinal);
+
+        // 先确认布局后再按实际有效 DataDirectory 获取 OS 排他锁（绝不锁错默认 data/ 且绝不自动创建缺失数据目录）
+        using var exclusiveLock = InstanceProcessLock.AcquireForDataDirectory(
+            dataDir,
+            "cold-backup",
+            createDirectoryIfMissing: false);
+
         var discoveredModules = new List<IOwnCoreModuleDescriptorProvider>();
-        var moduleEnabledFlags = new Dictionary<string, bool>(StringComparer.Ordinal);
-
-        // 若实例存在 owncore.json，读取模块启停状态以便在清单与脱敏模板中精确保留
-        var configPath = Path.Combine(fullInst, "owncore.json");
-        var options = new OwnCoreOptions
+        foreach (var subDir in Directory.GetDirectories(dataDir).OrderBy(d => d, StringComparer.Ordinal))
         {
-            InstanceName = instanceName,
-            DataDirectory = dataDir,
-            AttachmentsDirectory = attachmentsDir,
-            BackupDirectory = outputRoot,
-            Logging = new LoggingOptions { EnableFileLogging = false }
-        };
-        if (File.Exists(configPath))
-        {
-            var cfgBuilder = new ConfigurationBuilder().AddJsonFile(configPath, optional: false, reloadOnChange: false);
-            var cfgRoot = cfgBuilder.Build();
-            cfgRoot.GetSection(OwnCoreOptions.SectionName).Bind(options);
-            options.InstanceName = instanceName;
-            options.DataDirectory = dataDir;
-            options.AttachmentsDirectory = attachmentsDir;
-            options.BackupDirectory = outputRoot;
-            options.Logging.EnableFileLogging = false;
-            foreach (var kv in options.Modules)
+            var modId = Path.GetFileName(subDir);
+            var dbPath = Path.Combine(subDir, $"{modId}.db");
+            if (File.Exists(dbPath) && ModuleIdFormat.IsValid(modId))
             {
-                moduleEnabledFlags[kv.Key] = kv.Value.Enabled;
-            }
-        }
-
-        if (Directory.Exists(dataDir))
-        {
-            foreach (var subDir in Directory.GetDirectories(dataDir).OrderBy(d => d, StringComparer.Ordinal))
-            {
-                var modId = Path.GetFileName(subDir);
-                var dbPath = Path.Combine(subDir, $"{modId}.db");
-                if (File.Exists(dbPath) && ModuleIdFormat.IsValid(modId))
+                discoveredModules.Add(new ColdDiscoveredModuleProvider(modId));
+                if (!moduleEnabledFlags.ContainsKey(modId))
                 {
-                    discoveredModules.Add(new ColdDiscoveredModuleProvider(modId));
-                    if (!moduleEnabledFlags.ContainsKey(modId))
-                    {
-                        moduleEnabledFlags[modId] = false;
-                    }
+                    moduleEnabledFlags[modId] = false;
                 }
             }
         }
@@ -488,7 +485,11 @@ public static class HostMaintenanceCli
                 jsonRestoreCapable = manifest.JsonRestoreCapable,
                 manifestFile = HostMigrationPackageService.SnapshotOnlyManifestFileName,
                 moduleCount = manifest.Modules.Count,
-                attachmentCount = manifest.Attachments.Count
+                attachmentCount = manifest.Attachments.Count,
+                layoutKind = layout.LayoutKind,
+                resolvedDataDirectory = layout.DataDirectory,
+                resolvedAttachmentsDirectory = layout.AttachmentsDirectory,
+                lockFilePath = exclusiveLock.LockFilePath
             }, JsonOptions));
             return 0;
         }
@@ -514,7 +515,11 @@ public static class HostMaintenanceCli
             jsonRestoreCapable = fullManifest.JsonRestoreCapable,
             manifestFile = HostMigrationPackageService.ManifestFileName,
             moduleCount = fullManifest.Modules.Count,
-            attachmentCount = fullManifest.Attachments.Count
+            attachmentCount = fullManifest.Attachments.Count,
+            layoutKind = layout.LayoutKind,
+            resolvedDataDirectory = layout.DataDirectory,
+            resolvedAttachmentsDirectory = layout.AttachmentsDirectory,
+            lockFilePath = exclusiveLock.LockFilePath
         }, JsonOptions));
         return 0;
     }

@@ -1066,6 +1066,558 @@ async function main() {
     }
   });
 
+  await test('9. B07 真实 CLI 冷备有效路径单一来源解析（四组目录组合备份与恢复 / 夹具纯 JSON / 标准 Compose 映射 / 相对路径 / 旧默认目录残留 / 合法空实例 / 活机锁冲突 / 升级前阻断）', async () => {
+    const tempDir = createMarkedTempDir(testTempBase, 'ops-b07-layout');
+    let liveCustomHost = null;
+    try {
+      const sampleCfgText = fs.readFileSync(path.join(repoRoot, 'owncore.sample.json'), 'utf8');
+
+      function writeNativeInstanceConfig(instDir, { instanceName = 'demo', dataDir, attachmentsDir, backupDir }) {
+        const cfg = JSON.parse(sampleCfgText);
+        cfg.OwnCore.InstanceName = instanceName;
+        cfg.OwnCore.DataDirectory = dataDir;
+        cfg.OwnCore.AttachmentsDirectory = attachmentsDir;
+        cfg.OwnCore.BackupDirectory = backupDir;
+        cfg.OwnCore.TempDirectory = path.join(instDir, 'tmp');
+        cfg.OwnCore.Logging.LogDirectory = path.join(instDir, 'logs');
+        fs.writeFileSync(path.join(instDir, 'owncore.json'), `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+      }
+
+      function seedDemoDbAndAttachment(dataDir, attDir, { idValue = 42, attFile = 'test.txt', attContent = 'SYNTHETIC' } = {}) {
+        fs.mkdirSync(path.join(dataDir, 'demo'), { recursive: true });
+        fs.mkdirSync(attDir, { recursive: true });
+        const dbPath = path.join(dataDir, 'demo', 'demo.db');
+        const seedRes = runFixtureCli([
+          'seed-raw-sqlite',
+          '--db-path',
+          dbPath,
+          '--sql',
+          `CREATE TABLE t(id INTEGER); INSERT INTO t VALUES(${idValue});`,
+        ]);
+        assert.equal(seedRes.status, 0, seedRes.stderr + seedRes.stdout);
+        fs.writeFileSync(path.join(attDir, attFile), attContent, 'utf8');
+        return dbPath;
+      }
+
+      function assertDemoRestoredValues(restoredDir, expectedId = '42', expectedAtt = 'SYNTHETIC') {
+        const q = runFixtureCli([
+          'query-raw-sqlite',
+          '--db-path',
+          path.join(restoredDir, 'data', 'demo', 'demo.db'),
+          '--sql',
+          'SELECT id FROM t;',
+        ]);
+        assert.equal(q.status, 0, q.stderr + q.stdout);
+        assert.deepEqual(parseJsonTail(q.stdout).rows, [[expectedId]]);
+        const attPath = path.join(restoredDir, 'attachments', 'test.txt');
+        assert.ok(fs.existsSync(attPath), `Missing restored attachment ${attPath}`);
+        assert.equal(fs.readFileSync(attPath, 'utf8'), expectedAtt);
+      }
+
+      // (a) 严格复现审计报告四组目录组合真实 CLI 回归：data/attachments、mydata/attachments、data/myfiles、mydata/myfiles
+      const fourCombos = [
+        { label: 'data-attachments', dataSub: 'data', attSub: 'attachments' },
+        { label: 'mydata-attachments', dataSub: 'mydata', attSub: 'attachments' },
+        { label: 'data-myfiles', dataSub: 'data', attSub: 'myfiles' },
+        { label: 'mydata-myfiles', dataSub: 'mydata', attSub: 'myfiles' },
+      ];
+
+      for (const combo of fourCombos) {
+        const instDir = path.join(tempDir, `combo-${combo.label}`);
+        const dataDir = path.join(instDir, combo.dataSub);
+        const attDir = path.join(instDir, combo.attSub);
+        const bkpRoot = path.join(instDir, 'backups');
+        fs.mkdirSync(bkpRoot, { recursive: true });
+        const srcDb = seedDemoDbAndAttachment(dataDir, attDir, { idValue: 42, attContent: 'SYNTHETIC' });
+        writeNativeInstanceConfig(instDir, {
+          instanceName: 'demo',
+          dataDir,
+          attachmentsDir: attDir,
+          backupDir: bkpRoot,
+        });
+        writeInstanceState(instDir, {
+          schemaVersion: 2,
+          instanceName: 'demo',
+          instanceDir: instDir,
+          verified: { image: 'ghcr.io/pikachucn/owncore:v0.1.0', schemaVersion: 1, instanceDir: instDir, verifiedAtUtc: '2026-12-21T00:00:00Z' },
+          previousVerified: null,
+          pendingOperation: null,
+          lastFailedOperation: null,
+          lastBackupDir: null,
+          history: [],
+        });
+
+        // 1) 无 demo 导出器：full-consistent 必须非零拒绝，且不写 migration-manifest.json，不更新 lastBackupDir！
+        const fullRes = runOpsCli([
+          'backup',
+          '--instance',
+          'demo',
+          '--instance-dir',
+          instDir,
+          '--backup-source',
+          'cold-stopped',
+          '--backup-mode',
+          'full-consistent',
+        ]);
+        assert.notEqual(fullRes.status, 0, `[${combo.label}] full-consistent MUST fail closed when demo.db lacks exporter`);
+        const fullManifests = fs.readdirSync(bkpRoot, { recursive: true }).filter((f) => String(f).endsWith('migration-manifest.json'));
+        assert.equal(fullManifests.length, 0, `[${combo.label}] Must not leave migration-manifest.json on failed full backup`);
+        assert.equal(readInstanceState(instDir).lastBackupDir, null, `[${combo.label}] Failed full backup MUST NOT update lastBackupDir`);
+
+        // 2) snapshot-only：必须退出 0，回读清单确认 modules=1、attachments=1、实际 .db 和 test.txt 齐全，且锁位于真实数据目录
+        const snapRes = runOpsCli([
+          'backup',
+          '--instance',
+          'demo',
+          '--instance-dir',
+          instDir,
+          '--backup-source',
+          'cold-stopped',
+          '--backup-mode',
+          'snapshot-only',
+        ]);
+        assert.equal(snapRes.status, 0, `[${combo.label}] snapshot-only failed: ${snapRes.stderr} ${snapRes.stdout}`);
+        assert.ok(fs.existsSync(path.join(dataDir, '.owncore-host.lock')), `[${combo.label}] Lock MUST be acquired in actual dataDir (${combo.dataSub})`);
+        if (combo.dataSub !== 'data') {
+          assert.equal(fs.existsSync(path.join(instDir, 'data')), false, `[${combo.label}] Must NOT create default data/ or lock under data/`);
+        }
+
+        const snpDirs = fs.readdirSync(bkpRoot).filter((d) => d.startsWith('snp_'));
+        assert.equal(snpDirs.length, 1, `[${combo.label}] Expected 1 snp_* directory`);
+        const snpDir = path.join(bkpRoot, snpDirs[0]);
+        const snpMan = JSON.parse(fs.readFileSync(path.join(snpDir, 'snapshot-only-manifest.json'), 'utf8'));
+        assert.equal(snpMan.modules.length, 1, `[${combo.label}] Expected 1 module in snapshot manifest`);
+        assert.equal(snpMan.modules[0].moduleId, 'demo');
+        assert.equal(snpMan.attachments.length, 1, `[${combo.label}] Expected 1 attachment in snapshot manifest`);
+        assert.equal(snpMan.attachments[0].relativePath, 'test.txt');
+        assert.ok(fs.existsSync(path.join(snpDir, 'db', 'demo.db')));
+        assert.equal(fs.readFileSync(path.join(snpDir, 'attachments', 'test.txt'), 'utf8'), 'SYNTHETIC');
+
+        // 3) 从快照恢复到全新目录 -> SELECT 42 且核对附件内容 SYNTHETIC
+        const restoreDir = path.join(tempDir, `restore-${combo.label}`);
+        const restoreRes = runOpsCli([
+          'restore',
+          '--backup-dir',
+          snpDir,
+          '--target-instance',
+          `rb-${combo.label.replace(/[^a-z0-9-]/g, '').slice(0, 20)}`,
+          '--target-dir',
+          restoreDir,
+          '--mode',
+          'snapshot',
+          '--non-interactive',
+          '--confirm-restore',
+          `${snpMan.packageId}:rb-${combo.label.replace(/[^a-z0-9-]/g, '').slice(0, 20)}`,
+        ]);
+        assert.equal(restoreRes.status, 0, `[${combo.label}] restore failed: ${restoreRes.stderr} ${restoreRes.stdout}`);
+        assertDemoRestoredValues(restoreDir, '42', 'SYNTHETIC');
+
+        // 4) 源库与源附件只读不变
+        const srcQ = runFixtureCli(['query-raw-sqlite', '--db-path', srcDb, '--sql', 'SELECT id FROM t;']);
+        assert.equal(srcQ.status, 0);
+        assert.deepEqual(parseJsonTail(srcQ.stdout).rows, [['42']]);
+        assert.equal(fs.readFileSync(path.join(attDir, 'test.txt'), 'utf8'), 'SYNTHETIC');
+      }
+
+      // (b) 有导出器夹具在自定义 mydata / myfiles 上执行冷备与删 db/ 后纯 JSON 恢复
+      const customFixDir = path.join(tempDir, 'fixture-custom-dirs');
+      const seedCustomFix = runFixtureCli([
+        'seed-fixture-instance',
+        '--instance-dir',
+        customFixDir,
+        '--instance-name',
+        'fixcust',
+        '--data-subdir',
+        'mydata',
+        '--attachments-subdir',
+        'myfiles',
+        '--leave-uncheckpointed-wal',
+      ]);
+      assert.equal(seedCustomFix.status, 0, seedCustomFix.stderr + seedCustomFix.stdout);
+      const customFixSeeded = parseJsonTail(seedCustomFix.stdout);
+
+      const fixColdBkp = runOpsCli([
+        'backup',
+        '--instance',
+        'fixcust',
+        '--instance-dir',
+        customFixDir,
+        '--backup-source',
+        'cold-stopped',
+        '--backup-mode',
+        'full-consistent',
+        '--cold-backup-fixture-dll',
+        verifierDllPath,
+      ]);
+      assert.equal(fixColdBkp.status, 0, fixColdBkp.stderr + fixColdBkp.stdout);
+      assert.ok(fs.existsSync(path.join(customFixDir, 'mydata', '.owncore-host.lock')));
+      assert.equal(fs.existsSync(path.join(customFixDir, 'data')), false);
+
+      const fixPkgName = fs.readdirSync(path.join(customFixDir, 'backups')).find((d) => d.startsWith('mig_'));
+      assert.ok(fixPkgName);
+      const fixNoDbPkg = path.join(tempDir, 'fixture-custom-pkg-nodb');
+      fs.cpSync(path.join(customFixDir, 'backups', fixPkgName), fixNoDbPkg, { recursive: true });
+      fs.rmSync(path.join(fixNoDbPkg, 'db'), { recursive: true, force: true });
+      const fixManifest = JSON.parse(fs.readFileSync(path.join(fixNoDbPkg, 'migration-manifest.json'), 'utf8'));
+      assert.equal(fixManifest.modules.length, 3);
+      assert.ok(fixManifest.attachments.length >= 2);
+
+      const fixJsonTarget = path.join(tempDir, 'fixture-custom-restored-json');
+      const fixJsonRestore = runOpsCli([
+        'restore',
+        '--backup-dir',
+        fixNoDbPkg,
+        '--target-instance',
+        'fixcust-json',
+        '--target-dir',
+        fixJsonTarget,
+        '--mode',
+        'json-export',
+        '--json-importer-dll',
+        verifierDllPath,
+        '--verify-restored-dll',
+        verifierDllPath,
+        '--verify-expect-alpha-min',
+        '3',
+        '--non-interactive',
+        '--confirm-restore',
+        `${fixManifest.packageId}:fixcust-json`,
+      ]);
+      assert.equal(fixJsonRestore.status, 0, fixJsonRestore.stderr + fixJsonRestore.stdout);
+      assert.equal(readInstanceState(fixJsonTarget).copiedAnyDb, false);
+      assert.equal(await sha256File(path.join(fixJsonTarget, 'attachments', 'docs', 'note-01.txt')), customFixSeeded.attNoteSha);
+
+      // (c) 标准 Compose 容器到宿主映射（正例）+ 未映射/混用容器路径（负例明确拒绝）
+      const composeInst = path.join(tempDir, 'compose-standard-map');
+      seedDemoDbAndAttachment(path.join(composeInst, 'data'), path.join(composeInst, 'attachments'), { idValue: 42, attContent: 'SYNTHETIC' });
+      fs.mkdirSync(path.join(composeInst, 'backups'), { recursive: true });
+      fs.copyFileSync(path.join(repoRoot, 'deploy', 'owncore.docker.sample.json'), path.join(composeInst, 'owncore.json'));
+
+      const compFullFail = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', composeInst, '--backup-source', 'cold-stopped', '--backup-mode', 'full-consistent']);
+      assert.notEqual(compFullFail.status, 0, 'Standard Compose layout full-consistent without exporter MUST fail');
+
+      const compSnapOk = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', composeInst, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.equal(compSnapOk.status, 0, compSnapOk.stderr + compSnapOk.stdout);
+      const compSnpDir = path.join(composeInst, 'backups', fs.readdirSync(path.join(composeInst, 'backups')).find((d) => d.startsWith('snp_')));
+      const compMan = JSON.parse(fs.readFileSync(path.join(compSnpDir, 'snapshot-only-manifest.json'), 'utf8'));
+      assert.equal(compMan.modules.length, 1);
+      assert.equal(compMan.attachments.length, 1);
+      const compRestoreDir = path.join(tempDir, 'restore-compose-map');
+      const compRestore = runOpsCli([
+        'restore', '--backup-dir', compSnpDir, '--target-instance', 'comp-rb', '--target-dir', compRestoreDir,
+        '--mode', 'snapshot', '--non-interactive', '--confirm-restore', `${compMan.packageId}:comp-rb`,
+      ]);
+      assert.equal(compRestore.status, 0, compRestore.stderr + compRestore.stdout);
+      assertDemoRestoredValues(compRestoreDir, '42', 'SYNTHETIC');
+
+      // 未映射容器路径 /app/mydata 及混用容器+宿主路径 -> 全部必须非零拒绝且不写清单
+      const unmappedConfigs = [
+        { name: 'unmapped-app-mydata', DataDirectory: '/app/mydata', AttachmentsDirectory: '/app/attachments', BackupDirectory: '/app/backups' },
+        { name: 'unmapped-app-myfiles', DataDirectory: '/app/data', AttachmentsDirectory: '/app/myfiles', BackupDirectory: '/app/backups' },
+        { name: 'mixed-app-and-host', DataDirectory: '/app/data', AttachmentsDirectory: path.join(tempDir, 'mixed-att'), BackupDirectory: '/app/backups' },
+        { name: 'mixed-host-and-app', DataDirectory: path.join(composeInst, 'data'), AttachmentsDirectory: '/app/attachments', BackupDirectory: path.join(composeInst, 'backups') },
+      ];
+      for (const bad of unmappedConfigs) {
+        const badDir = path.join(tempDir, `neg-${bad.name}`);
+        fs.mkdirSync(path.join(badDir, 'data'), { recursive: true });
+        fs.mkdirSync(path.join(badDir, 'backups'), { recursive: true });
+        if (bad.name === 'mixed-app-and-host') fs.mkdirSync(bad.AttachmentsDirectory, { recursive: true });
+        writeNativeInstanceConfig(badDir, {
+          instanceName: 'demo',
+          dataDir: bad.DataDirectory,
+          attachmentsDir: bad.AttachmentsDirectory,
+          backupDir: bad.BackupDirectory,
+        });
+        const badRes = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', badDir, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+        assert.notEqual(badRes.status, 0, `[${bad.name}] MUST be rejected fail-closed`);
+        assert.equal(fs.readdirSync(path.join(badDir, 'backups')).length, 0, `[${bad.name}] Rejected backup MUST NOT create package or manifest`);
+      }
+
+      // (d) 相对路径正反例：实例内相对路径 ./mydata + 仓库根相对路径 instances/test/.../mydata（正例）；未改样本越界相对路径 + 缺失目录 + 歧义相对路径（负例）
+      const relInstDir = path.join(tempDir, 'rel-instance-local');
+      seedDemoDbAndAttachment(path.join(relInstDir, 'mydata'), path.join(relInstDir, 'myfiles'), { idValue: 42, attContent: 'SYNTHETIC' });
+      fs.mkdirSync(path.join(relInstDir, 'backups'), { recursive: true });
+      writeNativeInstanceConfig(relInstDir, {
+        instanceName: 'demo',
+        dataDir: './mydata',
+        attachmentsDir: './myfiles',
+        backupDir: './backups',
+      });
+      const relLocalSnap = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', relInstDir, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.equal(relLocalSnap.status, 0, relLocalSnap.stderr + relLocalSnap.stdout);
+      const relLocalPkg = path.join(relInstDir, 'backups', fs.readdirSync(path.join(relInstDir, 'backups')).find((d) => d.startsWith('snp_')));
+      const relLocalMan = JSON.parse(fs.readFileSync(path.join(relLocalPkg, 'snapshot-only-manifest.json'), 'utf8'));
+      const relLocalRestore = path.join(tempDir, 'restore-rel-local');
+      assert.equal(
+        runOpsCli(['restore', '--backup-dir', relLocalPkg, '--target-instance', 'rel-loc', '--target-dir', relLocalRestore, '--mode', 'snapshot', '--non-interactive', '--confirm-restore', `${relLocalMan.packageId}:rel-loc`]).status,
+        0
+      );
+      assertDemoRestoredValues(relLocalRestore, '42', 'SYNTHETIC');
+
+      // 仓库根相对路径（同 owncore.sample.json 写法）
+      const relRepoInst = path.join(tempDir, 'rel-repo-style');
+      seedDemoDbAndAttachment(path.join(relRepoInst, 'mydata'), path.join(relRepoInst, 'myfiles'), { idValue: 42, attContent: 'SYNTHETIC' });
+      fs.mkdirSync(path.join(relRepoInst, 'backups'), { recursive: true });
+      const relFromRepo = (p) => path.relative(repoRoot, p).replaceAll('\\', '/');
+      writeNativeInstanceConfig(relRepoInst, {
+        instanceName: 'demo',
+        dataDir: relFromRepo(path.join(relRepoInst, 'mydata')),
+        attachmentsDir: relFromRepo(path.join(relRepoInst, 'myfiles')),
+        backupDir: relFromRepo(path.join(relRepoInst, 'backups')),
+      });
+      const relRepoSnap = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', relRepoInst, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.equal(relRepoSnap.status, 0, relRepoSnap.stderr + relRepoSnap.stdout);
+      const relRepoPkg = path.join(relRepoInst, 'backups', fs.readdirSync(path.join(relRepoInst, 'backups')).find((d) => d.startsWith('snp_')));
+      const relRepoMan = JSON.parse(fs.readFileSync(path.join(relRepoPkg, 'snapshot-only-manifest.json'), 'utf8'));
+      const relRepoRestore = path.join(tempDir, 'restore-rel-repo');
+      assert.equal(
+        runOpsCli(['restore', '--backup-dir', relRepoPkg, '--target-instance', 'rel-repo', '--target-dir', relRepoRestore, '--mode', 'snapshot', '--non-interactive', '--confirm-restore', `${relRepoMan.packageId}:rel-repo`]).status,
+        0
+      );
+      assertDemoRestoredValues(relRepoRestore, '42', 'SYNTHETIC');
+
+      // 负例：原样复制 owncore.sample.json 未修改路径（相对路径指向实例目录之外的 instances/local-sample/data）-> 必拒
+      const uneditedSampleInst = path.join(tempDir, 'rel-unedited-sample');
+      fs.mkdirSync(path.join(uneditedSampleInst, 'backups'), { recursive: true });
+      fs.writeFileSync(path.join(uneditedSampleInst, 'owncore.json'), sampleCfgText, 'utf8');
+      const uneditedRes = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', uneditedSampleInst, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.notEqual(uneditedRes.status, 0, 'Unedited owncore.sample.json pointing outside instanceDir MUST be rejected');
+
+      // 负例：自定义数据目录或自定义附件目录不存在 -> 必拒且绝不自动建空目录
+      const missingCustomAttInst = path.join(tempDir, 'missing-custom-att');
+      fs.mkdirSync(path.join(missingCustomAttInst, 'mydata'), { recursive: true });
+      fs.mkdirSync(path.join(missingCustomAttInst, 'backups'), { recursive: true });
+      writeNativeInstanceConfig(missingCustomAttInst, {
+        instanceName: 'demo',
+        dataDir: path.join(missingCustomAttInst, 'mydata'),
+        attachmentsDir: path.join(missingCustomAttInst, 'missing-myfiles'),
+        backupDir: path.join(missingCustomAttInst, 'backups'),
+      });
+      const missAttRes = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', missingCustomAttInst, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.notEqual(missAttRes.status, 0, 'Missing explicitly configured AttachmentsDirectory MUST fail closed');
+
+      // 负例：数据目录与附件目录重叠 -> 必拒
+      const overlapInst = path.join(tempDir, 'overlap-data-att');
+      fs.mkdirSync(path.join(overlapInst, 'shared'), { recursive: true });
+      fs.mkdirSync(path.join(overlapInst, 'backups'), { recursive: true });
+      writeNativeInstanceConfig(overlapInst, {
+        instanceName: 'demo',
+        dataDir: path.join(overlapInst, 'shared'),
+        attachmentsDir: path.join(overlapInst, 'shared'),
+        backupDir: path.join(overlapInst, 'backups'),
+      });
+      const overlapRes = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', overlapInst, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.notEqual(overlapRes.status, 0, 'Overlapping DataDirectory and AttachmentsDirectory MUST fail closed');
+
+      // (e) 旧默认目录仍有旧数据：配置指向 mydata(42)/myfiles(SYNTHETIC)，旧 data/(999) 与 attachments/(STALE_OLD_DATA) 残留；
+      //     正例必须只采集有效配置目录（绝不误采旧默认目录 999/STALE_OLD_DATA）；反例配置缺失目录时绝不回退旧 data/！
+      const staleDefaultInst = path.join(tempDir, 'stale-default-leftover');
+      seedDemoDbAndAttachment(path.join(staleDefaultInst, 'mydata'), path.join(staleDefaultInst, 'myfiles'), { idValue: 42, attContent: 'SYNTHETIC' });
+      seedDemoDbAndAttachment(path.join(staleDefaultInst, 'data'), path.join(staleDefaultInst, 'attachments'), { idValue: 999, attContent: 'STALE_OLD_DATA' });
+      fs.writeFileSync(path.join(staleDefaultInst, 'attachments', 'stale-only.txt'), 'SHOULD_NOT_BE_BACKED_UP', 'utf8');
+      fs.mkdirSync(path.join(staleDefaultInst, 'backups'), { recursive: true });
+      writeNativeInstanceConfig(staleDefaultInst, {
+        instanceName: 'demo',
+        dataDir: path.join(staleDefaultInst, 'mydata'),
+        attachmentsDir: path.join(staleDefaultInst, 'myfiles'),
+        backupDir: path.join(staleDefaultInst, 'backups'),
+      });
+
+      const staleSnapRes = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', staleDefaultInst, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.equal(staleSnapRes.status, 0, staleSnapRes.stderr + staleSnapRes.stdout);
+      assert.ok(fs.existsSync(path.join(staleDefaultInst, 'mydata', '.owncore-host.lock')));
+      assert.equal(fs.existsSync(path.join(staleDefaultInst, 'data', '.owncore-host.lock')), false, 'Lock MUST NOT be placed in stale default data/');
+      const stalePkg = path.join(staleDefaultInst, 'backups', fs.readdirSync(path.join(staleDefaultInst, 'backups')).find((d) => d.startsWith('snp_')));
+      const staleMan = JSON.parse(fs.readFileSync(path.join(stalePkg, 'snapshot-only-manifest.json'), 'utf8'));
+      assert.equal(staleMan.attachments.length, 1);
+      const staleRestoreDir = path.join(tempDir, 'restore-stale-default');
+      assert.equal(
+        runOpsCli(['restore', '--backup-dir', stalePkg, '--target-instance', 'stale-rb', '--target-dir', staleRestoreDir, '--mode', 'snapshot', '--non-interactive', '--confirm-restore', `${staleMan.packageId}:stale-rb`]).status,
+        0
+      );
+      assertDemoRestoredValues(staleRestoreDir, '42', 'SYNTHETIC');
+      assert.equal(fs.existsSync(path.join(staleRestoreDir, 'attachments', 'stale-only.txt')), false, 'Must NEVER collect stale files from unconfigured old attachments/');
+
+      // 反例：配置指向不存在的 missing-mydata，即便旧默认 data/ 仍有数据 999 也必须 Fail-Closed，绝不静默回退旧 data/
+      writeNativeInstanceConfig(staleDefaultInst, {
+        instanceName: 'demo',
+        dataDir: path.join(staleDefaultInst, 'missing-mydata'),
+        attachmentsDir: path.join(staleDefaultInst, 'myfiles'),
+        backupDir: path.join(staleDefaultInst, 'backups'),
+      });
+      const noFallbackRes = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', staleDefaultInst, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.notEqual(noFallbackRes.status, 0, 'Missing configured DataDirectory MUST fail closed and NEVER fall back to stale default data/');
+      assert.equal(fs.existsSync(path.join(staleDefaultInst, 'missing-mydata')), false);
+
+      // (f) 保留受支持的合法空实例（有效配置 + 已存在的空自定义目录 -> 正常成功 0/0）
+      const validEmptyInst = path.join(tempDir, 'valid-empty-custom');
+      fs.mkdirSync(path.join(validEmptyInst, 'mydata'), { recursive: true });
+      fs.mkdirSync(path.join(validEmptyInst, 'myfiles'), { recursive: true });
+      fs.mkdirSync(path.join(validEmptyInst, 'backups'), { recursive: true });
+      writeNativeInstanceConfig(validEmptyInst, {
+        instanceName: 'demo',
+        dataDir: path.join(validEmptyInst, 'mydata'),
+        attachmentsDir: path.join(validEmptyInst, 'myfiles'),
+        backupDir: path.join(validEmptyInst, 'backups'),
+      });
+      const emptyFull = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', validEmptyInst, '--backup-source', 'cold-stopped', '--backup-mode', 'full-consistent']);
+      assert.equal(emptyFull.status, 0, `Valid empty custom instance must pass full-consistent: ${emptyFull.stderr} ${emptyFull.stdout}`);
+      const emptyMigDir = path.join(validEmptyInst, 'backups', fs.readdirSync(path.join(validEmptyInst, 'backups')).find((d) => d.startsWith('mig_')));
+      const emptyMigMan = JSON.parse(fs.readFileSync(path.join(emptyMigDir, 'migration-manifest.json'), 'utf8'));
+      assert.equal(emptyMigMan.modules.length, 0);
+      assert.equal(emptyMigMan.attachments.length, 0);
+
+      // (g) 自定义目录活机锁冲突：活机 Host 锁在 mydata/.owncore-host.lock（即使存在未上锁的空 data/，冷备也必因锁冲突非零拒绝）
+      fs.mkdirSync(path.join(customFixDir, 'data'), { recursive: true });
+      liveCustomHost = await startLiveFixtureHost(customFixDir);
+      const customLockConflict = runOpsCli([
+        'backup',
+        '--instance',
+        'fixcust',
+        '--instance-dir',
+        customFixDir,
+        '--output-dir',
+        path.join(tempDir, 'custom-lock-blocked'),
+        '--backup-source',
+        'cold-stopped',
+        '--backup-mode',
+        'snapshot-only',
+      ]);
+      assert.notEqual(customLockConflict.status, 0, 'Cold backup MUST fail closed when live Host holds lock in custom mydata/.owncore-host.lock');
+      assert.equal(fs.existsSync(path.join(tempDir, 'custom-lock-blocked')), false);
+      await liveCustomHost.stop();
+      liveCustomHost = null;
+
+      // 停机释放 mydata 锁后，冷备立即通过
+      const customAfterStop = runOpsCli([
+        'backup',
+        '--instance',
+        'fixcust',
+        '--instance-dir',
+        customFixDir,
+        '--output-dir',
+        path.join(tempDir, 'custom-lock-after-stop'),
+        '--backup-source',
+        'cold-stopped',
+        '--backup-mode',
+        'snapshot-only',
+      ]);
+      assert.equal(customAfterStop.status, 0, customAfterStop.stderr + customAfterStop.stdout);
+
+      // (h) 升级前备份失败阻断升级：1) 不可确认布局 /app/mydata；2) 自定义 mydata 含无导出器 demo.db 跑默认 full-consistent
+      const v1Img = 'ghcr.io/pikachucn/owncore:v0.1.0';
+      const v2Img = 'ghcr.io/pikachucn/owncore:v0.2.0';
+
+      const upgBadLayoutDir = path.join(tempDir, 'upgrade-blocked-bad-layout');
+      fs.mkdirSync(path.join(upgBadLayoutDir, 'data'), { recursive: true });
+      fs.mkdirSync(path.join(upgBadLayoutDir, 'backups'), { recursive: true });
+      writeNativeInstanceConfig(upgBadLayoutDir, {
+        instanceName: 'demo',
+        dataDir: '/app/mydata',
+        attachmentsDir: '/app/attachments',
+        backupDir: '/app/backups',
+      });
+      writeInstanceState(upgBadLayoutDir, {
+        schemaVersion: 2,
+        instanceName: 'demo',
+        instanceDir: upgBadLayoutDir,
+        verified: { image: v1Img, schemaVersion: 1, instanceDir: upgBadLayoutDir, verifiedAtUtc: '2026-12-21T00:00:00Z' },
+        previousVerified: null,
+        pendingOperation: null,
+        lastFailedOperation: null,
+        lastBackupDir: null,
+        history: [],
+      });
+      const upgStateBefore1 = fs.readFileSync(path.join(upgBadLayoutDir, 'instance-state.json'), 'utf8');
+      let applyCalled1 = 0;
+      const upgBlocked1 = await runUpgrade({
+        repoRoot,
+        instanceName: 'demo',
+        instanceDir: upgBadLayoutDir,
+        newImageRef: v2Img,
+        targetSchemaVersion: 1,
+        backupMode: BACKUP_MODES.SNAPSHOT_ONLY,
+        backupSource: BACKUP_SOURCES.COLD_STOPPED,
+        nonInteractive: true,
+        confirmValue: `demo:${v2Img}`,
+        runtimeHooks: { applyCompose: async () => { applyCalled1++; }, verifyHealth: async () => {} },
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(upgBlocked1.exitCode, EXIT_CODES.FAIL);
+      assert.equal(upgBlocked1.backupFailed, true);
+      assert.equal(applyCalled1, 0, 'Unconfirmable backup layout MUST block upgrade before applyCompose');
+      assert.equal(fs.readFileSync(path.join(upgBadLayoutDir, 'instance-state.json'), 'utf8'), upgStateBefore1);
+      assert.equal(fs.readdirSync(path.join(upgBadLayoutDir, 'backups')).length, 0);
+
+      // 升级前真实 CLI 阻断（自定义 mydata 含无导出器 demo.db，默认 full-consistent 必须失败并阻断升级）
+      const upgCustomNoExpDir = path.join(tempDir, 'upgrade-blocked-custom-noexp');
+      seedDemoDbAndAttachment(path.join(upgCustomNoExpDir, 'mydata'), path.join(upgCustomNoExpDir, 'myfiles'), { idValue: 42, attContent: 'SYNTHETIC' });
+      fs.mkdirSync(path.join(upgCustomNoExpDir, 'backups'), { recursive: true });
+      writeNativeInstanceConfig(upgCustomNoExpDir, {
+        instanceName: 'demo',
+        dataDir: path.join(upgCustomNoExpDir, 'mydata'),
+        attachmentsDir: path.join(upgCustomNoExpDir, 'myfiles'),
+        backupDir: path.join(upgCustomNoExpDir, 'backups'),
+      });
+      writeInstanceState(upgCustomNoExpDir, {
+        schemaVersion: 2,
+        instanceName: 'demo',
+        instanceDir: upgCustomNoExpDir,
+        verified: { image: v1Img, schemaVersion: 1, instanceDir: upgCustomNoExpDir, verifiedAtUtc: '2026-12-21T00:00:00Z' },
+        previousVerified: null,
+        pendingOperation: null,
+        lastFailedOperation: null,
+        lastBackupDir: null,
+        history: [],
+      });
+      const upgStateBefore2 = fs.readFileSync(path.join(upgCustomNoExpDir, 'instance-state.json'), 'utf8');
+      let applyCalled2 = 0;
+      const upgBlocked2 = await runUpgrade({
+        repoRoot,
+        instanceName: 'demo',
+        instanceDir: upgCustomNoExpDir,
+        newImageRef: v2Img,
+        targetSchemaVersion: 1,
+        backupMode: BACKUP_MODES.FULL_CONSISTENT,
+        backupSource: BACKUP_SOURCES.COLD_STOPPED,
+        nonInteractive: true,
+        confirmValue: `demo:${v2Img}`,
+        runtimeHooks: { applyCompose: async () => { applyCalled2++; }, verifyHealth: async () => {} },
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(upgBlocked2.exitCode, EXIT_CODES.FAIL);
+      assert.equal(upgBlocked2.backupFailed, true);
+      assert.equal(applyCalled2, 0, 'Custom mydata full-consistent backup failure MUST block upgrade');
+      assert.equal(fs.readFileSync(path.join(upgCustomNoExpDir, 'instance-state.json'), 'utf8'), upgStateBefore2);
+
+      // 同步用真实 CLI upgrade --state-only 复核阻断退出码
+      const upgCliBlocked = runOpsCli([
+        'upgrade',
+        '--instance',
+        'demo',
+        '--instance-dir',
+        upgCustomNoExpDir,
+        '--image',
+        v2Img,
+        '--backup-source',
+        'cold-stopped',
+        '--backup-mode',
+        'full-consistent',
+        '--state-only',
+        '--non-interactive',
+        '--confirm-upgrade',
+        `demo:${v2Img}`,
+      ]);
+      assert.notEqual(upgCliBlocked.status, 0, 'CLI upgrade MUST exit non-zero when pre-upgrade cold backup fails on custom mydata');
+      assert.equal(fs.readFileSync(path.join(upgCustomNoExpDir, 'instance-state.json'), 'utf8'), upgStateBefore2);
+    } finally {
+      if (liveCustomHost) await liveCustomHost.stop();
+      safeRemoveMarkedTempDir(testTempBase, tempDir);
+    }
+  });
+
   console.log(`\nSummary [ops-self-test]: executed=${executed}, failures=${failures.length}`);
   if (failures.length > 0) {
     console.error('Verdict [ops-self-test]: FAIL');

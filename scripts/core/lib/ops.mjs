@@ -875,8 +875,8 @@ export async function runBackup({
             'cold-backup',
             '--instance-dir',
             targetDir,
-            '--output-root',
-            backupRoot,
+            '--base-dir',
+            process.cwd(),
             '--mode',
             backupMode,
             '--instance-name',
@@ -888,13 +888,16 @@ export async function runBackup({
             'cold-backup',
             '--instance-dir',
             targetDir,
-            '--output-root',
-            backupRoot,
+            '--base-dir',
+            process.cwd(),
             '--mode',
             backupMode,
             '--instance-name',
             instanceName,
           ];
+      if (outputDir) {
+        cliArgs.push('--output-root', path.resolve(outputDir));
+      }
       if (pinnedImage) {
         cliArgs.push('--pinned-image', pinnedImage);
       }
