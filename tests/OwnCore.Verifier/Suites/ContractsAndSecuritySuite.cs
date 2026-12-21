@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using OwnCore.Core.Modules;
 using OwnCore.Core.Primitives;
@@ -160,7 +161,171 @@ public static class ContractsAndSecuritySuite
             sourceDenied.ErrorCode == "SOURCE_ACCESS_DENIED" && sourceDenied.RequiredCapability == MemoryCapabilities.SourceRead,
             "合成样例：403 SOURCE_ACCESS_DENIED 明确拦截无权跨空间或受限原文引用");
 
-        // 7. 严格反序列化负向样例（错误字段、旧契约字段、大小写漂移、非法枚举、数字枚举全部 Fail-Closed）
+        // 7. R7-01 审批正反用例、合法可省略字段与严格 snake_case 反序列化守卫
+        // 7a. 审批两种合法派生方式 + 缺省 excerptShareMode 仅允许保守回落 owner_only
+        var approveSourceBound = JsonSerializer.Deserialize<ApproveMemoryProposalRequest>(
+            """{"changeKind":"fact_change","derivationMode":"source_bound_derivation","excerptShareMode":"owner_only","reviewNote":"受源权限约束"}""",
+            jsonOpts);
+        ctx.AssertTrue(
+            approveSourceBound is not null
+            && approveSourceBound.ChangeKind == RevisionChangeKind.FactChange
+            && approveSourceBound.DerivationMode == DerivationMode.SourceBoundDerivation
+            && approveSourceBound.ExcerptShareMode == ExcerptShareMode.OwnerOnly,
+            "R7-01 正向：审批显式传入 source_bound_derivation 正确解析");
+
+        var approveDefaultShare = JsonSerializer.Deserialize<ApproveMemoryProposalRequest>(
+            """{"changeKind":"initial","derivationMode":"owner_standalone_conclusion"}""",
+            jsonOpts);
+        ctx.AssertTrue(
+            approveDefaultShare is not null
+            && approveDefaultShare.ChangeKind == RevisionChangeKind.Initial
+            && approveDefaultShare.DerivationMode == DerivationMode.OwnerStandaloneConclusion
+            && approveDefaultShare.ExcerptShareMode == ExcerptShareMode.OwnerOnly
+            && approveDefaultShare.EditedStatement is null,
+            "R7-01 正向：审批提供必选 changeKind/derivationMode 并省略 excerptShareMode 时唯一保守回落为 owner_only");
+
+        // 7b. 合法可省略字段（特别是泛搜省略 spaceIds 与来源省略 excerptShareMode）
+        var panRecallMinimal = JsonSerializer.Deserialize<MemoryRecallRequest>("""{"query":"周二"}""", jsonOpts);
+        var panRecallEmptyObj = JsonSerializer.Deserialize<MemoryRecallRequest>("""{}""", jsonOpts);
+        ctx.AssertTrue(
+            panRecallMinimal is { Query: "周二", SpaceIds: null, OnlyOwnerConfirmed: false, IncludeSourceRefs: false, Limit: 20 }
+            && panRecallEmptyObj is { Query: null, SpaceIds: null, Limit: 20 },
+            "R7-01 兼容性正向：MemoryRecallRequest 合法支持省略 spaceIds 发起泛搜");
+
+        var sourceDefaultShare = JsonSerializer.Deserialize<ProposalSourceInputDto>(
+            """{"sourceSpaceId":"spc_019c000000007000800000000000a001","sourceKind":"synthetic_message"}""",
+            jsonOpts);
+        ctx.AssertTrue(
+            sourceDefaultShare is not null && sourceDefaultShare.ExcerptShareMode == ExcerptShareMode.OwnerOnly,
+            "R7-01 兼容性正向：ProposalSourceInputDto 省略 excerptShareMode 时唯一保守回落为 owner_only");
+
+        // 7c. R7-01 审批负向：缺必选字段、空对象、null、非契约拼写（PascalCase/camelCase/大写/短横线）、数字枚举、未知字段全部拒绝
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"expectedLatestRevision":null,"changeKind":"initial","editedStatement":"修改正文","excerptShareMode":"owner_only","reviewNote":"缺 derivationMode"}""",
+            jsonOpts,
+            "R7-01 负向：审批缺失 derivationMode 被拒绝（绝不以枚举零值代替主人决定）");
+
+        // 直接从正式样例 JSON 节点删除 derivationMode 复现复审场景（确保 JsonNode.Deserialize 同口径 Fail-Closed）
+        var approveFixtureNode = JsonNode.Parse(File.ReadAllText(Path.Combine(contractsDir, "memory-proposal-approve-request.valid.json")))!.AsObject();
+        approveFixtureNode.Remove("derivationMode");
+        var fixtureNodeRejected = false;
+        try
+        {
+            _ = approveFixtureNode.Deserialize<ApproveMemoryProposalRequest>(jsonOpts);
+        }
+        catch (JsonException)
+        {
+            fixtureNodeRejected = true;
+        }
+        ctx.AssertTrue(fixtureNodeRejected, "R7-01 负向复现：从正式审批样例 JsonObject 删除 derivationMode 后 Deserialize 拒绝");
+
+        AssertJsonRejected<CreateMemoryProposalRequest>(
+            ctx,
+            """{}""",
+            jsonOpts,
+            "R7-01 负向：提议请求空对象 {} 因缺少必选字段被拒绝");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"derivationMode":"source_bound_derivation","excerptShareMode":"owner_only"}""",
+            jsonOpts,
+            "R7-01 负向：审批缺失 changeKind 被拒绝");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{}""",
+            jsonOpts,
+            "R7-01 负向：审批空对象 {} 被拒绝");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"changeKind":"initial","derivationMode":null,"excerptShareMode":"owner_only"}""",
+            jsonOpts,
+            "R7-01 负向：审批 derivationMode=null 被拒绝");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"changeKind":null,"derivationMode":"source_bound_derivation","excerptShareMode":"owner_only"}""",
+            jsonOpts,
+            "R7-01 负向：审批 changeKind=null 被拒绝");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"changeKind":"initial","derivationMode":"source_bound_derivation","excerptShareMode":null}""",
+            jsonOpts,
+            "R7-01 负向：审批 excerptShareMode=null 被拒绝");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"changeKind":"initial","derivationMode":"OwnerStandaloneConclusion","excerptShareMode":"owner_only"}""",
+            jsonOpts,
+            "R7-01 负向：精确 snake_case 策略拒绝 PascalCase 枚举值 'OwnerStandaloneConclusion'");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"changeKind":"Initial","derivationMode":"source_bound_derivation","excerptShareMode":"owner_only"}""",
+            jsonOpts,
+            "R7-01 负向：精确 snake_case 策略拒绝 PascalCase 枚举值 'Initial'");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"changeKind":"initial","derivationMode":"sourceBoundDerivation","excerptShareMode":"owner_only"}""",
+            jsonOpts,
+            "R7-01 负向：精确 snake_case 策略拒绝 camelCase 枚举值 'sourceBoundDerivation'");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"changeKind":"initial","derivationMode":"OWNER_STANDALONE_CONCLUSION","excerptShareMode":"owner_only"}""",
+            jsonOpts,
+            "R7-01 负向：精确 snake_case 策略拒绝全大写枚举值 'OWNER_STANDALONE_CONCLUSION'");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"changeKind":"initial","derivationMode":"source-bound-derivation","excerptShareMode":"owner_only"}""",
+            jsonOpts,
+            "R7-01 负向：精确 snake_case 策略拒绝 kebab-case 枚举值 'source-bound-derivation'");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"changeKind":"initial","derivationMode":"owner_standalone_conclusion","excerptShareMode":"OwnerOnly"}""",
+            jsonOpts,
+            "R7-01 负向：精确 snake_case 策略拒绝 PascalCase 分享模式 'OwnerOnly'");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"changeKind":"initial","derivationMode":2,"excerptShareMode":"owner_only"}""",
+            jsonOpts,
+            "R7-01 负向：审批拒绝数字枚举 derivationMode=2");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"changeKind":"initial","derivationMode":"source_bound_derivation","unknownField":true}""",
+            jsonOpts,
+            "R7-01 负向：审批拒绝未知多余字段 unknownField");
+
+        AssertJsonRejected<MemoryRollbackPreviewRequest>(
+            ctx,
+            """{}""",
+            jsonOpts,
+            "R7-01 负向：回滚预览请求缺失必选 targetRevision ({}) 被拒绝");
+
+        var undefinedSerializeRejected = false;
+        try
+        {
+            _ = JsonSerializer.Serialize(new ApproveMemoryProposalRequest
+            {
+                ChangeKind = RevisionChangeKind.Initial,
+                DerivationMode = default
+            }, jsonOpts);
+        }
+        catch (JsonException)
+        {
+            undefinedSerializeRejected = true;
+        }
+        ctx.AssertTrue(undefinedSerializeRejected, "R7-01 负向：序列化未定义枚举零值 default(DerivationMode) 被保守拒绝");
+
+        // 7d. 其他请求严格反序列化负向样例（错误字段、旧契约字段、大小写漂移、非法枚举、数字枚举全部 Fail-Closed）
         AssertJsonRejected<MemoryRecallRequest>(
             ctx,
             """{"query":"周二","spaceIds":null,"onlyOwnerConfirmed":false,"includeSourceRefs":false,"knowledgeAsOfUtc":null,"factAsOfUtc":null,"includeUnknownStart":false,"limit":10,"unknownExtraField":123}""",
@@ -246,10 +411,12 @@ public static class ContractsAndSecuritySuite
 
         ctx.AssertTrue(
             !RevisionChangeKind.CancelScheduled.IsContentBearing()
+            && !default(RevisionChangeKind).IsContentBearing()
+            && !((RevisionChangeKind)99).IsContentBearing()
             && RevisionChangeKind.Initial.IsContentBearing()
             && RevisionChangeKind.Correction.IsContentBearing()
             && RevisionChangeKind.Rollback.IsContentBearing(),
-            "修订语义守卫：区分纯控制事件 cancel_scheduled 与内容承载修订");
+            "修订语义守卫：区分纯控制事件 cancel_scheduled、未定义枚举值与内容承载修订");
     }
 
     private static void VerifyCapabilityCatalogAndAccessContext(VerifierContext ctx)
@@ -534,18 +701,99 @@ public static class ContractsAndSecuritySuite
         MemorySpaceRequestScope.TryCreate(new[] { spcX.Value }, out var reqX, out _, out _);
         MemorySpaceRequestScope.TryCreate(new[] { spcX.Value, spcY.Value }, out var reqXY, out _, out _);
 
-        // 3a. Owner 主动操作与单调收窄拦截
+        // 3a. Owner 主动操作、单调收窄拦截与 R7-02 全空间 vs 空范围四组对照
         var ownerEval = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(ownerCtx, MemoryAccessOperation.Recall, reqX!, ownerScope);
-        ctx.AssertTrue(ownerEval.IsAuthorized, "空间授权策略：Owner 在全权范围内读取 spcX 通过");
+        ctx.AssertTrue(
+            ownerEval.IsAuthorized
+            && ownerEval.SpaceScopeMode == AuthorizedSpaceScopeMode.ExplicitSet
+            && ownerEval.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcX })
+            && !ownerEval.HasNoAuthorizedSpaces,
+            "空间授权策略：Owner 显式读取 spcX 通过并标记 ExplicitSet([spcX])");
+
+        // R7-02 组 1：未收窄全量 Owner 泛搜 -> 明确标记 AllOwned（非空集，HasNoAuthorizedSpaces=false）
+        var fullOwnerWildcard = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(ownerCtx, MemoryAccessOperation.Recall, wildcardScope!, ownerScope);
+        ctx.AssertTrue(
+            fullOwnerWildcard.IsAuthorized
+            && fullOwnerWildcard.SpaceScopeMode == AuthorizedSpaceScopeMode.AllOwned
+            && fullOwnerWildcard.EffectiveAuthorizedSpaceIds.IsEmpty
+            && !fullOwnerWildcard.HasNoAuthorizedSpaces,
+            "R7-02 组 1（全量 Owner 泛搜）：明确标记 SpaceScopeMode=AllOwned 且 HasNoAuthorizedSpaces=false");
+
+        // R7-02 组 2：收窄无匹配 Owner（空 ResourceScope 或仅含非空间资源 ID）-> 明确标记 ExplicitSet([]) 且 HasNoAuthorizedSpaces=true（绝不解释为全库）
+        var narrowedEmptyOwnerCtx = HostAccessContextBridge.NarrowForDownstream(
+            ownerCtx,
+            "memory",
+            new[] { MemoryCapabilities.Read },
+            ResourceScope.Empty);
+        var narrowedEmptyOwnerWildcard = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(narrowedEmptyOwnerCtx, MemoryAccessOperation.Recall, wildcardScope!, ownerScope);
+        ctx.AssertTrue(
+            narrowedEmptyOwnerWildcard.IsAuthorized
+            && narrowedEmptyOwnerWildcard.SpaceScopeMode == AuthorizedSpaceScopeMode.ExplicitSet
+            && narrowedEmptyOwnerWildcard.EffectiveAuthorizedSpaceIds.IsEmpty
+            && narrowedEmptyOwnerWildcard.HasNoAuthorizedSpaces,
+            "R7-02 组 2a（收窄空范围 Owner）：明确标记 ExplicitSet([]) 且 HasNoAuthorizedSpaces=true，绝不解释为全库");
+
+        var narrowedNonSpaceOwnerCtx = HostAccessContextBridge.NarrowForDownstream(
+            ownerCtx,
+            "memory",
+            new[] { MemoryCapabilities.Read },
+            new ResourceScope(new[] { mem1.Value }, allowAllOwnedByPrincipal: false));
+        var narrowedNonSpaceOwnerWildcard = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(narrowedNonSpaceOwnerCtx, MemoryAccessOperation.Recall, wildcardScope!, ownerScope);
+        ctx.AssertTrue(
+            narrowedNonSpaceOwnerWildcard.IsAuthorized
+            && narrowedNonSpaceOwnerWildcard.SpaceScopeMode == AuthorizedSpaceScopeMode.ExplicitSet
+            && narrowedNonSpaceOwnerWildcard.EffectiveAuthorizedSpaceIds.IsEmpty
+            && narrowedNonSpaceOwnerWildcard.HasNoAuthorizedSpaces,
+            "R7-02 组 2b（收窄无合法空间匹配 Owner）：明确标记 ExplicitSet([]) 且 HasNoAuthorizedSpaces=true，绝不解释为全库");
 
         var narrowedOwnerCtx = HostAccessContextBridge.NarrowForDownstream(
             ownerCtx,
             "memory",
             new[] { MemoryCapabilities.Read },
             new ResourceScope(new[] { spcX.Value }, allowAllOwnedByPrincipal: false));
+        var narrowedOwnerWildcard = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(narrowedOwnerCtx, MemoryAccessOperation.Recall, wildcardScope!, ownerScope);
+        ctx.AssertTrue(
+            narrowedOwnerWildcard.IsAuthorized
+            && narrowedOwnerWildcard.SpaceScopeMode == AuthorizedSpaceScopeMode.ExplicitSet
+            && narrowedOwnerWildcard.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcX })
+            && !narrowedOwnerWildcard.HasNoAuthorizedSpaces,
+            "R7-02 组 2c（收窄有效空间 Owner）：明确标记 ExplicitSet([spcX])");
+
         var narrowedOwnerDenyY = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(narrowedOwnerCtx, MemoryAccessOperation.Recall, reqXY!, ownerScope);
-        ctx.AssertTrue(!narrowedOwnerDenyY.IsAuthorized && narrowedOwnerDenyY.RejectReason == MemoryRejectReason.SpaceAccessDenied,
+        ctx.AssertTrue(
+            !narrowedOwnerDenyY.IsAuthorized
+            && narrowedOwnerDenyY.RejectReason == MemoryRejectReason.SpaceAccessDenied
+            && narrowedOwnerDenyY.SpaceScopeMode == AuthorizedSpaceScopeMode.ExplicitSet
+            && narrowedOwnerDenyY.HasNoAuthorizedSpaces,
             "空间授权策略：经 AccessContext.Scope 单调收窄后即使 Owner 也无法越界读取 spcY");
+
+        // R7-02 组 3：空授权 Agent 泛搜 -> 明确标记 ExplicitSet([]) 且 HasNoAuthorizedSpaces=true
+        const string agentZeroId = "agt_019c0000000070008000000000000009";
+        var agentZeroCtx = HostAccessContextBridge.CreateAuthenticated(
+            new Principal(agentZeroId, PrincipalKind.Agent),
+            "memory",
+            new[] { MemoryCapabilities.Read },
+            ResourceScope.AllOwned,
+            new ServerProvenance("http-api", "AgentBearer", "corr_agent_zero"));
+        var agentZeroGrant = MemorySpaceAuthorizationScope.ForPrincipalGrants(agentZeroId, Array.Empty<MemorySpacePermission>());
+        var agentZeroWildcard = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentZeroCtx, MemoryAccessOperation.Recall, wildcardScope!, agentZeroGrant);
+        ctx.AssertTrue(
+            agentZeroWildcard.IsAuthorized
+            && agentZeroWildcard.SpaceScopeMode == AuthorizedSpaceScopeMode.ExplicitSet
+            && agentZeroWildcard.EffectiveAuthorizedSpaceIds.IsEmpty
+            && agentZeroWildcard.HasNoAuthorizedSpaces,
+            "R7-02 组 3a（零授权 Agent 泛搜）：明确标记 ExplicitSet([]) 且 HasNoAuthorizedSpaces=true，绝不与 AllOwned 混淆");
+
+        var agentProposeOnlyGrant = MemorySpaceAuthorizationScope.ForPrincipalGrants(
+            agentZeroId,
+            new[] { new MemorySpacePermission(spcX, canRead: false, canPropose: true, canReadHistory: false, canReadSource: false, canExport: false) });
+        var agentNoReadWildcard = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentZeroCtx, MemoryAccessOperation.Recall, wildcardScope!, agentProposeOnlyGrant);
+        ctx.AssertTrue(
+            agentNoReadWildcard.IsAuthorized
+            && agentNoReadWildcard.SpaceScopeMode == AuthorizedSpaceScopeMode.ExplicitSet
+            && agentNoReadWildcard.EffectiveAuthorizedSpaceIds.IsEmpty
+            && agentNoReadWildcard.HasNoAuthorizedSpaces,
+            "R7-02 组 3b（仅有写无读权 Agent 泛搜）：明确标记 ExplicitSet([]) 且 HasNoAuthorizedSpaces=true");
 
         // 3b. 受限主体防冒用 Owner 范围 + 防跨主体 Grant 错配
         var spoofOwner = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(
@@ -558,15 +806,18 @@ public static class ContractsAndSecuritySuite
         ctx.AssertTrue(!crossPrincipal.IsAuthorized && crossPrincipal.RejectReason == MemoryRejectReason.Unauthorized,
             "空间授权策略：跨主体错配 Grant（Agent A 持 Agent B 授权对象）严格拒绝 Unauthorized");
 
-        // 3c. 显式混合范围整次拒绝 vs 泛搜限定有权集
+        // 3c. 显式混合范围整次拒绝 vs R7-02 组 4 有限授权泛搜限定有权集
         var agentAMixed = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentACtx, MemoryAccessOperation.Recall, reqXY!, agentAGrant);
         ctx.AssertTrue(!agentAMixed.IsAuthorized && agentAMixed.RejectReason == MemoryRejectReason.SpaceAccessDenied,
             "空间授权策略：显式混合范围 [spcX, spcY] 含未授权空间时整次拒绝 SpaceAccessDenied（零部分返回）");
 
         var agentAWildcard = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentACtx, MemoryAccessOperation.Recall, wildcardScope!, agentAGrant);
         ctx.AssertTrue(
-            agentAWildcard.IsAuthorized && agentAWildcard.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcX }),
-            "空间授权策略：省略 spaceIds 泛搜严格限定在已授权集合 [spcX]");
+            agentAWildcard.IsAuthorized
+            && agentAWildcard.SpaceScopeMode == AuthorizedSpaceScopeMode.ExplicitSet
+            && agentAWildcard.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcX })
+            && !agentAWildcard.HasNoAuthorizedSpaces,
+            "R7-02 组 4（有限授权 Agent 泛搜）：明确标记 ExplicitSet([spcX]) 且 HasNoAuthorizedSpaces=false");
 
         var agentAWildcardWrite = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentACtx, MemoryAccessOperation.Propose, wildcardScope!, agentAGrant);
         ctx.AssertTrue(!agentAWildcardWrite.IsAuthorized && agentAWildcardWrite.RejectReason == MemoryRejectReason.EmptySpaceSelection,
@@ -648,11 +899,51 @@ public static class ContractsAndSecuritySuite
             MemorySpaceAuthorizationPolicy.EvaluateSourceExcerptVisibility(agentBCtx, spcX, spcX, ExcerptShareMode.SourceSpaceMembers, SourceStatus.Active, agentAGrant),
             "原文分离防错配：Agent B 持 Agent A 授权对象时 Fail-Closed 返回 Restricted");
 
-        // 4f. 派生结论可见性（V4-6）：source_bound_derivation 失源权即隐藏，owner_standalone_conclusion 仍按目标空间可读
+        // 4f. 派生结论可见性（V4-6）与 R7-01 未定义枚举值保守拒绝
         ctx.AssertTrue(
             !MemorySpaceAuthorizationPolicy.EvaluateDerivedConclusionVisibility(agentBCtx, spcX, spcO, DerivationMode.SourceBoundDerivation, agentBGrant)
             && MemorySpaceAuthorizationPolicy.EvaluateDerivedConclusionVisibility(agentBCtx, spcX, spcO, DerivationMode.OwnerStandaloneConclusion, agentBGrant),
             "派生结论分离（V4-6）：无源空间 spcO 读权时 source_bound_derivation 不可见，而 owner_standalone_conclusion 按目标空间可读");
+
+        ctx.AssertTrue(
+            !MemorySpaceAuthorizationPolicy.EvaluateDerivedConclusionVisibility(ownerCtx, spcX, spcO, default, ownerScope)
+            && !MemorySpaceAuthorizationPolicy.EvaluateDerivedConclusionVisibility(ownerCtx, spcX, spcO, (DerivationMode)99, ownerScope)
+            && !MemorySpaceAuthorizationPolicy.EvaluateDerivedConclusionVisibility(agentBCtx, spcX, spcO, default, agentBGrant)
+            && !MemorySpaceAuthorizationPolicy.EvaluateDerivedConclusionVisibility(agentBCtx, spcX, spcO, (DerivationMode)99, agentBGrant),
+            "R7-01 派生判定保守拒绝：default(DerivationMode)=0 与未定义值 (DerivationMode)99 对 Owner 与 Agent 一律返回 false");
+
+        ctx.AssertTrue(
+            MemorySpaceAuthorizationPolicy.EvaluateSourceExcerptVisibility(ownerCtx, spcX, spcX, (ExcerptShareMode)99, SourceStatus.Active, ownerScope) == SourceAvailability.Restricted
+            && MemorySpaceAuthorizationPolicy.EvaluateSourceExcerptVisibility(agentBCtx, spcX, spcX, (ExcerptShareMode)99, SourceStatus.Active, agentBGrant) == SourceAvailability.Restricted
+            && MemorySpaceAuthorizationPolicy.EvaluateSourceExcerptVisibility(ownerCtx, spcX, spcX, ExcerptShareMode.OwnerOnly, (SourceStatus)99, ownerScope) == SourceAvailability.Restricted,
+            "R7-01 摘录判定保守拒绝：未定义 ExcerptShareMode 或 SourceStatus 一律返回 Restricted");
+
+        // 4g. 实施提醒前置守卫：摘录可见判定须要求读者具备目标记忆可读权（缺 can_read 或 memory.read 一律 Restricted）
+        const string agentNoReadId = "agt_019c0000000070008000000000000008";
+        var agentSourceOnlyGrant = MemorySpaceAuthorizationScope.ForPrincipalGrants(
+            agentNoReadId,
+            new[]
+            {
+                new MemorySpacePermission(spcX, canRead: false, canPropose: false, canReadHistory: false, canReadSource: true, canExport: false)
+            });
+        var agentWithReadAndSourceCtx = HostAccessContextBridge.CreateAuthenticated(
+            new Principal(agentNoReadId, PrincipalKind.Agent),
+            "memory",
+            new[] { MemoryCapabilities.Read, MemoryCapabilities.SourceRead },
+            ResourceScope.AllOwned,
+            new ServerProvenance("http-api", "AgentBearer", "corr_agent_noread"));
+        var agentSourceCapOnlyCtx = HostAccessContextBridge.CreateAuthenticated(
+            new Principal(agentBId, PrincipalKind.Agent),
+            "memory",
+            new[] { MemoryCapabilities.SourceRead },
+            ResourceScope.AllOwned,
+            new ServerProvenance("http-api", "AgentBearer", "corr_agent_srconly"));
+
+        ctx.AssertTrue(
+            MemorySpaceAuthorizationPolicy.EvaluateSourceExcerptVisibility(agentWithReadAndSourceCtx, spcX, spcX, ExcerptShareMode.SourceSpaceMembers, SourceStatus.Active, agentSourceOnlyGrant) == SourceAvailability.Restricted
+            && MemorySpaceAuthorizationPolicy.EvaluateSourceExcerptVisibility(agentWithReadAndSourceCtx, spcX, spcX, ExcerptShareMode.TargetSpaceMembers, SourceStatus.Active, agentSourceOnlyGrant) == SourceAvailability.Restricted
+            && MemorySpaceAuthorizationPolicy.EvaluateSourceExcerptVisibility(agentSourceCapOnlyCtx, spcX, spcX, ExcerptShareMode.SourceSpaceMembers, SourceStatus.Active, agentBGrant) == SourceAvailability.Restricted,
+            "摘录前置守卫：目标空间缺 can_read 或上下文缺 memory.read 时即使具备读源权限也返回 Restricted");
     }
 
     private static void VerifyModuleDependencyGraph(VerifierContext ctx)

@@ -196,11 +196,18 @@ public static class ArchitectureGuardSuite
             simulatedLeaks.Count >= 2,
             "负向自证 0：递归类型守卫成功捕获 Task<DbConnection> 与 Action<DbConnection>（消除假通过）");
 
-        // 5. ADR-009 受控决策与召回封装防伪造守卫（等价升级原 ApprovedMemoryProjection 守卫）
+        // 5. ADR-009 受控决策与召回封装防伪造守卫（等价升级原 ApprovedMemoryProjection 守卫，并核验无歧义范围模式字段）
+        var decisionPublicCtors = typeof(MemoryAccessDecision).GetConstructors(BindingFlags.Public | BindingFlags.Instance);
+        var decisionNonPublicCtors = typeof(MemoryAccessDecision).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance);
+        var decisionScopeProp = typeof(MemoryAccessDecision).GetProperty(nameof(MemoryAccessDecision.SpaceScopeMode));
+        var decisionEmptyProp = typeof(MemoryAccessDecision).GetProperty(nameof(MemoryAccessDecision.HasNoAuthorizedSpaces));
         ctx.AssertTrue(
-            typeof(MemoryAccessDecision).GetConstructors(BindingFlags.Public | BindingFlags.Instance).Length == 0
-            && typeof(AuthorizedRecallEnvelope).GetConstructors(BindingFlags.Public | BindingFlags.Instance).Length == 0,
-            "受控边界防伪造守卫：MemoryAccessDecision 与 AuthorizedRecallEnvelope 均无公开构造器（仅 OwnCore.Memory 友元可构造）");
+            decisionPublicCtors.Length == 0
+            && typeof(AuthorizedRecallEnvelope).GetConstructors(BindingFlags.Public | BindingFlags.Instance).Length == 0
+            && decisionScopeProp?.PropertyType == typeof(AuthorizedSpaceScopeMode)
+            && decisionEmptyProp?.PropertyType == typeof(bool)
+            && decisionNonPublicCtors.Any(c => c.GetParameters().Any(p => p.ParameterType == typeof(AuthorizedSpaceScopeMode))),
+            "受控边界防伪造与范围模式守卫：MemoryAccessDecision（含 SpaceScopeMode/HasNoAuthorizedSpaces）与 AuthorizedRecallEnvelope 均无公开构造器");
 
         // 6. 隔离临时目录负向合成样例自证
         RunNegativeSelfProof(ctx);

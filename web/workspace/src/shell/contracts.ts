@@ -54,12 +54,13 @@ export interface PostHocAuditDto {
 }
 
 export interface ProposalSourceInputDto {
-  readonly sourceId: string | null;
+  readonly sourceId?: string | null;
   readonly sourceSpaceId: string;
-  readonly excerptShareMode: ExcerptShareMode;
+  /** 缺省时服务端唯一安全默认值为 'owner_only'；显式 null 将被拒绝。 */
+  readonly excerptShareMode?: ExcerptShareMode;
   readonly sourceKind: string;
-  readonly locatorRedactedLabel: string | null;
-  readonly excerpt: string | null;
+  readonly locatorRedactedLabel?: string | null;
+  readonly excerpt?: string | null;
 }
 
 export interface MemorySourceViewDto {
@@ -72,21 +73,21 @@ export interface MemorySourceViewDto {
 
 export interface CreateMemoryProposalRequest {
   readonly spaceId: string;
-  readonly targetMemoryId: string | null;
-  readonly baseRevision: number | null;
+  readonly targetMemoryId?: string | null;
+  readonly baseRevision?: number | null;
   readonly proposalKind: ProposalKind;
   readonly memoryKind: MemoryKind;
   readonly lifecycle: MemoryLifecycle;
-  readonly factKey: string | null;
-  readonly factCardinality: FactCardinality;
+  readonly factKey?: string | null;
+  readonly factCardinality?: FactCardinality;
   readonly statement: string;
-  readonly details: string | null;
+  readonly details?: string | null;
   readonly originKind: MemoryOriginKind;
-  readonly toolEvidenceRef: string | null;
-  readonly proposedValidFrom: FuzzyTimeValueDto | null;
-  readonly proposedValidTo: FuzzyTimeValueDto | null;
-  readonly clientOrigin: ClientOriginDeclaration | null;
-  readonly sources: readonly ProposalSourceInputDto[];
+  readonly toolEvidenceRef?: string | null;
+  readonly proposedValidFrom?: FuzzyTimeValueDto | null;
+  readonly proposedValidTo?: FuzzyTimeValueDto | null;
+  readonly clientOrigin?: ClientOriginDeclaration | null;
+  readonly sources?: readonly ProposalSourceInputDto[];
 }
 
 export interface CreateMemoryProposalResponse {
@@ -103,15 +104,16 @@ export interface CreateMemoryProposalResponse {
 }
 
 export interface ApproveMemoryProposalRequest {
-  readonly expectedLatestRevision: number | null;
+  readonly expectedLatestRevision?: number | null;
   readonly changeKind: RevisionChangeKind;
-  readonly editedStatement: string | null;
-  readonly editedDetails: string | null;
-  readonly validFrom: FuzzyTimeValueDto | null;
-  readonly validTo: FuzzyTimeValueDto | null;
+  readonly editedStatement?: string | null;
+  readonly editedDetails?: string | null;
+  readonly validFrom?: FuzzyTimeValueDto | null;
+  readonly validTo?: FuzzyTimeValueDto | null;
   readonly derivationMode: DerivationMode;
-  readonly excerptShareMode: ExcerptShareMode;
-  readonly reviewNote: string | null;
+  /** 缺省时服务端唯一安全默认值为 'owner_only'；显式 null 将被拒绝。 */
+  readonly excerptShareMode?: ExcerptShareMode;
+  readonly reviewNote?: string | null;
 }
 
 export interface ApproveMemoryProposalResponse {
@@ -129,14 +131,14 @@ export interface ApproveMemoryProposalResponse {
 }
 
 export interface MemoryRecallRequest {
-  readonly query: string | null;
-  readonly spaceIds: readonly string[] | null;
-  readonly onlyOwnerConfirmed: boolean;
-  readonly includeSourceRefs: boolean;
-  readonly knowledgeAsOfUtc: string | null;
-  readonly factAsOfUtc: string | null;
-  readonly includeUnknownStart: boolean;
-  readonly limit: number;
+  readonly query?: string | null;
+  readonly spaceIds?: readonly string[] | null;
+  readonly onlyOwnerConfirmed?: boolean;
+  readonly includeSourceRefs?: boolean;
+  readonly knowledgeAsOfUtc?: string | null;
+  readonly factAsOfUtc?: string | null;
+  readonly includeUnknownStart?: boolean;
+  readonly limit?: number;
 }
 
 export interface MemoryRecallItemDto {

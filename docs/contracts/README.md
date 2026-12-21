@@ -18,11 +18,12 @@
 ## 2. 核心安全与语义不变量
 
 1. **来源与审核分离、原文与结论分离**：
-   - `memory_source_links.excerptShareMode` 唯一默认值为 `owner_only`；仅 Owner 可显式扩大为 `source_space_members` 或单链接 `target_space_members`。
+   - 审批请求（`ApproveMemoryProposalRequest`）必须由主人显式提供合法的精确 `snake_case` `changeKind` 与 `derivationMode`（缺失、`null`、空对象 `{}`、PascalCase/camelCase/大写拼写或数字枚举一律 Fail-Closed 拒绝，绝不由枚举零值替主人将派生记忆升级为独立结论）；`excerptShareMode` 若省略则唯一保守回落为 `owner_only`（显式 `null` 亦拒绝）。
+   - `memory_source_links.excerptShareMode` 唯一默认值为 `owner_only`；仅 Owner 可显式扩大为 `source_space_members` 或单链接 `target_space_members`。原文摘录可见性判定前置要求读者对目标记忆本身具备读权（`memory.read` + 目标空间 `can_read`），多来源记忆必须按每条链接逐一判定。
    - 召回视图中，当来源对当前主体受限（`availability: "restricted"`）或已删除/清除（`availability: "deleted"`）时，`locatorRedactedLabel` 与 `excerpt` 必须为 `null`，严禁以摘要伪造原文。
-   - 区分 `owner_standalone_conclusion`（主人核准独立结论）与 `source_bound_derivation`（受源空间读权约束的派生结论）。
-2. **请求范围与服务端授权上限严格分离（`spaceIds` 四态契约）**：
-   - `spaceIds: null`（省略）：泛搜，服务端限定在当前主体活跃授权空间集 `S_auth` 内（无权时返空列表，零泄露）；
+   - 区分 `owner_standalone_conclusion`（主人核准独立结论）与 `source_bound_derivation`（受源空间读权约束的派生结论）；任何未定义枚举值一律保守拒绝。
+2. **请求范围与服务端授权上限严格分离（`spaceIds` 四态契约与无歧义结果模式）**：
+   - `spaceIds: null` 或省略（泛搜）：服务端限定在当前主体活跃授权空间集 `S_auth` 内；核准结果与 `MemoryAccessDecision` 通过 `AuthorizedSpaceScopeMode` 严格区分 `AllOwned`（仅未收窄 Owner 全空间）与 `ExplicitSet`（可为空，空集合恒表示 0 条匹配/无权空间，绝不解释为全库）；
    - `spaceIds: []`（显式空数组）：拒绝 `422 EMPTY_SPACE_SELECTION`；
    - 含非法或重复 ID：统一拒绝 `422 INVALID_IDENTIFIER` / `422 DUPLICATE_IDENTIFIER`，**严禁静默去重**；
    - 显式非空集合含任一未授权或不存在空间：全量预检整次拒绝 `403 SPACE_ACCESS_DENIED`（统一错误码不区分不存在与无权，绝不静默丢弃越权项返回部分结果）。

@@ -13,24 +13,45 @@ public static class MemoryJsonDefaults
     };
 }
 
-public sealed record FuzzyTimeValueDto(
-    [property: JsonPropertyName("raw")] string? Raw,
-    [property: JsonPropertyName("precision")] TimePrecision Precision);
+public sealed record FuzzyTimeValueDto
+{
+    [JsonPropertyName("raw")]
+    public string? Raw { get; init; }
+
+    [JsonRequired]
+    [JsonPropertyName("precision")]
+    public required TimePrecision Precision { get; init; }
+}
 
 public sealed record PostHocAuditDto(
     [property: JsonPropertyName("laterRetractedByRevision")] long LaterRetractedByRevision,
     [property: JsonPropertyName("retractedAtUtc")] DateTimeOffset RetractedAtUtc);
 
 /// <summary>
-/// 提议附带的来源引用输入。默认且最低可见性由服务端强制为 owner_only，Agent 不可自行扩大原文可见性。
+/// 提议附带的来源引用输入。省略 excerptShareMode 时唯一允许的安全默认值为 owner_only，显式 null 拒绝；Agent 不可自行扩大原文可见性。
 /// </summary>
-public sealed record ProposalSourceInputDto(
-    [property: JsonPropertyName("sourceId")] string? SourceId,
-    [property: JsonPropertyName("sourceSpaceId")] string SourceSpaceId,
-    [property: JsonPropertyName("excerptShareMode")] ExcerptShareMode ExcerptShareMode,
-    [property: JsonPropertyName("sourceKind")] string SourceKind,
-    [property: JsonPropertyName("locatorRedactedLabel")] string? LocatorRedactedLabel,
-    [property: JsonPropertyName("excerpt")] string? Excerpt);
+public sealed record ProposalSourceInputDto
+{
+    [JsonPropertyName("sourceId")]
+    public string? SourceId { get; init; }
+
+    [JsonRequired]
+    [JsonPropertyName("sourceSpaceId")]
+    public required string SourceSpaceId { get; init; }
+
+    [JsonPropertyName("excerptShareMode")]
+    public ExcerptShareMode ExcerptShareMode { get; init; } = ExcerptShareMode.OwnerOnly;
+
+    [JsonRequired]
+    [JsonPropertyName("sourceKind")]
+    public required string SourceKind { get; init; }
+
+    [JsonPropertyName("locatorRedactedLabel")]
+    public string? LocatorRedactedLabel { get; init; }
+
+    [JsonPropertyName("excerpt")]
+    public string? Excerpt { get; init; }
+}
 
 /// <summary>
 /// 召回与详情视图中的来源项。当 availability 为 restricted 或 deleted 时，locatorRedactedLabel 与 excerpt 必须为 null。
@@ -42,23 +63,62 @@ public sealed record MemorySourceViewDto(
     [property: JsonPropertyName("locatorRedactedLabel")] string? LocatorRedactedLabel,
     [property: JsonPropertyName("excerpt")] string? Excerpt);
 
-public sealed record CreateMemoryProposalRequest(
-    [property: JsonPropertyName("spaceId")] string SpaceId,
-    [property: JsonPropertyName("targetMemoryId")] string? TargetMemoryId,
-    [property: JsonPropertyName("baseRevision")] long? BaseRevision,
-    [property: JsonPropertyName("proposalKind")] ProposalKind ProposalKind,
-    [property: JsonPropertyName("memoryKind")] MemoryKind MemoryKind,
-    [property: JsonPropertyName("lifecycle")] MemoryLifecycle Lifecycle,
-    [property: JsonPropertyName("factKey")] string? FactKey,
-    [property: JsonPropertyName("factCardinality")] FactCardinality FactCardinality,
-    [property: JsonPropertyName("statement")] string Statement,
-    [property: JsonPropertyName("details")] string? Details,
-    [property: JsonPropertyName("originKind")] MemoryOriginKind OriginKind,
-    [property: JsonPropertyName("toolEvidenceRef")] string? ToolEvidenceRef,
-    [property: JsonPropertyName("proposedValidFrom")] FuzzyTimeValueDto? ProposedValidFrom,
-    [property: JsonPropertyName("proposedValidTo")] FuzzyTimeValueDto? ProposedValidTo,
-    [property: JsonPropertyName("clientOrigin")] ClientOriginDeclaration? ClientOrigin,
-    [property: JsonPropertyName("sources")] IReadOnlyList<ProposalSourceInputDto> Sources);
+public sealed record CreateMemoryProposalRequest
+{
+    [JsonRequired]
+    [JsonPropertyName("spaceId")]
+    public required string SpaceId { get; init; }
+
+    [JsonPropertyName("targetMemoryId")]
+    public string? TargetMemoryId { get; init; }
+
+    [JsonPropertyName("baseRevision")]
+    public long? BaseRevision { get; init; }
+
+    [JsonRequired]
+    [JsonPropertyName("proposalKind")]
+    public required ProposalKind ProposalKind { get; init; }
+
+    [JsonRequired]
+    [JsonPropertyName("memoryKind")]
+    public required MemoryKind MemoryKind { get; init; }
+
+    [JsonRequired]
+    [JsonPropertyName("lifecycle")]
+    public required MemoryLifecycle Lifecycle { get; init; }
+
+    [JsonPropertyName("factKey")]
+    public string? FactKey { get; init; }
+
+    [JsonPropertyName("factCardinality")]
+    public FactCardinality FactCardinality { get; init; } = FactCardinality.Single;
+
+    [JsonRequired]
+    [JsonPropertyName("statement")]
+    public required string Statement { get; init; }
+
+    [JsonPropertyName("details")]
+    public string? Details { get; init; }
+
+    [JsonRequired]
+    [JsonPropertyName("originKind")]
+    public required MemoryOriginKind OriginKind { get; init; }
+
+    [JsonPropertyName("toolEvidenceRef")]
+    public string? ToolEvidenceRef { get; init; }
+
+    [JsonPropertyName("proposedValidFrom")]
+    public FuzzyTimeValueDto? ProposedValidFrom { get; init; }
+
+    [JsonPropertyName("proposedValidTo")]
+    public FuzzyTimeValueDto? ProposedValidTo { get; init; }
+
+    [JsonPropertyName("clientOrigin")]
+    public ClientOriginDeclaration? ClientOrigin { get; init; }
+
+    [JsonPropertyName("sources")]
+    public IReadOnlyList<ProposalSourceInputDto> Sources { get; init; } = Array.Empty<ProposalSourceInputDto>();
+}
 
 public sealed record CreateMemoryProposalResponse(
     [property: JsonPropertyName("proposalId")] string ProposalId,
@@ -73,18 +133,41 @@ public sealed record CreateMemoryProposalResponse(
     [property: JsonPropertyName("submittedAtUtc")] DateTimeOffset SubmittedAtUtc);
 
 /// <summary>
-/// Owner 审批采纳候选提议请求。所有审核、结论独立性与原文分享级别变更均仅限 Owner 显式操作。
+/// Owner 审批采纳候选提议请求。
+/// 必须由主人显式提供有效 changeKind 与 derivationMode（缺失、null、空对象一律拒绝，绝不以枚举零值代替主人决定）；
+/// excerptShareMode 仅允许缺省时保守回落为 owner_only（显式 null 亦拒绝）。
 /// </summary>
-public sealed record ApproveMemoryProposalRequest(
-    [property: JsonPropertyName("expectedLatestRevision")] long? ExpectedLatestRevision,
-    [property: JsonPropertyName("changeKind")] RevisionChangeKind ChangeKind,
-    [property: JsonPropertyName("editedStatement")] string? EditedStatement,
-    [property: JsonPropertyName("editedDetails")] string? EditedDetails,
-    [property: JsonPropertyName("validFrom")] FuzzyTimeValueDto? ValidFrom,
-    [property: JsonPropertyName("validTo")] FuzzyTimeValueDto? ValidTo,
-    [property: JsonPropertyName("derivationMode")] DerivationMode DerivationMode,
-    [property: JsonPropertyName("excerptShareMode")] ExcerptShareMode ExcerptShareMode,
-    [property: JsonPropertyName("reviewNote")] string? ReviewNote);
+public sealed record ApproveMemoryProposalRequest
+{
+    [JsonPropertyName("expectedLatestRevision")]
+    public long? ExpectedLatestRevision { get; init; }
+
+    [JsonRequired]
+    [JsonPropertyName("changeKind")]
+    public required RevisionChangeKind ChangeKind { get; init; }
+
+    [JsonPropertyName("editedStatement")]
+    public string? EditedStatement { get; init; }
+
+    [JsonPropertyName("editedDetails")]
+    public string? EditedDetails { get; init; }
+
+    [JsonPropertyName("validFrom")]
+    public FuzzyTimeValueDto? ValidFrom { get; init; }
+
+    [JsonPropertyName("validTo")]
+    public FuzzyTimeValueDto? ValidTo { get; init; }
+
+    [JsonRequired]
+    [JsonPropertyName("derivationMode")]
+    public required DerivationMode DerivationMode { get; init; }
+
+    [JsonPropertyName("excerptShareMode")]
+    public ExcerptShareMode ExcerptShareMode { get; init; } = ExcerptShareMode.OwnerOnly;
+
+    [JsonPropertyName("reviewNote")]
+    public string? ReviewNote { get; init; }
+}
 
 public sealed record ApproveMemoryProposalResponse(
     [property: JsonPropertyName("proposalId")] string ProposalId,
@@ -99,15 +182,35 @@ public sealed record ApproveMemoryProposalResponse(
     [property: JsonPropertyName("cancelsRevision")] long? CancelsRevision,
     [property: JsonPropertyName("recordedAtUtc")] DateTimeOffset RecordedAtUtc);
 
-public sealed record MemoryRecallRequest(
-    [property: JsonPropertyName("query")] string? Query,
-    [property: JsonPropertyName("spaceIds")] IReadOnlyList<string>? SpaceIds,
-    [property: JsonPropertyName("onlyOwnerConfirmed")] bool OnlyOwnerConfirmed,
-    [property: JsonPropertyName("includeSourceRefs")] bool IncludeSourceRefs,
-    [property: JsonPropertyName("knowledgeAsOfUtc")] DateTimeOffset? KnowledgeAsOfUtc,
-    [property: JsonPropertyName("factAsOfUtc")] DateTimeOffset? FactAsOfUtc,
-    [property: JsonPropertyName("includeUnknownStart")] bool IncludeUnknownStart,
-    [property: JsonPropertyName("limit")] int Limit);
+/// <summary>
+/// 受限召回请求。所有可选筛选字段（含泛搜省略的 spaceIds）均支持合法缺省。
+/// </summary>
+public sealed record MemoryRecallRequest
+{
+    [JsonPropertyName("query")]
+    public string? Query { get; init; }
+
+    [JsonPropertyName("spaceIds")]
+    public IReadOnlyList<string>? SpaceIds { get; init; }
+
+    [JsonPropertyName("onlyOwnerConfirmed")]
+    public bool OnlyOwnerConfirmed { get; init; }
+
+    [JsonPropertyName("includeSourceRefs")]
+    public bool IncludeSourceRefs { get; init; }
+
+    [JsonPropertyName("knowledgeAsOfUtc")]
+    public DateTimeOffset? KnowledgeAsOfUtc { get; init; }
+
+    [JsonPropertyName("factAsOfUtc")]
+    public DateTimeOffset? FactAsOfUtc { get; init; }
+
+    [JsonPropertyName("includeUnknownStart")]
+    public bool IncludeUnknownStart { get; init; }
+
+    [JsonPropertyName("limit")]
+    public int Limit { get; init; } = 20;
+}
 
 public sealed record MemoryRecallItemDto(
     [property: JsonPropertyName("memoryId")] string MemoryId,
@@ -134,8 +237,12 @@ public sealed record MemoryRecallResponse(
     [property: JsonPropertyName("items")] IReadOnlyList<MemoryRecallItemDto> Items,
     [property: JsonPropertyName("uncertainStartItems")] IReadOnlyList<MemoryRecallItemDto> UncertainStartItems);
 
-public sealed record MemoryRollbackPreviewRequest(
-    [property: JsonPropertyName("targetRevision")] long TargetRevision);
+public sealed record MemoryRollbackPreviewRequest
+{
+    [JsonRequired]
+    [JsonPropertyName("targetRevision")]
+    public required long TargetRevision { get; init; }
+}
 
 public sealed record MemoryRollbackPreviewResponse(
     [property: JsonPropertyName("memoryId")] string MemoryId,
