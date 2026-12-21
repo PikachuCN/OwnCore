@@ -325,6 +325,13 @@ export function writeInstanceState(instanceDir, state) {
   return statePath;
 }
 
+function writeOfflineDrillRecord(instanceDir, record) {
+  const drillPath = path.join(instanceDir, 'offline-drill-records.jsonl');
+  const line = `${JSON.stringify({ ...record, recordedAtUtc: new Date().toISOString() })}\n`;
+  fs.appendFileSync(drillPath, line, 'utf8');
+  return drillPath;
+}
+
 function cleanupRestoredUsableMarkers(targetDir) {
   for (const marker of ['owncore.json', 'instance-state.json', 'instance-state.json.tmp']) {
     const full = path.join(targetDir, marker);
@@ -744,6 +751,7 @@ export async function runBackup({
   apiToken = null,
   hostDllPath = null,
   coldBackupFixtureDll = null,
+  skipStateUpdate = false,
   dryRun = false,
   runtimeHooks = null,
   log = console.log,
@@ -942,7 +950,7 @@ export async function runBackup({
     return { exitCode: EXIT_CODES.FAIL, errors: verify.errors };
   }
 
-  if (state) {
+  if (state && !skipStateUpdate) {
     state.lastBackupDir = backupDir;
     state.history = state.history || [];
     state.history.push({
@@ -1540,7 +1548,9 @@ export async function runUpgrade({
     return { exitCode: EXIT_CODES.CANCELED, canceled: true };
   }
 
-  // 1. 强制升级前一致性备份（任何缺导出器/校验失败/锁冲突均中止升级，绝不推进状态）
+  const isOfflineDrill = stateOnly && !hasCustomRuntime;
+
+  // 1. 强制升级前一致性备份（任何缺导出器/校验失败/锁冲突均中止升级，绝不推进状态；离线演练不修改 instance-state.json）
   const backupRes = await runBackup({
     repoRoot,
     instanceName,
@@ -1552,6 +1562,7 @@ export async function runUpgrade({
     apiToken,
     hostDllPath,
     coldBackupFixtureDll,
+    skipStateUpdate: isOfflineDrill,
     runtimeHooks,
     log,
     logError,
@@ -1559,6 +1570,30 @@ export async function runUpgrade({
   if (backupRes.exitCode !== EXIT_CODES.OK) {
     logError('[FAIL] 升级前强制一致性备份失败，已中止升级并保持原已验证版本不变。');
     return { exitCode: EXIT_CODES.FAIL, backupFailed: true };
+  }
+
+  // 离线演练分支（--state-only）：独立写入 offline-drill-records.jsonl，严格只读 instance-state.json，
+  // 绝不改写 verified / previousVerified / pendingOperation / lastFailedOperation，也不输出任何“已验收”文案或事件！
+  if (isOfflineDrill) {
+    const drillPath = writeOfflineDrillRecord(targetDir, {
+      action: 'upgrade-offline-drill',
+      liveHealthVerified: false,
+      currentVerifiedImage: verifiedImage,
+      currentVerifiedSchemaVersion: verifiedSchema,
+      plannedTargetImage: newImageRef,
+      plannedTargetSchemaVersion: nextSchemaVer,
+      preUpgradeBackupDir: backupRes.backupDir,
+    });
+    log(
+      `[OFFLINE-DRILL] 升级离线演练完成（备份=${backupRes.backupDir}，独立演练记录=${drillPath}；未启动容器与健康检查，真实 verified / previousVerified / pendingOperation / lastFailedOperation 均未改动）。`
+    );
+    return {
+      exitCode: EXIT_CODES.OK,
+      offlineDrill: true,
+      drillRecordPath: drillPath,
+      preUpgradeBackupDir: backupRes.backupDir,
+      state: readInstanceState(targetDir),
+    };
   }
 
   // 重新读取备份更新后的状态（确保 lastBackupDir 与历史完整保留）
@@ -1608,38 +1643,6 @@ export async function runUpgrade({
   const verifyHealth = runtimeHooks?.verifyHealth
     ? (img, dir) => runtimeHooks.verifyHealth({ imageRef: img, instanceDir: dir, composeEnv })
     : async (img, dir) => verifyLiveComposeEndpoints(repoRoot, { ...composeEnv, OWNCORE_IMAGE: img, OWNCORE_INSTANCE_DIR: dir }, log);
-
-  if (stateOnly && !hasCustomRuntime) {
-    // 离线状态记录模式（仅用于无容器环境显式 --state-only 演练，显式标注 offline-unverified）
-    workingState.previousVerified = {
-      image: verifiedImage,
-      schemaVersion: verifiedSchema,
-      instanceDir: targetDir,
-      verifiedAtUtc: workingState.verified?.verifiedAtUtc ?? null,
-    };
-    workingState.verified = {
-      image: newImageRef,
-      schemaVersion: nextSchemaVer,
-      instanceDir: targetDir,
-      verifiedAtUtc: null,
-      deploymentPhase: 'state-only-offline',
-    };
-    workingState.pendingOperation = null;
-    workingState.lastFailedOperation = null;
-    workingState.history = workingState.history || [];
-    workingState.history.push({
-      action: 'upgrade-state-only',
-      fromImage: verifiedImage,
-      toImage: newImageRef,
-      fromSchema: verifiedSchema,
-      toSchema: nextSchemaVer,
-      preUpgradeBackupDir: backupRes.backupDir,
-      atUtc: new Date().toISOString(),
-    });
-    writeInstanceState(targetDir, workingState);
-    log(`[PASS] 已完成升级前一致性备份（${backupRes.backupDir}）并以 --state-only 模式记录目标版本 ${newImageRef} (schema v${nextSchemaVer})。`);
-    return { exitCode: EXIT_CODES.OK, state: workingState, preUpgradeBackupDir: backupRes.backupDir };
-  }
 
   try {
     await applyCompose(newImageRef, targetDir);
@@ -1886,6 +1889,86 @@ export async function runRollback({
     return { exitCode: EXIT_CODES.CANCELED, canceled: true };
   }
 
+  const isOfflineDrill = stateOnly && !hasCustomRuntime;
+
+  // 离线演练分支（--state-only）：绝不修改原实例 instance-state.json 中的 verified / previousVerified / pendingOperation / lastFailedOperation；
+  // 跨结构演练时仅将备份恢复至干净目标目录并明确标注该目标尚未经过活机健康验证（verified.image=null），严禁输出“通过验收”或 rollback-verified！
+  if (isOfflineDrill) {
+    let effectiveDir = targetDir;
+    if (schemaIncompatible) {
+      const backupCheck = await verifyBackupPackage(restoreBackupDir, { requireDataFiles: true, requireJsonExports: false });
+      const backupId = backupCheck.manifest.packageId || backupCheck.manifest.backupId || path.basename(restoreBackupDir);
+      const restoreRes = await runRestore({
+        repoRoot,
+        backupDir: restoreBackupDir,
+        targetInstanceName: `${instanceName}-rb`,
+        targetInstanceDir: restoreTargetDir,
+        mode: 'snapshot',
+        hostDllPath,
+        nonInteractive: true,
+        confirmValue: `${backupId}:${instanceName}-rb`,
+        log,
+        logError,
+      });
+      if (restoreRes.exitCode !== EXIT_CODES.OK) {
+        return restoreRes;
+      }
+      effectiveDir = path.resolve(restoreTargetDir);
+      const targetState = readInstanceState(effectiveDir);
+      if (targetState) {
+        // 离线恢复目标未经容器启动与健康检查：绝不把 plannedTargetImage 写入 verified！
+        targetState.verified = {
+          image: null,
+          schemaVersion: resolvedTargetSchema,
+          instanceDir: effectiveDir,
+          verifiedAtUtc: null,
+        };
+        targetState.offlineDrillTarget = {
+          action: 'rollback-offline-drill-restore',
+          plannedTargetImage: resolvedTargetImage,
+          plannedTargetSchemaVersion: resolvedTargetSchema,
+          sourceInstanceDir: targetDir,
+          restoredFromBackupDir: path.resolve(restoreBackupDir),
+          liveHealthVerified: false,
+          atUtc: new Date().toISOString(),
+        };
+        writeInstanceState(effectiveDir, targetState);
+      }
+      writeOfflineDrillRecord(effectiveDir, {
+        action: 'rollback-offline-drill-restore',
+        liveHealthVerified: false,
+        plannedTargetImage: resolvedTargetImage,
+        plannedTargetSchemaVersion: resolvedTargetSchema,
+        sourceInstanceDir: targetDir,
+        restoredFromBackupDir: path.resolve(restoreBackupDir),
+      });
+    }
+
+    const drillPath = writeOfflineDrillRecord(targetDir, {
+      action: schemaIncompatible ? 'rollback-offline-drill-cross-schema' : 'rollback-offline-drill-same-schema',
+      liveHealthVerified: false,
+      schemaIncompatible,
+      effectiveCurrentSchema,
+      currentVerifiedImage: state.verified?.image ?? null,
+      plannedTargetImage: resolvedTargetImage,
+      plannedTargetSchemaVersion: resolvedTargetSchema,
+      effectiveDir,
+      restoreBackupDir: restoreBackupDir ? path.resolve(restoreBackupDir) : null,
+    });
+
+    log(
+      `[OFFLINE-DRILL] 回滚离线演练记录完成（${schemaIncompatible ? `已离线恢复备份至未验证目标目录 ${effectiveDir}` : '同结构离线演练，仅独立记录'}；独立演练日志=${drillPath}；未启动容器与健康检查，原实例 verified / previousVerified / pendingOperation / lastFailedOperation 均保持只读未改动）。`
+    );
+    return {
+      exitCode: EXIT_CODES.OK,
+      offlineDrill: true,
+      drillRecordPath: drillPath,
+      effectiveDir,
+      schemaIncompatible,
+      state: readInstanceState(targetDir),
+    };
+  }
+
   // 第一阶段落盘：写 rollback pendingOperation，未验证健康前不改写 verified
   state.pendingOperation = {
     action: 'rollback',
@@ -1947,32 +2030,30 @@ export async function runRollback({
     ? (img, dir) => runtimeHooks.verifyHealth({ imageRef: img, instanceDir: dir, composeEnv })
     : async (img, dir) => verifyLiveComposeEndpoints(repoRoot, { ...composeEnv, OWNCORE_IMAGE: img, OWNCORE_INSTANCE_DIR: dir }, log);
 
-  if (!stateOnly || hasCustomRuntime) {
-    state.pendingOperation.phase = 'applying-compose';
+  state.pendingOperation.phase = 'applying-compose';
+  writeInstanceState(targetDir, state);
+  try {
+    await applyCompose(resolvedTargetImage, effectiveDir);
+    await verifyHealth(resolvedTargetImage, effectiveDir);
+  } catch (err) {
+    logError(`[FAIL] 回滚后启动或健康验收失败：${err.message}`);
+    state.pendingOperation.phase = 'rollback-unhealthy';
+    state.pendingOperation.rollbackError = err.message;
+    state.lastFailedOperation = {
+      action: 'rollback',
+      outcome: 'rollback-unhealthy',
+      fromSchema: effectiveCurrentSchema,
+      toImage: resolvedTargetImage,
+      toSchema: resolvedTargetSchema,
+      schemaMayHaveChanged: schemaIncompatible,
+      error: err.message,
+      atUtc: new Date().toISOString(),
+    };
     writeInstanceState(targetDir, state);
-    try {
-      await applyCompose(resolvedTargetImage, effectiveDir);
-      await verifyHealth(resolvedTargetImage, effectiveDir);
-    } catch (err) {
-      logError(`[FAIL] 回滚后启动或健康验收失败：${err.message}`);
-      state.pendingOperation.phase = 'rollback-unhealthy';
-      state.pendingOperation.rollbackError = err.message;
-      state.lastFailedOperation = {
-        action: 'rollback',
-        outcome: 'rollback-unhealthy',
-        fromSchema: effectiveCurrentSchema,
-        toImage: resolvedTargetImage,
-        toSchema: resolvedTargetSchema,
-        schemaMayHaveChanged: schemaIncompatible,
-        error: err.message,
-        atUtc: new Date().toISOString(),
-      };
-      writeInstanceState(targetDir, state);
-      return { exitCode: EXIT_CODES.FAIL, rollbackUnhealthy: true, effectiveDir, schemaIncompatible, state };
-    }
+    return { exitCode: EXIT_CODES.FAIL, rollbackUnhealthy: true, effectiveDir, schemaIncompatible, state };
   }
 
-  // 第二阶段提交：仅在健康验收通过（或显式 stateOnly）后提交 verified 并清空 pendingOperation
+  // 第二阶段提交：仅在启动与健康验收全部通过后提交 verified 并清空 pendingOperation
   const committedAtUtc = new Date().toISOString();
   if (schemaIncompatible) {
     const restoredState = readInstanceState(effectiveDir);
@@ -1981,7 +2062,7 @@ export async function runRollback({
         image: resolvedTargetImage,
         schemaVersion: resolvedTargetSchema,
         instanceDir: effectiveDir,
-        verifiedAtUtc: stateOnly && !hasCustomRuntime ? null : committedAtUtc,
+        verifiedAtUtc: committedAtUtc,
       };
       restoredState.pendingOperation = null;
       restoredState.lastFailedOperation = null;
@@ -2006,7 +2087,7 @@ export async function runRollback({
       image: resolvedTargetImage,
       schemaVersion: resolvedTargetSchema,
       instanceDir: targetDir,
-      verifiedAtUtc: stateOnly && !hasCustomRuntime ? null : committedAtUtc,
+      verifiedAtUtc: committedAtUtc,
     };
     state.pendingOperation = null;
     state.lastFailedOperation = null;
@@ -2015,6 +2096,6 @@ export async function runRollback({
     writeInstanceState(targetDir, state);
   }
 
-  log(`[PASS] 回滚至 ${resolvedTargetImage} (schema v${resolvedTargetSchema}) 完成并通过验收（目标目录：${effectiveDir}，绝未删除任何历史卷或备份）。`);
+  log(`[PASS] 回滚至 ${resolvedTargetImage} (schema v${resolvedTargetSchema}) 完成并通过活机健康验收（目标目录：${effectiveDir}，绝未删除任何历史卷或备份）。`);
   return { exitCode: EXIT_CODES.OK, effectiveDir, schemaIncompatible, state: readInstanceState(effectiveDir) };
 }

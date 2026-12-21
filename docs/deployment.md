@@ -75,13 +75,13 @@ bash scripts/owncore-ops.sh deploy --instance prod --image ghcr.io/pikachucn/own
 bash scripts/owncore-ops.sh backup --instance prod --backup-source live-host --host-url http://127.0.0.1:5080 --backup-mode full-consistent
 bash scripts/owncore-ops.sh backup --instance prod --backup-source cold-stopped --backup-mode snapshot-only
 
-# 5. 两阶段一键升级（升级前强制一致备份；先落盘 pendingOperation，待启动与健康验证通过后提交 verified；兼容失败自动回退并验健康，不兼容禁切旧镜像）
+# 5. 两阶段一键升级（升级前强制一致备份；先落盘 pendingOperation，待启动与健康验证通过后提交 verified；兼容失败自动回退并验健康，不兼容禁切旧镜像；--state-only 仅独立记录 offline-drill-records.jsonl，绝不改写 verified）
 bash scripts/owncore-ops.sh upgrade --instance prod --image ghcr.io/pikachucn/owncore:v0.2.0 --target-schema-version 2
 
 # 6. 一键恢复至全新空目录（写目标前先完成全量清单/模式/SHA-256 校验；json-export 必须接入真实模块导入器并经读回核验，绝不复制 .db 或假冒 inbox）
 bash scripts/owncore-ops.sh restore --backup-dir instances/prod/backups/<id> --target-instance prod-restored --target-dir instances/prod-restored --mode snapshot
 
-# 7. 两阶段安全回滚（结合 verified 与 pending/failed 最高结构版本判断兼容性；不兼容强制要求配套备份与空目录；回滚后同样验证健康；绝不自动删卷）
+# 7. 两阶段安全回滚（结合 verified 与 pending/failed 最高结构版本判断兼容性；不兼容强制要求配套备份与空目录；回滚后同样验证健康；--state-only 仅独立演练不改写 verified；绝不自动删卷）
 bash scripts/owncore-ops.sh rollback --instance prod --image ghcr.io/pikachucn/owncore:v0.1.0 --target-schema-version 1 \
   --restore-backup-dir instances/prod/backups/<pre-upgrade-id> --restore-target-dir instances/prod-rollback-v1
 ```
@@ -122,7 +122,7 @@ bash scripts/owncore-ops.sh rollback --instance prod --image ghcr.io/pikachucn/o
 | 现象 | 常见原因 | 排查与恢复方式 |
 |---|---|---|
 | `docker compose port` 返回 `:0` | 将业务容器仅连入 `internal: true` 网络却直接在该服务声明 `ports` | 使用仓库正式 `compose.yaml`（`owncore` 仅挂 `owncore_internal`，由 `owncore-ingress` 暴露 `127.0.0.1` 端口） |
-| 容器启动即退出（`Permission denied`） | 宿主挂载的 `data`/`attachments`/`backups`/`logs` 目录属主不是 `1654:1654` | 宿主机执行 `chown -R 1654:1654 <InstanceDir>/{data,attachments,backups,logs,tmp}` 与 `chmod 0750`，**切勿 `chmod 777`** |
+| 容器启动即退出（退出码 `73` / `[OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE]` 或 `Permission denied`） | 宿主挂载的 `logs` / `data` / `attachments` / `backups` 目录只读或属主不是 `1654:1654`（`read_only: true` 容器同时须挂载可写 `/tmp` 与 `/app/tmp` tmpfs） | 宿主机执行 `chown -R 1654:1654 <InstanceDir>/{data,attachments,backups,logs,tmp}` 与 `chmod 0750`，确认 `/app/logs` 可写，**切勿 `chmod 777`** |
 | 启动报 `Configured secret file was not found` | 配置了 `OWNCORE_*_FILE` 但容器内对应文件不存在或未挂载 | 检查只读秘密文件挂载路径与 `0440` 权限 |
 | `HEALTHCHECK` 持续 `unhealthy` | `owncore.json` 语法错误、迁移失败中止启动或 `OWNCORE_CONFIG_PATH` 缺失 | 检查宿主机 `<InstanceDir>/logs/runtime.jsonl` 与 `audit.jsonl`（容器停止后仍留存） |
 | 回滚被拦截报 `数据库结构不兼容` | 当前 `currentSchemaVersion > targetSchemaVersion` | 严禁强切旧镜像；使用升级前备份配合 `rollback --restore-backup-dir <dir> --restore-target-dir <emptyDir>` |

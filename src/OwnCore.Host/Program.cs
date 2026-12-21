@@ -1,5 +1,6 @@
 using System.Net;
 using OwnCore.Host;
+using OwnCore.Host.Logging;
 using OwnCore.Host.Operations;
 
 if (args.Length > 0 && string.Equals(args[0], "--healthcheck", StringComparison.OrdinalIgnoreCase))
@@ -51,6 +52,60 @@ if (args.Length > 0 && string.Equals(args[0], "--loopback-ingress-proxy", String
     return await LoopbackIngressProxy.RunAsync(bindAddress, listenPort, upstreamHost, upstreamPort, cts.Token);
 }
 
-var app = OwnCoreHostFactory.CreateApplication(args);
-await app.RunAsync();
-return 0;
+try
+{
+    await using var app = OwnCoreHostFactory.CreateApplication(args);
+    await app.RunAsync();
+    return 0;
+}
+catch (Exception ex)
+{
+    var redactor = CreateStartupRedactor();
+
+    if (FindException<LogStorageInitializationException>(ex) is { } logEx)
+    {
+        // 受控日志存储不可写退出码（POSIX EX_CANTCREAT = 73），与启动器错误(125-127)/信号崩溃(>=128)/超时(124)明确区分
+        var innerName = logEx.InnerException?.GetType().Name ?? logEx.GetType().Name;
+        var safeMsg = redactor.Redact(logEx.InnerException?.Message ?? logEx.Message);
+        Console.Error.WriteLine($"[OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE] stream={logEx.StreamName} dir={logEx.LogDirectory} cause={innerName}: {safeMsg}");
+        return 73;
+    }
+
+    if (FindException<FileNotFoundException>(ex) is { } fnfEx)
+    {
+        Console.Error.WriteLine($"[OWNCORE_FATAL][CONFIG_OR_SECRET_MISSING] {redactor.Redact(fnfEx.Message)}");
+        return 78;
+    }
+
+    Console.Error.WriteLine($"[OWNCORE_FATAL][STARTUP_FAILED] {ex.GetType().Name}: {redactor.Redact(ex.Message)}");
+    return 1;
+}
+
+static TException? FindException<TException>(Exception ex) where TException : Exception
+{
+    if (ex is TException direct)
+    {
+        return direct;
+    }
+
+    if (ex is AggregateException agg)
+    {
+        foreach (var inner in agg.InnerExceptions)
+        {
+            var found = FindException<TException>(inner);
+            if (found is not null)
+            {
+                return found;
+            }
+        }
+    }
+
+    return ex.InnerException is not null ? FindException<TException>(ex.InnerException) : null;
+}
+
+static LogRedactor CreateStartupRedactor() => new(new[]
+{
+    Environment.GetEnvironmentVariable("OWNCORE_OWNER_CREDENTIAL"),
+    Environment.GetEnvironmentVariable("OWNCORE_OWNER_API_TOKEN"),
+    Environment.GetEnvironmentVariable("OWNCORE_TEST_RESTRICTED_TOKEN")
+});

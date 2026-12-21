@@ -74,6 +74,7 @@ export OWNCORE_SECRETS_FILE="${TEMP_ROOT}/secrets.env"
 export OWNCORE_HOST_PORT="${HOST_PORT}"
 
 cleanup() {
+  docker rm -f "owncore-log-ctrl-$$" >/dev/null 2>&1 || true
   docker compose -f "${REPO_ROOT}/compose.yaml" down --remove-orphans >/dev/null 2>&1 || true
   if [ -f "${TEMP_ROOT}/.owncore-temp-test-marker" ]; then
     rm -rf "${TEMP_ROOT}"
@@ -239,20 +240,93 @@ verify_persisted_state "force-recreate 之后" "${BKP_MANIFEST}" "${BKP_DB}" "${
 docker compose -f compose.yaml down --remove-orphans
 verify_persisted_state "down 删除容器之后" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
 
-echo "=== Part A-7. 只读日志目录权限失败负例（容器应 Fail-Closed 非零退出）==="
-set +e
-docker run --rm --network none --read-only --user 1654:1654 \
-  -v "${TEMP_ROOT}/logs:/app/logs:ro" \
+echo "=== Part A-7. 同配置对照 + 只读日志目录受控失败负例（仅切 /app/logs 为 :ro，严禁接受 139/125/超时等无关失败）==="
+# 7a. 正向对照：与 compose.yaml 保持一致的 read_only / 1654:1654 / tmpfs(/tmp,/app/tmp) / owncore.json / secrets.env 与全部托管卷，日志可写时必须健康就绪
+CTRL_CONTAINER="owncore-log-ctrl-$$"
+docker rm -f "${CTRL_CONTAINER}" >/dev/null 2>&1 || true
+docker run -d --name "${CTRL_CONTAINER}" \
+  --init --network none --read-only --user 1654:1654 \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --tmpfs /app/tmp:rw,noexec,nosuid,size=128m \
+  --env-file "${TEMP_ROOT}/secrets.env" \
+  -e OWNCORE_CONFIG_PATH=/app/config/owncore.json \
+  -v "${TEMP_ROOT}/owncore.json:/app/config/owncore.json:ro" \
   -v "${TEMP_ROOT}/data:/app/data:rw" \
-  -v "${TEMP_ROOT}/tmp:/app/tmp:rw" \
-  "${IMAGE_REF}" >/dev/null 2>&1
+  -v "${TEMP_ROOT}/attachments:/app/attachments:rw" \
+  -v "${TEMP_ROOT}/backups:/app/backups:rw" \
+  -v "${TEMP_ROOT}/logs:/app/logs:rw" \
+  "${IMAGE_REF}" >/dev/null
+
+CTRL_READY=0
+for _ in $(seq 1 30); do
+  if docker exec "${CTRL_CONTAINER}" dotnet /app/OwnCore.Host.dll --healthcheck http://127.0.0.1:8080/api/system/health >/dev/null 2>&1; then
+    CTRL_READY=1
+    break
+  fi
+  sleep 0.5
+done
+if [ "${CTRL_READY}" -ne 1 ]; then
+  echo "[FAIL] A-7 正向对照容器（日志可写）未能在预期时间内通过健康检查：" >&2
+  docker logs "${CTRL_CONTAINER}" >&2 || true
+  docker rm -f "${CTRL_CONTAINER}" >/dev/null 2>&1 || true
+  exit 1
+fi
+docker rm -f "${CTRL_CONTAINER}" >/dev/null 2>&1 || true
+echo "[PASS] A-7 正向对照通过：同镜像、同只读根与挂载参数下 /app/logs:rw 正常启动并健康就绪"
+
+# 7b. 只读负例：完全相同参数仅将 /app/logs:rw 切换为 /app/logs:ro，捕获脱敏诊断并严格校验退出码=73 与受控日志错误标识
+RO_LOG_DIAG_FILE="${TEMP_ROOT}/tmp/ro-log-neg.diag"
+set +e
+timeout 20 docker run --rm \
+  --init --network none --read-only --user 1654:1654 \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --tmpfs /app/tmp:rw,noexec,nosuid,size=128m \
+  --env-file "${TEMP_ROOT}/secrets.env" \
+  -e OWNCORE_CONFIG_PATH=/app/config/owncore.json \
+  -v "${TEMP_ROOT}/owncore.json:/app/config/owncore.json:ro" \
+  -v "${TEMP_ROOT}/data:/app/data:rw" \
+  -v "${TEMP_ROOT}/attachments:/app/attachments:rw" \
+  -v "${TEMP_ROOT}/backups:/app/backups:rw" \
+  -v "${TEMP_ROOT}/logs:/app/logs:ro" \
+  "${IMAGE_REF}" >"${RO_LOG_DIAG_FILE}" 2>&1
 RO_LOG_EXIT=$?
 set -e
+
+echo "--- A-7 只读 /app/logs 负例脱敏诊断（exit=${RO_LOG_EXIT}）---"
+cat "${RO_LOG_DIAG_FILE}"
+echo "--- 诊断结束 ---"
+
+if grep -Eq "${OWNER_SECRET}|${OWNER_API_TOKEN}" "${RO_LOG_DIAG_FILE}"; then
+  echo "[FAIL] A-7 只读日志负例诊断输出泄漏了明文凭据！" >&2
+  exit 1
+fi
 if [ "${RO_LOG_EXIT}" -eq 0 ]; then
   echo "[FAIL] 只读 /app/logs 下容器未按预期 Fail-Closed 非零退出！" >&2
   exit 1
 fi
-echo "[PASS] 只读 /app/logs 权限负例按预期 Fail-Closed 非零退出（exit=${RO_LOG_EXIT}）"
+if [ "${RO_LOG_EXIT}" -eq 124 ]; then
+  echo "[FAIL] 只读 /app/logs 负例发生超时（exit=124），而非受控快速失败！" >&2
+  exit 1
+fi
+if [ "${RO_LOG_EXIT}" -eq 125 ] || [ "${RO_LOG_EXIT}" -eq 126 ] || [ "${RO_LOG_EXIT}" -eq 127 ]; then
+  echo "[FAIL] 只读 /app/logs 负例发生 Docker 启动器/命令错误（exit=${RO_LOG_EXIT}），不得当作应用日志失败通过！" >&2
+  exit 1
+fi
+if [ "${RO_LOG_EXIT}" -ge 128 ]; then
+  echo "[FAIL] 只读 /app/logs 负例以信号异常终止（exit=${RO_LOG_EXIT}，signal=$((RO_LOG_EXIT - 128))），严禁把 139/134/137 等崩溃当作受控日志失败通过！" >&2
+  exit 1
+fi
+if [ "${RO_LOG_EXIT}" -ne 73 ]; then
+  echo "[FAIL] 只读 /app/logs 负例预期受控退出码 73（EX_CANTCREAT），实际为 ${RO_LOG_EXIT}！" >&2
+  exit 1
+fi
+if ! grep -Fq '[OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE]' "${RO_LOG_DIAG_FILE}"; then
+  echo "[FAIL] 只读 /app/logs 负例缺少受控错误标识 [OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE]！" >&2
+  exit 1
+fi
+echo "[PASS] 只读 /app/logs 负例按预期返回受控退出码 73 并输出脱敏 [OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE] 诊断"
 
 echo "=== Part B. 同 SHA Release Verifier 容器内断网实测（保留全部镜像 OwnCore__* 环境变量，零 unset）==="
 docker run --rm --network none \

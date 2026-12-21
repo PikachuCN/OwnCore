@@ -34,6 +34,7 @@ import {
   validateInstanceName,
   validatePinnedImageRef,
   verifyBackupPackage,
+  writeInstanceState,
 } from '../core/lib/ops.mjs';
 
 const repoRoot = findRepoRoot();
@@ -897,6 +898,172 @@ async function main() {
     });
     assert.equal(pre.ok, true);
     assert.equal(pre.exitCode, EXIT_CODES.OK);
+  });
+
+  await test('8. 真实 CLI 离线演练（--state-only）绝不改写 verified / previousVerified / pending / failed，也不输出已验收文案或事件（升级 / 同结构回滚 / 跨结构回滚）', async () => {
+    const tempDir = createMarkedTempDir(testTempBase, 'ops-offline-drill');
+    try {
+      // (a) 同结构回滚离线演练（精准复现独立审查 CLI 场景）
+      const demoDir = path.join(tempDir, 'demo-same-schema');
+      fs.mkdirSync(path.join(demoDir, 'data', 'alpha'), { recursive: true });
+      fs.mkdirSync(path.join(demoDir, 'backups'), { recursive: true });
+      fs.copyFileSync(path.join(repoRoot, 'deploy', 'owncore.docker.sample.json'), path.join(demoDir, 'owncore.json'));
+
+      const seedDemo = runFixtureCli([
+        'seed-raw-sqlite',
+        '--db-path',
+        path.join(demoDir, 'data', 'alpha', 'alpha.db'),
+        '--sql',
+        'CREATE TABLE t(id INTEGER); INSERT INTO t VALUES(2026);',
+      ]);
+      assert.equal(seedDemo.status, 0, seedDemo.stderr + seedDemo.stdout);
+
+      const initialState = {
+        schemaVersion: 2,
+        instanceName: 'demo',
+        composeProjectName: 'owncore-demo',
+        instanceDir: demoDir,
+        hostPort: 5080,
+        verified: {
+          image: 'owncore:v2',
+          schemaVersion: 1,
+          instanceDir: demoDir,
+          verifiedAtUtc: '2026-12-21T01:00:00.000Z',
+        },
+        previousVerified: {
+          image: 'owncore:v1',
+          schemaVersion: 1,
+          instanceDir: demoDir,
+          verifiedAtUtc: '2026-12-20T01:00:00.000Z',
+        },
+        pendingOperation: null,
+        lastFailedOperation: {
+          action: 'upgrade',
+          outcome: 'auto-rolled-back-healthy',
+          toImage: 'owncore:v2.1',
+          atUtc: '2026-12-21T01:30:00.000Z',
+        },
+        history: [{ action: 'deploy', image: 'owncore:v2', schemaVersion: 1, atUtc: '2026-12-21T01:00:00.000Z' }],
+      };
+      writeInstanceState(demoDir, initialState);
+      const rawBeforeRollback = fs.readFileSync(path.join(demoDir, 'instance-state.json'), 'utf8');
+
+      const cliRbSame = runOpsCli([
+        'rollback',
+        '--instance',
+        'demo',
+        '--instance-dir',
+        demoDir,
+        '--image',
+        'owncore:v1',
+        '--state-only',
+        '--non-interactive',
+        '--confirm-rollback',
+        'demo:owncore:v1',
+      ]);
+      assert.equal(cliRbSame.status, 0, cliRbSame.stderr + cliRbSame.stdout);
+      assert.ok(cliRbSame.stdout.includes('[OFFLINE-DRILL]'), 'Offline drill must explicitly announce [OFFLINE-DRILL]');
+      assert.equal(cliRbSame.stdout.includes('通过验收'), false, 'Offline drill MUST NOT claim acceptance/health passed');
+      assert.equal(cliRbSame.stdout.includes('rollback-verified'), false, 'Offline drill MUST NOT emit rollback-verified');
+      const rawAfterRollback = fs.readFileSync(path.join(demoDir, 'instance-state.json'), 'utf8');
+      assert.equal(rawAfterRollback, rawBeforeRollback, 'Same-schema --state-only rollback MUST leave instance-state.json byte-identical');
+      const drillLines1 = fs.readFileSync(path.join(demoDir, 'offline-drill-records.jsonl'), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
+      assert.equal(drillLines1.length, 1);
+      assert.equal(drillLines1[0].action, 'rollback-offline-drill-same-schema');
+      assert.equal(drillLines1[0].liveHealthVerified, false);
+
+      // (b) 升级离线演练（--state-only --backup-mode snapshot-only）：执行一致备份但 instance-state.json 严格只读不变、绝不清空 lastFailedOperation！
+      const cliUpgDrill = runOpsCli([
+        'upgrade',
+        '--instance',
+        'demo',
+        '--instance-dir',
+        demoDir,
+        '--image',
+        'owncore:v3',
+        '--target-schema-version',
+        '2',
+        '--backup-mode',
+        'snapshot-only',
+        '--state-only',
+        '--non-interactive',
+        '--confirm-upgrade',
+        'demo:owncore:v3',
+      ]);
+      assert.equal(cliUpgDrill.status, 0, cliUpgDrill.stderr + cliUpgDrill.stdout);
+      assert.ok(cliUpgDrill.stdout.includes('[OFFLINE-DRILL]'));
+      assert.equal(cliUpgDrill.stdout.includes('通过验收'), false);
+      assert.equal(cliUpgDrill.stdout.includes('upgrade-verified'), false);
+      const rawAfterUpgrade = fs.readFileSync(path.join(demoDir, 'instance-state.json'), 'utf8');
+      assert.equal(rawAfterUpgrade, rawBeforeRollback, 'Upgrade --state-only MUST NOT mutate verified / previousVerified / lastFailedOperation in instance-state.json');
+
+      const drillLines2 = fs.readFileSync(path.join(demoDir, 'offline-drill-records.jsonl'), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
+      const upgDrillEntry = drillLines2[drillLines2.length - 1];
+      assert.equal(upgDrillEntry.action, 'upgrade-offline-drill');
+      assert.equal(upgDrillEntry.liveHealthVerified, false);
+      assert.ok(fs.existsSync(path.join(upgDrillEntry.preUpgradeBackupDir, 'snapshot-only-manifest.json')));
+
+      // (c) 跨结构回滚离线演练（源实例处于 schema v2 失败在途状态）：源 instance-state.json 字节级只读不变，恢复目标不虚标 verified.image！
+      const crossDir = path.join(tempDir, 'demo-cross-schema');
+      fs.cpSync(demoDir, crossDir, { recursive: true });
+      const crossInit = readInstanceState(crossDir);
+      crossInit.verified.schemaVersion = 2;
+      crossInit.pendingOperation = {
+        action: 'upgrade',
+        phase: 'failed-schema-incompatible-requires-backup-restore',
+        fromImage: 'owncore:v1',
+        toImage: 'owncore:v3',
+        fromSchema: 1,
+        toSchema: 2,
+        schemaMayHaveChanged: true,
+        preUpgradeBackupDir: upgDrillEntry.preUpgradeBackupDir,
+      };
+      writeInstanceState(crossDir, crossInit);
+      const rawCrossBefore = fs.readFileSync(path.join(crossDir, 'instance-state.json'), 'utf8');
+
+      const crossRestoreTarget = path.join(tempDir, 'demo-cross-rb-target');
+      const cliCrossDrill = runOpsCli([
+        'rollback',
+        '--instance',
+        'demo',
+        '--instance-dir',
+        crossDir,
+        '--image',
+        'owncore:v1',
+        '--target-schema-version',
+        '1',
+        '--restore-backup-dir',
+        upgDrillEntry.preUpgradeBackupDir,
+        '--restore-target-dir',
+        crossRestoreTarget,
+        '--state-only',
+        '--non-interactive',
+        '--confirm-rollback',
+        'demo:owncore:v1',
+      ]);
+      assert.equal(cliCrossDrill.status, 0, cliCrossDrill.stderr + cliCrossDrill.stdout);
+      assert.ok(cliCrossDrill.stdout.includes('[OFFLINE-DRILL]'));
+      assert.equal(cliCrossDrill.stdout.includes('通过验收'), false);
+      assert.equal(cliCrossDrill.stdout.includes('rollback-verified'), false);
+      assert.equal(
+        fs.readFileSync(path.join(crossDir, 'instance-state.json'), 'utf8'),
+        rawCrossBefore,
+        'Cross-schema --state-only rollback MUST preserve source instance verified / pendingOperation / lastFailedOperation untouched'
+      );
+
+      // 目标目录恢复出真实数据 2026，但其 verified.image 必须为 null（未过活机健康检查），严禁冒充已验证！
+      const targetQuery = runFixtureCli(['query-raw-sqlite', '--db-path', path.join(crossRestoreTarget, 'data', 'alpha', 'alpha.db'), '--sql', 'SELECT id FROM t;']);
+      assert.equal(targetQuery.status, 0);
+      assert.deepEqual(parseJsonTail(targetQuery.stdout).rows, [['2026']]);
+      const targetState = readInstanceState(crossRestoreTarget);
+      assert.equal(targetState.verified.image, null, 'Offline drill restore target MUST NOT commit planned image to verified.image');
+      assert.equal(targetState.verified.verifiedAtUtc, null);
+      assert.equal(targetState.offlineDrillTarget.liveHealthVerified, false);
+      assert.equal(targetState.offlineDrillTarget.plannedTargetImage, 'owncore:v1');
+      assert.equal((targetState.history || []).some((h) => String(h.action).includes('rollback-verified')), false);
+    } finally {
+      safeRemoveMarkedTempDir(testTempBase, tempDir);
+    }
   });
 
   console.log(`\nSummary [ops-self-test]: executed=${executed}, failures=${failures.length}`);

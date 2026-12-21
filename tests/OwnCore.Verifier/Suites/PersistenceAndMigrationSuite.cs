@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -352,7 +353,7 @@ public static class PersistenceAndMigrationSuite
             "落盘脱敏验证：全部 runtime/audit 活动与轮转日志文件均零明文凭据泄漏");
         ctx.AssertTrue(allLogContent.Contains("\"action\":\"auth.unlock\"", StringComparison.Ordinal), "审计日志记录 auth.unlock 结构化事件");
 
-        // 4. 权限/不可写路径失败负例：日志目录路径被同名常规文件占用时必须 Fail-Closed 抛错
+        // 4. 权限/不可写路径失败负例：日志目录路径被同名常规文件占用时必须 Fail-Closed 抛出受控 LogStorageInitializationException
         var blockedPath = Path.Combine(tempDir, "blocked-log-path");
         await File.WriteAllTextAsync(blockedPath, "regular-file-blocking-dir").ConfigureAwait(false);
         var failedOnBlockedDir = false;
@@ -360,16 +361,101 @@ public static class PersistenceAndMigrationSuite
         {
             using var _ = new RotatingJsonlLogWriter(blockedPath, "runtime", 2048, 3);
         }
-        catch (IOException)
-        {
-            failedOnBlockedDir = true;
-        }
-        catch (UnauthorizedAccessException)
+        catch (LogStorageInitializationException)
         {
             failedOnBlockedDir = true;
         }
 
-        ctx.AssertTrue(failedOnBlockedDir, "日志不可写路径失败负例：无法创建日志目录时立即 Fail-Closed 失败");
+        ctx.AssertTrue(failedOnBlockedDir, "日志不可写路径失败负例：无法创建日志目录时立即抛出受控 LogStorageInitializationException");
+
+        // 5. 真实 Host 子进程配对对照：同配置下日志可写正常就绪，仅切日志目录不可写返回精确受控退出码 73 与脱敏诊断（绝非 139/134/125）
+        var hostDllCandidates = new[]
+        {
+            "/app/OwnCore.Host.dll",
+            Path.Combine(ctx.RepoRoot, "src", "OwnCore.Host", "bin", "Release", "net10.0", "OwnCore.Host.dll")
+        };
+        var hostDll = hostDllCandidates.FirstOrDefault(File.Exists);
+        ctx.AssertTrue(hostDll is not null, "子进程对照前置：已定位可执行 OwnCore.Host.dll");
+        if (hostDll is not null)
+        {
+            var subInstDir = Path.Combine(tempDir, "subproc-log-check");
+            var subDataDir = Path.Combine(subInstDir, "data");
+            var subWritableLogs = Path.Combine(subInstDir, "logs-rw");
+            Directory.CreateDirectory(subDataDir);
+            Directory.CreateDirectory(subWritableLogs);
+
+            // 5a. 正向对照：日志目录可写时启动子进程并通过健康检查
+            var ctrlPort = GetFreeLoopbackPort();
+            var ctrlUrl = $"http://127.0.0.1:{ctrlPort}/api/system/health";
+            using (var ctrlProc = StartHostSubprocess(hostDll, subDataDir, subWritableLogs, ctrlPort, unlockSecret))
+            {
+                var ready = false;
+                for (var i = 0; i < 40; i++)
+                {
+                    if (ctrlProc.HasExited) break;
+                    if (await HostHealthCheckClient.ProbeAsync(ctrlUrl).ConfigureAwait(false) == 0)
+                    {
+                        ready = true;
+                        break;
+                    }
+                    await Task.Delay(150).ConfigureAwait(false);
+                }
+
+                try
+                {
+                    if (!ctrlProc.HasExited) ctrlProc.Kill(entireProcessTree: true);
+                }
+                catch { /* ignore */ }
+                await ctrlProc.WaitForExitAsync().ConfigureAwait(false);
+                ctx.AssertTrue(ready, "真实 Host 子进程对照（日志可写）：同参数下正常启动并通过 /api/system/health");
+            }
+
+            // 5b. 不可写日志负例：完全相同参数仅将 LogDirectory 切为不可写路径，验证退出码精确为 73 且脱敏诊断包含受控标识
+            var negPort = GetFreeLoopbackPort();
+            using var negProc = StartHostSubprocess(hostDll, subDataDir, blockedPath, negPort, unlockSecret);
+            var negStderrTask = negProc.StandardError.ReadToEndAsync();
+            var negStdoutTask = negProc.StandardOutput.ReadToEndAsync();
+            using var negWaitCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await negProc.WaitForExitAsync(negWaitCts.Token).ConfigureAwait(false);
+            var negDiag = (await negStderrTask.ConfigureAwait(false)) + "\n" + (await negStdoutTask.ConfigureAwait(false));
+            ctx.AssertEqual(73, negProc.ExitCode, $"真实 Host 子进程负例（仅日志不可写）：返回精确受控退出码 73（绝非 0/124/125/134/139）");
+            ctx.AssertTrue(
+                negDiag.Contains("[OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE]", StringComparison.Ordinal)
+                && !negDiag.Contains(unlockSecret, StringComparison.Ordinal),
+                "真实 Host 子进程负例：输出可识别受控标识 [OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE] 且零明文凭据泄漏");
+        }
+    }
+
+    private static int GetFreeLoopbackPort()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    private static Process StartHostSubprocess(string hostDll, string dataDir, string logDir, int port, string ownerSecret)
+    {
+        var psi = new ProcessStartInfo("dotnet")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        psi.ArgumentList.Add(hostDll);
+        psi.ArgumentList.Add("--OwnCore:InstanceName=subproc-log-probe");
+        psi.ArgumentList.Add($"--OwnCore:DataDirectory={dataDir}");
+        psi.ArgumentList.Add("--OwnCore:Logging:EnableFileLogging=true");
+        psi.ArgumentList.Add($"--OwnCore:Logging:LogDirectory={logDir}");
+        psi.ArgumentList.Add("--OwnCore:Network:BindAddress=127.0.0.1");
+        psi.ArgumentList.Add($"--OwnCore:Network:Port={port}");
+        psi.ArgumentList.Add("--OwnCore:Network:AllowContainerWildcardBind=false");
+        psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        psi.Environment["DOTNET_NOLOGO"] = "1";
+        psi.Environment["OWNCORE_OWNER_CREDENTIAL"] = ownerSecret;
+        psi.Environment.Remove("OWNCORE_CONFIG_PATH");
+        return Process.Start(psi) ?? throw new InvalidOperationException("Failed to start OwnCore.Host subprocess.");
     }
 
     private static void VerifySecretFileInjection(VerifierContext ctx, string tempDir)

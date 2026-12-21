@@ -77,6 +77,22 @@ public sealed class LogRedactor
 }
 
 /// <summary>
+/// 落盘日志目录或日志文件不可写时抛出的受控初始化异常（继承 IOException 保持调用方兼容），用于 Host 启动期返回确定性非零退出码。
+/// </summary>
+public sealed class LogStorageInitializationException : IOException
+{
+    public string LogDirectory { get; }
+    public string StreamName { get; }
+
+    public LogStorageInitializationException(string logDirectory, string streamName, string message, Exception innerException)
+        : base(message, innerException)
+    {
+        LogDirectory = logDirectory;
+        StreamName = streamName;
+    }
+}
+
+/// <summary>
 /// 线程安全、支持按大小轮转与最大保留文件数限额的 JSONL 落盘写入器。
 /// 每次写入立即落盘并保持 FileShare.Read，容器删除后宿主机目录仍完整可查。
 /// </summary>
@@ -119,8 +135,19 @@ public sealed class RotatingJsonlLogWriter : IDisposable
         _maxFileSizeBytes = maxFileSizeBytes;
         _maxRetainedFiles = maxRetainedFiles;
 
-        Directory.CreateDirectory(_directory);
-        OpenActiveStreamLocked();
+        try
+        {
+            Directory.CreateDirectory(_directory);
+            OpenActiveStreamLocked();
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            throw new LogStorageInitializationException(
+                _directory,
+                _baseFileName,
+                $"Unable to initialize writable log stream '{_baseFileName}' in directory '{_directory}': {ex.Message}",
+                ex);
+        }
     }
 
     public void WriteJsonLine(ReadOnlySpan<byte> utf8JsonPayload)
