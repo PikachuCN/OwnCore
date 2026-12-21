@@ -239,6 +239,8 @@ public static class PersistenceAndMigrationSuite
             await VerifyLoggingRedactionRotationAndFailureAsync(ctx, tempDir).ConfigureAwait(false);
             VerifySecretFileInjection(ctx, tempDir);
             await VerifyHealthCheckAndLoopbackProxyAsync(ctx, tempDir).ConfigureAwait(false);
+            await VerifyDockerEnvPollutionIsolationAndDefaultsAsync(ctx, tempDir).ConfigureAwait(false);
+            await VerifyLiveConsistentBackupEndpointAndLockAsync(ctx, tempDir).ConfigureAwait(false);
             await VerifyMigrationPackageAndDualEmptyRestoreAsync(ctx, tempDir).ConfigureAwait(false);
             await VerifySchemaUpgradeFailureAndRollbackAsync(ctx, tempDir).ConfigureAwait(false);
         }
@@ -733,41 +735,46 @@ public static class PersistenceAndMigrationSuite
         string expectedNoteHash,
         string expectedBinHash)
     {
+        var cfgPath = Path.Combine(instanceRoot, "owncore.json");
         var restoredBetaMod = new FixtureBetaModule();
         var restoredAlphaMod = new FixtureAlphaModule(new IModuleMigration[] { new AlphaMigrationV1(), new AlphaMigrationV2() });
-
-        var restoredApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
-        {
-            ConfigFilePath = Path.Combine(instanceRoot, "owncore.json"),
-            Credentials = new RuntimeCredentials(ownerSecret, null, null, false),
-            RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { restoredAlphaMod, restoredBetaMod }
-        });
-
-        // 绑定随机空闲端口避免与固定 5080 冲突
-        restoredApp.Services.GetRequiredService<OwnCoreOptions>().Network.Port = 0;
-
-        // 重建为 port=0 以真实加载 owncore.json 中的模块启停与路径配置
-        await restoredApp.DisposeAsync().ConfigureAwait(false);
-
-        var cfgPath = Path.Combine(instanceRoot, "owncore.json");
-        var cfgText = await File.ReadAllTextAsync(cfgPath).ConfigureAwait(false);
-        var patchedCfg = cfgText.Replace("\"port\": 5080", "\"port\": 0", StringComparison.OrdinalIgnoreCase);
-        await File.WriteAllTextAsync(cfgPath, patchedCfg).ConfigureAwait(false);
-
-        restoredBetaMod = new FixtureBetaModule();
-        restoredAlphaMod = new FixtureAlphaModule(new IModuleMigration[] { new AlphaMigrationV1(), new AlphaMigrationV2() });
-        var liveApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
-        {
-            ConfigFilePath = cfgPath,
-            Credentials = new RuntimeCredentials(ownerSecret, null, null, false),
-            RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { restoredAlphaMod, restoredBetaMod }
-        });
+        var liveApp = OwnCoreHostFactory.CreateApplication(
+            new[] { "--OwnCore:Network:Port=0" },
+            new OwnCoreHostOverrides
+            {
+                ConfigFilePath = cfgPath,
+                IsolateFromProcessEnvironment = true,
+                Credentials = new RuntimeCredentials(ownerSecret, null, null, false),
+                RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { restoredAlphaMod, restoredBetaMod }
+            });
 
         await liveApp.StartAsync().ConfigureAwait(false);
         try
         {
+            var liveOpts = liveApp.Services.GetRequiredService<OwnCoreOptions>();
+            ctx.AssertEqual(
+                Path.GetFullPath(Path.Combine(instanceRoot, "data")),
+                Path.GetFullPath(liveOpts.DataDirectory),
+                $"{label}：运行时显式使用各自恢复目录 DataDirectory（不继承容器/宿主 OwnCore__* 环境变量）");
+            ctx.AssertEqual(
+                Path.GetFullPath(Path.Combine(instanceRoot, "attachments")),
+                Path.GetFullPath(liveOpts.ResolveAttachmentsDirectory()),
+                $"{label}：运行时显式使用各自恢复目录 AttachmentsDirectory");
+            ctx.AssertEqual(
+                Path.GetFullPath(Path.Combine(instanceRoot, "logs")),
+                Path.GetFullPath(liveOpts.ResolveLogDirectory()),
+                $"{label}：运行时显式使用各自恢复目录 LogDirectory");
+            ctx.AssertTrue(
+                string.Equals(liveOpts.Network.BindAddress, "127.0.0.1", StringComparison.Ordinal)
+                && !liveOpts.Network.AllowContainerWildcardBind,
+                $"{label}：运行时网络绑定保持 127.0.0.1 且未继承容器通配绑定开关");
+
             var addr = liveApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-            using var http = new HttpClient { BaseAddress = new Uri(addr) };
+            var uri = new Uri(addr);
+            ctx.AssertTrue(
+                IPAddress.TryParse(uri.Host, out var boundIp) && IPAddress.IsLoopback(boundIp) && uri.Port > 0,
+                $"{label}：客户端严格连接本机回环地址 ({addr})");
+            using var http = new HttpClient { BaseAddress = uri };
 
             // 1. 严禁复活旧会话 Cookie
             using (var staleReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/diagnostics"))
@@ -812,6 +819,399 @@ public static class PersistenceAndMigrationSuite
         {
             await liveApp.StopAsync().ConfigureAwait(false);
             await liveApp.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task VerifyDockerEnvPollutionIsolationAndDefaultsAsync(VerifierContext ctx, string tempDir)
+    {
+        var isoRoot = Path.Combine(tempDir, "docker-env-isolation");
+        Directory.CreateDirectory(isoRoot);
+        var cfgPath = Path.Combine(isoRoot, "owncore.json");
+        var expectedData = Path.Combine(isoRoot, "data");
+        var expectedAtt = Path.Combine(isoRoot, "attachments");
+        var expectedLogs = Path.Combine(isoRoot, "logs");
+        var expectedBackups = Path.Combine(isoRoot, "backups");
+        var expectedTmp = Path.Combine(isoRoot, "tmp");
+
+        var cfgObj = new
+        {
+            OwnCore = new
+            {
+                InstanceName = "isolated-restored-check",
+                DataDirectory = expectedData,
+                AttachmentsDirectory = expectedAtt,
+                BackupDirectory = expectedBackups,
+                TempDirectory = expectedTmp,
+                Network = new { BindAddress = "127.0.0.1", Port = 5080, AllowContainerWildcardBind = false },
+                Logging = new { EnableFileLogging = true, LogDirectory = expectedLogs }
+            }
+        };
+        await File.WriteAllTextAsync(cfgPath, JsonSerializer.Serialize(cfgObj)).ConfigureAwait(false);
+
+        var dockerEnvVars = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["OwnCore__DataDirectory"] = "/app/data",
+            ["OwnCore__AttachmentsDirectory"] = "/app/attachments",
+            ["OwnCore__BackupDirectory"] = "/app/backups",
+            ["OwnCore__Logging__EnableFileLogging"] = "true",
+            ["OwnCore__Logging__LogDirectory"] = "/app/logs",
+            ["OwnCore__TempDirectory"] = "/app/tmp",
+            ["OwnCore__StaticWorkspaceDirectory"] = "/app/wwwroot",
+            ["OwnCore__Network__BindAddress"] = "0.0.0.0",
+            ["OwnCore__Network__Port"] = "8080",
+            ["OwnCore__Network__AllowContainerWildcardBind"] = "true"
+        };
+
+        var saved = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var kv in dockerEnvVars)
+        {
+            saved[kv.Key] = Environment.GetEnvironmentVariable(kv.Key);
+            Environment.SetEnvironmentVariable(kv.Key, kv.Value);
+        }
+
+        try
+        {
+            // (a) 生产默认行为（IsolateFromProcessEnvironment=false）：保留 OwnCore__* 环境变量覆盖 owncore.json 的优先级
+            await using (var prodDefaultApp = OwnCoreHostFactory.CreateApplication(
+                new[] { "--OwnCore:Logging:EnableFileLogging=false" },
+                new OwnCoreHostOverrides
+                {
+                    ConfigFilePath = cfgPath,
+                    IsolateFromProcessEnvironment = false,
+                    EnableInstanceLock = false
+                }))
+            {
+                var prodOpts = prodDefaultApp.Services.GetRequiredService<OwnCoreOptions>();
+                ctx.AssertEqual("0.0.0.0", prodOpts.Network.BindAddress, "生产默认保留：未启用测试隔离时 Docker OwnCore__Network__BindAddress 仍覆盖 owncore.json");
+                ctx.AssertEqual(8080, prodOpts.Network.Port, "生产默认保留：未启用测试隔离时 Docker OwnCore__Network__Port 仍覆盖 owncore.json");
+                ctx.AssertEqual("/app/data", prodOpts.DataDirectory, "生产默认保留：未启用测试隔离时 Docker OwnCore__DataDirectory 仍覆盖 owncore.json");
+            }
+
+            // (b) 隔离测试实例（IsolateFromProcessEnvironment=true）：完全屏蔽镜像内 10 项 OwnCore__* 环境变量，精准绑定回环并使用恢复目录
+            await using var isoApp = OwnCoreHostFactory.CreateApplication(
+                new[] { "--OwnCore:Network:Port=0" },
+                new OwnCoreHostOverrides
+                {
+                    ConfigFilePath = cfgPath,
+                    IsolateFromProcessEnvironment = true,
+                    Credentials = new RuntimeCredentials("iso-pass", null, null, false)
+                });
+            await isoApp.StartAsync().ConfigureAwait(false);
+            try
+            {
+                var isoOpts = isoApp.Services.GetRequiredService<OwnCoreOptions>();
+                var addr = isoApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+                var uri = new Uri(addr);
+                ctx.AssertEqual(Path.GetFullPath(expectedData), Path.GetFullPath(isoOpts.DataDirectory), "容器环境隔离：测试实例 DataDirectory 严格使用恢复目录而非 /app/data");
+                ctx.AssertEqual(Path.GetFullPath(expectedAtt), Path.GetFullPath(isoOpts.ResolveAttachmentsDirectory()), "容器环境隔离：测试实例 AttachmentsDirectory 严格使用恢复目录");
+                ctx.AssertEqual(Path.GetFullPath(expectedLogs), Path.GetFullPath(isoOpts.ResolveLogDirectory()), "容器环境隔离：测试实例 LogDirectory 严格使用恢复目录");
+                ctx.AssertTrue(
+                    string.Equals(isoOpts.Network.BindAddress, "127.0.0.1", StringComparison.Ordinal)
+                    && IPAddress.TryParse(uri.Host, out var ip) && IPAddress.IsLoopback(ip) && uri.Port > 0,
+                    $"容器环境隔离：测试实例在镜像 0.0.0.0:8080 环境下仍精准监听本机回环 ({addr})");
+            }
+            finally
+            {
+                await isoApp.StopAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            foreach (var kv in saved)
+            {
+                Environment.SetEnvironmentVariable(kv.Key, kv.Value);
+            }
+        }
+    }
+
+    private static async Task VerifyLiveConsistentBackupEndpointAndLockAsync(VerifierContext ctx, string tempDir)
+    {
+        var liveRoot = Path.Combine(tempDir, "live-consistent-backup");
+        var dataDir = Path.Combine(liveRoot, "data");
+        var attDir = Path.Combine(liveRoot, "attachments");
+        var backupDir = Path.Combine(liveRoot, "backups");
+        var logDir = Path.Combine(liveRoot, "logs");
+
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(attDir);
+        Directory.CreateDirectory(backupDir);
+
+        // 预建禁用模块 fixture-beta 数据
+        var betaDb = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDir, "fixture-beta");
+        var initGate = new WritePauseGate();
+        var betaInit = new SqliteModuleSqlExecutor<FixtureBetaMarker>(betaDb, initGate);
+        await SqliteMigrationRunner.ApplyMigrationsAsync(betaInit, new IModuleMigration[] { new FixtureBetaMigrationV1() }).ConfigureAwait(false);
+        await betaInit.ExecuteInTransactionAsync(async (s, ct) =>
+        {
+            await s.ExecuteNonQueryAsync("INSERT INTO fixture_beta_archive (id, note) VALUES ('b-1', 'live-beta-preserved');", Array.Empty<SqlParam>(), ct).ConfigureAwait(false);
+            return 0;
+        }).ConfigureAwait(false);
+
+        const string ownerApiToken = "live-backup-owner-api-token";
+        const string restrictedToken = "live-backup-restricted-token";
+
+        var opts = new OwnCoreOptions
+        {
+            InstanceName = "live-backup-verify",
+            DataDirectory = dataDir,
+            AttachmentsDirectory = attDir,
+            BackupDirectory = backupDir,
+            Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0 },
+            Security = new SecurityOptions { EnableRestrictedTestTokens = true },
+            Logging = new LoggingOptions { EnableFileLogging = true, LogDirectory = logDir },
+            Modules = new Dictionary<string, ModuleToggleOptions>(StringComparer.Ordinal)
+            {
+                ["fixture-alpha"] = new() { Enabled = true },
+                ["fixture-beta"] = new() { Enabled = false },
+                ["fixture-empty"] = new() { Enabled = true }
+            }
+        };
+
+        var alphaMod = new global::OwnCore.Verifier.FixtureAlphaModule(new IModuleMigration[] { new FixtureAlphaMigrationV1(), new FixtureAlphaMigrationV2() });
+        var betaMod = new global::OwnCore.Verifier.FixtureBetaModule();
+        var emptyMod = new global::OwnCore.Verifier.FixtureEmptyModule();
+
+        var liveApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+        {
+            Options = opts,
+            EnableInstanceLock = true,
+            Credentials = new RuntimeCredentials("live-owner-pass", ownerApiToken, restrictedToken, true),
+            RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { alphaMod, betaMod, emptyMod },
+            ExportParticipants = new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal)
+            {
+                ["fixture-alpha"] = new global::OwnCore.Verifier.FixtureAlphaExportParticipant(),
+                ["fixture-empty"] = new global::OwnCore.Verifier.FixtureEmptyExportParticipant()
+            }
+        });
+
+        string fullLivePackageDir;
+        await liveApp.StartAsync().ConfigureAwait(false);
+        try
+        {
+            var addr = liveApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+            using var http = new HttpClient { BaseAddress = new Uri(addr) };
+
+            // 1. 认证与最小权限校验：匿名 401，受限令牌 403
+            var anonResp = await http.PostAsJsonAsync("/api/system/maintenance/migration-backup", new { backupMode = "full-consistent" }).ConfigureAwait(false);
+            ctx.AssertEqual(HttpStatusCode.Unauthorized, anonResp.StatusCode, "一致性备份端点：匿名请求返回 401");
+
+            using (var restrictedReq = new HttpRequestMessage(HttpMethod.Post, "/api/system/maintenance/migration-backup"))
+            {
+                restrictedReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", restrictedToken);
+                restrictedReq.Content = JsonContent.Create(new { backupMode = "full-consistent" });
+                var restrictedResp = await http.SendAsync(restrictedReq).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Forbidden, restrictedResp.StatusCode, "一致性备份端点：缺少 system.backup.execute 能力的受限主体返回 403");
+            }
+
+            // 2. 进程级排他锁校验：活 Host 运行期间冷备 CLI 必须 Fail-Closed 拒绝
+            var coldWhileLiveExit = await HostMaintenanceCli.RunAsync(new[]
+            {
+                "cold-backup", "--instance-dir", liveRoot, "--output-root", Path.Combine(tempDir, "cold-blocked-out"), "--mode", "snapshot-only"
+            }).ConfigureAwait(false);
+            ctx.AssertTrue(coldWhileLiveExit != 0, "排他实例锁：活 Host 运行期间冷备 CLI 必然非零拒绝（禁止冷备并发复制活库）");
+
+            // 3. 并发写入 + 未 checkpoint WAL + 跨库与附件同一切面一致性验收
+            using var writerCts = new CancellationTokenSource();
+            var observed503 = 0;
+            var committedBeforeOrAfter = 0;
+            var writerTask = Task.Run(async () =>
+            {
+                using var wHttp = new HttpClient { BaseAddress = new Uri(addr) };
+                for (var i = 1; i <= 40 && !writerCts.IsCancellationRequested; i++)
+                {
+                    try
+                    {
+                        var resp = await wHttp.PostAsJsonAsync("/api/fixture-alpha/atomic-commit", new
+                        {
+                            id = $"gen-{i:D3}",
+                            title = $"并发世代 {i}",
+                            attachmentRelPath = $"gen/gen-{i:D3}.txt",
+                            attachmentContent = $"generation-payload-{i}",
+                            revision = i
+                        }, writerCts.Token).ConfigureAwait(false);
+
+                        if (resp.StatusCode == HttpStatusCode.ServiceUnavailable)
+                        {
+                            Interlocked.Increment(ref observed503);
+                        }
+                        else if (resp.StatusCode == HttpStatusCode.OK)
+                        {
+                            Interlocked.Increment(ref committedBeforeOrAfter);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                }
+            });
+
+            // 等首批写入落库（处于活 WAL）
+            for (var wait = 0; wait < 30 && Volatile.Read(ref committedBeforeOrAfter) < 2; wait++)
+            {
+                await Task.Delay(25).ConfigureAwait(false);
+            }
+
+            // 在并发写入进行中触发真实 Host 一致性备份端点
+            using var backupReq = new HttpRequestMessage(HttpMethod.Post, "/api/system/maintenance/migration-backup");
+            backupReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+            backupReq.Content = JsonContent.Create(new { backupMode = "full-consistent", subDirectory = "live-full" });
+            var backupResp = await http.SendAsync(backupReq).ConfigureAwait(false);
+            var backupJson = await backupResp.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+            ctx.AssertEqual(HttpStatusCode.OK, backupResp.StatusCode, "活机一致性备份端点：并发写入期间 Owner 触发 full-consistent 备份返回 200");
+            ctx.AssertEqual(true, backupJson.GetProperty("jsonRestoreCapable").GetBoolean(), "活机一致性备份端点：声明 jsonRestoreCapable=true");
+            fullLivePackageDir = backupJson.GetProperty("packageDirectory").GetString()!;
+
+            await writerTask.ConfigureAwait(false);
+            ctx.AssertTrue(committedBeforeOrAfter >= 2, $"并发写入验证：备份前后正常提交记录数={committedBeforeOrAfter}");
+
+            // 验证备份包内：fixture-alpha 快照、fixture-alpha JSON 导出与 attachments/ 严格同一代（每条记录附件存在且内容一致，且无领先 DB 的孤儿世代附件！）
+            var validatedManifest = await HostMigrationPackageService.ValidateMigrationPackageAsync(fullLivePackageDir, requireSnapshotsPresent: true, requireJsonExportsPresent: true).ConfigureAwait(false);
+            var snapAlphaDb = Path.Combine(fullLivePackageDir, "db", "fixture-alpha.db");
+            IReadOnlyList<FixtureAlphaRow> snapRows;
+            await using (var roAlpha = SqliteSingleDbBackupService.OpenReadOnlySnapshot("fixture-alpha", snapAlphaDb))
+            {
+                snapRows = await roAlpha.QueryAsync(
+                    "SELECT id, title, attachment_ref, revision FROM fixture_alpha_records ORDER BY id;",
+                    Array.Empty<SqlParam>(),
+                    r => new FixtureAlphaRow(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt32(3))).ConfigureAwait(false);
+            }
+
+            var attSet = new HashSet<string>(validatedManifest.Attachments.Select(a => a.RelativePath), StringComparer.Ordinal);
+            var dbRefSet = new HashSet<string>(snapRows.Select(r => r.AttachmentRef), StringComparer.Ordinal);
+            ctx.AssertTrue(snapRows.Count >= 2 && dbRefSet.SetEquals(attSet),
+                $"跨库与附件同一切面一致性：快照记录集合（{snapRows.Count}条）与附件切面集合（{attSet.Count}个）完全双向对齐，无半截或跨代残留");
+
+            // 验证合法空集合模块（fixture-empty）导出为合法 [] JSON 且可不依赖 .db 纯 JSON 重建
+            var emptyExportText = await File.ReadAllTextAsync(Path.Combine(fullLivePackageDir, "export", "fixture-empty.export.json")).ConfigureAwait(false);
+            using (var emptyDoc = JsonDocument.Parse(emptyExportText))
+            {
+                ctx.AssertEqual(0, emptyDoc.RootElement.GetProperty("records").GetArrayLength(), "合法空集合导出：fixture-empty 导出为合法空数组 records=[]");
+            }
+
+            // 4. 停写超时（503）负例与失败后写入恢复验收
+            var writeGate = liveApp.Services.GetRequiredService<IWritePauseGate>();
+            ctx.AssertTrue(writeGate.TryEnterWriteActivity(out var stuckWrite) && stuckWrite is not null, "停写超时测试前置：占用在途写句柄");
+            using (var timeoutReq = new HttpRequestMessage(HttpMethod.Post, "/api/system/maintenance/migration-backup"))
+            {
+                timeoutReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                timeoutReq.Content = JsonContent.Create(new { backupMode = "full-consistent", subDirectory = "timeout-out", writeDrainTimeoutSeconds = 1 });
+                var timeoutResp = await http.SendAsync(timeoutReq).ConfigureAwait(false);
+                var timeoutBody = await timeoutResp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                ctx.AssertTrue(
+                    timeoutResp.StatusCode == HttpStatusCode.ServiceUnavailable && timeoutBody.Contains("BACKUP_WRITE_DRAIN_TIMEOUT", StringComparison.Ordinal),
+                    "活机备份超时负例：在途写超期返回 503 BACKUP_WRITE_DRAIN_TIMEOUT");
+            }
+            stuckWrite!.Dispose();
+            ctx.AssertTrue(!writeGate.IsPaused, "活机备份超时恢复：超时后停写栅栏立即释放");
+            var timeoutDir = Path.Combine(backupDir, "timeout-out");
+            ctx.AssertTrue(!Directory.Exists(timeoutDir) || Directory.GetFiles(timeoutDir, HostMigrationPackageService.ManifestFileName, SearchOption.AllDirectories).Length == 0,
+                "活机备份超时负例：绝不残留 migration-manifest.json");
+
+            // 5. 缺导出器的磁盘库 -> full-consistent 409 Fail-Closed，写入仍恢复，显式 snapshot-only 返回 200 且不可用于纯 JSON 恢复
+            var strayDb = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDir, "stray-demo");
+            var strayExec = new SqliteModuleSqlExecutor<FixtureBetaMarker>(strayDb, new WritePauseGate());
+            await strayExec.ExecuteInTransactionAsync(async (s, ct) =>
+            {
+                await s.ExecuteNonQueryAsync("CREATE TABLE stray_t (id INTEGER PRIMARY KEY); INSERT INTO stray_t VALUES (42);", Array.Empty<SqlParam>(), ct).ConfigureAwait(false);
+                return 0;
+            }).ConfigureAwait(false);
+
+            using (var missingExpReq = new HttpRequestMessage(HttpMethod.Post, "/api/system/maintenance/migration-backup"))
+            {
+                missingExpReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                missingExpReq.Content = JsonContent.Create(new { backupMode = "full-consistent", subDirectory = "missing-exp-out" });
+                var missingExpResp = await http.SendAsync(missingExpReq).ConfigureAwait(false);
+                var missingExpBody = await missingExpResp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                ctx.AssertTrue(
+                    missingExpResp.StatusCode == HttpStatusCode.Conflict && missingExpBody.Contains("BACKUP_INCOMPLETE", StringComparison.Ordinal),
+                    "活机缺导出器 Fail-Closed：磁盘存在无导出器的 stray-demo.db 时 full-consistent 返回 409 BACKUP_INCOMPLETE");
+            }
+            var missingExpDir = Path.Combine(backupDir, "missing-exp-out");
+            ctx.AssertTrue(!Directory.Exists(missingExpDir) || Directory.GetFiles(missingExpDir, HostMigrationPackageService.ManifestFileName, SearchOption.AllDirectories).Length == 0,
+                "活机缺导出器 Fail-Closed：未生成任何 migration-manifest.json");
+
+            // 失败后写入依然立即可恢复
+            var postAfterFail = await http.PostAsJsonAsync("/api/fixture-alpha/atomic-commit", new
+            {
+                id = "gen-after-fail",
+                title = "失败后写入恢复",
+                attachmentRelPath = "gen/gen-after-fail.txt",
+                attachmentContent = "recovered-write",
+                revision = 999
+            }).ConfigureAwait(false);
+            ctx.AssertEqual(HttpStatusCode.OK, postAfterFail.StatusCode, "备份失败后恢复写入：主库与写端点立即可提交新事务");
+
+            // 显式 snapshot-only 备份：返回 200、snapshot-only-manifest.json、jsonRestoreCapable=false，且被纯 JSON 校验拒绝
+            using (var snapOnlyReq = new HttpRequestMessage(HttpMethod.Post, "/api/system/maintenance/migration-backup"))
+            {
+                snapOnlyReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                snapOnlyReq.Content = JsonContent.Create(new { backupMode = "snapshot-only", subDirectory = "snap-only-out" });
+                var snapOnlyResp = await http.SendAsync(snapOnlyReq).ConfigureAwait(false);
+                var snapOnlyJson = await snapOnlyResp.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                var snapOnlyDir = snapOnlyJson.GetProperty("packageDirectory").GetString()!;
+                ctx.AssertTrue(
+                    snapOnlyResp.StatusCode == HttpStatusCode.OK
+                    && snapOnlyJson.GetProperty("jsonRestoreCapable").GetBoolean() == false
+                    && snapOnlyJson.GetProperty("manifestFile").GetString() == HostMigrationPackageService.SnapshotOnlyManifestFileName
+                    && !File.Exists(Path.Combine(snapOnlyDir, HostMigrationPackageService.ManifestFileName)),
+                    "显式 snapshot-only 备份：仅产出 snapshot-only-manifest.json（jsonRestoreCapable=false），绝不冒充全量清单");
+
+                var jsonValidateRejected = false;
+                try
+                {
+                    await HostMigrationPackageService.ValidateMigrationPackageAsync(snapOnlyDir, requireSnapshotsPresent: false, requireJsonExportsPresent: true).ConfigureAwait(false);
+                }
+                catch (InvalidOperationException)
+                {
+                    jsonValidateRejected = true;
+                }
+                ctx.AssertTrue(jsonValidateRejected, "仅快照包守卫：ValidateMigrationPackageAsync(requireJsonExportsPresent=true) 拒绝将 snapshot-only 包用于纯 JSON 恢复");
+            }
+        }
+        finally
+        {
+            await liveApp.StopAsync().ConfigureAwait(false);
+            await liveApp.DisposeAsync().ConfigureAwait(false);
+        }
+
+        // 6. 停机后冷备 CLI 验收：排他锁已释放，snapshot-only 成功且 full-consistent 因无导出器继续 Fail-Closed
+        var coldSnapExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", liveRoot, "--output-root", Path.Combine(tempDir, "cold-snap-after-stop"), "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertEqual(0, coldSnapExit, "停机后排他锁冷备（snapshot-only）：锁释放后成功完成一致性快照");
+
+        var coldFullNoExpExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", liveRoot, "--output-root", Path.Combine(tempDir, "cold-full-no-exp"), "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(coldFullNoExpExit != 0, "停机后冷备（full-consistent 缺导出器）：存在物理库但无导出器时非零 Fail-Closed");
+
+        // 7. 物理删除 db/ 后纯 JSON 恢复验证（覆盖合法空集合 fixture-empty 与跨代一致性）
+        var jsonCopy = Path.Combine(tempDir, "live-pkg-no-db");
+        CopyDirectoryRecursive(fullLivePackageDir, jsonCopy);
+        Directory.Delete(Path.Combine(jsonCopy, "db"), recursive: true);
+        var restoredEmptyTarget = Path.Combine(tempDir, "live-restored-json-with-empty");
+        var restoreEmptyRes = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+            jsonCopy,
+            restoredEmptyTarget,
+            "live-json-restored",
+            (modId, targetDb) => modId switch
+            {
+                "fixture-alpha" => new global::OwnCore.Verifier.FixtureAlphaExportParticipant(targetDb),
+                "fixture-beta" => new global::OwnCore.Verifier.FixtureBetaExportParticipant(targetDb),
+                "fixture-empty" => new global::OwnCore.Verifier.FixtureEmptyExportParticipant(targetDb),
+                _ => throw new InvalidOperationException($"Unexpected module '{modId}'")
+            }).ConfigureAwait(false);
+
+        ctx.AssertTrue(
+            !restoreEmptyRes.CopiedAnySqliteDatabaseFile && restoreEmptyRes.RestoredModuleCount == 3,
+            "合法空集合 + 跨库纯 JSON 独立恢复：零 .db 复制并重建全部 3 个模块（含空集合 fixture-empty）");
+        await using (var roEmpty = SqliteSingleDbBackupService.OpenReadOnlySnapshot("fixture-empty", HostBackupOrchestrator.ResolveModuleDatabasePath(Path.Combine(restoredEmptyTarget, "data"), "fixture-empty")))
+        {
+            var cnt = await roEmpty.QueryAsync("SELECT COUNT(*) FROM fixture_empty_items;", Array.Empty<SqlParam>(), r => r.GetInt64(0)).ConfigureAwait(false);
+            ctx.AssertEqual(0L, cnt.Single(), "合法空集合读回验证：fixture_empty_items 表结构完整且精确 0 行");
         }
     }
 

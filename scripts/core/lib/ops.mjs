@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import {
   EXIT_CODES,
@@ -13,6 +14,17 @@ import {
 const INSTANCE_NAME_REGEX = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const PINNED_IMAGE_DIGEST_REGEX = /^[a-z0-9._/-]+(?:[:][a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$/;
 const PINNED_IMAGE_TAG_REGEX = /^[a-z0-9._/-]+:([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})$/;
+
+export const BACKUP_MODES = Object.freeze({
+  FULL_CONSISTENT: 'full-consistent',
+  SNAPSHOT_ONLY: 'snapshot-only',
+});
+
+export const BACKUP_SOURCES = Object.freeze({
+  AUTO: 'auto',
+  LIVE_HOST: 'live-host',
+  COLD_STOPPED: 'cold-stopped',
+});
 
 export function validateInstanceName(name) {
   if (typeof name !== 'string' || !INSTANCE_NAME_REGEX.test(name.trim())) {
@@ -108,7 +120,6 @@ export function validateComposeFiles(repoRoot) {
   }
   checked.push('compose.yaml');
 
-  // 校验脱敏 Docker owncore.json 样例
   try {
     const sampleJson = JSON.parse(fs.readFileSync(dockerSamplePath, 'utf8'));
     const oc = sampleJson?.OwnCore;
@@ -127,14 +138,12 @@ export function validateComposeFiles(repoRoot) {
   }
   checked.push('deploy/owncore.docker.sample.json');
 
-  // 校验独立凭据模板不包含真实凭据
   const secretsText = fs.readFileSync(secretsSamplePath, 'utf8');
   if (!secretsText.includes('OWNCORE_OWNER_CREDENTIAL=REPLACE_WITH_')) {
     errors.push('deploy/secrets.sample.env 必须仅包含显式占位符。');
   }
   checked.push('deploy/secrets.sample.env');
 
-  // 校验独立容器插件扩展示例
   const pluginText = fs.readFileSync(pluginComposePath, 'utf8');
   if (!pluginText.includes('owncore_internal') || !pluginText.includes('read_only: true') || !pluginText.includes('user: "1654:1654"')) {
     errors.push('deploy/compose.plugin-sidecar.example.yaml 必须遵循非 root、read_only 与 internal 网络边界。');
@@ -267,45 +276,194 @@ function isDirectoryNonEmpty(dirPath) {
   return entries.length > 0;
 }
 
-function collectFilesRecursive(rootDir, currentDir = rootDir, acc = []) {
-  if (!fs.existsSync(currentDir)) return acc;
-  for (const entry of fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    const full = path.join(currentDir, entry.name);
-    if (entry.isDirectory()) {
-      collectFilesRecursive(rootDir, full, acc);
-    } else if (entry.isFile()) {
-      acc.push({ full, rel: path.relative(rootDir, full).replaceAll('\\', '/') });
-    }
-  }
-  return acc;
-}
-
-function readInstanceState(instanceDir) {
+export function readInstanceState(instanceDir) {
   const statePath = path.join(instanceDir, 'instance-state.json');
   if (!fs.existsSync(statePath)) return null;
-  return JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  // 兼容旧版 v1 instance-state.json：自动归一化 verified 字段视图
+  if (!raw.verified) {
+    raw.verified = {
+      image: raw.currentImage ?? null,
+      schemaVersion: raw.currentSchemaVersion ?? 1,
+      instanceDir: raw.instanceDir ?? path.resolve(instanceDir),
+      verifiedAtUtc: raw.updatedAtUtc ?? null,
+    };
+  }
+  if (!('previousVerified' in raw)) {
+    raw.previousVerified = raw.previousImage
+      ? {
+          image: raw.previousImage,
+          schemaVersion: raw.previousSchemaVersion ?? raw.verified.schemaVersion ?? 1,
+          instanceDir: raw.instanceDir ?? path.resolve(instanceDir),
+          verifiedAtUtc: null,
+        }
+      : null;
+  }
+  if (!('pendingOperation' in raw)) raw.pendingOperation = null;
+  if (!('lastFailedOperation' in raw)) raw.lastFailedOperation = null;
+  return raw;
 }
 
-function writeInstanceState(instanceDir, state) {
+export function writeInstanceState(instanceDir, state) {
   const statePath = path.join(instanceDir, 'instance-state.json');
   const tmp = `${statePath}.tmp`;
+  state.schemaVersion = 2;
   state.updatedAtUtc = new Date().toISOString();
+  if (state.verified) {
+    state.currentImage = state.verified.image ?? null;
+    state.currentSchemaVersion = state.verified.schemaVersion ?? 1;
+  }
+  if (state.previousVerified) {
+    state.previousImage = state.previousVerified.image ?? null;
+    state.previousSchemaVersion = state.previousVerified.schemaVersion ?? null;
+  } else {
+    state.previousImage = null;
+    state.previousSchemaVersion = null;
+  }
   fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
   fs.renameSync(tmp, statePath);
   return statePath;
 }
 
-function httpGetLoopback(port, urlPath, timeoutMs = 3000) {
+function cleanupRestoredUsableMarkers(targetDir) {
+  for (const marker of ['owncore.json', 'instance-state.json', 'instance-state.json.tmp']) {
+    const full = path.join(targetDir, marker);
+    if (fs.existsSync(full)) {
+      try {
+        fs.rmSync(full, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export function resolveHostDllPath(repoRoot, explicitPath = null) {
+  const candidates = [
+    explicitPath ? path.resolve(explicitPath) : null,
+    process.env.OWNCORE_HOST_DLL ? path.resolve(process.env.OWNCORE_HOST_DLL) : null,
+    path.join(repoRoot, 'src', 'OwnCore.Host', 'bin', 'Release', 'net10.0', 'OwnCore.Host.dll'),
+    path.join(repoRoot, 'src', 'OwnCore.Host', 'bin', 'Debug', 'net10.0', 'OwnCore.Host.dll'),
+    '/app/OwnCore.Host.dll',
+  ].filter(Boolean);
+
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+function parseApiTokenFromSecretsEnv(instanceDir) {
+  const secretsPath = path.join(instanceDir, 'secrets.env');
+  if (!fs.existsSync(secretsPath)) return null;
+  const lines = fs.readFileSync(secretsPath, 'utf8').split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    if (key === 'OWNCORE_OWNER_API_TOKEN') {
+      const val = trimmed.slice(eq + 1).trim();
+      if (val && !val.startsWith('REPLACE_WITH_')) return val;
+    }
+  }
+  return null;
+}
+
+function parseJsonFromStdout(stdout) {
+  const trimmed = (stdout || '').trim();
+  if (!trimmed) throw new Error('子进程未输出 JSON 结果。');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (lastBrace < 0) {
+    throw new Error(`子进程输出中未找到有效 JSON 对象：${trimmed.slice(0, 300)}`);
+  }
+  // 从末尾向前尝试每个行首 '{'（避开 ASP.NET Core 启动日志中的 {GUID} 文本）
+  const candidateStarts = [];
+  if (trimmed[0] === '{') candidateStarts.push(0);
+  let searchFrom = 0;
+  while (true) {
+    const nl = trimmed.indexOf('\n{', searchFrom);
+    if (nl < 0 || nl >= lastBrace) break;
+    candidateStarts.push(nl + 1);
+    searchFrom = nl + 2;
+  }
+  for (let i = candidateStarts.length - 1; i >= 0; i--) {
+    try {
+      return JSON.parse(trimmed.slice(candidateStarts[i], lastBrace + 1));
+    } catch {
+      // try earlier start
+    }
+  }
+  // 兜底：若 JSON 未处于行首，则从最后一个 '{' 向前扫描
+  for (let pos = trimmed.lastIndexOf('{', lastBrace); pos >= 0; pos = trimmed.lastIndexOf('{', pos - 1)) {
+    try {
+      return JSON.parse(trimmed.slice(pos, lastBrace + 1));
+    } catch {
+      if (pos === 0) break;
+    }
+  }
+  throw new Error(`子进程输出中未找到可解析的 JSON 对象：${trimmed.slice(-300)}`);
+}
+
+function httpRequestJson(urlString, { method = 'GET', headers = {}, body = null, timeoutMs = 15000 } = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ hostname: '127.0.0.1', port, path: urlPath, method: 'GET', timeout: timeoutMs }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ statusCode: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
-    });
-    req.on('timeout', () => req.destroy(new Error(`Timeout GET ${urlPath}`)));
+    const parsed = new URL(urlString);
+    const transport = parsed.protocol === 'https:' ? https : http;
+    const payload = body !== null ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+    const reqHeaders = { ...headers };
+    if (payload) {
+      reqHeaders['Content-Type'] = 'application/json; charset=utf-8';
+      reqHeaders['Content-Length'] = String(payload.length);
+    }
+    const req = transport.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method,
+        headers: reqHeaders,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try {
+            json = text ? JSON.parse(text) : null;
+          } catch {
+            // keep text
+          }
+          resolve({ statusCode: res.statusCode ?? 0, body: text, json });
+        });
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error(`HTTP 请求超时：${method} ${urlString}`)));
     req.on('error', reject);
+    if (payload) req.write(payload);
     req.end();
   });
+}
+
+function httpGetLoopback(port, urlPath, timeoutMs = 3000) {
+  return httpRequestJson(`http://127.0.0.1:${port}${urlPath}`, { method: 'GET', timeoutMs });
+}
+
+function isComposeInstanceRunning(repoRoot, instanceName, composeProjectName = null) {
+  const docker = checkDockerComposeAvailability(repoRoot);
+  if (!docker.ready) return false;
+  const res = runCommand(
+    'docker',
+    ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'ps', '--status', 'running', '-q', 'owncore'],
+    {
+      cwd: repoRoot,
+      env: { ...process.env, COMPOSE_PROJECT_NAME: composeProjectName || `owncore-${instanceName}` },
+      allowFailure: true,
+    }
+  );
+  return res.status === 0 && res.stdout.trim().length > 0;
 }
 
 async function verifyLiveComposeEndpoints(repoRoot, composeEnv, log) {
@@ -325,7 +483,7 @@ async function verifyLiveComposeEndpoints(repoRoot, composeEnv, log) {
   for (let i = 0; i < 30; i++) {
     try {
       const h = await httpGetLoopback(hostPort, '/api/system/health', 2000);
-      if (h.statusCode === 200 && JSON.parse(h.body)?.status === 'ok') {
+      if (h.statusCode === 200 && h.json?.status === 'ok') {
         healthy = true;
         break;
       }
@@ -359,6 +517,66 @@ async function verifyLiveComposeEndpoints(repoRoot, composeEnv, log) {
   }
   log(`  [PASS] 同源 SPA 首页与静态资源 ${assetMatch[1]} 返回 200`);
   return { bound, hostPort };
+}
+
+function validateStrictUtf8JsonFile(filePath) {
+  const bytes = fs.readFileSync(filePath);
+  if (bytes.length === 0) {
+    return { ok: false, error: '导出 JSON 文件为空（0 字节）。' };
+  }
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch (err) {
+    return { ok: false, error: `导出文件包含非法 UTF-8 字节序列：${err.message}` };
+  }
+  try {
+    JSON.parse(text);
+  } catch (err) {
+    return { ok: false, error: `导出文件不是合法单值 JSON：${err.message}` };
+  }
+  return { ok: true, error: null };
+}
+
+function verifySqliteDbIntegrity(repoRoot, dbPath, hostDllPath = null) {
+  const dll = resolveHostDllPath(repoRoot, hostDllPath);
+  if (!dll) {
+    return { ok: false, blocked: true, error: '未检测到 OwnCore.Host.dll，无法执行只读 SQLite PRAGMA integrity_check。' };
+  }
+  const res = runCommand('dotnet', [dll, '--ops-maintenance', 'verify-db', '--db-path', dbPath], {
+    cwd: repoRoot,
+    env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+    allowFailure: true,
+  });
+  if (res.status !== 0) {
+    return { ok: false, blocked: false, error: `SQLite 完整性校验失败 (${path.basename(dbPath)})：${(res.stderr || res.stdout).trim()}` };
+  }
+  try {
+    const parsed = parseJsonFromStdout(res.stdout);
+    if (!parsed.ok) {
+      return { ok: false, blocked: false, error: `SQLite PRAGMA integrity_check 非 ok (${path.basename(dbPath)})` };
+    }
+    return { ok: true, blocked: false, info: parsed };
+  } catch (err) {
+    return { ok: false, blocked: false, error: err.message };
+  }
+}
+
+function readOpsMeta(backupDir) {
+  const metaPath = path.join(backupDir, 'ops-meta.json');
+  if (!fs.existsSync(metaPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeOpsMeta(backupDir, meta) {
+  const metaPath = path.join(backupDir, 'ops-meta.json');
+  const tmp = `${metaPath}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(meta, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, metaPath);
 }
 
 export async function runDeploy({
@@ -416,7 +634,6 @@ export async function runDeploy({
     return { exitCode: EXIT_CODES.CANCELED, canceled: true };
   }
 
-  // 创建标准隔离目录结构（POSIX 权限 0750，严禁 777）
   fs.mkdirSync(targetDir, { recursive: true, mode: 0o750 });
   for (const sub of ['data', 'attachments', 'backups', 'logs', 'tmp']) {
     fs.mkdirSync(path.join(targetDir, sub), { recursive: true, mode: 0o750 });
@@ -431,31 +648,45 @@ export async function runDeploy({
 
   const secretsPath = path.join(targetDir, 'secrets.env');
   const generatedCred = crypto.randomBytes(24).toString('base64url');
+  const generatedApiToken = crypto.randomBytes(24).toString('base64url');
   fs.writeFileSync(
     secretsPath,
-    `# OwnCore 实例 '${instanceName}' 独立运行期凭据（请勿入库或分享）\nOWNCORE_OWNER_CREDENTIAL=${generatedCred}\n`,
+    `# OwnCore 实例 '${instanceName}' 独立运行期凭据（请勿入库或分享）\nOWNCORE_OWNER_CREDENTIAL=${generatedCred}\nOWNCORE_OWNER_API_TOKEN=${generatedApiToken}\n`,
     { encoding: 'utf8', mode: 0o600 }
   );
 
+  const nowUtc = new Date().toISOString();
   const state = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     instanceName,
     composeProjectName: `owncore-${instanceName}`,
     instanceDir: targetDir,
-    currentImage: imageRef,
-    previousImage: null,
-    currentSchemaVersion: 1,
-    previousSchemaVersion: null,
     hostPort: Number(hostPort),
+    verified: {
+      image: imageRef,
+      schemaVersion: 1,
+      instanceDir: targetDir,
+      verifiedAtUtc: initOnly ? null : nowUtc,
+      deploymentPhase: initOnly ? 'initialized-offline' : 'verified-live',
+    },
+    previousVerified: null,
+    pendingOperation: null,
+    lastFailedOperation: null,
     lastBackupDir: null,
-    history: [{ action: 'deploy', image: imageRef, schemaVersion: 1, atUtc: new Date().toISOString() }],
+    preUpgradeBackupDir: null,
+    history: [{ action: initOnly ? 'deploy-init-only' : 'deploy', image: imageRef, schemaVersion: 1, atUtc: nowUtc }],
   };
-  writeInstanceState(targetDir, state);
 
   if (initOnly) {
+    writeInstanceState(targetDir, state);
     log(`[PASS] 已离线初始化安全实例目录与脱敏配置：${targetDir}（未启动 Docker 容器）。`);
     return { exitCode: EXIT_CODES.OK, targetDir, state };
   }
+
+  // 两阶段状态：先落盘 pending，待 Compose 启动与健康验收通过后再提交 verified
+  state.verified = { image: null, schemaVersion: 1, instanceDir: targetDir, verifiedAtUtc: null };
+  state.pendingOperation = { action: 'deploy', phase: 'applying-compose', toImage: imageRef, toSchema: 1, startedAtUtc: nowUtc };
+  writeInstanceState(targetDir, state);
 
   const composeEnv = {
     ...process.env,
@@ -467,31 +698,66 @@ export async function runDeploy({
     OWNCORE_HOST_PORT: String(hostPort),
   };
 
-  runCommand('docker', ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'config', '--quiet'], {
-    cwd: repoRoot,
-    env: composeEnv,
-  });
-  runCommand('docker', ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'up', '-d'], {
-    cwd: repoRoot,
-    env: composeEnv,
-    capture: false,
-  });
+  try {
+    runCommand('docker', ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'config', '--quiet'], {
+      cwd: repoRoot,
+      env: composeEnv,
+    });
+    runCommand('docker', ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'up', '-d'], {
+      cwd: repoRoot,
+      env: composeEnv,
+      capture: false,
+    });
+    await verifyLiveComposeEndpoints(repoRoot, composeEnv, log);
+  } catch (err) {
+    state.lastFailedOperation = { action: 'deploy', toImage: imageRef, error: err.message, atUtc: new Date().toISOString() };
+    state.pendingOperation.phase = 'deploy-failed';
+    writeInstanceState(targetDir, state);
+    logError(`[FAIL] 实例 '${instanceName}' 部署健康验收失败：${err.message}`);
+    return { exitCode: EXIT_CODES.FAIL, targetDir, state };
+  }
 
-  await verifyLiveComposeEndpoints(repoRoot, composeEnv, log);
+  state.verified = { image: imageRef, schemaVersion: 1, instanceDir: targetDir, verifiedAtUtc: new Date().toISOString() };
+  state.pendingOperation = null;
+  state.lastFailedOperation = null;
+  writeInstanceState(targetDir, state);
   log(`[PASS] 实例 '${instanceName}' Compose 部署与宿主机回环验收全部通过。`);
   return { exitCode: EXIT_CODES.OK, targetDir, state };
 }
 
+/**
+ * 一致性运维备份（彻底移除对活库的裸文件遍历拷贝）：
+ * - live-host 模式：调用运行中 Host 的 POST /api/system/maintenance/migration-backup，在统一 WritePauseGate 停写切面完成 SQLite Online Backup API 与 attachments 协调；
+ * - cold-stopped 模式：先核验实例容器未运行，再经 .NET 排他 OS 文件锁（data/.owncore-host.lock）执行离线维护快照（合并未 checkpoint -wal 且绝不改写源库）；
+ * - full-consistent（默认）：存在物理库但缺导出器时必须 Fail-Closed 非零退出且不写清单，绝不静默降级为 snapshot-only；
+ * - snapshot-only（须显式指定）：产出 snapshot-only-manifest.json（jsonRestoreCapable=false），绝不产出 migration-manifest.json。
+ */
 export async function runBackup({
   repoRoot,
   instanceName = 'prod',
   instanceDir = null,
   outputDir = null,
   schemaVersion = null,
+  backupMode = BACKUP_MODES.FULL_CONSISTENT,
+  backupSource = BACKUP_SOURCES.AUTO,
+  hostUrl = null,
+  apiToken = null,
+  hostDllPath = null,
+  coldBackupFixtureDll = null,
   dryRun = false,
+  runtimeHooks = null,
   log = console.log,
   logError = console.error,
 }) {
+  if (!Object.values(BACKUP_MODES).includes(backupMode)) {
+    logError(`[FAIL] 无效备份模式 '${backupMode}'，允许值：full-consistent | snapshot-only`);
+    return { exitCode: EXIT_CODES.FAIL };
+  }
+  if (!Object.values(BACKUP_SOURCES).includes(backupSource)) {
+    logError(`[FAIL] 无效备份来源 '${backupSource}'，允许值：auto | live-host | cold-stopped`);
+    return { exitCode: EXIT_CODES.FAIL };
+  }
+
   const pre = runOpsPreflight({ repoRoot, instanceName, instanceDir, imageRef: null, log, logError });
   if (!pre.ok) return { exitCode: pre.exitCode };
 
@@ -502,121 +768,272 @@ export async function runBackup({
   }
 
   const state = readInstanceState(targetDir);
-  const resolvedSchemaVer = schemaVersion !== null ? Number(schemaVersion) : (state?.currentSchemaVersion ?? 1);
-  const backupId = `ops_${new Date().toISOString().replace(/[-:.]/g, '').slice(0, 15)}Z_${crypto.randomBytes(4).toString('hex')}`;
+  const resolvedSchemaVer = schemaVersion !== null ? Number(schemaVersion) : (state?.verified?.schemaVersion ?? state?.currentSchemaVersion ?? 1);
+  const pinnedImage = state?.verified?.image ?? state?.currentImage ?? null;
   const backupRoot = outputDir ? path.resolve(outputDir) : path.join(targetDir, 'backups');
-  const backupDir = path.join(backupRoot, backupId);
+  const resolvedSource = backupSource === BACKUP_SOURCES.AUTO
+    ? (hostUrl ? BACKUP_SOURCES.LIVE_HOST : BACKUP_SOURCES.COLD_STOPPED)
+    : backupSource;
 
   if (dryRun) {
-    log(`[DRY-RUN] 备份预演通过：将备份 ${targetDir}（data/ + attachments/ + 脱敏 owncore.json）至 ${backupDir}，不含会话与 secrets.env。`);
-    return { exitCode: EXIT_CODES.OK, dryRun: true, backupDir };
+    log(`[DRY-RUN] 一致性备份预演通过：source=${resolvedSource}, mode=${backupMode}, instance=${targetDir}, outputRoot=${backupRoot}（绝不包含会话或 secrets.env）。`);
+    return { exitCode: EXIT_CODES.OK, dryRun: true, backupMode, backupSource: resolvedSource, backupRoot };
   }
 
-  fs.mkdirSync(path.join(backupDir, 'data'), { recursive: true });
-  fs.mkdirSync(path.join(backupDir, 'attachments'), { recursive: true });
-  fs.mkdirSync(path.join(backupDir, 'config'), { recursive: true });
+  let backupId;
+  let backupDir;
+  let manifestFile;
+  let jsonRestoreCapable;
 
-  const filesSha256 = {};
-
-  // 复制 data/ 与 attachments/
-  for (const sub of ['data', 'attachments']) {
-    const srcSub = path.join(targetDir, sub);
-    for (const item of collectFilesRecursive(srcSub)) {
-      const dst = path.join(backupDir, sub, item.rel.replaceAll('/', path.sep));
-      fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.copyFileSync(item.full, dst);
-      const relInBackup = `${sub}/${item.rel}`;
-      filesSha256[relInBackup] = await sha256File(dst);
+  if (resolvedSource === BACKUP_SOURCES.LIVE_HOST) {
+    if (!hostUrl) {
+      logError('[FAIL] live-host 备份必须指定 --host-url <http://127.0.0.1:PORT> 以调用 Host 一致性备份端点。');
+      return { exitCode: EXIT_CODES.FAIL };
     }
-  }
-
-  // 复制脱敏配置模板（严格不复制 secrets.env 与会话密钥）
-  const rawCfg = JSON.parse(fs.readFileSync(path.join(targetDir, 'owncore.json'), 'utf8'));
-  if (rawCfg?.OwnCore?.Security) {
-    rawCfg.OwnCore.Security.EnableRestrictedTestTokens = false;
-  }
-  const cfgDst = path.join(backupDir, 'config', 'owncore.template.json');
-  fs.writeFileSync(cfgDst, `${JSON.stringify(rawCfg, null, 2)}\n`, 'utf8');
-  filesSha256['config/owncore.template.json'] = await sha256File(cfgDst);
-
-  // 如果存在 export/（如模块结构化导出），一并收录校验
-  const exportSrc = path.join(targetDir, 'export');
-  if (fs.existsSync(exportSrc)) {
-    fs.mkdirSync(path.join(backupDir, 'export'), { recursive: true });
-    for (const item of collectFilesRecursive(exportSrc)) {
-      const dst = path.join(backupDir, 'export', item.rel.replaceAll('/', path.sep));
-      fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.copyFileSync(item.full, dst);
-      const relInBackup = `export/${item.rel}`;
-      filesSha256[relInBackup] = await sha256File(dst);
+    const resolvedToken = apiToken || process.env.OWNCORE_OWNER_API_TOKEN || parseApiTokenFromSecretsEnv(targetDir);
+    if (!resolvedToken) {
+      logError('[FAIL] live-host 备份缺少 Owner API 令牌（请传 --api-token、设置 OWNCORE_OWNER_API_TOKEN 或在 secrets.env 中配置）。');
+      return { exitCode: EXIT_CODES.FAIL };
     }
+
+    const endpoint = `${hostUrl.replace(/\/+$/, '')}/api/system/maintenance/migration-backup`;
+    let resp;
+    try {
+      resp = await httpRequestJson(endpoint, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${resolvedToken}` },
+        body: {
+          backupMode,
+          appVersion: '0.1.0',
+          commitSha: pinnedImage || 'live-host',
+        },
+        timeoutMs: 60000,
+      });
+    } catch (err) {
+      logError(`[FAIL] 调用 Host 一致性备份端点失败 (${endpoint})：${err.message}`);
+      return { exitCode: EXIT_CODES.FAIL };
+    }
+
+    if (resp.statusCode !== 200 || !resp.json?.ok || !resp.json?.packageDirectory) {
+      const errCode = resp.json?.errorCode || `HTTP_${resp.statusCode}`;
+      const errMsg = resp.json?.message || resp.body || '未知错误';
+      logError(`[FAIL] Host 一致性备份被拒绝 [${errCode}]：${errMsg}`);
+      return { exitCode: EXIT_CODES.FAIL, errorCode: errCode };
+    }
+
+    backupId = resp.json.packageId;
+    backupDir = path.resolve(resp.json.packageDirectory);
+    manifestFile = resp.json.manifestFile;
+    jsonRestoreCapable = Boolean(resp.json.jsonRestoreCapable);
+  } else {
+    // cold-stopped：必须先确认实例容器未运行，再经 .NET OS 级排他文件锁（data/.owncore-host.lock）完成一致快照
+    const runningCompose = runtimeHooks?.isComposeRunning
+      ? Boolean(await runtimeHooks.isComposeRunning(instanceName))
+      : isComposeInstanceRunning(repoRoot, instanceName, state?.composeProjectName);
+    if (runningCompose) {
+      logError(
+        `[FAIL] 检测到实例 '${instanceName}' 容器正在运行，禁止冷备直接复制活库！请先停止容器，或使用 --backup-source live-host --host-url <url> 走 Host 一致性停写端点。`
+      );
+      return { exitCode: EXIT_CODES.FAIL, liveInstanceRefused: true };
+    }
+
+    let coldJson;
+    if (runtimeHooks?.executeColdBackup) {
+      coldJson = await runtimeHooks.executeColdBackup({
+        instanceDir: targetDir,
+        outputRoot: backupRoot,
+        backupMode,
+        instanceName,
+        pinnedImage,
+      });
+      if (!coldJson?.ok) {
+        logError(`[FAIL] 冷备执行失败：${coldJson?.error || 'unknown error'}`);
+        return { exitCode: EXIT_CODES.FAIL };
+      }
+    } else {
+      const useFixture = Boolean(coldBackupFixtureDll);
+      const runnerDll = useFixture ? path.resolve(coldBackupFixtureDll) : resolveHostDllPath(repoRoot, hostDllPath);
+      if (!runnerDll || !fs.existsSync(runnerDll)) {
+        logError(
+          '[BLOCKED] 未找到已编译的 OwnCore.Host.dll（请先构建 Release 产物），无法获取排他锁执行一致冷备（严禁降级为裸文件拷贝）。'
+        );
+        return { exitCode: EXIT_CODES.BLOCKED };
+      }
+
+      const cliArgs = useFixture
+        ? [
+            runnerDll,
+            '--ops-fixture-cli',
+            'cold-backup',
+            '--instance-dir',
+            targetDir,
+            '--output-root',
+            backupRoot,
+            '--mode',
+            backupMode,
+            '--instance-name',
+            instanceName,
+          ]
+        : [
+            runnerDll,
+            '--ops-maintenance',
+            'cold-backup',
+            '--instance-dir',
+            targetDir,
+            '--output-root',
+            backupRoot,
+            '--mode',
+            backupMode,
+            '--instance-name',
+            instanceName,
+          ];
+      if (pinnedImage) {
+        cliArgs.push('--pinned-image', pinnedImage);
+      }
+
+      const res = runCommand('dotnet', cliArgs, {
+        cwd: repoRoot,
+        env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+        allowFailure: true,
+      });
+      if (res.status !== 0) {
+        const detail = (res.stderr || res.stdout || '').trim();
+        logError(`[FAIL] 排他锁冷备 Fail-Closed 失败（mode=${backupMode}）：${detail}`);
+        if (backupMode === BACKUP_MODES.FULL_CONSISTENT) {
+          logError('  -> 提示：full-consistent 模式要求所有已存在的模块物理库均提供结构化 JSON 导出器，绝不静默降级；如仅需快照备份请显式传入 --backup-mode snapshot-only。');
+        }
+        return { exitCode: EXIT_CODES.FAIL, detail };
+      }
+
+      try {
+        coldJson = parseJsonFromStdout(res.stdout);
+      } catch (err) {
+        logError(`[FAIL] 解析冷备输出失败：${err.message}`);
+        return { exitCode: EXIT_CODES.FAIL };
+      }
+    }
+
+    backupId = coldJson.backupId;
+    backupDir = path.resolve(coldJson.backupDir);
+    manifestFile = coldJson.manifestFile;
+    jsonRestoreCapable = Boolean(coldJson.jsonRestoreCapable);
   }
 
-  const manifest = {
-    packageSchemaVersion: 1,
+  // 记录配套运维元数据（不篡改 Host 签发的 migration-manifest.json / snapshot-only-manifest.json）
+  writeOpsMeta(backupDir, {
+    opsMetaSchemaVersion: 1,
     backupId,
-    createdAtUtc: new Date().toISOString(),
     sourceInstanceName: instanceName,
-    pinnedImage: state?.currentImage ?? null,
+    backupSource: resolvedSource,
+    backupMode,
+    jsonRestoreCapable,
+    pinnedImage,
     schemaVersion: resolvedSchemaVer,
-    includesSessions: false,
-    includesSecrets: false,
-    filesSha256,
-  };
+    recordedAtUtc: new Date().toISOString(),
+  });
 
-  // 落盘前逐文件复算校验
-  for (const [rel, expectedSha] of Object.entries(filesSha256)) {
-    const actual = await sha256File(path.join(backupDir, rel.replaceAll('/', path.sep)));
-    if (actual !== expectedSha) {
-      throw new Error(`备份后即刻复算校验失败：${rel}`);
-    }
+  // 备份完成后立即全量校验清单、SHA-256 及（全量模式）结构化 JSON 完整性
+  const verify = await verifyBackupPackage(backupDir, {
+    requireDataFiles: true,
+    requireJsonExports: backupMode === BACKUP_MODES.FULL_CONSISTENT,
+  });
+  if (!verify.ok) {
+    for (const e of verify.errors) logError(`[FAIL] 备份后校验失败：${e}`);
+    return { exitCode: EXIT_CODES.FAIL, errors: verify.errors };
   }
-
-  const manifestPath = path.join(backupDir, 'ops-backup-manifest.json');
-  const tmpPath = `${manifestPath}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmpPath, manifestPath);
 
   if (state) {
     state.lastBackupDir = backupDir;
     state.history = state.history || [];
-    state.history.push({ action: 'backup', backupId, schemaVersion: resolvedSchemaVer, atUtc: new Date().toISOString() });
+    state.history.push({
+      action: 'backup',
+      backupId,
+      backupMode,
+      backupSource: resolvedSource,
+      jsonRestoreCapable,
+      schemaVersion: resolvedSchemaVer,
+      atUtc: new Date().toISOString(),
+    });
     writeInstanceState(targetDir, state);
   }
 
-  log(`[PASS] 一致性运维备份完成并通过全文件 SHA-256 复验：${backupDir}（文件数=${Object.keys(filesSha256).length}，不含会话与凭据）`);
-  return { exitCode: EXIT_CODES.OK, backupId, backupDir, manifest };
+  log(
+    `[PASS] 一致性运维备份完成并通过复验：${backupDir}（source=${resolvedSource}, mode=${backupMode}, jsonRestoreCapable=${jsonRestoreCapable}, manifest=${manifestFile}，不含会话与凭据）`
+  );
+  return {
+    exitCode: EXIT_CODES.OK,
+    backupId,
+    backupDir,
+    backupMode,
+    backupSource: resolvedSource,
+    jsonRestoreCapable,
+    manifestFile,
+    manifest: verify.manifest,
+  };
 }
 
-export async function verifyBackupPackage(backupDir, { requireDataFiles = true } = {}) {
+/**
+ * 严格核验备份包完整性与能力边界：
+ * - 显式区分 full-consistent（migration-manifest.json, jsonRestoreCapable=true）与 snapshot-only（snapshot-only-manifest.json, jsonRestoreCapable=false）；
+ * - requireJsonExports=true 时：拒绝 snapshot-only 包、拒绝缺失/部分/损坏/非合法 UTF-8 JSON 导出的包，绝不放行空恢复！
+ */
+export async function verifyBackupPackage(backupDir, { requireDataFiles = true, requireJsonExports = false } = {}) {
   const fullDir = path.resolve(backupDir);
-  const opsManifestPath = path.join(fullDir, 'ops-backup-manifest.json');
-  const hostManifestPath = path.join(fullDir, 'migration-manifest.json');
-  const manifestPath = fs.existsSync(opsManifestPath)
-    ? opsManifestPath
-    : (fs.existsSync(hostManifestPath) ? hostManifestPath : null);
+  const fullManifestPath = path.join(fullDir, 'migration-manifest.json');
+  const snapOnlyManifestPath = path.join(fullDir, 'snapshot-only-manifest.json');
+  const legacyOpsManifestPath = path.join(fullDir, 'ops-backup-manifest.json');
+
+  let manifestPath = null;
+  let manifestKind = null;
+  if (fs.existsSync(fullManifestPath)) {
+    manifestPath = fullManifestPath;
+    manifestKind = 'migration-manifest.json';
+  } else if (!requireJsonExports && fs.existsSync(snapOnlyManifestPath)) {
+    manifestPath = snapOnlyManifestPath;
+    manifestKind = 'snapshot-only-manifest.json';
+  } else if (!requireJsonExports && fs.existsSync(legacyOpsManifestPath)) {
+    manifestPath = legacyOpsManifestPath;
+    manifestKind = 'ops-backup-manifest.json';
+  }
 
   if (!manifestPath) {
-    return { ok: false, errors: [`备份目录缺少清单文件（ops-backup-manifest.json 或 migration-manifest.json）：${fullDir}`], manifest: null };
+    const reason = requireJsonExports
+      ? (fs.existsSync(snapOnlyManifestPath) || fs.existsSync(legacyOpsManifestPath)
+          ? `备份包 '${fullDir}' 仅为 snapshot-only 快照包（不含全量 migration-manifest.json），严禁用于纯 JSON 恢复！`
+          : `备份目录缺少全量迁移清单 migration-manifest.json：${fullDir}`)
+      : `备份目录缺少清单文件（migration-manifest.json 或 snapshot-only-manifest.json）：${fullDir}`;
+    return { ok: false, errors: [reason], manifest: null, manifestKind: null };
   }
 
   let manifest;
   try {
     manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   } catch (err) {
-    return { ok: false, errors: [`备份清单 JSON 损坏：${err.message}`], manifest: null };
+    return { ok: false, errors: [`备份清单 JSON 损坏：${err.message}`], manifest: null, manifestKind };
   }
 
   const errors = [];
   if (manifest.includesSessions !== false || manifest.includesSecrets !== false) {
     errors.push('备份清单未明确声明 includesSessions=false 与 includesSecrets=false。');
   }
+
+  const jsonCapable = manifestKind === 'migration-manifest.json'
+    && manifest.jsonRestoreCapable === true
+    && manifest.backupMode === 'full-consistent-migration';
+
+  if (requireJsonExports && !jsonCapable) {
+    errors.push(
+      `备份包（mode='${manifest.backupMode ?? 'unknown'}', jsonRestoreCapable=${String(manifest.jsonRestoreCapable)}）不具备纯 JSON 恢复能力，拒绝执行 json-export 恢复。`
+    );
+  }
+
   const filesMap = manifest.filesSha256;
   if (!filesMap || typeof filesMap !== 'object' || Object.keys(filesMap).length === 0) {
     errors.push('备份清单缺少 filesSha256 校验映射。');
-    return { ok: false, errors, manifest };
+    return { ok: false, errors, manifest, manifestKind };
   }
 
+  // 校验路径防穿越与全文件 SHA-256
   for (const [rel, expectedSha] of Object.entries(filesMap)) {
     if (rel.includes('..') || path.isAbsolute(rel)) {
       errors.push(`备份清单包含非法路径：${rel}`);
@@ -636,18 +1053,79 @@ export async function verifyBackupPackage(backupDir, { requireDataFiles = true }
     }
   }
 
-  return { ok: errors.length === 0, errors, manifest, manifestKind: path.basename(manifestPath) };
+  // 逐模块核验清单一致性
+  const modules = Array.isArray(manifest.modules) ? manifest.modules : null;
+  if (requireJsonExports) {
+    if (!modules) {
+      errors.push('全量迁移清单缺少 modules 元数据列表，无法核验每个库的导出完整性。');
+    } else {
+      for (const mod of modules) {
+        if (!mod.databaseExisted) continue;
+        if (mod.exportStatus !== 'exported' || !mod.exportRelativePath || !mod.exportSha256) {
+          errors.push(`模块 '${mod.moduleId}' 存在物理库但缺少完整结构化 JSON 导出（exportStatus='${mod.exportStatus ?? 'missing'}'）。`);
+          continue;
+        }
+        if (filesMap[mod.exportRelativePath] !== mod.exportSha256) {
+          errors.push(`模块 '${mod.moduleId}' 导出校验和与 filesSha256 不一致。`);
+          continue;
+        }
+        const exportFull = path.resolve(fullDir, mod.exportRelativePath.replaceAll('/', path.sep));
+        if (!exportFull.startsWith(fullDir + path.sep) || !fs.existsSync(exportFull)) {
+          errors.push(`模块 '${mod.moduleId}' 的 JSON 导出文件缺失：${mod.exportRelativePath}`);
+          continue;
+        }
+        const jsonCheck = validateStrictUtf8JsonFile(exportFull);
+        if (!jsonCheck.ok) {
+          errors.push(`模块 '${mod.moduleId}' 的 JSON 导出损坏：${jsonCheck.error}`);
+        }
+      }
+    }
+  } else if (requireDataFiles && modules) {
+    for (const mod of modules) {
+      if (!mod.databaseExisted) continue;
+      if (!mod.snapshotRelativePath || !mod.snapshotSha256) {
+        errors.push(`模块 '${mod.moduleId}' 缺少 SQLite 快照元数据。`);
+        continue;
+      }
+      if (filesMap[mod.snapshotRelativePath] !== mod.snapshotSha256) {
+        errors.push(`模块 '${mod.moduleId}' 快照校验和与 filesSha256 不一致。`);
+      }
+    }
+  }
+
+  const opsMeta = readOpsMeta(fullDir);
+  return {
+    ok: errors.length === 0,
+    errors,
+    manifest,
+    manifestKind,
+    jsonRestoreCapable: jsonCapable,
+    opsMeta,
+  };
 }
 
+/**
+ * 一键恢复（snapshot / json-export 双独立路径）：
+ * - 在创建/写入目标目录之前先完成全部清单、能力模式与 SHA-256 校验；
+ * - json-export 路径严禁复制任何 .db 文件、严禁以复制到 inbox 冒充导入，必须执行真实 JSON 导入器（ImportIntoCleanStoreAsync）与新实例读回核验后才写可用标记并报 PASS；
+ * - 任何校验、导入或读回失败均清理可用标记（owncore.json / instance-state.json）并返回非零。
+ */
 export async function runRestore({
   repoRoot,
   backupDir,
   targetInstanceName,
   targetInstanceDir,
   mode = 'snapshot',
+  hostDllPath = null,
+  jsonImporterDll = null,
+  verifyRestoredDll = null,
+  verifyOwnerSecret = 'fixture-owner-secret',
+  verifyExpectedAlphaMin = null,
+  verifyStaleCookie = null,
   dryRun = false,
   nonInteractive = false,
   confirmValue = null,
+  runtimeHooks = null,
   io = {},
   log = console.log,
   logError = console.error,
@@ -669,23 +1147,38 @@ export async function runRestore({
     return { exitCode: EXIT_CODES.FAIL, nonEmptyRefused: true };
   }
 
-  const check = await verifyBackupPackage(fullBackupDir, { requireDataFiles: mode === 'snapshot' });
+  // 必须在写入任何目标文件之前先完成全量清单、模式与 SHA-256 核验！
+  const check = await verifyBackupPackage(fullBackupDir, {
+    requireDataFiles: mode === 'snapshot',
+    requireJsonExports: mode === 'json-export',
+  });
   if (!check.ok) {
     for (const e of check.errors) logError(`[FAIL] ${e}`);
     return { exitCode: EXIT_CODES.FAIL, errors: check.errors };
   }
 
-  const backupId = check.manifest.backupId || check.manifest.packageId || path.basename(fullBackupDir);
+  const modulesWithDb = (check.manifest.modules || []).filter((m) => m.databaseExisted);
+  if (mode === 'json-export' && modulesWithDb.length > 0 && !jsonImporterDll && !runtimeHooks?.runJsonImport) {
+    logError(
+      '[FAIL] json-export 恢复拒绝空转：备份包包含需要重建的模块库，必须提供真实模块 JSON 导入器（--json-importer-dll <path>），绝不通过复制到 inbox 冒充导入成功！'
+    );
+    return { exitCode: EXIT_CODES.FAIL, missingJsonImporter: true };
+  }
+
+  const backupId = check.manifest.packageId || check.manifest.backupId || path.basename(fullBackupDir);
+  const resolvedSchemaVer = check.opsMeta?.schemaVersion ?? check.manifest.schemaVersion ?? 1;
+  const resolvedPinnedImage = check.opsMeta?.pinnedImage ?? check.manifest.pinnedImage ?? null;
+
   log('');
   log('--- 一键恢复核对清单 ---');
-  log(`  备份包路径 : ${fullBackupDir} (${backupId})`);
-  log(`  恢复模式   : ${mode}${mode === 'json-export' ? '（严格禁止复制任何 .db 文件）' : '（SQLite 快照 + 附件 + 脱敏配置）'}`);
+  log(`  备份包路径 : ${fullBackupDir} (${backupId}, ${check.manifestKind})`);
+  log(`  恢复模式   : ${mode}${mode === 'json-export' ? '（严格禁止复制 .db；执行真实 Canonical JSON 导入重建并读回核验）' : '（SQLite 快照 + PRAGMA integrity_check + 附件 + 脱敏配置）'}`);
   log(`  目标实例   : ${targetInstanceName} -> ${fullTargetDir}`);
   log('  安全边界   : 源实例只读不变，绝不复活旧会话与旧凭据；需在目标实例单独配置 secrets.env');
   log('');
 
   if (dryRun) {
-    log('[DRY-RUN] 备份包全量校验与空目标检查通过，未写入任何文件。');
+    log('[DRY-RUN] 备份包全量校验、模式能力门禁与空目标检查通过，未写入任何文件。');
     return { exitCode: EXIT_CODES.OK, dryRun: true, backupId };
   }
 
@@ -702,93 +1195,290 @@ export async function runRestore({
     return { exitCode: EXIT_CODES.CANCELED, canceled: true };
   }
 
-  fs.mkdirSync(fullTargetDir, { recursive: true, mode: 0o750 });
-  for (const sub of ['data', 'attachments', 'backups', 'logs', 'tmp']) {
-    fs.mkdirSync(path.join(fullTargetDir, sub), { recursive: true, mode: 0o750 });
-  }
-
   let copiedAnyDb = false;
   let restoredFiles = 0;
+  let restoredModuleCount = 0;
+  let verificationInfo = null;
 
-  for (const rel of Object.keys(check.manifest.filesSha256)) {
-    const src = path.join(fullBackupDir, rel.replaceAll('/', path.sep));
-    if (rel === 'config/owncore.template.json') {
-      const cfg = JSON.parse(fs.readFileSync(src, 'utf8'));
-      if (cfg?.OwnCore) {
-        cfg.OwnCore.InstanceName = targetInstanceName;
-        if (cfg.OwnCore.Security) cfg.OwnCore.Security.EnableRestrictedTestTokens = false;
+  try {
+    if (mode === 'json-export') {
+      if (runtimeHooks?.runJsonImport) {
+        const importRes = await runtimeHooks.runJsonImport({
+          backupDir: fullBackupDir,
+          targetDir: fullTargetDir,
+          targetInstanceName,
+          manifest: check.manifest,
+        });
+        if (!importRes?.ok) {
+          throw new Error(importRes?.error || 'JSON 导入器返回失败。');
+        }
+        restoredModuleCount = importRes.restoredModuleCount ?? modulesWithDb.length;
+        restoredFiles = (importRes.restoredAttachmentCount ?? 0) + restoredModuleCount + 1;
+      } else if (modulesWithDb.length > 0) {
+        const importerDll = path.resolve(jsonImporterDll);
+        if (!fs.existsSync(importerDll)) {
+          throw new Error(`指定的 JSON 导入器程序集不存在：${importerDll}`);
+        }
+        const impRes = runCommand(
+          'dotnet',
+          [
+            importerDll,
+            '--ops-fixture-cli',
+            'import-json',
+            '--backup-dir',
+            fullBackupDir,
+            '--target-dir',
+            fullTargetDir,
+            '--target-instance',
+            targetInstanceName,
+          ],
+          {
+            cwd: repoRoot,
+            env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+            allowFailure: true,
+          }
+        );
+        if (impRes.status !== 0) {
+          throw new Error(`真实 JSON 导入重建失败：${(impRes.stderr || impRes.stdout).trim()}`);
+        }
+        const impJson = parseJsonFromStdout(impRes.stdout);
+        if (!impJson.ok || impJson.copiedAnyDb !== false) {
+          throw new Error('JSON 导入器未返回合法成功回执或违反零 .db 复制约束。');
+        }
+        restoredModuleCount = impJson.restoredModuleCount ?? 0;
+        restoredFiles = (impJson.restoredAttachmentCount ?? 0) + restoredModuleCount + 1;
+      } else {
+        // 合法空实例（0 个物理库）：仅恢复附件与脱敏 owncore.json
+        fs.mkdirSync(fullTargetDir, { recursive: true, mode: 0o750 });
+        for (const sub of ['data', 'attachments', 'backups', 'logs', 'tmp']) {
+          fs.mkdirSync(path.join(fullTargetDir, sub), { recursive: true, mode: 0o750 });
+        }
+        restoreConfigAndAttachmentsFromManifest(fullBackupDir, fullTargetDir, targetInstanceName, check.manifest);
+        restoredFiles = (check.manifest.attachments?.length ?? 0) + 1;
       }
-      fs.writeFileSync(path.join(fullTargetDir, 'owncore.json'), `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
-      restoredFiles++;
-      continue;
+
+      // 核验所有重建出来的 SQLite 物理库均存在且通过只读 PRAGMA integrity_check
+      for (const mod of modulesWithDb) {
+        const rebuiltDb = path.join(fullTargetDir, 'data', mod.moduleId, `${mod.moduleId}.db`);
+        if (!fs.existsSync(rebuiltDb)) {
+          throw new Error(`纯 JSON 恢复后未生成重建数据库：${rebuiltDb}`);
+        }
+        const dbCheck = verifySqliteDbIntegrity(repoRoot, rebuiltDb, hostDllPath);
+        if (!dbCheck.ok) {
+          throw new Error(dbCheck.error);
+        }
+      }
+      copiedAnyDb = false;
+    } else {
+      // mode === 'snapshot'
+      fs.mkdirSync(fullTargetDir, { recursive: true, mode: 0o750 });
+      for (const sub of ['data', 'attachments', 'backups', 'logs', 'tmp']) {
+        fs.mkdirSync(path.join(fullTargetDir, sub), { recursive: true, mode: 0o750 });
+      }
+
+      const restoredDbPaths = [];
+      for (const rel of Object.keys(check.manifest.filesSha256)) {
+        const src = path.join(fullBackupDir, rel.replaceAll('/', path.sep));
+        if (rel.startsWith('data/')) {
+          const dst = path.join(fullTargetDir, rel.replaceAll('/', path.sep));
+          fs.mkdirSync(path.dirname(dst), { recursive: true });
+          fs.copyFileSync(src, dst);
+          if (rel.endsWith('.db')) {
+            copiedAnyDb = true;
+            restoredDbPaths.push(dst);
+            restoredModuleCount++;
+          }
+          restoredFiles++;
+        } else if (rel.startsWith('db/') && rel.endsWith('.db')) {
+          const modId = path.basename(rel, '.db');
+          const dst = path.join(fullTargetDir, 'data', modId, `${modId}.db`);
+          fs.mkdirSync(path.dirname(dst), { recursive: true });
+          fs.copyFileSync(src, dst);
+          copiedAnyDb = true;
+          restoredDbPaths.push(dst);
+          restoredModuleCount++;
+          restoredFiles++;
+        }
+      }
+
+      // 逐库验证复制后 SQLite 只读 PRAGMA integrity_check
+      for (const dbPath of restoredDbPaths) {
+        const dbCheck = verifySqliteDbIntegrity(repoRoot, dbPath, hostDllPath);
+        if (!dbCheck.ok) {
+          throw new Error(dbCheck.error);
+        }
+      }
+
+      const attAndCfgCount = restoreConfigAndAttachmentsFromManifest(fullBackupDir, fullTargetDir, targetInstanceName, check.manifest);
+      restoredFiles += attAndCfgCount;
     }
 
-    if (rel.startsWith('attachments/')) {
-      const dst = path.join(fullTargetDir, rel.replaceAll('/', path.sep));
-      fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.copyFileSync(src, dst);
-      restoredFiles++;
-      continue;
+    // 若提供了新实例启动读回验证器（如测试夹具 CLI），必须启动新实例读回核验通过后才能写可用标记！
+    if (runtimeHooks?.verifyRestoredInstance) {
+      const vRes = await runtimeHooks.verifyRestoredInstance({ targetDir: fullTargetDir, mode, backupId });
+      if (!vRes?.ok) {
+        throw new Error(vRes?.error || '恢复后新实例读回核验失败。');
+      }
+      verificationInfo = vRes;
+    } else if (verifyRestoredDll) {
+      const verifierDll = path.resolve(verifyRestoredDll);
+      if (!fs.existsSync(verifierDll)) {
+        throw new Error(`指定的恢复后验证器程序集不存在：${verifierDll}`);
+      }
+      const vArgs = [
+        verifierDll,
+        '--ops-fixture-cli',
+        'verify-instance',
+        '--instance-dir',
+        fullTargetDir,
+        '--owner-secret',
+        verifyOwnerSecret,
+      ];
+      if (verifyExpectedAlphaMin !== null) {
+        vArgs.push('--expect-alpha-min', String(verifyExpectedAlphaMin));
+      }
+      if (verifyStaleCookie) {
+        vArgs.push('--stale-cookie', verifyStaleCookie);
+      }
+      const vRun = runCommand('dotnet', vArgs, {
+        cwd: repoRoot,
+        env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+        allowFailure: true,
+      });
+      if (vRun.status !== 0) {
+        throw new Error(`恢复后新实例启动与业务读回核验失败：${(vRun.stderr || vRun.stdout).trim()}`);
+      }
+      verificationInfo = parseJsonFromStdout(vRun.stdout);
+      if (!verificationInfo.ok) {
+        throw new Error('恢复后新实例读回核验未返回 ok=true。');
+      }
     }
-
-    if (mode === 'snapshot') {
-      if (rel.startsWith('data/')) {
-        const dst = path.join(fullTargetDir, rel.replaceAll('/', path.sep));
-        fs.mkdirSync(path.dirname(dst), { recursive: true });
-        fs.copyFileSync(src, dst);
-        if (rel.endsWith('.db')) copiedAnyDb = true;
-        restoredFiles++;
-      } else if (rel.startsWith('db/') && rel.endsWith('.db')) {
-        const modId = path.basename(rel, '.db');
-        const dst = path.join(fullTargetDir, 'data', modId, `${modId}.db`);
-        fs.mkdirSync(path.dirname(dst), { recursive: true });
-        fs.copyFileSync(src, dst);
-        copiedAnyDb = true;
-        restoredFiles++;
-      }
-    } else if (mode === 'json-export') {
-      // 严禁复制任何 .db 文件
-      if (rel.endsWith('.db') || rel.startsWith('db/') || rel.startsWith('data/')) {
-        continue;
-      }
-      if (rel.startsWith('export/')) {
-        const dst = path.join(fullTargetDir, 'restore-json-inbox', path.basename(rel));
-        fs.mkdirSync(path.dirname(dst), { recursive: true });
-        fs.copyFileSync(src, dst);
-        restoredFiles++;
-      }
-    }
+  } catch (err) {
+    cleanupRestoredUsableMarkers(fullTargetDir);
+    logError(`[FAIL] ${mode} 恢复失败，已清理目标目录可用标记：${err.message}`);
+    return { exitCode: EXIT_CODES.FAIL, error: err.message };
   }
 
+  const nowUtc = new Date().toISOString();
   writeInstanceState(fullTargetDir, {
-    schemaVersion: 1,
+    schemaVersion: 2,
     instanceName: targetInstanceName,
     composeProjectName: `owncore-${targetInstanceName}`,
     instanceDir: fullTargetDir,
-    currentImage: check.manifest.pinnedImage ?? null,
-    previousImage: null,
-    currentSchemaVersion: check.manifest.schemaVersion ?? 1,
-    previousSchemaVersion: null,
+    verified: {
+      image: resolvedPinnedImage,
+      schemaVersion: resolvedSchemaVer,
+      instanceDir: fullTargetDir,
+      verifiedAtUtc: nowUtc,
+    },
+    previousVerified: null,
+    pendingOperation: null,
+    lastFailedOperation: null,
     restoredFromBackupId: backupId,
     restoreMode: mode,
     copiedAnyDb,
-    history: [{ action: `restore:${mode}`, backupId, atUtc: new Date().toISOString() }],
+    history: [{ action: `restore:${mode}`, backupId, restoredModuleCount, atUtc: nowUtc }],
   });
 
-  log(`[PASS] 已完成 ${mode} 恢复至干净目标实例 ${fullTargetDir}（恢复文件=${restoredFiles}，copiedAnyDb=${copiedAnyDb}，未触碰源实例与旧会话）。`);
-  return { exitCode: EXIT_CODES.OK, targetDir: fullTargetDir, restoredFiles, copiedAnyDb };
+  log(
+    `[PASS] 已完成 ${mode} 恢复并通过完整性核验至干净目标实例 ${fullTargetDir}（模块库=${restoredModuleCount}，恢复文件=${restoredFiles}，copiedAnyDb=${copiedAnyDb}，未触碰源实例与旧会话）。`
+  );
+  return {
+    exitCode: EXIT_CODES.OK,
+    targetDir: fullTargetDir,
+    restoredFiles,
+    restoredModuleCount,
+    copiedAnyDb,
+    verificationInfo,
+  };
 }
 
+function restoreConfigAndAttachmentsFromManifest(fullBackupDir, fullTargetDir, targetInstanceName, manifest) {
+  let count = 0;
+  for (const rel of Object.keys(manifest.filesSha256 || {})) {
+    const src = path.join(fullBackupDir, rel.replaceAll('/', path.sep));
+    if (rel === 'config/owncore.template.json') {
+      const cfg = JSON.parse(fs.readFileSync(src, 'utf8'));
+      const oc = cfg.OwnCore || cfg.ownCore || {};
+      const modulesMap = {};
+      if (Array.isArray(manifest.modules)) {
+        for (const m of manifest.modules) {
+          modulesMap[m.moduleId] = { enabled: Boolean(m.enabled) };
+        }
+      } else if (oc.Modules || oc.modules) {
+        Object.assign(modulesMap, oc.Modules || oc.modules);
+      }
+
+      const normalized = {
+        OwnCore: {
+          InstanceName: targetInstanceName,
+          DataDirectory: path.join(fullTargetDir, 'data'),
+          AttachmentsDirectory: path.join(fullTargetDir, 'attachments'),
+          BackupDirectory: path.join(fullTargetDir, 'backups'),
+          TempDirectory: path.join(fullTargetDir, 'tmp'),
+          Network: {
+            BindAddress: '127.0.0.1',
+            Port: oc.Network?.Port ?? oc.network?.port ?? 5080,
+            AllowContainerWildcardBind: false,
+          },
+          Security: {
+            SessionLifetimeMinutes: oc.Security?.SessionLifetimeMinutes ?? oc.security?.sessionLifetimeMinutes ?? 60,
+            EnableRestrictedTestTokens: false,
+            OwnerCredentialEnvVar: oc.Security?.OwnerCredentialEnvVar ?? oc.security?.ownerCredentialEnvVar ?? 'OWNCORE_OWNER_CREDENTIAL',
+            OwnerApiTokenEnvVar: oc.Security?.OwnerApiTokenEnvVar ?? oc.security?.ownerApiTokenEnvVar ?? 'OWNCORE_OWNER_API_TOKEN',
+            RestrictedTestTokenEnvVar: oc.Security?.RestrictedTestTokenEnvVar ?? oc.security?.restrictedTestTokenEnvVar ?? 'OWNCORE_TEST_RESTRICTED_TOKEN',
+          },
+          Backup: {
+            WriteDrainTimeoutSeconds: oc.Backup?.WriteDrainTimeoutSeconds ?? oc.backup?.writeDrainTimeoutSeconds ?? 10,
+          },
+          Logging: {
+            EnableFileLogging: oc.Logging?.EnableFileLogging ?? oc.logging?.enableFileLogging ?? true,
+            LogDirectory: path.join(fullTargetDir, 'logs'),
+            MaxFileSizeBytes: oc.Logging?.MaxFileSizeBytes ?? oc.logging?.maxFileSizeBytes ?? 10 * 1024 * 1024,
+            MaxRetainedFiles: oc.Logging?.MaxRetainedFiles ?? oc.logging?.maxRetainedFiles ?? 10,
+            MinimumLevel: oc.Logging?.MinimumLevel ?? oc.logging?.minimumLevel ?? 'Information',
+          },
+          Modules: modulesMap,
+        },
+      };
+
+      fs.writeFileSync(path.join(fullTargetDir, 'owncore.json'), `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
+      count++;
+    } else if (rel.startsWith('attachments/')) {
+      const dst = path.join(fullTargetDir, rel.replaceAll('/', path.sep));
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+      count++;
+    }
+  }
+  return count;
+}
+
+/**
+ * 两阶段事务式一键升级：
+ * 1) 若存在未解决的 pendingOperation（上次升级失败或进程中断）直接拒绝，防止掩盖真实状态；
+ * 2) 升级前强制执行一致性备份（默认 full-consistent，不完整或失败即中止升级）；
+ * 3) 先落盘 pendingOperation 而保持 verified 停留在旧版本；
+ * 4) 仅在 Compose 启动 AND 健康检查均通过后提交 verified 并清空 pendingOperation；
+ * 5) 失败时：结构兼容自动切回旧镜像并**核验回退健康**（健康失败标记 rollback-unhealthy 且非零返回）；结构不兼容禁止切旧镜像并保留 pending/failed 的高结构版本以阻断后续裸切降级。
+ */
 export async function runUpgrade({
   repoRoot,
   instanceName = 'prod',
   instanceDir = null,
   newImageRef,
   targetSchemaVersion = null,
+  backupMode = BACKUP_MODES.FULL_CONSISTENT,
+  backupSource = BACKUP_SOURCES.AUTO,
+  hostUrl = null,
+  apiToken = null,
+  hostDllPath = null,
+  coldBackupFixtureDll = null,
   dryRun = false,
   stateOnly = false,
   nonInteractive = false,
   confirmValue = null,
+  runtimeHooks = null,
   io = {},
   log = console.log,
   logError = console.error,
@@ -803,13 +1493,23 @@ export async function runUpgrade({
     return { exitCode: EXIT_CODES.FAIL };
   }
 
-  const nextSchemaVer = targetSchemaVersion !== null ? Number(targetSchemaVersion) : (state.currentSchemaVersion ?? 1);
-  if (nextSchemaVer < (state.currentSchemaVersion ?? 1)) {
-    logError(`[FAIL] 目标结构版本（${nextSchemaVer}）低于当前版本（${state.currentSchemaVersion}）；降级请使用 rollback 命令并配套备份恢复。`);
+  if (state.pendingOperation) {
+    logError(
+      `[FAIL] 检测到未闭环的在途操作（action=${state.pendingOperation.action}, phase=${state.pendingOperation.phase}, toImage=${state.pendingOperation.toImage ?? 'n/a'}），拒绝叠加升级！请先核实运行状态或执行安全 rollback。`
+    );
+    return { exitCode: EXIT_CODES.FAIL, unresolvedPendingOperation: true, pendingOperation: state.pendingOperation };
+  }
+
+  const verifiedImage = state.verified?.image ?? null;
+  const verifiedSchema = state.verified?.schemaVersion ?? 1;
+  const nextSchemaVer = targetSchemaVersion !== null ? Number(targetSchemaVersion) : verifiedSchema;
+  if (nextSchemaVer < verifiedSchema) {
+    logError(`[FAIL] 目标结构版本（${nextSchemaVer}）低于当前已验证版本（${verifiedSchema}）；降级请使用 rollback 命令并配套备份恢复。`);
     return { exitCode: EXIT_CODES.FAIL };
   }
 
-  if (!stateOnly && !dryRun && !pre.dockerStatus.ready) {
+  const hasCustomRuntime = Boolean(runtimeHooks?.applyCompose && runtimeHooks?.verifyHealth);
+  if (!stateOnly && !hasCustomRuntime && !dryRun && !pre.dockerStatus.ready) {
     logError(`[BLOCKED] 缺少可用 Linux Docker / Compose 运行时（${pre.dockerStatus.reason}）。`);
     return { exitCode: EXIT_CODES.BLOCKED };
   }
@@ -817,9 +1517,9 @@ export async function runUpgrade({
   log('');
   log('--- 一键升级核对清单 ---');
   log(`  实例标识     : ${instanceName} (${targetDir})`);
-  log(`  当前固定镜像 : ${state.currentImage} (schema v${state.currentSchemaVersion})`);
+  log(`  已验证镜像   : ${verifiedImage} (schema v${verifiedSchema})`);
   log(`  目标固定镜像 : ${newImageRef} (schema v${nextSchemaVer})`);
-  log('  安全措施     : 升级前强制全量备份并复算校验和；绝不删除卷或无关容器');
+  log(`  升级前备份   : mode=${backupMode}, source=${backupSource}（不完整或失败将立即中止升级）`);
   log('');
 
   if (dryRun) {
@@ -840,86 +1540,250 @@ export async function runUpgrade({
     return { exitCode: EXIT_CODES.CANCELED, canceled: true };
   }
 
-  // 强制升级前备份并校验
+  // 1. 强制升级前一致性备份（任何缺导出器/校验失败/锁冲突均中止升级，绝不推进状态）
   const backupRes = await runBackup({
     repoRoot,
     instanceName,
     instanceDir: targetDir,
-    schemaVersion: state.currentSchemaVersion ?? 1,
+    schemaVersion: verifiedSchema,
+    backupMode,
+    backupSource,
+    hostUrl,
+    apiToken,
+    hostDllPath,
+    coldBackupFixtureDll,
+    runtimeHooks,
     log,
     logError,
   });
   if (backupRes.exitCode !== EXIT_CODES.OK) {
-    logError('[FAIL] 升级前强制备份失败，已中止升级并保持原版本不变。');
-    return { exitCode: EXIT_CODES.FAIL };
+    logError('[FAIL] 升级前强制一致性备份失败，已中止升级并保持原已验证版本不变。');
+    return { exitCode: EXIT_CODES.FAIL, backupFailed: true };
   }
 
-  const prevImage = state.currentImage;
-  const prevSchema = state.currentSchemaVersion ?? 1;
-  state.previousImage = prevImage;
-  state.previousSchemaVersion = prevSchema;
-  state.preUpgradeBackupDir = backupRes.backupDir;
-  state.currentImage = newImageRef;
-  state.currentSchemaVersion = nextSchemaVer;
-  state.history = state.history || [];
-  state.history.push({
+  // 重新读取备份更新后的状态（确保 lastBackupDir 与历史完整保留）
+  const workingState = readInstanceState(targetDir) || state;
+  const startedAtUtc = new Date().toISOString();
+
+  // 2. 第一阶段落盘：仅写 pendingOperation，严禁提前改写 verified / currentImage / currentSchemaVersion！
+  workingState.preUpgradeBackupDir = backupRes.backupDir;
+  workingState.pendingOperation = {
     action: 'upgrade',
-    fromImage: prevImage,
+    phase: 'applying-compose',
+    fromImage: verifiedImage,
     toImage: newImageRef,
-    fromSchema: prevSchema,
+    fromSchema: verifiedSchema,
     toSchema: nextSchemaVer,
     preUpgradeBackupDir: backupRes.backupDir,
-    atUtc: new Date().toISOString(),
-  });
-  writeInstanceState(targetDir, state);
+    startedAtUtc,
+  };
+  writeInstanceState(targetDir, workingState);
 
-  if (stateOnly) {
-    log(`[PASS] 已完成升级前备份校验（${backupRes.backupDir}）并更新实例状态至 ${newImageRef} (schema v${nextSchemaVer})。`);
-    return { exitCode: EXIT_CODES.OK, state, preUpgradeBackupDir: backupRes.backupDir };
+  // 允许测试在落盘 pendingOperation 后精准模拟进程异常中断（SIGKILL / 断电）
+  if (runtimeHooks?.simulateInterruptAfterPending) {
+    logError('[FAIL] 模拟升级进程在 pendingOperation 落盘后中断（未提交 verified）。');
+    return { exitCode: EXIT_CODES.FAIL, simulatedInterrupt: true, state: readInstanceState(targetDir) };
   }
 
   const composeEnv = {
     ...process.env,
-    COMPOSE_PROJECT_NAME: state.composeProjectName || `owncore-${instanceName}`,
+    COMPOSE_PROJECT_NAME: workingState.composeProjectName || `owncore-${instanceName}`,
     OWNCORE_IMAGE: newImageRef,
     OWNCORE_INSTANCE_NAME: instanceName,
     OWNCORE_INSTANCE_DIR: targetDir,
     OWNCORE_SECRETS_FILE: path.join(targetDir, 'secrets.env'),
-    OWNCORE_HOST_PORT: String(state.hostPort || 5080),
+    OWNCORE_HOST_PORT: String(workingState.hostPort || 5080),
   };
 
-  try {
-    runCommand('docker', ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'up', '-d', '--force-recreate'], {
-      cwd: repoRoot,
-      env: composeEnv,
-      capture: false,
+  const applyCompose = runtimeHooks?.applyCompose
+    ? (img, dir) => runtimeHooks.applyCompose({ imageRef: img, instanceDir: dir, composeEnv })
+    : async (img, dir) => {
+        runCommand('docker', ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'up', '-d', '--force-recreate'], {
+          cwd: repoRoot,
+          env: { ...composeEnv, OWNCORE_IMAGE: img, OWNCORE_INSTANCE_DIR: dir },
+          capture: false,
+        });
+      };
+
+  const verifyHealth = runtimeHooks?.verifyHealth
+    ? (img, dir) => runtimeHooks.verifyHealth({ imageRef: img, instanceDir: dir, composeEnv })
+    : async (img, dir) => verifyLiveComposeEndpoints(repoRoot, { ...composeEnv, OWNCORE_IMAGE: img, OWNCORE_INSTANCE_DIR: dir }, log);
+
+  if (stateOnly && !hasCustomRuntime) {
+    // 离线状态记录模式（仅用于无容器环境显式 --state-only 演练，显式标注 offline-unverified）
+    workingState.previousVerified = {
+      image: verifiedImage,
+      schemaVersion: verifiedSchema,
+      instanceDir: targetDir,
+      verifiedAtUtc: workingState.verified?.verifiedAtUtc ?? null,
+    };
+    workingState.verified = {
+      image: newImageRef,
+      schemaVersion: nextSchemaVer,
+      instanceDir: targetDir,
+      verifiedAtUtc: null,
+      deploymentPhase: 'state-only-offline',
+    };
+    workingState.pendingOperation = null;
+    workingState.lastFailedOperation = null;
+    workingState.history = workingState.history || [];
+    workingState.history.push({
+      action: 'upgrade-state-only',
+      fromImage: verifiedImage,
+      toImage: newImageRef,
+      fromSchema: verifiedSchema,
+      toSchema: nextSchemaVer,
+      preUpgradeBackupDir: backupRes.backupDir,
+      atUtc: new Date().toISOString(),
     });
-    await verifyLiveComposeEndpoints(repoRoot, composeEnv, log);
-    log(`[PASS] 实例 '${instanceName}' 升级至 ${newImageRef} 成功并通过宿主机验收。`);
-    return { exitCode: EXIT_CODES.OK, state, preUpgradeBackupDir: backupRes.backupDir };
-  } catch (err) {
-    logError(`[FAIL] 升级验收失败：${err.message}`);
-    if (nextSchemaVer === prevSchema && prevImage) {
-      log('  -> 数据库结构版本未变化，正在自动安全切回上一已验收镜像并保留全部卷与备份...');
-      composeEnv.OWNCORE_IMAGE = prevImage;
-      runCommand('docker', ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'up', '-d', '--force-recreate'], {
-        cwd: repoRoot,
-        env: composeEnv,
-        allowFailure: true,
-        capture: false,
-      });
-      state.currentImage = prevImage;
-      state.history.push({ action: 'auto-rollback-after-failed-upgrade', toImage: prevImage, atUtc: new Date().toISOString() });
-      writeInstanceState(targetDir, state);
-    } else {
-      logError(
-        `  -> 注意：结构版本已由 v${prevSchema} 升至 v${nextSchemaVer}，禁止仅切旧镜像！请使用 rollback --with-backup-restore "${backupRes.backupDir}" 配套恢复至干净目标目录。`
-      );
-    }
-    return { exitCode: EXIT_CODES.FAIL, preUpgradeBackupDir: backupRes.backupDir };
+    writeInstanceState(targetDir, workingState);
+    log(`[PASS] 已完成升级前一致性备份（${backupRes.backupDir}）并以 --state-only 模式记录目标版本 ${newImageRef} (schema v${nextSchemaVer})。`);
+    return { exitCode: EXIT_CODES.OK, state: workingState, preUpgradeBackupDir: backupRes.backupDir };
   }
+
+  try {
+    await applyCompose(newImageRef, targetDir);
+    await verifyHealth(newImageRef, targetDir);
+  } catch (err) {
+    logError(`[FAIL] 升级启动或健康验收失败：${err.message}`);
+    const failedAtUtc = new Date().toISOString();
+
+    if (nextSchemaVer === verifiedSchema && verifiedImage) {
+      log('  -> 数据库结构版本未变化，正在自动切回上一已验证镜像并执行回退健康验收...');
+      workingState.pendingOperation.phase = 'auto-rolling-back';
+      writeInstanceState(targetDir, workingState);
+
+      try {
+        await applyCompose(verifiedImage, targetDir);
+        await verifyHealth(verifiedImage, targetDir);
+      } catch (rbErr) {
+        logError(`[FAIL] 自动回退后的健康验收同样失败：${rbErr.message}（状态已标记为 rollback-unhealthy，严禁假报恢复成功！）`);
+        workingState.pendingOperation.phase = 'rollback-unhealthy';
+        workingState.pendingOperation.rollbackError = rbErr.message;
+        workingState.lastFailedOperation = {
+          action: 'upgrade',
+          outcome: 'rollback-unhealthy',
+          fromImage: verifiedImage,
+          toImage: newImageRef,
+          fromSchema: verifiedSchema,
+          toSchema: nextSchemaVer,
+          schemaMayHaveChanged: false,
+          preUpgradeBackupDir: backupRes.backupDir,
+          error: err.message,
+          rollbackError: rbErr.message,
+          atUtc: failedAtUtc,
+        };
+        workingState.history = workingState.history || [];
+        workingState.history.push({ action: 'upgrade-auto-rollback-unhealthy', toImage: verifiedImage, error: rbErr.message, atUtc: failedAtUtc });
+        writeInstanceState(targetDir, workingState);
+        return {
+          exitCode: EXIT_CODES.FAIL,
+          preUpgradeBackupDir: backupRes.backupDir,
+          autoRollbackHealthy: false,
+          rollbackUnhealthy: true,
+          state: workingState,
+        };
+      }
+
+      // 自动回退且健康验收通过：保持 verified 为旧版本、清空 pendingOperation、记录失败升级历史
+      workingState.pendingOperation = null;
+      workingState.lastFailedOperation = {
+        action: 'upgrade',
+        outcome: 'auto-rolled-back-healthy',
+        fromImage: verifiedImage,
+        toImage: newImageRef,
+        fromSchema: verifiedSchema,
+        toSchema: nextSchemaVer,
+        schemaMayHaveChanged: false,
+        preUpgradeBackupDir: backupRes.backupDir,
+        error: err.message,
+        atUtc: failedAtUtc,
+      };
+      workingState.history = workingState.history || [];
+      workingState.history.push({ action: 'auto-rollback-verified-healthy', toImage: verifiedImage, atUtc: failedAtUtc });
+      writeInstanceState(targetDir, workingState);
+      log(`  [PASS] 自动回退至已验证镜像 ${verifiedImage} 且健康检查通过（原升级结果仍为 FAIL）。`);
+      return {
+        exitCode: EXIT_CODES.FAIL,
+        preUpgradeBackupDir: backupRes.backupDir,
+        autoRollbackHealthy: true,
+        state: workingState,
+      };
+    }
+
+    // 结构版本不兼容（nextSchemaVer > verifiedSchema）：严禁切回旧镜像直读可能已迁移的库！
+    logError(
+      `  -> 结构版本已尝试由 v${verifiedSchema} 升至 v${nextSchemaVer}，严禁仅切回旧镜像直读！请使用 rollback --restore-backup-dir "${backupRes.backupDir}" --restore-target-dir <空目录> 配套恢复。`
+    );
+    workingState.pendingOperation.phase = 'failed-schema-incompatible-requires-backup-restore';
+    workingState.pendingOperation.schemaMayHaveChanged = true;
+    workingState.lastFailedOperation = {
+      action: 'upgrade',
+      outcome: 'failed-schema-incompatible',
+      fromImage: verifiedImage,
+      toImage: newImageRef,
+      fromSchema: verifiedSchema,
+      toSchema: nextSchemaVer,
+      schemaMayHaveChanged: true,
+      preUpgradeBackupDir: backupRes.backupDir,
+      error: err.message,
+      atUtc: failedAtUtc,
+    };
+    workingState.history = workingState.history || [];
+    workingState.history.push({
+      action: 'upgrade-failed-schema-incompatible',
+      fromSchema: verifiedSchema,
+      toSchema: nextSchemaVer,
+      preUpgradeBackupDir: backupRes.backupDir,
+      atUtc: failedAtUtc,
+    });
+    writeInstanceState(targetDir, workingState);
+    return {
+      exitCode: EXIT_CODES.FAIL,
+      preUpgradeBackupDir: backupRes.backupDir,
+      schemaIncompatibleRequiresBackupRestore: true,
+      state: workingState,
+    };
+  }
+
+  // 3. 第二阶段提交：仅在启动与健康验收全部成功后才更新 verified 并清除 pendingOperation！
+  const committedAtUtc = new Date().toISOString();
+  workingState.previousVerified = {
+    image: verifiedImage,
+    schemaVersion: verifiedSchema,
+    instanceDir: targetDir,
+    verifiedAtUtc: workingState.verified?.verifiedAtUtc ?? null,
+  };
+  workingState.verified = {
+    image: newImageRef,
+    schemaVersion: nextSchemaVer,
+    instanceDir: targetDir,
+    verifiedAtUtc: committedAtUtc,
+  };
+  workingState.pendingOperation = null;
+  workingState.lastFailedOperation = null;
+  workingState.history = workingState.history || [];
+  workingState.history.push({
+    action: 'upgrade-verified',
+    fromImage: verifiedImage,
+    toImage: newImageRef,
+    fromSchema: verifiedSchema,
+    toSchema: nextSchemaVer,
+    preUpgradeBackupDir: backupRes.backupDir,
+    atUtc: committedAtUtc,
+  });
+  writeInstanceState(targetDir, workingState);
+
+  log(`[PASS] 实例 '${instanceName}' 升级至 ${newImageRef} (schema v${nextSchemaVer}) 成功并通过健康验收。`);
+  return { exitCode: EXIT_CODES.OK, state: workingState, preUpgradeBackupDir: backupRes.backupDir };
 }
 
+/**
+ * 两阶段安全回滚：
+ * - 综合 verified、pendingOperation 与 lastFailedOperation 计算有效最高结构版本，防止中断/失败的高版本升级被旧镜像直读；
+ * - 结构不兼容强制要求 --restore-backup-dir 与干净空目录 --restore-target-dir 配套恢复；
+ * - 先写 pendingOperation，仅在回滚部署与健康验收通过后才提交 verified 并清理 pendingOperation；绝不自动删卷。
+ */
 export async function runRollback({
   repoRoot,
   instanceName = 'prod',
@@ -928,10 +1792,12 @@ export async function runRollback({
   targetSchemaVersion = null,
   restoreBackupDir = null,
   restoreTargetDir = null,
+  hostDllPath = null,
   dryRun = false,
   stateOnly = false,
   nonInteractive = false,
   confirmValue = null,
+  runtimeHooks = null,
   io = {},
   log = console.log,
   logError = console.error,
@@ -943,35 +1809,52 @@ export async function runRollback({
     return { exitCode: EXIT_CODES.FAIL };
   }
 
-  const resolvedTargetImage = targetImageRef || state.previousImage;
+  const resolvedTargetImage = targetImageRef
+    || state.pendingOperation?.fromImage
+    || state.previousVerified?.image
+    || state.previousImage
+    || state.verified?.image;
   const pre = runOpsPreflight({ repoRoot, instanceName, instanceDir: targetDir, imageRef: resolvedTargetImage, log, logError });
   if (!pre.ok) return { exitCode: pre.exitCode };
 
-  const currentSchema = state.currentSchemaVersion ?? 1;
-  const resolvedTargetSchema = targetSchemaVersion !== null ? Number(targetSchemaVersion) : (state.previousSchemaVersion ?? currentSchema);
-  const schemaIncompatible = currentSchema > resolvedTargetSchema;
+  const verifiedSchema = state.verified?.schemaVersion ?? 1;
+  const pendingHighSchema = Math.max(
+    state.pendingOperation?.fromSchema ?? 0,
+    state.pendingOperation?.toSchema ?? 0
+  );
+  const failedHighSchema = state.lastFailedOperation?.schemaMayHaveChanged
+    ? Math.max(state.lastFailedOperation?.fromSchema ?? 0, state.lastFailedOperation?.toSchema ?? 0)
+    : 0;
+  const effectiveCurrentSchema = Math.max(verifiedSchema, pendingHighSchema, failedHighSchema);
+
+  const resolvedTargetSchema = targetSchemaVersion !== null
+    ? Number(targetSchemaVersion)
+    : (state.pendingOperation?.fromSchema ?? state.previousVerified?.schemaVersion ?? verifiedSchema);
+  const schemaIncompatible = effectiveCurrentSchema > resolvedTargetSchema;
 
   if (schemaIncompatible) {
     if (!restoreBackupDir || !restoreTargetDir) {
       logError(
-        `[FAIL] 检测到数据库结构不兼容（当前 schema v${currentSchema} > 目标 schema v${resolvedTargetSchema}）！严禁仅切换旧镜像回退，必须同时提供 --restore-backup-dir <升级前已校验备份> 与全新的空目录 --restore-target-dir <新目录> 配套恢复。`
+        `[FAIL] 检测到数据库结构可能不兼容（有效最高 schema v${effectiveCurrentSchema} > 回滚目标 schema v${resolvedTargetSchema}）！严禁仅切换旧镜像回退，必须同时提供 --restore-backup-dir <升级前已校验备份> 与全新空目录 --restore-target-dir <新目录> 配套恢复。`
       );
-      return { exitCode: EXIT_CODES.FAIL, schemaIncompatibleBlocked: true };
+      return { exitCode: EXIT_CODES.FAIL, schemaIncompatibleBlocked: true, effectiveCurrentSchema };
     }
-    const backupCheck = await verifyBackupPackage(restoreBackupDir, { requireDataFiles: true });
+    const backupCheck = await verifyBackupPackage(restoreBackupDir, { requireDataFiles: true, requireJsonExports: false });
     if (!backupCheck.ok) {
       for (const e of backupCheck.errors) logError(`[FAIL] ${e}`);
       return { exitCode: EXIT_CODES.FAIL };
     }
-    if ((backupCheck.manifest.schemaVersion ?? 0) > resolvedTargetSchema) {
+    const backupSchema = backupCheck.opsMeta?.schemaVersion ?? backupCheck.manifest.schemaVersion ?? 0;
+    if (backupSchema > resolvedTargetSchema) {
       logError(
-        `[FAIL] 指定的备份包结构版本（v${backupCheck.manifest.schemaVersion}）仍高于回退目标版本（v${resolvedTargetSchema}），拒绝不兼容恢复。`
+        `[FAIL] 指定的备份包结构版本（v${backupSchema}）仍高于回退目标版本（v${resolvedTargetSchema}），拒绝不兼容恢复。`
       );
       return { exitCode: EXIT_CODES.FAIL, schemaIncompatibleBlocked: true };
     }
   }
 
-  if (!stateOnly && !dryRun && !pre.dockerStatus.ready) {
+  const hasCustomRuntime = Boolean(runtimeHooks?.applyCompose && runtimeHooks?.verifyHealth);
+  if (!stateOnly && !hasCustomRuntime && !dryRun && !pre.dockerStatus.ready) {
     logError(`[BLOCKED] 缺少可用 Linux Docker / Compose 运行时（${pre.dockerStatus.reason}）。`);
     return { exitCode: EXIT_CODES.BLOCKED };
   }
@@ -979,14 +1862,15 @@ export async function runRollback({
   log('');
   log('--- 一键回滚核对清单 ---');
   log(`  实例标识     : ${instanceName} (${targetDir})`);
-  log(`  当前镜像     : ${state.currentImage} (schema v${currentSchema})`);
+  log(`  已验证状态   : ${state.verified?.image} (schema v${verifiedSchema}, 有效最高 schema v${effectiveCurrentSchema})`);
+  log(`  在途/中断态  : ${state.pendingOperation ? `${state.pendingOperation.action}/${state.pendingOperation.phase}` : '<无>'}`);
   log(`  回滚目标镜像 : ${resolvedTargetImage} (schema v${resolvedTargetSchema})`);
-  log(`  结构兼容性   : ${schemaIncompatible ? `不兼容 -> 强制配套备份恢复 (${restoreBackupDir} -> ${restoreTargetDir})` : '兼容 -> 可切回旧镜像（不删除任何卷或数据）'}`);
+  log(`  结构兼容性   : ${schemaIncompatible ? `不兼容 -> 强制配套备份恢复 (${restoreBackupDir} -> ${restoreTargetDir})` : '兼容 -> 可切回旧镜像并核验健康（不删除任何卷或数据）'}`);
   log('');
 
   if (dryRun) {
     log('[DRY-RUN] 回滚校验通过，未执行任何变更。');
-    return { exitCode: EXIT_CODES.OK, dryRun: true, schemaIncompatible };
+    return { exitCode: EXIT_CODES.OK, dryRun: true, schemaIncompatible, effectiveCurrentSchema };
   }
 
   const expected = nonInteractive ? `${instanceName}:${resolvedTargetImage}` : `ROLLBACK ${instanceName} ${resolvedTargetImage}`;
@@ -1002,59 +1886,135 @@ export async function runRollback({
     return { exitCode: EXIT_CODES.CANCELED, canceled: true };
   }
 
+  // 第一阶段落盘：写 rollback pendingOperation，未验证健康前不改写 verified
+  state.pendingOperation = {
+    action: 'rollback',
+    phase: schemaIncompatible ? 'restoring-backup' : 'applying-compose',
+    fromSchema: effectiveCurrentSchema,
+    toImage: resolvedTargetImage,
+    toSchema: resolvedTargetSchema,
+    restoreBackupDir: restoreBackupDir ? path.resolve(restoreBackupDir) : null,
+    restoreTargetDir: restoreTargetDir ? path.resolve(restoreTargetDir) : null,
+    startedAtUtc: new Date().toISOString(),
+  };
+  writeInstanceState(targetDir, state);
+
   let effectiveDir = targetDir;
   if (schemaIncompatible) {
-    const backupCheck = await verifyBackupPackage(restoreBackupDir, { requireDataFiles: true });
-    const backupId = backupCheck.manifest.backupId || backupCheck.manifest.packageId || path.basename(restoreBackupDir);
+    const backupCheck = await verifyBackupPackage(restoreBackupDir, { requireDataFiles: true, requireJsonExports: false });
+    const backupId = backupCheck.manifest.packageId || backupCheck.manifest.backupId || path.basename(restoreBackupDir);
     const restoreRes = await runRestore({
       repoRoot,
       backupDir: restoreBackupDir,
       targetInstanceName: `${instanceName}-rb`,
       targetInstanceDir: restoreTargetDir,
       mode: 'snapshot',
+      hostDllPath,
       nonInteractive: true,
       confirmValue: `${backupId}:${instanceName}-rb`,
       log,
       logError,
     });
     if (restoreRes.exitCode !== EXIT_CODES.OK) {
+      state.pendingOperation.phase = 'rollback-restore-failed';
+      writeInstanceState(targetDir, state);
       return restoreRes;
     }
     effectiveDir = path.resolve(restoreTargetDir);
-    const restoredState = readInstanceState(effectiveDir);
-    if (restoredState) {
-      restoredState.currentImage = resolvedTargetImage;
-      restoredState.currentSchemaVersion = resolvedTargetSchema;
-      writeInstanceState(effectiveDir, restoredState);
-    }
-  } else {
-    state.currentImage = resolvedTargetImage;
-    state.currentSchemaVersion = resolvedTargetSchema;
-    state.history = state.history || [];
-    state.history.push({ action: 'rollback', toImage: resolvedTargetImage, toSchema: resolvedTargetSchema, atUtc: new Date().toISOString() });
-    writeInstanceState(targetDir, state);
-  }
-
-  if (stateOnly) {
-    log(`[PASS] 已完成回滚状态与${schemaIncompatible ? '配套备份恢复' : '兼容镜像切换'}（目标目录：${effectiveDir}，零自动删卷）。`);
-    return { exitCode: EXIT_CODES.OK, effectiveDir, schemaIncompatible };
   }
 
   const composeEnv = {
     ...process.env,
-    COMPOSE_PROJECT_NAME: `owncore-${instanceName}`,
+    COMPOSE_PROJECT_NAME: state.composeProjectName || `owncore-${instanceName}`,
     OWNCORE_IMAGE: resolvedTargetImage,
     OWNCORE_INSTANCE_NAME: instanceName,
     OWNCORE_INSTANCE_DIR: effectiveDir,
     OWNCORE_SECRETS_FILE: path.join(targetDir, 'secrets.env'),
     OWNCORE_HOST_PORT: String(state.hostPort || 5080),
   };
-  runCommand('docker', ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'up', '-d', '--force-recreate'], {
-    cwd: repoRoot,
-    env: composeEnv,
-    capture: false,
-  });
-  await verifyLiveComposeEndpoints(repoRoot, composeEnv, log);
-  log(`[PASS] 回滚至 ${resolvedTargetImage} 完成并通过宿主机验收（绝未删除任何历史卷或备份）。`);
-  return { exitCode: EXIT_CODES.OK, effectiveDir, schemaIncompatible };
+
+  const applyCompose = runtimeHooks?.applyCompose
+    ? (img, dir) => runtimeHooks.applyCompose({ imageRef: img, instanceDir: dir, composeEnv })
+    : async (img, dir) => {
+        runCommand('docker', ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'up', '-d', '--force-recreate'], {
+          cwd: repoRoot,
+          env: { ...composeEnv, OWNCORE_IMAGE: img, OWNCORE_INSTANCE_DIR: dir },
+          capture: false,
+        });
+      };
+
+  const verifyHealth = runtimeHooks?.verifyHealth
+    ? (img, dir) => runtimeHooks.verifyHealth({ imageRef: img, instanceDir: dir, composeEnv })
+    : async (img, dir) => verifyLiveComposeEndpoints(repoRoot, { ...composeEnv, OWNCORE_IMAGE: img, OWNCORE_INSTANCE_DIR: dir }, log);
+
+  if (!stateOnly || hasCustomRuntime) {
+    state.pendingOperation.phase = 'applying-compose';
+    writeInstanceState(targetDir, state);
+    try {
+      await applyCompose(resolvedTargetImage, effectiveDir);
+      await verifyHealth(resolvedTargetImage, effectiveDir);
+    } catch (err) {
+      logError(`[FAIL] 回滚后启动或健康验收失败：${err.message}`);
+      state.pendingOperation.phase = 'rollback-unhealthy';
+      state.pendingOperation.rollbackError = err.message;
+      state.lastFailedOperation = {
+        action: 'rollback',
+        outcome: 'rollback-unhealthy',
+        fromSchema: effectiveCurrentSchema,
+        toImage: resolvedTargetImage,
+        toSchema: resolvedTargetSchema,
+        schemaMayHaveChanged: schemaIncompatible,
+        error: err.message,
+        atUtc: new Date().toISOString(),
+      };
+      writeInstanceState(targetDir, state);
+      return { exitCode: EXIT_CODES.FAIL, rollbackUnhealthy: true, effectiveDir, schemaIncompatible, state };
+    }
+  }
+
+  // 第二阶段提交：仅在健康验收通过（或显式 stateOnly）后提交 verified 并清空 pendingOperation
+  const committedAtUtc = new Date().toISOString();
+  if (schemaIncompatible) {
+    const restoredState = readInstanceState(effectiveDir);
+    if (restoredState) {
+      restoredState.verified = {
+        image: resolvedTargetImage,
+        schemaVersion: resolvedTargetSchema,
+        instanceDir: effectiveDir,
+        verifiedAtUtc: stateOnly && !hasCustomRuntime ? null : committedAtUtc,
+      };
+      restoredState.pendingOperation = null;
+      restoredState.lastFailedOperation = null;
+      restoredState.history = restoredState.history || [];
+      restoredState.history.push({ action: 'rollback-verified', toImage: resolvedTargetImage, toSchema: resolvedTargetSchema, atUtc: committedAtUtc });
+      writeInstanceState(effectiveDir, restoredState);
+    }
+    // 同步清理原实例目录的 pending 标记并记录已迁至回滚目标，不删除原目录卷与数据
+    state.pendingOperation = null;
+    state.lastFailedOperation = null;
+    state.history = state.history || [];
+    state.history.push({
+      action: 'rollback-migrated-to-clean-target',
+      toImage: resolvedTargetImage,
+      toSchema: resolvedTargetSchema,
+      effectiveDir,
+      atUtc: committedAtUtc,
+    });
+    writeInstanceState(targetDir, state);
+  } else {
+    state.verified = {
+      image: resolvedTargetImage,
+      schemaVersion: resolvedTargetSchema,
+      instanceDir: targetDir,
+      verifiedAtUtc: stateOnly && !hasCustomRuntime ? null : committedAtUtc,
+    };
+    state.pendingOperation = null;
+    state.lastFailedOperation = null;
+    state.history = state.history || [];
+    state.history.push({ action: 'rollback-verified', toImage: resolvedTargetImage, toSchema: resolvedTargetSchema, atUtc: committedAtUtc });
+    writeInstanceState(targetDir, state);
+  }
+
+  log(`[PASS] 回滚至 ${resolvedTargetImage} (schema v${resolvedTargetSchema}) 完成并通过验收（目标目录：${effectiveDir}，绝未删除任何历史卷或备份）。`);
+  return { exitCode: EXIT_CODES.OK, effectiveDir, schemaIncompatible, state: readInstanceState(effectiveDir) };
 }

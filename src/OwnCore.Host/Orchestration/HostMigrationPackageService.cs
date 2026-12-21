@@ -42,6 +42,7 @@ public sealed record MigrationPackageManifest(
     string AppVersion,
     string CommitSha,
     string BackupMode,
+    bool JsonRestoreCapable,
     bool IncludesSessions,
     bool IncludesSecrets,
     string SecretProtectionNote,
@@ -73,7 +74,9 @@ public sealed record MigrationRestoreResult(
 public sealed class HostMigrationPackageService
 {
     public const string ManifestFileName = "migration-manifest.json";
+    public const string SnapshotOnlyManifestFileName = "snapshot-only-manifest.json";
     public const string FullMigrationModeLabel = "full-consistent-migration";
+    public const string SnapshotOnlyModeLabel = "snapshot-only";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -95,6 +98,11 @@ public sealed class HostMigrationPackageService
         _auditLogger = auditLogger;
     }
 
+    private sealed class UnregisteredDiskModuleDescriptor(string moduleId) : IOwnCoreModuleDescriptorProvider
+    {
+        public ModuleDescriptor Descriptor { get; } = new(moduleId, "0.0.0-unregistered-disk", "1.0");
+    }
+
     public async Task<(MigrationPackageManifest Manifest, string PackageDirectory)> CreateMigrationPackageAsync(
         OwnCoreOptions sourceOptions,
         ModuleBootstrapPlan modulePlan,
@@ -104,6 +112,7 @@ public sealed class HostMigrationPackageService
         string appVersion = "0.1.0-candidate",
         string commitSha = "local",
         IReadOnlyList<ExternalStorageReferenceRecord>? externalStorageReferences = null,
+        bool preferOfflineMaintenanceSnapshots = false,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(sourceOptions);
@@ -160,9 +169,9 @@ public sealed class HostMigrationPackageService
                     var moduleId = enabled.Descriptor.ModuleId;
                     var srcPath = HostBackupOrchestrator.ResolveModuleDatabasePath(sourceDataDir, moduleId);
                     var dstPath = Path.Combine(dbDir, $"{moduleId}.db");
-                    var snap = await SqliteSingleDbBackupService
-                        .BackupEnabledDatabaseAsync(moduleId, srcPath, dstPath, ct)
-                        .ConfigureAwait(false);
+                    var snap = preferOfflineMaintenanceSnapshots
+                        ? await SqliteSingleDbBackupService.BackupDisabledDatabaseMaintenanceAsync(moduleId, srcPath, dstPath, ct).ConfigureAwait(false)
+                        : await SqliteSingleDbBackupService.BackupEnabledDatabaseAsync(moduleId, srcPath, dstPath, ct).ConfigureAwait(false);
                     snapshotResults.Add((enabled, true, snap));
                 }
 
@@ -176,6 +185,19 @@ public sealed class HostMigrationPackageService
                         .BackupDisabledDatabaseMaintenanceAsync(moduleId, srcPath, dstPath, ct)
                         .ConfigureAwait(false);
                     snapshotResults.Add((disabled, false, snap));
+                }
+
+                // 发现磁盘上存在但未在 modulePlan 注册的物理模块库：同一停写切面只读快照，且全量模式若缺导出器必 Fail-Closed
+                foreach (var extraMod in DiscoverUnregisteredDiskModules(sourceDataDir, modulePlan))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var moduleId = extraMod.Descriptor.ModuleId;
+                    var srcPath = HostBackupOrchestrator.ResolveModuleDatabasePath(sourceDataDir, moduleId);
+                    var dstPath = Path.Combine(dbDir, $"{moduleId}.db");
+                    var snap = await SqliteSingleDbBackupService
+                        .BackupDisabledDatabaseMaintenanceAsync(moduleId, srcPath, dstPath, ct)
+                        .ConfigureAwait(false);
+                    snapshotResults.Add((extraMod, false, snap));
                 }
 
                 // 同停写窗口拷贝附件目录，确保附件与 SQLite 引用处于同一时间切面
@@ -315,6 +337,7 @@ public sealed class HostMigrationPackageService
                 AppVersion: appVersion,
                 CommitSha: commitSha,
                 BackupMode: FullMigrationModeLabel,
+                JsonRestoreCapable: true,
                 IncludesSessions: false,
                 IncludesSecrets: false,
                 SecretProtectionNote: "Credentials and DataProtection keys are excluded by design; supply secrets separately via protected env/file on target host.",
@@ -370,16 +393,220 @@ public sealed class HostMigrationPackageService
         }
     }
 
+    /// <summary>
+    /// 显式仅快照一致性打包（绝不由全量备份默认降级触发）：
+    /// 在同一停写窗口内协调多库 SQLite Online Backup API 快照与 attachments/ 附件切面，
+    /// 仅产出 snapshot-only-manifest.json（backupMode="snapshot-only", jsonRestoreCapable=false），
+    /// 绝不产出 migration-manifest.json，防止纯 JSON 恢复误把仅快照包当作全量包。
+    /// </summary>
+    public async Task<(MigrationPackageManifest Manifest, string PackageDirectory)> CreateSnapshotOnlyPackageAsync(
+        OwnCoreOptions sourceOptions,
+        ModuleBootstrapPlan modulePlan,
+        string outputRootDirectory,
+        TimeSpan writeDrainTimeout,
+        string appVersion = "0.1.0-candidate",
+        string commitSha = "local",
+        IReadOnlyList<ExternalStorageReferenceRecord>? externalStorageReferences = null,
+        bool preferOfflineMaintenanceSnapshots = false,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sourceOptions);
+        ArgumentNullException.ThrowIfNull(modulePlan);
+        ct.ThrowIfCancellationRequested();
+
+        var nowUtc = _timeProvider.GetUtcNow();
+        var packageId = $"snp_{nowUtc:yyyyMMddTHHmmssZ}_{Guid.NewGuid():N}"[..36];
+        var packageDir = Path.Combine(Path.GetFullPath(outputRootDirectory), packageId);
+        var dbDir = Path.Combine(packageDir, "db");
+        var attachmentsDestDir = Path.Combine(packageDir, "attachments");
+        var configDir = Path.Combine(packageDir, "config");
+        var tempManifestPath = Path.Combine(packageDir, $"{SnapshotOnlyManifestFileName}.tmp");
+        var finalManifestPath = Path.Combine(packageDir, SnapshotOnlyManifestFileName);
+
+        var sourceDataDir = Path.GetFullPath(sourceOptions.DataDirectory);
+        var sourceAttachmentsDir = sourceOptions.ResolveAttachmentsDirectory();
+        var snapshotResults = new List<(IOwnCoreModuleDescriptorProvider Module, bool Enabled, SingleDbBackupResult Snap)>();
+        var attachmentEntries = new List<MigrationAttachmentEntry>();
+        var filesSha256 = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var completed = false;
+
+        _auditLogger?.Record("migration.snapshot_only.create", "started", "System", "Internal", $"packageId={packageId}");
+
+        try
+        {
+            using (await _writePauseGate.PauseNewWritesAndDrainAsync(writeDrainTimeout, ct).ConfigureAwait(false))
+            {
+                ct.ThrowIfCancellationRequested();
+                Directory.CreateDirectory(dbDir);
+                Directory.CreateDirectory(attachmentsDestDir);
+                Directory.CreateDirectory(configDir);
+
+                foreach (var enabled in modulePlan.EnabledModulesInOrder)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var moduleId = enabled.Descriptor.ModuleId;
+                    var srcPath = HostBackupOrchestrator.ResolveModuleDatabasePath(sourceDataDir, moduleId);
+                    var dstPath = Path.Combine(dbDir, $"{moduleId}.db");
+                    var snap = preferOfflineMaintenanceSnapshots
+                        ? await SqliteSingleDbBackupService.BackupDisabledDatabaseMaintenanceAsync(moduleId, srcPath, dstPath, ct).ConfigureAwait(false)
+                        : await SqliteSingleDbBackupService.BackupEnabledDatabaseAsync(moduleId, srcPath, dstPath, ct).ConfigureAwait(false);
+                    snapshotResults.Add((enabled, true, snap));
+                }
+
+                foreach (var disabled in modulePlan.DisabledModules)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var moduleId = disabled.Descriptor.ModuleId;
+                    var srcPath = HostBackupOrchestrator.ResolveModuleDatabasePath(sourceDataDir, moduleId);
+                    var dstPath = Path.Combine(dbDir, $"{moduleId}.db");
+                    var snap = await SqliteSingleDbBackupService
+                        .BackupDisabledDatabaseMaintenanceAsync(moduleId, srcPath, dstPath, ct)
+                        .ConfigureAwait(false);
+                    snapshotResults.Add((disabled, false, snap));
+                }
+
+                // 发现磁盘上存在但未在 modulePlan 注册的物理模块库：同一停写切面只读快照，且全量模式若缺导出器必 Fail-Closed
+                foreach (var extraMod in DiscoverUnregisteredDiskModules(sourceDataDir, modulePlan))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var moduleId = extraMod.Descriptor.ModuleId;
+                    var srcPath = HostBackupOrchestrator.ResolveModuleDatabasePath(sourceDataDir, moduleId);
+                    var dstPath = Path.Combine(dbDir, $"{moduleId}.db");
+                    var snap = await SqliteSingleDbBackupService
+                        .BackupDisabledDatabaseMaintenanceAsync(moduleId, srcPath, dstPath, ct)
+                        .ConfigureAwait(false);
+                    snapshotResults.Add((extraMod, false, snap));
+                }
+
+                if (Directory.Exists(sourceAttachmentsDir))
+                {
+                    foreach (var srcFile in Directory.GetFiles(sourceAttachmentsDir, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var relUnderAttachments = Path.GetRelativePath(sourceAttachmentsDir, srcFile).Replace('\\', '/');
+                        ValidateSafeRelativePath(relUnderAttachments);
+                        var dstFile = Path.Combine(attachmentsDestDir, relUnderAttachments.Replace('/', Path.DirectorySeparatorChar));
+                        Directory.CreateDirectory(Path.GetDirectoryName(dstFile)!);
+                        File.Copy(srcFile, dstFile, overwrite: false);
+                    }
+                }
+            }
+
+            if (Directory.Exists(attachmentsDestDir))
+            {
+                foreach (var copiedFile in Directory.GetFiles(attachmentsDestDir, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var relUnderAttachments = Path.GetRelativePath(attachmentsDestDir, copiedFile).Replace('\\', '/');
+                    var relInPackage = $"attachments/{relUnderAttachments}";
+                    var size = new FileInfo(copiedFile).Length;
+                    var hash = await SqliteSingleDbBackupService.ComputeSha256HexAsync(copiedFile, ct).ConfigureAwait(false);
+                    attachmentEntries.Add(new MigrationAttachmentEntry(relUnderAttachments, size, hash));
+                    filesSha256[relInPackage] = hash;
+                }
+            }
+
+            var sanitizedTemplate = BuildSanitizedConfigTemplate(sourceOptions, modulePlan);
+            var configRelPath = "config/owncore.template.json";
+            var configFullPath = Path.Combine(packageDir, configRelPath.Replace('/', Path.DirectorySeparatorChar));
+            await File.WriteAllBytesAsync(configFullPath, JsonSerializer.SerializeToUtf8Bytes(sanitizedTemplate, JsonOptions), ct).ConfigureAwait(false);
+            var configSha256 = await SqliteSingleDbBackupService.ComputeSha256HexAsync(configFullPath, ct).ConfigureAwait(false);
+            filesSha256[configRelPath] = configSha256;
+
+            var moduleEntries = new List<MigrationModuleEntry>(snapshotResults.Count);
+            foreach (var (moduleProvider, isEnabled, snap) in snapshotResults)
+            {
+                string? snapRelPath = null;
+                if (snap.DatabaseFileExisted && snap.Sha256Hex is not null)
+                {
+                    snapRelPath = $"db/{snap.ModuleId}.db";
+                    filesSha256[snapRelPath] = snap.Sha256Hex;
+                }
+
+                var modeLabel = snap.LifecycleMode == ModuleBackupLifecycleMode.EnabledLiveSnapshot
+                    ? "enabled-live-snapshot"
+                    : "disabled-offline-snapshot";
+
+                moduleEntries.Add(new MigrationModuleEntry(
+                    snap.ModuleId,
+                    moduleProvider.Descriptor.Version,
+                    moduleProvider.Descriptor.ContractVersion,
+                    isEnabled,
+                    modeLabel,
+                    snap.DatabaseFileExisted,
+                    snap.HighestAppliedMigrationVersion,
+                    snapRelPath,
+                    snap.Sha256Hex,
+                    snap.DatabaseFileExisted ? "skipped-snapshot-only" : "no-database",
+                    null,
+                    null));
+            }
+
+            var manifest = new MigrationPackageManifest(
+                PackageSchemaVersion: 1,
+                PackageId: packageId,
+                CreatedAtUtc: nowUtc,
+                SourceInstanceName: sourceOptions.InstanceName,
+                AppVersion: appVersion,
+                CommitSha: commitSha,
+                BackupMode: SnapshotOnlyModeLabel,
+                JsonRestoreCapable: false,
+                IncludesSessions: false,
+                IncludesSecrets: false,
+                SecretProtectionNote: "Credentials and DataProtection keys are excluded; snapshot-only backup is NOT eligible for pure JSON restore.",
+                ConfigTemplateRelativePath: configRelPath,
+                ConfigTemplateSha256: configSha256,
+                Modules: moduleEntries,
+                Attachments: attachmentEntries,
+                ExternalStorageReferences: externalStorageReferences ?? Array.Empty<ExternalStorageReferenceRecord>(),
+                FilesSha256: filesSha256);
+
+            await File.WriteAllBytesAsync(tempManifestPath, JsonSerializer.SerializeToUtf8Bytes(manifest, JsonOptions), ct).ConfigureAwait(false);
+            File.Move(tempManifestPath, finalManifestPath, overwrite: true);
+            completed = true;
+            _auditLogger?.Record("migration.snapshot_only.create", "succeeded", "System", "Internal", $"packageId={packageId}");
+            return (manifest, packageDir);
+        }
+        catch (Exception ex)
+        {
+            _auditLogger?.Record("migration.snapshot_only.create", "failed", "System", "Internal", $"packageId={packageId}; error={ex.GetType().Name}");
+            throw;
+        }
+        finally
+        {
+            if (!completed)
+            {
+                if (File.Exists(tempManifestPath))
+                {
+                    try { File.Delete(tempManifestPath); } catch { /* ignore */ }
+                }
+
+                if (File.Exists(finalManifestPath))
+                {
+                    try { File.Delete(finalManifestPath); } catch { /* ignore */ }
+                }
+            }
+        }
+    }
+
     public static async Task<MigrationPackageManifest> ValidateMigrationPackageAsync(
         string packageDirectory,
         bool requireSnapshotsPresent = true,
+        bool requireJsonExportsPresent = true,
         CancellationToken ct = default)
     {
         var fullPkgDir = Path.GetFullPath(packageDirectory);
-        var manifestPath = Path.Combine(fullPkgDir, ManifestFileName);
-        if (!File.Exists(manifestPath))
+        var fullManifestPath = Path.Combine(fullPkgDir, ManifestFileName);
+        var snapOnlyManifestPath = Path.Combine(fullPkgDir, SnapshotOnlyManifestFileName);
+        var manifestPath = File.Exists(fullManifestPath)
+            ? fullManifestPath
+            : (!requireJsonExportsPresent && File.Exists(snapOnlyManifestPath) ? snapOnlyManifestPath : null);
+        if (manifestPath is null)
         {
-            throw new InvalidOperationException($"Migration package manifest not found: '{manifestPath}'.");
+            throw new InvalidOperationException(
+                requireJsonExportsPresent
+                    ? $"Full consistent migration manifest '{ManifestFileName}' not found in '{fullPkgDir}' (snapshot-only backups cannot be used for JSON restore)."
+                    : $"Migration package manifest not found in '{fullPkgDir}'.");
         }
 
         MigrationPackageManifest manifest;
@@ -397,6 +624,12 @@ public sealed class HostMigrationPackageService
         if (manifest.PackageSchemaVersion != 1)
         {
             throw new InvalidOperationException($"Unsupported migration packageSchemaVersion: {manifest.PackageSchemaVersion}.");
+        }
+
+        if (requireJsonExportsPresent && (!manifest.JsonRestoreCapable || !string.Equals(manifest.BackupMode, FullMigrationModeLabel, StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException(
+                $"Backup package '{manifest.PackageId}' (mode='{manifest.BackupMode}', jsonRestoreCapable={manifest.JsonRestoreCapable}) is not eligible for pure JSON restore.");
         }
 
         if (manifest.IncludesSessions || manifest.IncludesSecrets)
@@ -466,20 +699,23 @@ public sealed class HostMigrationPackageService
                     }
                 }
 
-                if (!string.Equals(mod.ExportStatus, "exported", StringComparison.Ordinal)
-                    || string.IsNullOrWhiteSpace(mod.ExportRelativePath)
-                    || string.IsNullOrWhiteSpace(mod.ExportSha256))
+                if (requireJsonExportsPresent)
                 {
-                    throw new InvalidOperationException($"Module '{mod.ModuleId}' missing canonical JSON export metadata.");
-                }
+                    if (!string.Equals(mod.ExportStatus, "exported", StringComparison.Ordinal)
+                        || string.IsNullOrWhiteSpace(mod.ExportRelativePath)
+                        || string.IsNullOrWhiteSpace(mod.ExportSha256))
+                    {
+                        throw new InvalidOperationException($"Module '{mod.ModuleId}' missing canonical JSON export metadata.");
+                    }
 
-                var exportFull = ResolveContainmentPath(fullPkgDir, mod.ExportRelativePath);
-                var validatedHash = await HostBackupOrchestrator
-                    .ValidateAndHashUtf8JsonExportAsync(mod.ModuleId, exportFull, ct)
-                    .ConfigureAwait(false);
-                if (!string.Equals(validatedHash, mod.ExportSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException($"Canonical JSON export hash mismatch for module '{mod.ModuleId}'.");
+                    var exportFull = ResolveContainmentPath(fullPkgDir, mod.ExportRelativePath);
+                    var validatedHash = await HostBackupOrchestrator
+                        .ValidateAndHashUtf8JsonExportAsync(mod.ModuleId, exportFull, ct)
+                        .ConfigureAwait(false);
+                    if (!string.Equals(validatedHash, mod.ExportSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException($"Canonical JSON export hash mismatch for module '{mod.ModuleId}'.");
+                    }
                 }
             }
         }
@@ -496,7 +732,7 @@ public sealed class HostMigrationPackageService
         string targetInstanceName,
         CancellationToken ct = default)
     {
-        var manifest = await ValidateMigrationPackageAsync(packageDirectory, requireSnapshotsPresent: true, ct).ConfigureAwait(false);
+        var manifest = await ValidateMigrationPackageAsync(packageDirectory, requireSnapshotsPresent: true, requireJsonExportsPresent: false, ct).ConfigureAwait(false);
         var targetRoot = EnsureEmptyTargetInstanceDirectory(emptyTargetInstanceRoot);
         var fullPkgDir = Path.GetFullPath(packageDirectory);
 
@@ -585,8 +821,8 @@ public sealed class HostMigrationPackageService
     {
         ArgumentNullException.ThrowIfNull(createCleanStoreImporterForModule);
 
-        // requireSnapshotsPresent=false：即便物理移除 db/ 目录，纯 JSON 恢复也必须完整工作，彻底证明零 .db 复制依赖
-        var manifest = await ValidateMigrationPackageAsync(packageDirectory, requireSnapshotsPresent: false, ct).ConfigureAwait(false);
+        // requireSnapshotsPresent=false, requireJsonExportsPresent=true：即便物理移除 db/ 目录，纯 JSON 恢复也必须完整工作，且拒绝仅快照或缺失/部分导出包
+        var manifest = await ValidateMigrationPackageAsync(packageDirectory, requireSnapshotsPresent: false, requireJsonExportsPresent: true, ct).ConfigureAwait(false);
         var targetRoot = EnsureEmptyTargetInstanceDirectory(emptyTargetInstanceRoot);
         var fullPkgDir = Path.GetFullPath(packageDirectory);
 
@@ -596,61 +832,78 @@ public sealed class HostMigrationPackageService
         var logsDir = Path.Combine(targetRoot, "logs");
         var tmpDir = Path.Combine(targetRoot, "tmp");
 
-        Directory.CreateDirectory(dataDir);
-        Directory.CreateDirectory(attachmentsDir);
-        Directory.CreateDirectory(backupsDir);
-        Directory.CreateDirectory(logsDir);
-        Directory.CreateDirectory(tmpDir);
-
-        var restoredModules = 0;
-        var restoredDisabled = 0;
-
-        foreach (var mod in manifest.Modules)
+        var restoredCompleted = false;
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            if (!mod.DatabaseExisted)
+            Directory.CreateDirectory(dataDir);
+            Directory.CreateDirectory(attachmentsDir);
+            Directory.CreateDirectory(backupsDir);
+            Directory.CreateDirectory(logsDir);
+            Directory.CreateDirectory(tmpDir);
+
+            var restoredModules = 0;
+            var restoredDisabled = 0;
+
+            foreach (var mod in manifest.Modules)
             {
-                continue;
+                ct.ThrowIfCancellationRequested();
+                if (!mod.DatabaseExisted)
+                {
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(mod.ExportRelativePath))
+                {
+                    throw new InvalidOperationException($"Module '{mod.ModuleId}' has no canonical JSON export path.");
+                }
+
+                var exportFull = ResolveContainmentPath(fullPkgDir, mod.ExportRelativePath);
+                var targetDbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDir, mod.ModuleId);
+                var importer = createCleanStoreImporterForModule(mod.ModuleId, targetDbPath)
+                    ?? throw new InvalidOperationException($"No JSON importer provided for module '{mod.ModuleId}'.");
+
+                if (!string.Equals(importer.ModuleId, mod.ModuleId, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException($"JSON importer ModuleId mismatch for '{mod.ModuleId}'.");
+                }
+
+                await using (var jsonStream = File.OpenRead(exportFull))
+                {
+                    await importer.ImportIntoCleanStoreAsync(jsonStream, ct).ConfigureAwait(false);
+                }
+
+                restoredModules++;
+                if (!mod.Enabled)
+                {
+                    restoredDisabled++;
+                }
             }
 
-            if (string.IsNullOrWhiteSpace(mod.ExportRelativePath))
-            {
-                throw new InvalidOperationException($"Module '{mod.ModuleId}' has no canonical JSON export path.");
-            }
+            var restoredAttachments = await RestoreAttachmentsAsync(fullPkgDir, attachmentsDir, manifest.Attachments, ct).ConfigureAwait(false);
+            await WriteRestoredInstanceConfigAsync(fullPkgDir, targetRoot, targetInstanceName, manifest, ct).ConfigureAwait(false);
+            restoredCompleted = true;
 
-            var exportFull = ResolveContainmentPath(fullPkgDir, mod.ExportRelativePath);
-            var targetDbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDir, mod.ModuleId);
-            var importer = createCleanStoreImporterForModule(mod.ModuleId, targetDbPath)
-                ?? throw new InvalidOperationException($"No JSON importer provided for module '{mod.ModuleId}'.");
-
-            if (!string.Equals(importer.ModuleId, mod.ModuleId, StringComparison.Ordinal))
+            return new MigrationRestoreResult(
+                RestoreMode: "canonical-json-only",
+                PackageId: manifest.PackageId,
+                TargetInstanceRoot: targetRoot,
+                RestoredModuleCount: restoredModules,
+                RestoredDisabledModuleCount: restoredDisabled,
+                RestoredAttachmentCount: restoredAttachments,
+                CopiedAnySqliteDatabaseFile: false);
+        }
+        finally
+        {
+            if (!restoredCompleted)
             {
-                throw new InvalidOperationException($"JSON importer ModuleId mismatch for '{mod.ModuleId}'.");
-            }
-
-            await using (var jsonStream = File.OpenRead(exportFull))
-            {
-                await importer.ImportIntoCleanStoreAsync(jsonStream, ct).ConfigureAwait(false);
-            }
-
-            restoredModules++;
-            if (!mod.Enabled)
-            {
-                restoredDisabled++;
+                // 任何导入或写入失败时清理未完成的可用标记，杜绝留下半成品 owncore.json
+                var partialConfig = Path.Combine(targetRoot, "owncore.json");
+                if (File.Exists(partialConfig))
+                {
+                    try { File.Delete(partialConfig); } catch { /* ignore */ }
+                }
             }
         }
-
-        var restoredAttachments = await RestoreAttachmentsAsync(fullPkgDir, attachmentsDir, manifest.Attachments, ct).ConfigureAwait(false);
-        await WriteRestoredInstanceConfigAsync(fullPkgDir, targetRoot, targetInstanceName, manifest, ct).ConfigureAwait(false);
-
-        return new MigrationRestoreResult(
-            RestoreMode: "canonical-json-only",
-            PackageId: manifest.PackageId,
-            TargetInstanceRoot: targetRoot,
-            RestoredModuleCount: restoredModules,
-            RestoredDisabledModuleCount: restoredDisabled,
-            RestoredAttachmentCount: restoredAttachments,
-            CopiedAnySqliteDatabaseFile: false);
     }
 
     private static async Task<int> RestoreAttachmentsAsync(
@@ -849,6 +1102,39 @@ public sealed class HostMigrationPackageService
         {
             throw new InvalidOperationException($"Path traversal forbidden in migration manifest: '{relativePath}'.");
         }
+    }
+
+    private static IReadOnlyList<IOwnCoreModuleDescriptorProvider> DiscoverUnregisteredDiskModules(
+        string sourceDataDir,
+        ModuleBootstrapPlan modulePlan)
+    {
+        if (!Directory.Exists(sourceDataDir))
+        {
+            return Array.Empty<IOwnCoreModuleDescriptorProvider>();
+        }
+
+        var known = new HashSet<string>(
+            modulePlan.EnabledModulesInOrder.Select(m => m.Descriptor.ModuleId)
+                .Concat(modulePlan.DisabledModules.Select(m => m.Descriptor.ModuleId)),
+            StringComparer.Ordinal);
+
+        var discovered = new List<IOwnCoreModuleDescriptorProvider>();
+        foreach (var subDir in Directory.GetDirectories(sourceDataDir).OrderBy(d => d, StringComparer.Ordinal))
+        {
+            var modId = Path.GetFileName(subDir);
+            if (known.Contains(modId) || !ModuleIdFormat.IsValid(modId))
+            {
+                continue;
+            }
+
+            var dbPath = Path.Combine(subDir, $"{modId}.db");
+            if (File.Exists(dbPath))
+            {
+                discovered.Add(new UnregisteredDiskModuleDescriptor(modId));
+            }
+        }
+
+        return discovered;
     }
 
     private static string ResolveContainmentPath(string rootDir, string relativePath)

@@ -16,9 +16,9 @@
   attachments/                   # 挂载至 /app/attachments:rw（托管附件，与多库同一停写切面备份）
   backups/                       # 挂载至 /app/backups:rw（一致性备份与迁移包）
     <backupId>/
-      migration-manifest.json    # 或 manifest.json / ops-backup-manifest.json
+      migration-manifest.json    # full-consistent（jsonRestoreCapable=true）；显式 snapshot-only 仅产出 snapshot-only-manifest.json（jsonRestoreCapable=false）
       config/owncore.template.json
-      db/                        # 独立恢复路径 A：SQLite Backup API 一致性快照
+      db/                        # 独立恢复路径 A：SQLite Online Backup API 一致性快照（合并未 checkpoint -wal）
       export/                    # 独立恢复路径 B：引擎无关 Canonical JSON 结构化导出
       attachments/               # 同切面附件副本
   logs/                          # 挂载至 /app/logs:rw（真实落盘、脱敏、按大小轮转与限额保留）
@@ -70,16 +70,18 @@ bash scripts/owncore-ops.sh preflight --instance prod --image ghcr.io/pikachucn/
 bash scripts/owncore-ops.sh deploy --instance prod --image ghcr.io/pikachucn/owncore:v0.1.0 --port 5080 --dry-run
 bash scripts/owncore-ops.sh deploy --instance prod --image ghcr.io/pikachucn/owncore:v0.1.0 --port 5080
 
-# 4. 一键一致性备份（SHA-256 复验，不含会话与 secrets.env）
-bash scripts/owncore-ops.sh backup --instance prod
+# 4. 一致性备份（严禁对活库裸拷：支持 --backup-source live-host 走 Host 停写端点，或 --backup-source cold-stopped 排他锁冷备）
+#    默认 --backup-mode full-consistent：存在无导出器的物理库时必 Fail-Closed；仅快照请显式 --backup-mode snapshot-only
+bash scripts/owncore-ops.sh backup --instance prod --backup-source live-host --host-url http://127.0.0.1:5080 --backup-mode full-consistent
+bash scripts/owncore-ops.sh backup --instance prod --backup-source cold-stopped --backup-mode snapshot-only
 
-# 5. 一键升级（升级前强制备份并校验；失败时仅在结构兼容时切回旧镜像，不兼容则要求配套备份恢复）
+# 5. 两阶段一键升级（升级前强制一致备份；先落盘 pendingOperation，待启动与健康验证通过后提交 verified；兼容失败自动回退并验健康，不兼容禁切旧镜像）
 bash scripts/owncore-ops.sh upgrade --instance prod --image ghcr.io/pikachucn/owncore:v0.2.0 --target-schema-version 2
 
-# 6. 一键恢复至全新空目录（支持 --mode snapshot 或 --mode json-export，后者严禁复制任何 .db）
+# 6. 一键恢复至全新空目录（写目标前先完成全量清单/模式/SHA-256 校验；json-export 必须接入真实模块导入器并经读回核验，绝不复制 .db 或假冒 inbox）
 bash scripts/owncore-ops.sh restore --backup-dir instances/prod/backups/<id> --target-instance prod-restored --target-dir instances/prod-restored --mode snapshot
 
-# 7. 一键安全回滚（结构不兼容时强制拒绝仅切旧镜像，要求 --restore-backup-dir 与空目录 --restore-target-dir；绝不自动删卷）
+# 7. 两阶段安全回滚（结合 verified 与 pending/failed 最高结构版本判断兼容性；不兼容强制要求配套备份与空目录；回滚后同样验证健康；绝不自动删卷）
 bash scripts/owncore-ops.sh rollback --instance prod --image ghcr.io/pikachucn/owncore:v0.1.0 --target-schema-version 1 \
   --restore-backup-dir instances/prod/backups/<pre-upgrade-id> --restore-target-dir instances/prod-rollback-v1
 ```
@@ -87,11 +89,12 @@ bash scripts/owncore-ops.sh rollback --instance prod --image ghcr.io/pikachucn/o
 ## 5. 一致性迁移、双空实例独立恢复与异地副本
 
 ### 迁移包结构与一致性保障
-`HostMigrationPackageService` 在同一停写窗口（`WritePauseGate`，默认等待在途写事务最多 10 秒）内同步完成全部启用/禁用模块 SQLite Backup API 快照与 `attachments/` 目录切面拷贝，随即释放停写；之后逐模块执行结构化 Canonical JSON 导出并复用流式单值完整 UTF-8 JSON 校验，最后原子写入 `migration-manifest.json`（含配置模板、模块启停及版本、结构迁移版本、附件及外部存储引用、全文件 `filesSha256`，且严格 `includesSessions=false`、`includesSecrets=false`）。
+- **活机一致性备份端点**（`POST /api/system/maintenance/migration-backup`，仅 Owner / `system.backup.execute` 能力）：`HostMigrationPackageService` 在统一 `WritePauseGate` 停写窗口内同步完成全部启用/禁用及磁盘已有模块库的 SQLite Online Backup API 快照（含未 checkpoint `-wal`）与 `attachments/` 附件切面拷贝，随即释放停写；之后逐模块执行结构化 Canonical JSON 导出并复用流式单值完整 UTF-8 JSON 校验，最后原子写入 `migration-manifest.json`（`jsonRestoreCapable=true`、`includesSessions=false`、`includesSecrets=false`）。若存在无导出器的物理库，默认 `full-consistent` 必然返回 `409 BACKUP_INCOMPLETE` Fail-Closed；仅在显式指定 `snapshot-only` 时产出 `snapshot-only-manifest.json`（`jsonRestoreCapable=false`），绝不冒充全量清单。
+- **停机排他锁冷备**（`OwnCore.Host.dll --ops-maintenance cold-backup`）：Host 启动期与冷备进程共享 OS 级独占文件锁 `data/.owncore-host.lock`（置于可写 `data/` 目录内以兼容 `read_only` Docker 容器）。活 Host 运行时冷备必然非零拒绝；停机后冷备通过隔离暂存合并未 checkpoint `-wal` 且绝不改写源库。
 
 ### 双空实例独立恢复
-- **空实例 A（纯快照恢复）**：仅凭 `db/*.db` + `attachments/` + `config/owncore.template.json` 恢复至空目录，逐库执行 SHA-256 与只读 `PRAGMA integrity_check`；禁用模块物理库完整保留且启动时零业务激活。
-- **空实例 B（纯 Canonical JSON 恢复）**：**严格禁止读取或复制任何 `.db` 文件**（Verifier 自动化测试会先物理删除拷贝包内的 `db/` 目录再执行恢复），仅凭 `export/*.export.json` 重建模块库并恢复附件与脱敏配置。
+- **空实例 A（纯快照恢复）**：写目标前先核验清单与全部 SHA-256；仅凭 `db/*.db` + `attachments/` + `config/owncore.template.json` 恢复至空目录，逐库执行只读 `PRAGMA integrity_check`；禁用模块物理库完整保留且启动时零业务激活。
+- **空实例 B（纯 Canonical JSON 恢复）**：**写目标前强制拒绝 `snapshot-only` 包、缺失/部分/损坏导出包**，并**严格禁止读取或复制任何 `.db` 文件**（自动化测试先物理删除 `db/` 目录再通过 CLI 执行恢复），通过真实模块导入器（`ImportIntoCleanStoreAsync`）重建全部模块库（含合法空集合 `[]` 与禁用模块）、恢复附件与脱敏配置，并经新实例启动读回验证通过后才写入可用标记（失败时自动清理 `owncore.json` / `instance-state.json`）。
 - 两条路径均验证：源实例字节级不变、损坏包与非空目标目录 Fail-Closed 拒绝、历史会话 Cookie 与旧凭据绝不复活。
 
 ### 同机模拟迁移 vs 真实异机迁移差异

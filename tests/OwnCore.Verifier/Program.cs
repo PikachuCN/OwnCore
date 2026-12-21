@@ -1,6 +1,11 @@
 using OwnCore.Verifier;
 using OwnCore.Verifier.Suites;
 
+if (args.Length > 0 && string.Equals(args[0], "--ops-fixture-cli", StringComparison.OrdinalIgnoreCase))
+{
+    return await OpsFixtureCli.RunAsync(args[1..]);
+}
+
 static string ResolveRepoRoot()
 {
     var dir = new DirectoryInfo(Directory.GetCurrentDirectory());

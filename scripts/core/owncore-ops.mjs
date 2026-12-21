@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { EXIT_CODES, findRepoRoot, parseCliArgs, promptLine } from './lib/common.mjs';
 import {
+  BACKUP_MODES,
+  BACKUP_SOURCES,
   runBackup,
   runDeploy,
   runOpsPreflight,
@@ -21,12 +23,13 @@ function printHelp() {
   preflight         预检路径、磁盘空间、固定镜像版本、目录权限、实例标识与 Docker/Compose 状态
   validate-compose  静态安全校验 compose.yaml、脱敏配置、凭据模板与插件扩展示例
   deploy            一键部署（默认拒绝非空目标、禁止 :latest、支持 --dry-run / --init-only）
-  upgrade           一键升级（升级前强制备份校验、失败按结构兼容性安全回退、支持 --dry-run）
-  backup            一键一致性运维备份（data + attachments + 脱敏配置模板 + SHA-256 复验，不含会话与凭据）
-  restore           一键恢复（默认拒绝非空目标、拒绝损坏包、支持 --mode snapshot|json-export、原实例不变）
-  rollback          一键回滚（结构不兼容强制拒绝仅切旧镜像，要求配套备份恢复；禁止自动删卷）
+  upgrade           两阶段一键升级（升级前强制一致性备份；健康验收通过后才提交 verified；失败按结构兼容性安全回退并验证健康）
+  backup            一致性运维备份（--backup-source live-host|cold-stopped，--backup-mode full-consistent|snapshot-only）
+  restore           一键恢复（默认拒绝非空目标、先全量校验再写盘；--mode snapshot|json-export；json-export 需真实导入器并读回核验）
+  rollback          两阶段安全回滚（结构不兼容或中断升级禁止仅切旧镜像，须配套备份恢复至空目录；禁止自动删卷）
 
 安全边界:
+  - 严禁对活库执行裸文件遍历拷贝；严禁将缺导出器的备份标注为全量；严禁以复制到 inbox 冒充 JSON 导入。
   - 严禁默认覆盖非空目标；严禁自动删除卷或清理无关 Docker 对象；严禁使用 :latest。
   - 所有失败返回非零退出码（1=失败，2=阻塞/缺参数，130=用户取消）。`);
 }
@@ -43,7 +46,7 @@ async function runInteractiveMenu(repoRoot) {
     console.log('  3) 一键部署（先预演 dry-run）');
     console.log('  4) 一键部署（初始化并部署隔离实例）');
     console.log('  5) 一键一致性备份 (backup)');
-    console.log('  6) 一键升级（强制先备份再升级）');
+    console.log('  6) 一键升级（强制先一致备份再升级）');
     console.log('  7) 一键恢复至全新空实例 (restore)');
     console.log('  8) 一键安全回滚 (rollback)');
     console.log('  0) 退出');
@@ -70,7 +73,10 @@ async function runInteractiveMenu(repoRoot) {
       console.log(`结果退出码：${res.exitCode}`);
     } else if (choice === '5') {
       const inst = (await promptLine('实例标识（默认 prod）: ')).trim() || 'prod';
-      const res = await runBackup({ repoRoot, instanceName: inst });
+      const mode = (await promptLine('备份模式 [full-consistent / snapshot-only]（默认 full-consistent）: ')).trim() || BACKUP_MODES.FULL_CONSISTENT;
+      const source = (await promptLine('备份来源 [auto / live-host / cold-stopped]（默认 auto）: ')).trim() || BACKUP_SOURCES.AUTO;
+      const hostUrl = source === 'live-host' ? (await promptLine('活机 Host 地址（如 http://127.0.0.1:5080）: ')).trim() : null;
+      const res = await runBackup({ repoRoot, instanceName: inst, backupMode: mode, backupSource: source, hostUrl });
       console.log(`结果退出码：${res.exitCode}`);
     } else if (choice === '6') {
       const inst = (await promptLine('实例标识（默认 prod）: ')).trim() || 'prod';
@@ -86,7 +92,7 @@ async function runInteractiveMenu(repoRoot) {
       console.log(`结果退出码：${res.exitCode}`);
     } else if (choice === '8') {
       const inst = (await promptLine('实例标识（默认 prod）: ')).trim() || 'prod';
-      const targetImg = (await promptLine('回滚目标镜像（留空使用上次记录的 previousImage）: ')).trim() || null;
+      const targetImg = (await promptLine('回滚目标镜像（留空使用上次已验证版本）: ')).trim() || null;
       const res = await runRollback({ repoRoot, instanceName: inst, targetImageRef: targetImg });
       console.log(`结果退出码：${res.exitCode}`);
     } else {
@@ -158,6 +164,12 @@ async function main() {
         instanceDir: typeof flags['instance-dir'] === 'string' ? flags['instance-dir'] : null,
         outputDir: typeof flags['output-dir'] === 'string' ? flags['output-dir'] : null,
         schemaVersion: flags['schema-version'] !== undefined ? Number(flags['schema-version']) : null,
+        backupMode: typeof flags['backup-mode'] === 'string' ? flags['backup-mode'] : BACKUP_MODES.FULL_CONSISTENT,
+        backupSource: typeof flags['backup-source'] === 'string' ? flags['backup-source'] : BACKUP_SOURCES.AUTO,
+        hostUrl: typeof flags['host-url'] === 'string' ? flags['host-url'] : null,
+        apiToken: typeof flags['api-token'] === 'string' ? flags['api-token'] : null,
+        hostDllPath: typeof flags['host-dll'] === 'string' ? flags['host-dll'] : null,
+        coldBackupFixtureDll: typeof flags['cold-backup-fixture-dll'] === 'string' ? flags['cold-backup-fixture-dll'] : null,
         dryRun: Boolean(flags['dry-run']),
       });
       process.exit(res.exitCode);
@@ -174,6 +186,12 @@ async function main() {
         targetInstanceName: flags['target-instance'],
         targetInstanceDir: flags['target-dir'],
         mode: typeof flags.mode === 'string' ? flags.mode : 'snapshot',
+        hostDllPath: typeof flags['host-dll'] === 'string' ? flags['host-dll'] : null,
+        jsonImporterDll: typeof flags['json-importer-dll'] === 'string' ? flags['json-importer-dll'] : null,
+        verifyRestoredDll: typeof flags['verify-restored-dll'] === 'string' ? flags['verify-restored-dll'] : null,
+        verifyOwnerSecret: typeof flags['verify-owner-secret'] === 'string' ? flags['verify-owner-secret'] : 'fixture-owner-secret',
+        verifyExpectedAlphaMin: flags['verify-expect-alpha-min'] !== undefined ? Number(flags['verify-expect-alpha-min']) : null,
+        verifyStaleCookie: typeof flags['verify-stale-cookie'] === 'string' ? flags['verify-stale-cookie'] : null,
         dryRun: Boolean(flags['dry-run']),
         nonInteractive: Boolean(flags['non-interactive']),
         confirmValue: typeof flags['confirm-restore'] === 'string' ? flags['confirm-restore'] : null,
@@ -188,6 +206,12 @@ async function main() {
         instanceDir: typeof flags['instance-dir'] === 'string' ? flags['instance-dir'] : null,
         newImageRef: typeof flags.image === 'string' ? flags.image : '',
         targetSchemaVersion: flags['target-schema-version'] !== undefined ? Number(flags['target-schema-version']) : null,
+        backupMode: typeof flags['backup-mode'] === 'string' ? flags['backup-mode'] : BACKUP_MODES.FULL_CONSISTENT,
+        backupSource: typeof flags['backup-source'] === 'string' ? flags['backup-source'] : BACKUP_SOURCES.AUTO,
+        hostUrl: typeof flags['host-url'] === 'string' ? flags['host-url'] : null,
+        apiToken: typeof flags['api-token'] === 'string' ? flags['api-token'] : null,
+        hostDllPath: typeof flags['host-dll'] === 'string' ? flags['host-dll'] : null,
+        coldBackupFixtureDll: typeof flags['cold-backup-fixture-dll'] === 'string' ? flags['cold-backup-fixture-dll'] : null,
         dryRun: Boolean(flags['dry-run']),
         stateOnly: Boolean(flags['state-only']),
         nonInteractive: Boolean(flags['non-interactive']),
@@ -205,6 +229,7 @@ async function main() {
         targetSchemaVersion: flags['target-schema-version'] !== undefined ? Number(flags['target-schema-version']) : null,
         restoreBackupDir: typeof flags['restore-backup-dir'] === 'string' ? flags['restore-backup-dir'] : null,
         restoreTargetDir: typeof flags['restore-target-dir'] === 'string' ? flags['restore-target-dir'] : null,
+        hostDllPath: typeof flags['host-dll'] === 'string' ? flags['host-dll'] : null,
         dryRun: Boolean(flags['dry-run']),
         stateOnly: Boolean(flags['state-only']),
         nonInteractive: Boolean(flags['non-interactive']),

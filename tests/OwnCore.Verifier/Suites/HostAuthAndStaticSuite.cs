@@ -851,7 +851,13 @@ public static class HostAuthAndStaticSuite
             Environment.SetEnvironmentVariable("OwnCore__Network__AllowContainerWildcardBind", "true");
 
             await using var app = OwnCoreHostFactory.CreateApplication(
-                new[] { "--OwnCore:InstanceName=from-cli", "--OwnCore:Network:Port=0" },
+                new[]
+                {
+                    "--OwnCore:InstanceName=from-cli",
+                    "--OwnCore:Network:Port=0",
+                    $"--OwnCore:DataDirectory={Path.Combine(tempDir, "data")}",
+                    $"--OwnCore:Logging:LogDirectory={Path.Combine(tempDir, "logs")}"
+                },
                 new OwnCoreHostOverrides { ConfigFilePath = jsonPath });
 
             var boundOpts = app.Services.GetRequiredService<OwnCoreOptions>();

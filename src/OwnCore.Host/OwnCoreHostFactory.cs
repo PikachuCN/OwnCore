@@ -7,6 +7,7 @@ using Microsoft.Extensions.FileProviders;
 using OwnCore.Host.Configuration;
 using OwnCore.Host.Endpoints;
 using OwnCore.Host.Logging;
+using OwnCore.Host.Operations;
 using OwnCore.Host.Orchestration;
 using OwnCore.Host.Security;
 using OwnCore.Hosting.Modules;
@@ -21,7 +22,19 @@ public sealed class OwnCoreHostOverrides
     public OwnCoreOptions? Options { get; init; }
     public RuntimeCredentials? Credentials { get; init; }
     public IReadOnlyList<IOwnCoreModuleDescriptorProvider>? RegisteredModules { get; init; }
+    public IReadOnlyDictionary<string, IModuleExportParticipant>? ExportParticipants { get; init; }
     public TimeProvider? TimeProvider { get; init; }
+
+    /// <summary>
+    /// 隔离测试专用开关（默认 false，不影响任何生产行为）：为 true 时移除宿主/容器进程环境变量配置源（如 Docker 镜像内预设的 OwnCore__*），
+    /// 仅从显式 ConfigFilePath 与命令行参数加载配置，防止隔离测试实例误继承容器环境变量。
+    /// </summary>
+    public bool IsolateFromProcessEnvironment { get; init; }
+
+    /// <summary>
+    /// 是否在 Host 启动期获取进程级数据目录排他锁（默认 true）。
+    /// </summary>
+    public bool EnableInstanceLock { get; init; } = true;
 }
 
 /// <summary>
@@ -33,8 +46,22 @@ public static class OwnCoreHostFactory
     {
         var builder = WebApplication.CreateBuilder(args);
 
+        if (overrides?.IsolateFromProcessEnvironment == true)
+        {
+            for (var i = builder.Configuration.Sources.Count - 1; i >= 0; i--)
+            {
+                if (builder.Configuration.Sources[i] is EnvironmentVariablesConfigurationSource)
+                {
+                    builder.Configuration.Sources.RemoveAt(i);
+                }
+            }
+        }
+
         // 配置源标准优先级：appsettings*.json < owncore.json < 环境变量（含 Docker OwnCore__*） < 命令行参数
-        InsertOwnCoreJsonConfiguration(builder.Configuration, overrides?.ConfigFilePath);
+        InsertOwnCoreJsonConfiguration(
+            builder.Configuration,
+            overrides?.ConfigFilePath,
+            ignoreEnvConfigPath: overrides?.IsolateFromProcessEnvironment == true);
 
         var options = overrides?.Options ?? new OwnCoreOptions();
         if (overrides?.Options is null)
@@ -110,6 +137,16 @@ public static class OwnCoreHostFactory
         builder.Services.AddSingleton<SessionRevocationStore>();
         builder.Services.AddSingleton<HostBackupOrchestrator>();
         builder.Services.AddSingleton<HostMigrationPackageService>();
+        builder.Services.AddSingleton<IReadOnlyDictionary<string, IModuleExportParticipant>>(
+            overrides?.ExportParticipants is not null
+                ? new Dictionary<string, IModuleExportParticipant>(overrides.ExportParticipants, StringComparer.Ordinal)
+                : new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal));
+
+        // 在任何模块迁移与数据库打开之前先注册进程级实例排他锁，防止双 Host 并发写或冷备并发复制活库
+        if (overrides?.EnableInstanceLock ?? true)
+        {
+            builder.Services.AddHostedService<InstanceProcessLockHostedService>();
+        }
 
         // 进程内瞬态 DataProtection 密钥：不污染宿主 OS 用户目录，隔离测试/生产实例，且重启或恢复备份绝不复活旧会话 Cookie
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
@@ -308,9 +345,12 @@ public static class OwnCoreHostFactory
         return Environment.GetEnvironmentVariable(envVarName);
     }
 
-    private static void InsertOwnCoreJsonConfiguration(IConfigurationBuilder configBuilder, string? explicitOverridePath)
+    private static void InsertOwnCoreJsonConfiguration(
+        IConfigurationBuilder configBuilder,
+        string? explicitOverridePath,
+        bool ignoreEnvConfigPath = false)
     {
-        var envConfigPath = Environment.GetEnvironmentVariable("OWNCORE_CONFIG_PATH");
+        var envConfigPath = ignoreEnvConfigPath ? null : Environment.GetEnvironmentVariable("OWNCORE_CONFIG_PATH");
         var explicitPath = !string.IsNullOrWhiteSpace(explicitOverridePath)
             ? explicitOverridePath
             : (!string.IsNullOrWhiteSpace(envConfigPath) ? envConfigPath : null);

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authentication;
 using OwnCore.Core.Security;
 using OwnCore.Host.Configuration;
 using OwnCore.Host.Logging;
+using OwnCore.Host.Orchestration;
 using OwnCore.Host.Security;
 using OwnCore.Hosting.Modules;
 using OwnCore.Hosting.Security;
@@ -13,6 +14,13 @@ using OwnCore.Hosting.Storage;
 namespace OwnCore.Host.Endpoints;
 
 public sealed record UnlockRequest([property: JsonPropertyName("credential")] string Credential);
+
+public sealed record MaintenanceBackupRequest(
+    [property: JsonPropertyName("backupMode")] string? BackupMode = null,
+    [property: JsonPropertyName("subDirectory")] string? SubDirectory = null,
+    [property: JsonPropertyName("appVersion")] string? AppVersion = null,
+    [property: JsonPropertyName("commitSha")] string? CommitSha = null,
+    [property: JsonPropertyName("writeDrainTimeoutSeconds")] int? WriteDrainTimeoutSeconds = null);
 
 public static class SystemEndpoints
 {
@@ -241,6 +249,224 @@ public static class SystemEndpoints
                 callerModule = accessContext.CallerModule,
                 principalKind = accessContext.Principal.Kind.ToString()
             });
+        });
+
+        // 受保护一致性运维备份端点（仅 Owner / 具备 system.backup.execute 能力）：
+        // 在 Host 唯一 WritePauseGate 停写窗口内协调多库 SQLite Online Backup API 快照与 attachments/ 附件切面。
+        endpoints.MapPost("/api/system/maintenance/migration-backup", async (
+            HttpContext httpContext,
+            OwnCoreOptions options,
+            ModuleBootstrapPlan plan,
+            HostMigrationPackageService migrationService,
+            IReadOnlyDictionary<string, IModuleExportParticipant> exportParticipants,
+            OwnCoreAuditLogger auditLogger) =>
+        {
+            httpContext.Response.Headers.CacheControl = "no-store";
+            if (!HttpContextAccessReader.TryGetAccessContext(httpContext, out var accessContext) || accessContext is null)
+            {
+                auditLogger.Record("system.maintenance.migration_backup", "unauthenticated");
+                return Results.Json(new
+                {
+                    errorCode = "UNAUTHENTICATED",
+                    message = "Authentication is required."
+                }, statusCode: StatusCodes.Status401Unauthorized);
+            }
+
+            if (!accessContext.HasCapability(OwnCoreCapabilities.SystemBackupExecute))
+            {
+                auditLogger.Record(
+                    "system.maintenance.migration_backup",
+                    "forbidden",
+                    accessContext.Principal.Kind.ToString(),
+                    accessContext.ServerProvenance.AuthScheme,
+                    correlationId: accessContext.ServerProvenance.CorrelationId);
+                return Results.Json(new
+                {
+                    errorCode = "FORBIDDEN_CAPABILITY",
+                    message = "Missing required capability: system.backup.execute."
+                }, statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            MaintenanceBackupRequest? request = null;
+            if (httpContext.Request.ContentLength is > 0 || httpContext.Request.HasJsonContentType())
+            {
+                try
+                {
+                    request = await httpContext.Request
+                        .ReadFromJsonAsync<MaintenanceBackupRequest>(cancellationToken: httpContext.RequestAborted)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    return Results.Json(new
+                    {
+                        errorCode = "INVALID_REQUEST",
+                        message = "Invalid JSON payload for maintenance backup request."
+                    }, statusCode: StatusCodes.Status400BadRequest);
+                }
+            }
+
+            var modeRaw = string.IsNullOrWhiteSpace(request?.BackupMode)
+                ? "full-consistent"
+                : request.BackupMode.Trim().ToLowerInvariant();
+            if (modeRaw is not ("full-consistent" or "full-consistent-migration" or "snapshot-only"))
+            {
+                return Results.Json(new
+                {
+                    errorCode = "INVALID_BACKUP_MODE",
+                    message = "Allowed backupMode values: full-consistent | snapshot-only."
+                }, statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var outputRoot = Path.GetFullPath(options.BackupDirectory);
+            if (!string.IsNullOrWhiteSpace(request?.SubDirectory))
+            {
+                var sub = request.SubDirectory.Trim();
+                if (sub.Contains('/') || sub.Contains('\\') || sub is "." or ".." || Path.IsPathRooted(sub))
+                {
+                    return Results.Json(new
+                    {
+                        errorCode = "INVALID_SUBDIRECTORY",
+                        message = "subDirectory must be a single safe directory name under BackupDirectory."
+                    }, statusCode: StatusCodes.Status400BadRequest);
+                }
+
+                outputRoot = Path.GetFullPath(Path.Combine(outputRoot, sub));
+                if (!outputRoot.StartsWith(Path.GetFullPath(options.BackupDirectory) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Json(new
+                    {
+                        errorCode = "INVALID_SUBDIRECTORY",
+                        message = "subDirectory escapes BackupDirectory."
+                    }, statusCode: StatusCodes.Status400BadRequest);
+                }
+            }
+
+            var timeoutSeconds = request?.WriteDrainTimeoutSeconds ?? options.Backup.WriteDrainTimeoutSeconds;
+            if (timeoutSeconds < 1 || timeoutSeconds > 300)
+            {
+                return Results.Json(new
+                {
+                    errorCode = "INVALID_TIMEOUT",
+                    message = "writeDrainTimeoutSeconds must be between 1 and 300."
+                }, statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var drainTimeout = TimeSpan.FromSeconds(timeoutSeconds);
+            var appVersion = string.IsNullOrWhiteSpace(request?.AppVersion) ? "0.1.0" : request.AppVersion.Trim();
+            var commitSha = string.IsNullOrWhiteSpace(request?.CommitSha) ? "live-host" : request.CommitSha.Trim();
+
+            try
+            {
+                if (modeRaw == "snapshot-only")
+                {
+                    var (snapManifest, snapDir) = await migrationService.CreateSnapshotOnlyPackageAsync(
+                        options,
+                        plan,
+                        outputRoot,
+                        drainTimeout,
+                        appVersion: appVersion,
+                        commitSha: commitSha,
+                        ct: httpContext.RequestAborted).ConfigureAwait(false);
+
+                    auditLogger.Record(
+                        "system.maintenance.migration_backup",
+                        "succeeded",
+                        accessContext.Principal.Kind.ToString(),
+                        accessContext.ServerProvenance.AuthScheme,
+                        $"mode=snapshot-only; packageId={snapManifest.PackageId}",
+                        accessContext.ServerProvenance.CorrelationId);
+
+                    return Results.Ok(new
+                    {
+                        ok = true,
+                        packageId = snapManifest.PackageId,
+                        packageDirectory = snapDir,
+                        backupMode = snapManifest.BackupMode,
+                        jsonRestoreCapable = snapManifest.JsonRestoreCapable,
+                        manifestFile = HostMigrationPackageService.SnapshotOnlyManifestFileName,
+                        moduleCount = snapManifest.Modules.Count,
+                        attachmentCount = snapManifest.Attachments.Count
+                    });
+                }
+
+                var (fullManifest, fullDir) = await migrationService.CreateMigrationPackageAsync(
+                    options,
+                    plan,
+                    exportParticipants,
+                    outputRoot,
+                    drainTimeout,
+                    appVersion: appVersion,
+                    commitSha: commitSha,
+                    ct: httpContext.RequestAborted).ConfigureAwait(false);
+
+                auditLogger.Record(
+                    "system.maintenance.migration_backup",
+                    "succeeded",
+                    accessContext.Principal.Kind.ToString(),
+                    accessContext.ServerProvenance.AuthScheme,
+                    $"mode=full-consistent; packageId={fullManifest.PackageId}",
+                    accessContext.ServerProvenance.CorrelationId);
+
+                return Results.Ok(new
+                {
+                    ok = true,
+                    packageId = fullManifest.PackageId,
+                    packageDirectory = fullDir,
+                    backupMode = fullManifest.BackupMode,
+                    jsonRestoreCapable = fullManifest.JsonRestoreCapable,
+                    manifestFile = HostMigrationPackageService.ManifestFileName,
+                    moduleCount = fullManifest.Modules.Count,
+                    attachmentCount = fullManifest.Attachments.Count
+                });
+            }
+            catch (BackupIncompleteException ex)
+            {
+                auditLogger.Record(
+                    "system.maintenance.migration_backup",
+                    "incomplete",
+                    accessContext.Principal.Kind.ToString(),
+                    accessContext.ServerProvenance.AuthScheme,
+                    $"moduleId={ex.ModuleId}",
+                    accessContext.ServerProvenance.CorrelationId);
+
+                return Results.Json(new
+                {
+                    errorCode = "BACKUP_INCOMPLETE",
+                    moduleId = ex.ModuleId,
+                    message = "Consistent full backup failed closed because a module database lacks a valid structured JSON export."
+                }, statusCode: StatusCodes.Status409Conflict);
+            }
+            catch (TimeoutException)
+            {
+                auditLogger.Record(
+                    "system.maintenance.migration_backup",
+                    "timeout",
+                    accessContext.Principal.Kind.ToString(),
+                    accessContext.ServerProvenance.AuthScheme,
+                    correlationId: accessContext.ServerProvenance.CorrelationId);
+
+                return Results.Json(new
+                {
+                    errorCode = "BACKUP_WRITE_DRAIN_TIMEOUT",
+                    message = "Timed out waiting for in-flight database writes to drain before consistent backup."
+                }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+            catch (OperationCanceledException)
+            {
+                auditLogger.Record(
+                    "system.maintenance.migration_backup",
+                    "canceled",
+                    accessContext.Principal.Kind.ToString(),
+                    accessContext.ServerProvenance.AuthScheme,
+                    correlationId: accessContext.ServerProvenance.CorrelationId);
+
+                return Results.Json(new
+                {
+                    errorCode = "BACKUP_CANCELED",
+                    message = "Maintenance backup was canceled before completion."
+                }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
         });
     }
 }

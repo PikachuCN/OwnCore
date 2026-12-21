@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # OwnCore Linux Docker Compose 全链路实测脚本（供 CI 与 Linux Docker 主机复验）
 # 严格区分：
-#   Part A：原样生产 Host 镜像经 compose.yaml 编排验收（网络边界、127.0.0.1 端口绑定、宿主机 HTTP、禁公网外发、落盘日志持久化、restart/recreate ID 校验）
-#   Part B：同 SHA Verifier 测试夹具在容器内断网运行完整 ops-migration 套件（SQLite 持久化、日志轮转脱敏、双空实例快照/纯 JSON 独立恢复、升级失败回退）
+#   Part A：原样生产 Host 镜像经 compose.yaml 编排验收（127.0.0.1 端口绑定、宿主机 HTTP、禁公网外发、
+#           活机一致性备份端点、合成 SQLite 数据/附件/备份/旧日志在 restart / force-recreate / down 前后真实读回核验、
+#           重建后旧会话 Cookie 401 与只读日志目录 Fail-Closed 负例）
+#   Part B：同 SHA Release OwnCore.Verifier.dll 在目标容器镜像内断网运行完整 sqlite-real + ops-migration 套件
+#           （严禁 unset 镜像内 OwnCore__* 环境变量，严禁缺 DLL 时宣称 PASS）
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,17 +28,37 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 
 cd "${REPO_ROOT}"
+VERIFIER_DLL="${REPO_ROOT}/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll"
+if [ ! -f "${VERIFIER_DLL}" ]; then
+  echo "[FAIL] 缺少同 SHA Release OwnCore.Verifier.dll（${VERIFIER_DLL}）！Part B 不得跳过或宣称 PASS；请先运行 bash scripts/verify-baseline.sh 或 dotnet build tests/OwnCore.Verifier/OwnCore.Verifier.csproj -c Release --no-restore。" >&2
+  exit 1
+fi
+
 IMAGE_REF="${OWNCORE_VERIFY_IMAGE:-owncore:compose-verify}"
 PROJECT_NAME="owncore-verify-$$"
 HOST_PORT="${OWNCORE_VERIFY_COMPOSE_PORT:-18580}"
 TEMP_ROOT="${REPO_ROOT}/instances/test/compose-verify-$$"
+COOKIE_JAR="${TEMP_ROOT}/tmp/verify-cookies.txt"
 
-mkdir -p "${TEMP_ROOT}/data" "${TEMP_ROOT}/attachments" "${TEMP_ROOT}/backups" "${TEMP_ROOT}/logs" "${TEMP_ROOT}/tmp"
+OWNER_SECRET="compose-verify-owner-secret"
+OWNER_API_TOKEN="compose-verify-owner-api-token"
+
+mkdir -p "${TEMP_ROOT}/data/compose-probe" "${TEMP_ROOT}/attachments/probe" "${TEMP_ROOT}/backups" "${TEMP_ROOT}/logs" "${TEMP_ROOT}/tmp"
 printf 'created_utc=%s\nowner=verify-compose-linux\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${TEMP_ROOT}/.owncore-temp-test-marker"
 cp "${REPO_ROOT}/deploy/owncore.docker.sample.json" "${TEMP_ROOT}/owncore.json"
-printf 'OWNCORE_OWNER_CREDENTIAL=compose-verify-owner-secret\n' > "${TEMP_ROOT}/secrets.env"
+printf 'OWNCORE_OWNER_CREDENTIAL=%s\nOWNCORE_OWNER_API_TOKEN=%s\n' "${OWNER_SECRET}" "${OWNER_API_TOKEN}" > "${TEMP_ROOT}/secrets.env"
 
-# 确保非 root app (UID/GID 1654) 具备托管目录读写权限（严禁 777；若当前非 root 且无法 chown，保持组/所有权提示）
+# 预置合成 SQLite 数据与附件（严格隔离在 instances/test/ 下，绝不触碰真实数据）
+PROBE_DB="${TEMP_ROOT}/data/compose-probe/compose-probe.db"
+PROBE_ATT="${TEMP_ROOT}/attachments/probe/hello.txt"
+printf 'OwnCore Compose synthetic attachment payload - v1\n' > "${PROBE_ATT}"
+EXPECTED_ATT_SHA="$(sha256sum "${PROBE_ATT}" | awk '{print $1}')"
+
+dotnet "${VERIFIER_DLL}" --ops-fixture-cli seed-raw-sqlite \
+  --db-path "${PROBE_DB}" \
+  --sql "CREATE TABLE probe_records (id TEXT PRIMARY KEY, val TEXT NOT NULL); INSERT INTO probe_records (id, val) VALUES ('p-1', 'compose-persist-check-42');" >/dev/null
+
+# 确保非 root app (UID/GID 1654) 具备托管目录读写权限（严禁 777）
 if [ "$(id -u)" -eq 0 ]; then
   chown -R 1654:1654 "${TEMP_ROOT}/data" "${TEMP_ROOT}/attachments" "${TEMP_ROOT}/backups" "${TEMP_ROOT}/logs" "${TEMP_ROOT}/tmp"
   chmod 0750 "${TEMP_ROOT}/data" "${TEMP_ROOT}/attachments" "${TEMP_ROOT}/backups" "${TEMP_ROOT}/logs" "${TEMP_ROOT}/tmp"
@@ -57,6 +80,57 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+wait_health() {
+  local bound="$1"
+  local ok=0
+  for _ in $(seq 1 40); do
+    if curl -fsS "http://${bound}/api/system/health" | grep -q '"status":"ok"'; then
+      ok=1
+      break
+    fi
+    sleep 0.5
+  done
+  if [ "${ok}" -ne 1 ]; then
+    echo "[FAIL] 宿主机访问 http://${bound}/api/system/health 未就绪" >&2
+    docker compose -f compose.yaml logs >&2 || true
+    exit 1
+  fi
+}
+
+verify_persisted_state() {
+  local phase="$1"
+  local expected_backup_manifest="$2"
+  local expected_backup_db="$3"
+  local old_audit_snippet="$4"
+
+  # 1. 合成 SQLite 业务记录可读且完整性正常
+  local db_out
+  db_out="$(dotnet "${VERIFIER_DLL}" --ops-fixture-cli query-raw-sqlite --db-path "${PROBE_DB}" --sql "SELECT val FROM probe_records WHERE id = 'p-1';")"
+  printf '%s' "${db_out}" | grep -q 'compose-persist-check-42'
+
+  # 2. 合成附件 SHA-256 字节级一致
+  local actual_att_sha
+  actual_att_sha="$(sha256sum "${PROBE_ATT}" | awk '{print $1}')"
+  test "${actual_att_sha}" = "${EXPECTED_ATT_SHA}"
+
+  # 3. 一致性快照备份包清单与包内快照库记录完整留存
+  test -s "${expected_backup_manifest}"
+  local bkp_db_out
+  bkp_db_out="$(dotnet "${VERIFIER_DLL}" --ops-fixture-cli query-raw-sqlite --db-path "${expected_backup_db}" --sql "SELECT val FROM probe_records WHERE id = 'p-1';")"
+  printf '%s' "${bkp_db_out}" | grep -q 'compose-persist-check-42'
+
+  # 4. 宿主机旧运行日志与旧审计日志留存且零明文凭据泄漏
+  test -s "${TEMP_ROOT}/logs/runtime.jsonl"
+  test -s "${TEMP_ROOT}/logs/audit.jsonl"
+  grep -Fq "${old_audit_snippet}" "${TEMP_ROOT}/logs/audit.jsonl"
+  if grep -Eq "${OWNER_SECRET}|${OWNER_API_TOKEN}" "${TEMP_ROOT}/logs/"*.jsonl; then
+    echo "[FAIL] ${phase}: 落盘日志检测到未脱敏明文凭据！" >&2
+    exit 1
+  fi
+
+  echo "[PASS] ${phase}: 合成 SQLite 数据、附件 SHA-256、一致性备份包与旧审计日志全部实测留存且零密钥泄漏"
+}
 
 echo "=== 0. 记录环境并构建/校验固定镜像 (${IMAGE_REF}) ==="
 docker --version
@@ -82,19 +156,7 @@ if ! printf '%s' "${BOUND_PORT}" | grep -Eq '^127\.0\.0\.1:[1-9][0-9]*$'; then
 fi
 
 echo "=== Part A-3. 宿主机 HTTP 实测（health=ok / 匿名 diagnostics=401 / 首页与静态资源 200）==="
-HEALTH_OK=0
-for _ in $(seq 1 40); do
-  if curl -fsS "http://${BOUND_PORT}/api/system/health" | grep -q '"status":"ok"'; then
-    HEALTH_OK=1
-    break
-  fi
-  sleep 0.5
-done
-if [ "${HEALTH_OK}" -ne 1 ]; then
-  echo "[FAIL] 宿主机访问 http://${BOUND_PORT}/api/system/health 未就绪" >&2
-  docker compose -f compose.yaml logs >&2 || true
-  exit 1
-fi
+wait_health "${BOUND_PORT}"
 
 DIAG_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "http://${BOUND_PORT}/api/system/diagnostics")"
 test "${DIAG_CODE}" = "401"
@@ -118,59 +180,91 @@ if [ "${EGRESS_EXIT}" -eq 0 ]; then
 fi
 echo "[PASS] owncore 容器出网受阻（exit=${EGRESS_EXIT}）"
 
-echo "=== Part A-5. 验证日志真实落盘、脱敏、restart 保持 ID 与 force-recreate 改变 ID 且旧日志留存 ==="
-test -s "${TEMP_ROOT}/logs/runtime.jsonl"
-test -s "${TEMP_ROOT}/logs/audit.jsonl"
-if grep -q "compose-verify-owner-secret" "${TEMP_ROOT}/logs/"*.jsonl; then
-  echo "[FAIL] 落盘日志检测到未脱敏明文凭据！" >&2
-  exit 1
-fi
+echo "=== Part A-5. 认证会话 + 活机一致性备份端点（缺导出器 409 Fail-Closed / 显式 snapshot-only 200）==="
+CSRF_JSON="$(curl -fsS -c "${COOKIE_JAR}" "http://${BOUND_PORT}/api/auth/antiforgery")"
+CSRF_TOKEN="$(printf '%s' "${CSRF_JSON}" | sed -n 's/.*"requestToken":"\([^"]*\)".*/\1/p')"
+test -n "${CSRF_TOKEN}"
 
+UNLOCK_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
+  -H "Content-Type: application/json" -H "X-CSRF-TOKEN: ${CSRF_TOKEN}" \
+  -d "{\"credential\":\"${OWNER_SECRET}\"}" "http://${BOUND_PORT}/api/auth/unlock")"
+test "${UNLOCK_CODE}" = "200"
+
+AUTH_DIAG_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" "http://${BOUND_PORT}/api/system/diagnostics")"
+test "${AUTH_DIAG_CODE}" = "200"
+
+# 1) full-consistent 在存在无导出器的 compose-probe.db 时必须返回 409 BACKUP_INCOMPLETE
+FULL_BKP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H "Authorization: Bearer ${OWNER_API_TOKEN}" -H "Content-Type: application/json" \
+  -d '{"backupMode":"full-consistent"}' "http://${BOUND_PORT}/api/system/maintenance/migration-backup")"
+test "${FULL_BKP_CODE}" = "409"
+
+# 2) 显式 snapshot-only 返回 200 并产出 snapshot-only-manifest.json
+SNAP_BKP_RESP="$(curl -fsS -X POST \
+  -H "Authorization: Bearer ${OWNER_API_TOKEN}" -H "Content-Type: application/json" \
+  -d '{"backupMode":"snapshot-only"}' "http://${BOUND_PORT}/api/system/maintenance/migration-backup")"
+printf '%s' "${SNAP_BKP_RESP}" | grep -q '"jsonRestoreCapable":false'
+BKP_ID="$(printf '%s' "${SNAP_BKP_RESP}" | sed -n 's/.*"packageId":"\([^"]*\)".*/\1/p')"
+test -n "${BKP_ID}"
+BKP_MANIFEST="${TEMP_ROOT}/backups/${BKP_ID}/snapshot-only-manifest.json"
+BKP_DB="${TEMP_ROOT}/backups/${BKP_ID}/db/compose-probe.db"
+test -s "${BKP_MANIFEST}"
+test -s "${BKP_DB}"
+echo "[PASS] 活机一致性备份端点验收：缺导出器 409 Fail-Closed，显式 snapshot-only 200 产出 ${BKP_ID}"
+
+OLD_AUDIT_LINE="$(grep -m 1 '"action":"auth.unlock"' "${TEMP_ROOT}/logs/audit.jsonl")"
+test -n "${OLD_AUDIT_LINE}"
+verify_persisted_state "重启前基线" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
+
+echo "=== Part A-6. restart（保持 ID）与 force-recreate（改变 ID + 旧会话 401）及 down 前后全项持久化核验 ==="
 ID_BEFORE="$(docker compose -f compose.yaml ps -q owncore)"
 docker compose -f compose.yaml restart owncore
 ID_AFTER_RESTART="$(docker compose -f compose.yaml ps -q owncore)"
 test "${ID_BEFORE}" = "${ID_AFTER_RESTART}"
 echo "[PASS] restart 保持容器 ID 不变：${ID_BEFORE}"
+wait_health "${BOUND_PORT}"
+verify_persisted_state "restart 之后" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
 
 docker compose -f compose.yaml up -d --force-recreate owncore
 ID_AFTER_RECREATE="$(docker compose -f compose.yaml ps -q owncore)"
 test "${ID_BEFORE}" != "${ID_AFTER_RECREATE}"
 echo "[PASS] force-recreate 容器 ID 改变：${ID_BEFORE} -> ${ID_AFTER_RECREATE}"
+wait_health "${BOUND_PORT}"
 
-# 重建后再验证宿主机 HTTP 与宿主机旧日志留存
-HEALTH_OK=0
-for _ in $(seq 1 40); do
-  if curl -fsS "http://${BOUND_PORT}/api/system/health" | grep -q '"status":"ok"'; then
-    HEALTH_OK=1
-    break
-  fi
-  sleep 0.5
-done
-test "${HEALTH_OK}" -eq 1
-test -s "${TEMP_ROOT}/logs/runtime.jsonl"
-test -s "${TEMP_ROOT}/logs/audit.jsonl"
+STALE_COOKIE_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" "http://${BOUND_PORT}/api/system/diagnostics")"
+test "${STALE_COOKIE_CODE}" = "401"
+echo "[PASS] force-recreate 后旧会话 Cookie 返回 401（绝不复活旧会话）"
+verify_persisted_state "force-recreate 之后" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
 
-# 停掉并删除容器后，宿主机落盘日志依然存在可查
 docker compose -f compose.yaml down --remove-orphans
-test -s "${TEMP_ROOT}/logs/runtime.jsonl"
-test -s "${TEMP_ROOT}/logs/audit.jsonl"
-echo "[PASS] 删除容器后宿主机 runtime.jsonl 与 audit.jsonl 依然完整可查"
+verify_persisted_state "down 删除容器之后" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
 
-echo "=== Part B. 同 SHA 测试夹具容器内断网实测（ops-migration + all）==="
-if [ -f "${REPO_ROOT}/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll" ]; then
-  docker run --rm --network none \
-    -v "${REPO_ROOT}:/verify-src:ro" \
-    --tmpfs /verify-run:rw,mode=1777 \
-    --entrypoint sh "${IMAGE_REF}" -c '
-      set -eu
-      mkdir -p /verify-run/instances/test
-      cp /verify-src/OwnCore.sln /verify-src/global.json /verify-run/
-      cd /verify-run
-      dotnet /verify-src/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll --suite ops-migration
-    '
-  echo "[PASS] 容器内断网执行 Verifier ops-migration 测试夹具全部通过"
-else
-  echo "[NOT RUN] 未检测到已编译 Release Verifier DLL；请先运行 scripts/verify-baseline.sh 后复跑 Part B。"
+echo "=== Part A-7. 只读日志目录权限失败负例（容器应 Fail-Closed 非零退出）==="
+set +e
+docker run --rm --network none --read-only --user 1654:1654 \
+  -v "${TEMP_ROOT}/logs:/app/logs:ro" \
+  -v "${TEMP_ROOT}/data:/app/data:rw" \
+  -v "${TEMP_ROOT}/tmp:/app/tmp:rw" \
+  "${IMAGE_REF}" >/dev/null 2>&1
+RO_LOG_EXIT=$?
+set -e
+if [ "${RO_LOG_EXIT}" -eq 0 ]; then
+  echo "[FAIL] 只读 /app/logs 下容器未按预期 Fail-Closed 非零退出！" >&2
+  exit 1
 fi
+echo "[PASS] 只读 /app/logs 权限负例按预期 Fail-Closed 非零退出（exit=${RO_LOG_EXIT}）"
 
+echo "=== Part B. 同 SHA Release Verifier 容器内断网实测（保留全部镜像 OwnCore__* 环境变量，零 unset）==="
+docker run --rm --network none \
+  -v "${REPO_ROOT}:/verify-src:ro" \
+  --tmpfs /verify-run:rw,mode=1777 \
+  --entrypoint sh "${IMAGE_REF}" -c '
+    set -eu
+    mkdir -p /verify-run/instances/test
+    cp /verify-src/OwnCore.sln /verify-src/global.json /verify-run/
+    cd /verify-run
+    dotnet /verify-src/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll --suite sqlite-real
+    dotnet /verify-src/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll --suite ops-migration
+  '
+echo "[PASS] 容器内断网执行同 SHA Verifier (sqlite-real + ops-migration) 在原样镜像环境下全部 PASS"
 echo "=== OwnCore Linux Docker Compose 全链路验收全部 PASS ==="

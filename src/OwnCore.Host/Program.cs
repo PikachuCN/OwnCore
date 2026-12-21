@@ -8,6 +8,11 @@ if (args.Length > 0 && string.Equals(args[0], "--healthcheck", StringComparison.
     return await HostHealthCheckClient.ProbeAsync(url);
 }
 
+if (args.Length > 0 && string.Equals(args[0], "--ops-maintenance", StringComparison.OrdinalIgnoreCase))
+{
+    return await HostMaintenanceCli.RunAsync(args[1..]);
+}
+
 if (args.Length > 0 && string.Equals(args[0], "--loopback-ingress-proxy", StringComparison.OrdinalIgnoreCase))
 {
     var listenPort = 8080;

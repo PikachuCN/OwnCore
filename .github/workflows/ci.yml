@@ -109,6 +109,12 @@ jobs:
             --platform "${{ matrix.platform }}" \
             --output-dir "artifacts/ci-${{ matrix.arch }}"
 
+      - name: Build same-SHA Release OwnCore.Verifier for container Part B verification
+        if: matrix.platform == 'linux/amd64'
+        run: |
+          dotnet restore OwnCore.sln --locked-mode
+          dotnet build tests/OwnCore.Verifier/OwnCore.Verifier.csproj -c Release --no-restore
+
       - name: Run Linux Compose loopback, egress-isolation, persistence and restart/recreate verification
         if: matrix.platform == 'linux/amd64'
         run: |
