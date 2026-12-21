@@ -56,7 +56,25 @@ foreach ($suite in @("arch-guard", "contracts", "sqlite-real", "host-auth")) {
 - `arch-guard` 除正向检查当前真实工程外，还必须运行隔离负向合成样例，证明违规依赖确实会以非零退出码拦截；尚未创建的后续业务工程显式输出 `NOT RUN`，不得记为 `PASS`。
 - 区分编译期直接依赖与发布产物传递依赖：仅 `OwnCore.Storage.Sqlite` 允许直接引用 `Microsoft.Data.Sqlite`，但 `OwnCore.Host` 的发布目录必然包含其传递运行时程序集与原生库。
 
-## 4. 非破坏性 Git 与安全目录清理规则
+## 4. 一键编译、推送、发布与工作流校验
+
+本仓库提供 Windows（中文双击 `.cmd` + PowerShell 5.1 GBK/CRLF `.ps1`）与 Linux/CI（`.sh`）统一入口，均共用 `scripts/core/owncore-devctl.mjs` 核心逻辑：
+
+```powershell
+# 查看前置工具链与跨平台帮助
+node scripts/core/owncore-devctl.mjs preflight
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/owncore-build.ps1 --help
+
+# 运行一键脚本与 GitHub Actions 工作流自动化自测（隔离临时裸库，不触碰真实远端）
+node scripts/core/owncore-devctl.mjs validate-workflows
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+node scripts/tests/test-devctl.mjs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+```
+
+完整构建模式、固定 SHA 推送门禁、SemVer 发布与 GHCR 双架构规范详见 [docs/release.md](release.md)。
+
+## 5. 非破坏性 Git 与安全目录清理规则
 
 - 功能开发与重构优先在独立分支推进，公开历史采用 Conventional Commits 规范。
 - 避免使用 `git reset --hard` 破坏性覆盖他人或既有工作；优先使用 `git revert` 或独立分支回退。

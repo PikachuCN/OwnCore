@@ -1,5 +1,7 @@
 .git
 .gitignore
+artifacts/
+TestResults/
 instances/
 data/
 backups/

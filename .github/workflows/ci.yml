@@ -1,0 +1,119 @@
+name: OwnCore CI（只读构建、测试与双架构镜像校验）
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: owncore-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  verify-baseline:
+    name: 基线构建、Verifier 全套与脚本自测
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 24.13.1
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.13.1"
+
+      - name: Setup pnpm 10.33.0
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: "10.33.0"
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Run baseline verification (frontend + backend + Verifier + unknown suite negative)
+        run: bash scripts/verify-baseline.sh
+
+      - name: Run workflow static validator and devctl automated self-tests
+        run: |
+          node scripts/core/owncore-devctl.mjs validate-workflows
+          node scripts/tests/test-devctl.mjs
+
+      - name: Build controlled Git artifact report (code-only)
+        run: |
+          bash scripts/owncore-build.sh --mode code-only --output-dir artifacts/ci-baseline
+
+      - name: Upload CI baseline verification report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: owncore-ci-baseline-report
+          path: |
+            artifacts/ci-baseline/build-manifest.json
+            artifacts/ci-baseline/SHA256SUMS
+          retention-days: 7
+          if-no-files-found: error
+
+  docker-dual-arch-verify:
+    name: 双架构镜像构建与分平台原生运行测试 (${{ matrix.platform }})
+    needs: [verify-baseline]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            rid: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            arch: arm64
+            rid: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 24.13.1
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.13.1"
+
+      - name: Setup pnpm 10.33.0
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: "10.33.0"
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build, package, load-verify and runtime-test platform image (including native SQLite)
+        run: |
+          bash scripts/owncore-build.sh \
+            --mode local-fast \
+            --platform "${{ matrix.platform }}" \
+            --output-dir "artifacts/ci-${{ matrix.arch }}"
+
+      - name: Upload CI platform offline image archive and SHA256SUMS
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: owncore-ci-image-${{ matrix.arch }}
+          path: |
+            artifacts/ci-${{ matrix.arch }}/*.docker.tar.gz
+            artifacts/ci-${{ matrix.arch }}/build-manifest.json
+            artifacts/ci-${{ matrix.arch }}/SHA256SUMS
+          retention-days: 7
+          if-no-files-found: error

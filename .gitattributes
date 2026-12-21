@@ -17,8 +17,10 @@
 Dockerfile text eol=lf
 .dockerignore text eol=lf
 
-# Windows PowerShell 5.1 脚本保留 CRLF 并使用 GBK(CP936) 编码
+# Windows PowerShell 5.1 与双击入口脚本保留 CRLF（.ps1 使用 GBK/CP936 编码）
 *.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
 
 # 二进制文件
 *.db binary

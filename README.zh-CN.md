@@ -39,6 +39,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-docker.ps1
 - 工程协作与架构守卫规范（English）：[AGENTS.md](AGENTS.md)
 - 需求与边界说明：[docs/requirements.md](docs/requirements.md)
 - 开发与验证指南：[docs/development.md](docs/development.md)
+- 构建、推送、发布与双架构交付：[docs/release.md](docs/release.md)
 - 部署、容器与备份：[docs/deployment.md](docs/deployment.md)
 - 架构决策记录（ADR）：[docs/decisions/README.md](docs/decisions/README.md)
 - 共享契约与合成样例：[docs/contracts/README.md](docs/contracts/README.md)

@@ -48,6 +48,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-docker.ps1
 - AI & Engineering Collaboration Rules: [AGENTS.md](AGENTS.md)
 - Requirements & Boundaries (中文): [docs/requirements.md](docs/requirements.md)
 - Development & Verification (中文): [docs/development.md](docs/development.md)
+- Build, Push, Release & Dual-Arch CI (中文): [docs/release.md](docs/release.md)
 - Deployment & Backup (中文): [docs/deployment.md](docs/deployment.md)
 - Architecture Decision Records: [docs/decisions/README.md](docs/decisions/README.md)
 - Shared Contract Fixtures: [docs/contracts/README.md](docs/contracts/README.md)

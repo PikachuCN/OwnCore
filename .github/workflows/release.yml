@@ -1,0 +1,348 @@
+name: OwnCore Release（手动批准双架构 GHCR 与 GitHub Release）
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "严格 SemVer 发布标签（例如 v0.1.0 或 v0.1.0-rc.1，禁止 latest）"
+        required: true
+        type: string
+      commit_sha:
+        description: "已推送至 main 的完整 40 位目标提交 SHA"
+        required: true
+        type: string
+      prerelease:
+        description: "是否标记为预发布（Prerelease）"
+        required: false
+        default: false
+        type: boolean
+      publish_mode:
+        description: "draft-only（先保留草稿人工核对）或 publish（草稿校验通过后正式发布）"
+        required: true
+        default: "draft-only"
+        type: choice
+        options:
+          - draft-only
+          - publish
+
+permissions: {}
+
+concurrency:
+  group: owncore-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  preflight-and-verify:
+    name: 前置校验（SemVer / main SHA / 防冲突 / 全套 Verifier）
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository with full history for main/tag verification
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate SemVer, target commit on main, and tag/release non-collision
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "${INPUT_VERSION}" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?$'; then
+            echo "[FAIL] Invalid SemVer version: ${INPUT_VERSION}" >&2
+            exit 1
+          fi
+          if ! printf '%s' "${INPUT_COMMIT_SHA}" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "[FAIL] commit_sha must be a full 40-char lowercase hex SHA: ${INPUT_COMMIT_SHA}" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin refs/heads/main
+          if ! git merge-base --is-ancestor "${INPUT_COMMIT_SHA}" FETCH_HEAD; then
+            echo "[FAIL] Target commit ${INPUT_COMMIT_SHA} is not an ancestor of origin/main." >&2
+            exit 1
+          fi
+          if git ls-remote --tags origin "refs/tags/${INPUT_VERSION}" | grep -q .; then
+            echo "[FAIL] Remote tag ${INPUT_VERSION} already exists. Refusing to overwrite old release." >&2
+            exit 1
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${INPUT_VERSION}" >/dev/null 2>&1; then
+            echo "[FAIL] Published GitHub Release ${INPUT_VERSION} already exists." >&2
+            exit 1
+          fi
+          git checkout --detach "${INPUT_COMMIT_SHA}"
+
+      - name: Setup Node.js 24.13.1
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.13.1"
+
+      - name: Setup pnpm 10.33.0
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: "10.33.0"
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Run full baseline verification and devctl self-tests on target SHA
+        run: |
+          bash scripts/verify-baseline.sh
+          node scripts/core/owncore-devctl.mjs validate-workflows
+          node scripts/tests/test-devctl.mjs
+
+  build-and-push-platform:
+    name: 分平台构建、离线打包、原生测试与按 Digest 推送 GHCR (${{ matrix.platform }})
+    needs: [preflight-and-verify]
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            rid: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            arch: arm64
+            rid: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout exact target commit SHA
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+
+      - name: Setup Node.js 24.13.1
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.13.1"
+
+      - name: Setup pnpm 10.33.0
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: "10.33.0"
+
+      - name: Setup .NET SDK 11.0.101
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build, package offline archive, verify native SQLite and original entrypoint
+        run: |
+          bash scripts/owncore-build.sh \
+            --mode local-fast \
+            --version "${{ inputs.version }}" \
+            --platform "${{ matrix.platform }}" \
+            --output-dir "artifacts/platform-${{ matrix.arch }}"
+
+      - name: Compute lowercase GHCR image name
+        id: meta
+        run: |
+          IMAGE_LOWER="$(printf '%s' "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=${IMAGE_LOWER}" >> "${GITHUB_OUTPUT}"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push platform image to GHCR by immutable digest only (no mutable tags)
+        id: push_digest
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            OWNCORE_VERSION=${{ inputs.version }}
+            OWNCORE_COMMIT_SHA=${{ inputs.commit_sha }}
+            OWNCORE_BUILD_TIME=${{ steps.meta.outputs.build_time }}
+          outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Record GHCR digest into platform metadata
+        env:
+          DIGEST: ${{ steps.push_digest.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+          IMAGE_NAME: ${{ steps.meta.outputs.image }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "${DIGEST}" > "artifacts/platform-${ARCH}/ghcr-digest-${ARCH}.txt"
+          node -e '
+            const fs = require("fs");
+            const p = `artifacts/platform-${process.env.ARCH}/build-manifest.json`;
+            const m = JSON.parse(fs.readFileSync(p, "utf8"));
+            if (Array.isArray(m.platforms) && m.platforms[0]) {
+              m.platforms[0].repoDigest = `${process.env.IMAGE_NAME}@${process.env.DIGEST}`;
+            }
+            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
+          '
+
+      - name: Upload verified platform release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: owncore-release-platform-${{ matrix.arch }}
+          path: |
+            artifacts/platform-${{ matrix.arch }}/*.docker.tar.gz
+            artifacts/platform-${{ matrix.arch }}/build-manifest.json
+            artifacts/platform-${{ matrix.arch }}/ghcr-digest-${{ matrix.arch }}.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  merge-manifest-and-release:
+    name: 合并双架构 GHCR 清单、校验制品、草稿发布与回读
+    needs: [preflight-and-verify, build-and-push-platform]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Checkout repository with full history for changelog generation
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24.13.1
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24.13.1"
+
+      - name: Download verified amd64 bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: owncore-release-platform-amd64
+          path: artifacts/incoming/amd64
+
+      - name: Download verified arm64 bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: owncore-release-platform-arm64
+          path: artifacts/incoming/arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge linux/amd64 and linux/arm64 manifests into immutable version & commit tags (never latest)
+        id: merge
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          IMAGE_LOWER="$(printf '%s' "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="${INPUT_COMMIT_SHA:0:12}"
+          DIGEST_AMD64="$(tr -d '\r\n' < artifacts/incoming/amd64/ghcr-digest-amd64.txt)"
+          DIGEST_ARM64="$(tr -d '\r\n' < artifacts/incoming/arm64/ghcr-digest-arm64.txt)"
+
+          docker buildx imagetools create \
+            -t "${IMAGE_LOWER}:${INPUT_VERSION}" \
+            -t "${IMAGE_LOWER}:sha-${SHORT_SHA}" \
+            "${IMAGE_LOWER}@${DIGEST_AMD64}" \
+            "${IMAGE_LOWER}@${DIGEST_ARM64}"
+
+          docker buildx imagetools inspect "${IMAGE_LOWER}:${INPUT_VERSION}" | tee artifacts/ghcr-manifest-inspect.txt
+          INDEX_DIGEST="$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "${IMAGE_LOWER}:${INPUT_VERSION}" | tr -d '"')"
+          echo "image=${IMAGE_LOWER}" >> "${GITHUB_OUTPUT}"
+          echo "index_digest=${INDEX_DIGEST}" >> "${GITHUB_OUTPUT}"
+
+      - name: Assemble dual-arch release directory, SHA256SUMS, and reviewable changelog
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+          IMAGE_NAME: ${{ steps.merge.outputs.image }}
+          INDEX_DIGEST: ${{ steps.merge.outputs.index_digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/final-release
+          cp artifacts/incoming/amd64/*.docker.tar.gz artifacts/final-release/
+          cp artifacts/incoming/arm64/*.docker.tar.gz artifacts/final-release/
+
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            import { writeSha256Sums } from "./scripts/core/lib/common.mjs";
+            const amd = JSON.parse(fs.readFileSync("artifacts/incoming/amd64/build-manifest.json", "utf8"));
+            const arm = JSON.parse(fs.readFileSync("artifacts/incoming/arm64/build-manifest.json", "utf8"));
+            const merged = {
+              schemaVersion: 1,
+              mode: "release-dual-arch",
+              releaseEligible: Boolean(amd.releaseEligible && arm.releaseEligible),
+              version: process.env.INPUT_VERSION,
+              commitSha: process.env.INPUT_COMMIT_SHA,
+              shortSha: process.env.INPUT_COMMIT_SHA.slice(0, 12),
+              sourceClean: Boolean(amd.sourceClean && arm.sourceClean),
+              builtAtUtc: new Date().toISOString(),
+              ghcrIndexDigest: `${process.env.IMAGE_NAME}@${process.env.INDEX_DIGEST}`,
+              platforms: [...amd.platforms, ...arm.platforms],
+              verification: {
+                controlledGitSource: { status: "PASS", exitCode: 0 },
+                frontend: { status: "PASS", exitCode: 0 },
+                backendBuild: { status: "PASS", exitCode: 0 },
+                verifierSuites: { status: "PASS", exitCode: 0 },
+                unknownSuiteNegative: { status: "PASS", exitCode: 0 },
+                dockerOriginalEntrypointSmoke: { status: "PASS", exitCode: 0 },
+                archiveLoadAndRunSmoke: { status: "PASS", exitCode: 0 }
+              }
+            };
+            const outDir = "artifacts/final-release";
+            fs.writeFileSync(path.join(outDir, "build-manifest.json"), JSON.stringify(merged, null, 2) + "\n");
+            await writeSha256Sums(outDir, ["build-manifest.json", ...merged.platforms.map((p) => p.archiveFile)]);
+          '
+
+          node scripts/core/owncore-devctl.mjs verify-artifacts \
+            --artifacts-dir artifacts/final-release \
+            --expected-sha "${INPUT_COMMIT_SHA}" \
+            --expected-version "${INPUT_VERSION}" \
+            --require-dual-arch
+
+          node scripts/core/owncore-devctl.mjs changelog \
+            --version "${INPUT_VERSION}" \
+            --target-sha "${INPUT_COMMIT_SHA}" \
+            --output "artifacts/final-release/CHANGELOG-${INPUT_VERSION}.md"
+
+      - name: Create verified Draft GitHub Release and optionally publish with full readback
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_PUBLISH_MODE: ${{ inputs.publish_mode }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "${INPUT_PUBLISH_MODE}" != "publish" ]; then
+            EXTRA_ARGS+=(--draft-only)
+          fi
+          node scripts/core/owncore-devctl.mjs release \
+            --version "${INPUT_VERSION}" \
+            --target-sha "${INPUT_COMMIT_SHA}" \
+            --artifacts-dir artifacts/final-release \
+            --channel github-api \
+            --prerelease "${INPUT_PRERELEASE}" \
+            --non-interactive \
+            --confirm-release "${INPUT_VERSION}:${INPUT_COMMIT_SHA}" \
+            "${EXTRA_ARGS[@]}"
