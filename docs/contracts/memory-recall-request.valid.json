@@ -1,0 +1,12 @@
+{
+  "query": "周二",
+  "spaceIds": [
+    "spc_019c000000007000800000000000a001"
+  ],
+  "onlyOwnerConfirmed": false,
+  "includeSourceRefs": true,
+  "knowledgeAsOfUtc": null,
+  "factAsOfUtc": null,
+  "includeUnknownStart": false,
+  "limit": 20
+}

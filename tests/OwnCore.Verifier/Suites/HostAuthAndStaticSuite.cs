@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using OwnCore.Core.Modules;
+using OwnCore.Core.Security;
 using OwnCore.Host;
 using OwnCore.Host.Configuration;
 using OwnCore.Host.Orchestration;
@@ -121,8 +122,17 @@ public static class HostAuthAndStaticSuite
           IServiceRegistrarModule,
           IHttpEndpointModule
     {
-        public ModuleDescriptor Descriptor { get; } =
-            new("verifier-notes", "0.1.0", "1.0", declaredFeatures: new[] { "verifier.notes" });
+        public ModuleDescriptor Descriptor { get; } = new(
+            "verifier-notes",
+            "0.1.0",
+            "1.0",
+            declaredFeatures: new[] { "verifier.notes" },
+            declaredCapabilities: new[]
+            {
+                new CapabilityDeclaration("verifier-notes.read", ownerAutoGrant: true, agentGrantable: true),
+                new CapabilityDeclaration("verifier-notes.admin", ownerAutoGrant: true, agentGrantable: false),
+                new CapabilityDeclaration("verifier-notes.optin", ownerAutoGrant: false, agentGrantable: false)
+            });
 
         public int RegisterServicesCalls { get; private set; }
         public int GetMigrationsCalls { get; private set; }
@@ -184,8 +194,15 @@ public static class HostAuthAndStaticSuite
           IServiceRegistrarModule,
           IHttpEndpointModule
     {
-        public ModuleDescriptor Descriptor { get; } =
-            new("verifier-never-enabled", "0.1.0", "1.0", declaredFeatures: new[] { "verifier.never" });
+        public ModuleDescriptor Descriptor { get; } = new(
+            "verifier-never-enabled",
+            "0.1.0",
+            "1.0",
+            declaredFeatures: new[] { "verifier.never" },
+            declaredCapabilities: new[]
+            {
+                new CapabilityDeclaration("verifier-never-enabled.read", ownerAutoGrant: true, agentGrantable: true)
+            });
 
         public int RegisterServicesCalls { get; private set; }
         public int GetMigrationsCalls { get; private set; }
@@ -215,6 +232,18 @@ public static class HostAuthAndStaticSuite
     private sealed class MismatchedStorageMarkerModule : IModuleStorageDeclaration<VerifierNotesStorageMarker>
     {
         public ModuleDescriptor Descriptor { get; } = new("mismatched-storage-mod", "0.1.0", "1.0");
+    }
+
+    private sealed class OutOfNamespaceCapabilityStubModule : IOwnCoreModuleDescriptorProvider
+    {
+        public ModuleDescriptor Descriptor { get; } = new(
+            "rogue-cap-mod",
+            "0.1.0",
+            "1.0",
+            declaredCapabilities: new[]
+            {
+                new CapabilityDeclaration("system.backup.execute", ownerAutoGrant: true, agentGrantable: true)
+            });
     }
 
     public static async Task RunAsync(VerifierContext ctx)
@@ -354,7 +383,19 @@ public static class HostAuthAndStaticSuite
             ctx.AssertTrue(restrictedDiagBody.Contains("FORBIDDEN_CAPABILITY", StringComparison.Ordinal),
                 "403 响应体明确携带 FORBIDDEN_CAPABILITY");
 
-            // 4.4 Owner Bearer 访问 + 零凭据泄漏 + 撤销
+            // 4.4 Owner Bearer 访问 + 能力目录无硬编码业务能力 + 零凭据泄漏 + 撤销
+            using var ownerCapReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities");
+            ownerCapReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+            var ownerCapRes = await plainClient.SendAsync(ownerCapReq);
+            var ownerCapJson = await ownerCapRes.Content.ReadFromJsonAsync<JsonElement>();
+            var ownerGrantedCaps = ownerCapJson.GetProperty("grantedCapabilities").EnumerateArray().Select(e => e.GetString()!).ToArray();
+            ctx.AssertTrue(
+                ownerCapRes.StatusCode == HttpStatusCode.OK
+                && ownerGrantedCaps.All(c => c.StartsWith("system.", StringComparison.Ordinal))
+                && ownerGrantedCaps.Length == 4
+                && !ownerGrantedCaps.Any(c => c.StartsWith("memory.", StringComparison.Ordinal) || c.StartsWith("blog.", StringComparison.Ordinal)),
+                "宿主能力目录实测：无启用业务模块时 Owner 仅获授 4 项 system.* 能力（零 memory.*/blog.* 硬编码）");
+
             using var ownerDiagReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/diagnostics");
             ownerDiagReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
             var ownerDiagRes = await plainClient.SendAsync(ownerDiagReq);
@@ -449,7 +490,7 @@ public static class HostAuthAndStaticSuite
             ctx.AssertEqual(HttpStatusCode.Unauthorized, expiredCookieRes.StatusCode, "真实会话过期：超过 10 分钟后原 Cookie 被拒绝 (401)");
 
             // 4.9 API 真实 404 不被 SPA fallback 吞掉 + 真实构建前端静态同源交付
-            var api404 = await plainClient.GetAsync("/api/blog/previews/prv_22222222333344448555666666666661");
+            var api404 = await plainClient.GetAsync("/api/memory/items/mem_019c0000000070008000000000000301");
             var api404Body = await api404.Content.ReadAsStringAsync();
             var api404ContentType = api404.Content.Headers.ContentType?.MediaType ?? string.Empty;
             ctx.AssertEqual(HttpStatusCode.NotFound, api404.StatusCode, "未挂载/禁用 API 路径返回真实 404 NotFound");
@@ -573,6 +614,33 @@ public static class HostAuthAndStaticSuite
             }
             ctx.AssertTrue(mismatchedMarkerRejected, "模块存储绑定守卫：跨模块失配 TModuleMarker.ModuleId 启动期 Fail-Closed 拒绝");
 
+            var rogueCapRejected = false;
+            try
+            {
+                var opts = new OwnCoreOptions
+                {
+                    DataDirectory = dataDir,
+                    Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0 },
+                    Modules = new Dictionary<string, ModuleToggleOptions>(StringComparer.Ordinal)
+                    {
+                        ["rogue-cap-mod"] = new ModuleToggleOptions { Enabled = true }
+                    }
+                };
+                await using var _ = OwnCoreHostFactory.CreateApplication(
+                    Array.Empty<string>(),
+                    new OwnCoreHostOverrides
+                    {
+                        Options = opts,
+                        Credentials = creds,
+                        RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { new OutOfNamespaceCapabilityStubModule() }
+                    });
+            }
+            catch (InvalidOperationException)
+            {
+                rogueCapRejected = true;
+            }
+            ctx.AssertTrue(rogueCapRejected, "宿主能力目录守卫：模块声明越界命名空间 system.* 启动期 Fail-Closed 拒绝");
+
             // 5.2 Host #1：启用持久化模块走真实 Host 启动 -> 自动绑定强类型执行器、建库、迁移并经真实 HTTP 读写 + 联动停写栅栏 503
             var v1Run1 = new VerifierNotesMigrationV1();
             var notesMod1 = new VerifierNotesModule(new IModuleMigration[] { v1Run1 });
@@ -617,9 +685,21 @@ public static class HostAuthAndStaticSuite
                     var caps1 = await client1.GetFromJsonAsync<JsonElement>("/api/system/capabilities");
                     var enabledMods1 = caps1.GetProperty("enabledModules").EnumerateArray().Select(e => e.GetString()).ToArray();
                     var disabledMods1 = caps1.GetProperty("disabledModules").EnumerateArray().Select(e => e.GetString()).ToArray();
+                    var grantedCaps1 = caps1.GetProperty("grantedCapabilities").EnumerateArray().Select(e => e.GetString()!).ToArray();
+                    var catalog1 = app1.Services.GetRequiredService<TrustedCapabilityCatalog>();
                     ctx.AssertTrue(
                         enabledMods1.Contains("verifier-notes") && disabledMods1.Contains("verifier-never-enabled"),
                         "能力清单：/api/system/capabilities 准确反映已启用与已禁用持久化模块");
+                    ctx.AssertTrue(
+                        grantedCaps1.Contains("verifier-notes.read")
+                        && grantedCaps1.Contains("verifier-notes.admin")
+                        && !grantedCaps1.Contains("verifier-notes.optin")
+                        && !grantedCaps1.Contains("verifier-never-enabled.read")
+                        && catalog1.IsKnown("verifier-notes.optin")
+                        && !catalog1.IsKnown("verifier-never-enabled.read")
+                        && catalog1.AgentGrantableCapabilities.Contains("verifier-notes.read")
+                        && !catalog1.AgentGrantableCapabilities.Contains("verifier-notes.admin"),
+                        "宿主能力目录动态冻结：仅注册已启用模块能力、遵守 OwnerAutoGrant=false 声明≠授权、排除禁用模块与 Owner 专属能力");
 
                     var post1 = await client1.PostAsJsonAsync("/api/verifier-notes/items", new VerifierNoteInput("note-1", "persisted-via-host-di"));
                     ctx.AssertEqual(HttpStatusCode.OK, post1.StatusCode, "真实 Host 持久化写入：通过 DI 绑定执行器写入首条记录返回 200");
@@ -776,9 +856,12 @@ public static class HostAuthAndStaticSuite
                     var caps4 = await client4.GetFromJsonAsync<JsonElement>("/api/system/capabilities");
                     var disabledMods4 = caps4.GetProperty("disabledModules").EnumerateArray().Select(e => e.GetString()).ToArray();
                     var enabledMods4 = caps4.GetProperty("enabledModules").EnumerateArray().Select(e => e.GetString()).ToArray();
+                    var grantedCaps4 = caps4.GetProperty("grantedCapabilities").EnumerateArray().Select(e => e.GetString()!).ToArray();
                     ctx.AssertTrue(
-                        disabledMods4.Contains("verifier-notes") && !enabledMods4.Contains("verifier-notes"),
-                        "禁用重启能力清单：verifier-notes 仅出现在 disabledModules");
+                        disabledMods4.Contains("verifier-notes")
+                        && !enabledMods4.Contains("verifier-notes")
+                        && !grantedCaps4.Any(c => c.StartsWith("verifier-notes.", StringComparison.Ordinal)),
+                        "禁用重启能力清单：verifier-notes 仅出现在 disabledModules 且其声明能力从活动目录彻底移除");
                 }
                 finally
                 {

@@ -6,18 +6,18 @@ OwnCore 是一个由所有者完全控制的个人数字中枢，基于 **.NET 1
 
 ## 核心架构原则
 
-- **核心足够小**：`OwnCore.Core` 保持纯 `.NET 10` 内核，零 ASP.NET Core Web、零数据库驱动、零关系数据库抽象、零块结构与编辑器依赖。
+- **核心足够小**：`OwnCore.Core` 保持纯 `.NET 10` 内核，零 ASP.NET Core Web、零数据库驱动、零关系数据库抽象、零业务 ID 前缀与零硬编码业务能力常量。
 - **契约足够稳定**：跨模块协作仅通过极薄 `*.Contracts` 与 `docs/contracts/` 版本化 HTTP/JSON 契约完成，内容修订号、结构版本号与数据库迁移版本正交独立。
 - **模块足够独立**：按模块物理分库，由组合根强类型绑定 `IModuleSqlExecutor<TModuleMarker>`；禁用模块业务零激活，同时支持受控维护态只读备份。
 - **自动化边界守卫**：所有依赖红线、锁文件白名单与负向自证测试均由 `tests/OwnCore.Verifier` 自动强制执行，违规必返回非零退出码。
 
 ## 目录结构
 
-- `src/OwnCore.Core/`：纯 `.NET 10` 核心原语、5 维不可变 `AccessContext`、模块元数据与无副作用依赖图校验。
+- `src/OwnCore.Core/`：纯 `.NET 10` 通用标识/版本原语、`SystemCapabilities`、5 维不可变 `AccessContext`、模块元数据及无副作用依赖图与能力命名空间校验。
 - `src/OwnCore.Hosting/`：ISP 宿主模块接口、`Hosting.Storage` 受控 SQL 执行器/迁移/导出端口、可信认证上下文签发桥接。
-- `src/OwnCore.Memory.Contracts/`：`BlockId`、`MemorySelectionScope`、`MemoryAuthorizedBlockScope`、`ApprovedMemoryProjection` 与共享 DTO。
+- `src/OwnCore.Memory.Contracts/`：多 Agent 记忆 v2 强类型标识（`mem_`/`spc_`/`prop_`/`src_`/`gnt_`/`prg_`）、`MemoryCapabilities`、空间与来源正交授权策略、内部受控 `MemoryAccessDecision` / `AuthorizedRecallEnvelope` 与共享 DTO。
 - `src/OwnCore.Storage.Sqlite/`：唯一直接引用 `Microsoft.Data.Sqlite` 的单库持久化适配器（`PrivateAssets="compile"`，编译产物 IL 零 `Microsoft.AspNetCore.*` 引用）。
-- `src/OwnCore.Host/`：唯一组合根、内置 Cookie/Antiforgery/受限测试令牌认证、跨模块停写一致性备份编排、同源 SPA 静态托管。
+- `src/OwnCore.Host/`：唯一组合根、按已启用模块冻结的 `TrustedCapabilityCatalog`、内置 Cookie/Antiforgery/受限测试令牌认证、跨模块停写一致性备份编排、同源 SPA 静态托管。
 - `tests/OwnCore.Verifier/`：零第三方测试框架 NuGet 的控制台架构守卫与真实运行验收程序。
 - `web/workspace/`：`React + TypeScript (strict) + Vite + pnpm + 原生 CSS Tokens` 独立静态 SPA 工作台。
 - `docs/`：架构设计、需求边界、开发与部署指南、架构决策记录（`docs/decisions/`）与共享契约样例（`docs/contracts/`）。

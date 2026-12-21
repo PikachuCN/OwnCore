@@ -2,11 +2,12 @@
 
 | 编号 | 标题 | 状态 |
 |---|---|---|
-| [ADR-001](ADR-001-data-ownership-and-blog-boundary.md) | 私人原件数据归属与 Memory / Blog 单向解耦边界 | 已批准 |
-| [ADR-002](ADR-002-block-model-and-projection-boundary.md) | 扁平有序块模型、稳定 ID 规则与 Fail-Closed 投影边界 | 已批准 |
+| [ADR-001](ADR-001-data-ownership-and-blog-boundary.md) | 私人原件数据归属与 Memory / Blog 单向解耦边界 | 部分被 [ADR-009](ADR-009-multi-agent-memory-contracts-and-core-isolation.md) 取代（保留原件历史） |
+| [ADR-002](ADR-002-block-model-and-projection-boundary.md) | 扁平有序块模型、稳定 ID 规则与 Fail-Closed 投影边界 | 部分被 [ADR-009](ADR-009-multi-agent-memory-contracts-and-core-isolation.md) 取代（保留原件历史） |
 | [ADR-003](ADR-003-sqlite-exception-and-storage-isolation.md) | 隔离的 SQLite 驱动例外、按模块分库与受控执行器 | 已批准 |
 | [ADR-004](ADR-004-orthogonal-versions-and-backup-restore.md) | 三类正交版本、停写一致性备份与双空目录独立恢复 | 已批准 |
-| [ADR-005](ADR-005-identity-auth-narrowing-and-private-preview.md) | 单人多身份安全模型、Host 预投影收窄与私有预览 | 已批准 |
-| [ADR-006](ADR-006-pure-core-isp-hosting-and-module-lifecycle.md) | 纯 .NET 核心、ISP 宿主接口、禁用双生命周期与架构守卫 | 已批准 |
-| [ADR-007](ADR-007-workspace-modular-spa.md) | 个人工作台模块化静态 SPA 与同源托管边界 | 已批准 |
+| [ADR-005](ADR-005-identity-auth-narrowing-and-private-preview.md) | 单人多身份安全模型、Host 预投影收窄与私有预览 | 部分被 [ADR-009](ADR-009-multi-agent-memory-contracts-and-core-isolation.md) 取代（保留原件历史） |
+| [ADR-006](ADR-006-pure-core-isp-hosting-and-module-lifecycle.md) | 纯 .NET 核心、ISP 宿主接口、禁用双生命周期与架构守卫 | 已批准（[ADR-009](ADR-009-multi-agent-memory-contracts-and-core-isolation.md) 扩展能力声明） |
+| [ADR-007](ADR-007-workspace-modular-spa.md) | 个人工作台模块化静态 SPA 与同源托管边界 | 已批准（[ADR-009](ADR-009-multi-agent-memory-contracts-and-core-isolation.md) 更新导航意图） |
 | [ADR-008](ADR-008-sdk-s1-docker-noble-and-verification-discipline.md) | SDK 方案 S1、Ubuntu Noble 运行镜像与四态可重复验收 | 已批准 |
+| [ADR-009](ADR-009-multi-agent-memory-contracts-and-core-isolation.md) | 多 Agent 记忆契约换代、Core 去业务化与宿主集中能力目录 | 已批准 |

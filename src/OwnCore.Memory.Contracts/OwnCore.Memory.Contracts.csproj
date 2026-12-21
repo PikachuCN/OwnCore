@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="..\OwnCore.Core\OwnCore.Core.csproj" />
-    <!-- 仅 OwnCore.Memory 有权构造 ApprovedMemoryProjection（工程边界，非安全沙箱） -->
+    <!-- 仅 OwnCore.Memory 有权构造 MemoryAccessDecision 与 AuthorizedRecallEnvelope（工程边界，非安全沙箱） -->
     <InternalsVisibleTo Include="OwnCore.Memory" />
   </ItemGroup>
 </Project>

@@ -6,7 +6,7 @@ OwnCore is an owner-controlled personal digital hub built as a modular monolith 
 
 ## Architectural Principles
 
-- **Small Core**: `OwnCore.Core` is a pure `.NET 10` library with zero dependencies on ASP.NET Core Web, database drivers, relational abstractions, or editor/block models.
+- **Small Core**: `OwnCore.Core` is a pure `.NET 10` library with zero dependencies on ASP.NET Core Web, database drivers, relational abstractions, business ID prefixes, or hardcoded business capabilities.
 - **Stable Contracts**: Cross-module collaboration uses thin `*.Contracts` assemblies and versioned HTTP/JSON fixtures in `docs/contracts/` with strictly separated content revisions, schema versions, and database migration versions.
 - **Independent Modules**: Each module owns its isolated SQLite database bound by the composition root (`IModuleSqlExecutor<TModuleMarker>`). Disabled modules have zero business activation while remaining accessible to controlled offline maintenance backups.
 - **Automated Boundary Enforcement**: Architecture rules, dependency whitelists, and negative self-proof checks are enforced automatically by `tests/OwnCore.Verifier` with non-zero exit codes.
@@ -15,11 +15,11 @@ OwnCore is an owner-controlled personal digital hub built as a modular monolith 
 
 | Path | Purpose |
 |---|---|
-| `src/OwnCore.Core/` | Pure `.NET 10` primitives, 5-dimensional immutable `AccessContext`, and zero-side-effect module dependency graph validator |
+| `src/OwnCore.Core/` | Pure `.NET 10` generic primitives, `SystemCapabilities`, 5-dimensional immutable `AccessContext`, and zero-side-effect module dependency & capability validator |
 | `src/OwnCore.Hosting/` | Interface-segregated (ISP) hosting contracts, `Hosting.Storage` controlled SQL executor/migration/export ports, and trusted access context issuer |
-| `src/OwnCore.Memory.Contracts/` | Block identifiers, selection and server-side authorization scopes, `ApprovedMemoryProjection`, and shared DTOs |
+| `src/OwnCore.Memory.Contracts/` | Multi-Agent Memory v2 strong-typed identifiers (`mem_`/`spc_`/`prop_`/`src_`/`gnt_`/`prg_`), `MemoryCapabilities`, space/source authorization policy, `MemoryAccessDecision` / `AuthorizedRecallEnvelope`, and shared DTOs |
 | `src/OwnCore.Storage.Sqlite/` | Sole project directly referencing `Microsoft.Data.Sqlite` (`PrivateAssets="compile"`, zero `Microsoft.AspNetCore.*` IL references) |
-| `src/OwnCore.Host/` | Sole composition root, built-in Cookie + Antiforgery + restricted test token auth, consistent backup orchestrator, and same-origin SPA static hosting |
+| `src/OwnCore.Host/` | Sole composition root, enabled-module `TrustedCapabilityCatalog`, built-in Cookie + Antiforgery + restricted test token auth, consistent backup orchestrator, and same-origin SPA static hosting |
 | `tests/OwnCore.Verifier/` | Zero-external-test-framework verification runner (architecture guard with negative fixtures, contract checks, real SQLite, and real Kestrel HTTP auth) |
 | `web/workspace/` | Standalone `React + TypeScript (strict) + Vite + pnpm` modular static SPA served same-origin by `OwnCore.Host` |
 | `docs/` | Architecture guide, requirements, development/deployment guides, ADRs (`docs/decisions/`), and shared JSON fixtures (`docs/contracts/`) |
@@ -39,7 +39,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-docker.ps1
 ## Current Project Status
 
 - **Foundation Baseline (`v0.1.0` candidate)**: Core contracts, ISP hosting layer, isolated SQLite adapter, Host auth/security baseline, modular SPA workspace shell, multi-stage `Dockerfile` (`aspnet:10.0-noble`), and executable Verifier suites are implemented and verified locally.
-- **Upcoming Core Modules**: Full `OwnCore.Memory` and `OwnCore.Blog` domain implementations and end-to-end dual-directory backup/restore tests are planned as the next milestone.
+- **Stage C / C0 (Contract Cutover & Core Isolation)**: `ADR-009` supersedes legacy block/preview contracts; `OwnCore.Core` contains zero business prefixes or capabilities; `OwnCore.Host` freezes capabilities dynamically per enabled module; `OwnCore.Memory.Contracts` v2 and 12 strict JSON fixtures are verified locally.
+- **Upcoming Stage C Batches**: Host identity & multi-credential management (`C1`), `OwnCore.Memory` core storage/recall/bitemporal implementation (`C2`), and early workspace walkthrough (`C2.5`). Independent `OwnCore.Blog` is deferred to a later stage.
 
 ## Documentation
 

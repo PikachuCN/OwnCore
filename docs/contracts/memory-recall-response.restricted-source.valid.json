@@ -1,0 +1,40 @@
+{
+  "totalCount": 1,
+  "items": [
+    {
+      "memoryId": "mem_019c0000000070008000000000000301",
+      "revision": 1,
+      "spaceId": "spc_019c000000007000800000000000a001",
+      "memoryKind": "decision",
+      "lifecycle": "long_term",
+      "factKey": "apollo.release.default_day",
+      "statement": "项目 Apollo 默认周二发布（常规窗口）。",
+      "verificationState": "owner_confirmed",
+      "originKind": "agent_inferred",
+      "derivationMode": "owner_standalone_conclusion",
+      "validFrom": {
+        "raw": "2026-12-21",
+        "precision": "date"
+      },
+      "validTo": {
+        "raw": "2026-12-28",
+        "precision": "date"
+      },
+      "isApproximateBound": true,
+      "validityCertainty": "confirmed_after_recorded",
+      "recordedAtUtc": "2026-12-21T14:00:00Z",
+      "hasScheduledUpdate": true,
+      "postHocAudit": null,
+      "sources": [
+        {
+          "sourceId": "src_019c0000000070008000000000000401",
+          "availability": "restricted",
+          "excerptShareMode": "owner_only",
+          "locatorRedactedLabel": null,
+          "excerpt": null
+        }
+      ]
+    }
+  ],
+  "uncertainStartItems": []
+}

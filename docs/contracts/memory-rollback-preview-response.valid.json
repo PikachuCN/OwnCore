@@ -1,0 +1,10 @@
+{
+  "memoryId": "mem_019c0000000070008000000000000301",
+  "targetRevision": 1,
+  "currentLatestRevision": 2,
+  "willCreateRevision": 3,
+  "pendingScheduledRevisionsToCancel": [
+    2
+  ],
+  "permissionsRestored": false
+}

@@ -1,0 +1,5 @@
+{
+  "errorCode": "SOURCE_ACCESS_DENIED",
+  "message": "Caller lacks source read authorization or the referenced source is restricted to owner_only.",
+  "requiredCapability": "memory.source.read"
+}

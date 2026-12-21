@@ -1,0 +1,33 @@
+{
+  "spaceId": "spc_019c000000007000800000000000a001",
+  "targetMemoryId": null,
+  "baseRevision": null,
+  "proposalKind": "create",
+  "memoryKind": "decision",
+  "lifecycle": "long_term",
+  "factKey": "apollo.release.default_day",
+  "factCardinality": "single",
+  "statement": "项目 Apollo 默认周二发布。",
+  "details": "来源于合成项目例会决议 S1，待主人审核确认。",
+  "originKind": "agent_inferred",
+  "toolEvidenceRef": null,
+  "proposedValidFrom": {
+    "raw": "2026-12-21",
+    "precision": "date"
+  },
+  "proposedValidTo": null,
+  "clientOrigin": {
+    "originChannel": "agent-http-api",
+    "entryPoint": "synthetic-agent-a"
+  },
+  "sources": [
+    {
+      "sourceId": null,
+      "sourceSpaceId": "spc_019c000000007000800000000000a001",
+      "excerptShareMode": "owner_only",
+      "sourceKind": "synthetic_message",
+      "locatorRedactedLabel": "合成会话 S1",
+      "excerpt": "S1：本周起项目 Apollo 统一安排在周二发布。"
+    }
+  ]
+}

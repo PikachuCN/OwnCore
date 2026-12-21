@@ -1,0 +1,5 @@
+{
+  "errorCode": "DUPLICATE_IDENTIFIER",
+  "message": "Request contains duplicate SpaceId entries; silent deduplication is forbidden.",
+  "duplicateIdentifier": "spc_019c000000007000800000000000a001"
+}

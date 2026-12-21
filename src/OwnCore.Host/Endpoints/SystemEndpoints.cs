@@ -48,6 +48,7 @@ public static class SystemEndpoints
             HttpContext httpContext,
             RuntimeCredentials credentials,
             SessionRevocationStore sessionStore,
+            TrustedCapabilityCatalog capabilityCatalog,
             OwnCoreOptions options,
             TimeProvider timeProvider,
             OwnCoreAuditLogger auditLogger) =>
@@ -107,7 +108,7 @@ public static class SystemEndpoints
                 authenticated = true,
                 principalKind = nameof(PrincipalKind.Owner),
                 expiresAtUtc = session.ExpiresAtUtc,
-                capabilities = OwnCoreCapabilities.OwnerDefaultCapabilities.OrderBy(c => c, StringComparer.Ordinal).ToArray()
+                capabilities = capabilityCatalog.OwnerAutoGrantedCapabilities.OrderBy(c => c, StringComparer.Ordinal).ToArray()
             });
         });
 
@@ -179,7 +180,7 @@ public static class SystemEndpoints
                 }, statusCode: StatusCodes.Status401Unauthorized);
             }
 
-            if (!accessContext.HasCapability(OwnCoreCapabilities.SystemCapabilitiesRead))
+            if (!accessContext.HasCapability(SystemCapabilities.CapabilitiesRead))
             {
                 return Results.Json(new
                 {
@@ -217,7 +218,7 @@ public static class SystemEndpoints
                 }, statusCode: StatusCodes.Status401Unauthorized);
             }
 
-            if (!accessContext.HasCapability(OwnCoreCapabilities.SystemDiagnosticsRead))
+            if (!accessContext.HasCapability(SystemCapabilities.DiagnosticsRead))
             {
                 auditLogger.Record(
                     "system.diagnostics",
@@ -272,7 +273,7 @@ public static class SystemEndpoints
                 }, statusCode: StatusCodes.Status401Unauthorized);
             }
 
-            if (!accessContext.HasCapability(OwnCoreCapabilities.SystemBackupExecute))
+            if (!accessContext.HasCapability(SystemCapabilities.BackupExecute))
             {
                 auditLogger.Record(
                     "system.maintenance.migration_backup",

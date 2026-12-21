@@ -17,8 +17,6 @@ COPY src/OwnCore.Hosting/OwnCore.Hosting.csproj src/OwnCore.Hosting/
 COPY src/OwnCore.Hosting/packages.lock.json src/OwnCore.Hosting/
 COPY src/OwnCore.Storage.Sqlite/OwnCore.Storage.Sqlite.csproj src/OwnCore.Storage.Sqlite/
 COPY src/OwnCore.Storage.Sqlite/packages.lock.json src/OwnCore.Storage.Sqlite/
-COPY src/OwnCore.Memory.Contracts/OwnCore.Memory.Contracts.csproj src/OwnCore.Memory.Contracts/
-COPY src/OwnCore.Memory.Contracts/packages.lock.json src/OwnCore.Memory.Contracts/
 COPY src/OwnCore.Host/OwnCore.Host.csproj src/OwnCore.Host/
 COPY src/OwnCore.Host/packages.lock.json src/OwnCore.Host/
 RUN dotnet restore src/OwnCore.Host/OwnCore.Host.csproj --locked-mode

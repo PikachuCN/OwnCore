@@ -1,0 +1,12 @@
+{
+  "proposalId": "prop_019c0000000070008000000000000201",
+  "spaceId": "spc_019c000000007000800000000000a001",
+  "status": "pending",
+  "riskLevel": "normal",
+  "conflictReason": null,
+  "verificationState": null,
+  "resultingMemoryId": null,
+  "resultingRevision": null,
+  "submittedByPrincipalId": "agt_019c0000000070008000000000000002",
+  "submittedAtUtc": "2026-12-21T13:55:00Z"
+}

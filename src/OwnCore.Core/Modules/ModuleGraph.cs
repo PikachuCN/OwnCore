@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.RegularExpressions;
+using OwnCore.Core.Security;
 
 namespace OwnCore.Core.Modules;
 
@@ -42,13 +43,22 @@ public static class ModuleIdFormat
 {
     private static readonly Regex Pattern = new("^[a-z][a-z0-9-]{0,63}$", RegexOptions.Compiled);
 
+    private static readonly HashSet<string> ReservedIds = new(StringComparer.Ordinal)
+    {
+        SystemCapabilities.Namespace,
+        "host"
+    };
+
     public static bool IsValid(string? moduleId) =>
         !string.IsNullOrEmpty(moduleId) && Pattern.IsMatch(moduleId);
+
+    public static bool IsReserved(string? moduleId) =>
+        !string.IsNullOrEmpty(moduleId) && ReservedIds.Contains(moduleId);
 }
 
 /// <summary>
 /// 纯模块元数据描述符，读取不得产生任何数据库或 IO 副作用。
-/// DeclaredFeatures 仅表示模块提供的功能，不代表任何主体自动获得数据访问授权。
+/// DeclaredFeatures 与 DeclaredCapabilities 仅作元数据声明，不代表任何主体自动获得数据访问授权。
 /// </summary>
 public sealed record ModuleDescriptor
 {
@@ -57,13 +67,15 @@ public sealed record ModuleDescriptor
     public string ContractVersion { get; }
     public ImmutableArray<ModuleDependency> Dependencies { get; }
     public ImmutableArray<string> DeclaredFeatures { get; }
+    public ImmutableArray<CapabilityDeclaration> DeclaredCapabilities { get; }
 
     public ModuleDescriptor(
         string moduleId,
         string version,
         string contractVersion,
         IEnumerable<ModuleDependency>? dependencies = null,
-        IEnumerable<string>? declaredFeatures = null)
+        IEnumerable<string>? declaredFeatures = null,
+        IEnumerable<CapabilityDeclaration>? declaredCapabilities = null)
     {
         if (!ModuleIdFormat.IsValid(moduleId))
         {
@@ -89,19 +101,38 @@ public sealed record ModuleDescriptor
         ContractVersion = contractVersion;
         Dependencies = dependencies is null ? ImmutableArray<ModuleDependency>.Empty : dependencies.ToImmutableArray();
         DeclaredFeatures = declaredFeatures is null ? ImmutableArray<string>.Empty : declaredFeatures.ToImmutableArray();
+
+        if (declaredCapabilities is null)
+        {
+            DeclaredCapabilities = ImmutableArray<CapabilityDeclaration>.Empty;
+        }
+        else
+        {
+            var capBuilder = ImmutableArray.CreateBuilder<CapabilityDeclaration>();
+            foreach (var cap in declaredCapabilities)
+            {
+                ArgumentNullException.ThrowIfNull(cap);
+                capBuilder.Add(cap);
+            }
+
+            DeclaredCapabilities = capBuilder.ToImmutable();
+        }
     }
 }
 
 public enum ModuleGraphValidationErrorCode
 {
     DuplicateModuleId,
+    ReservedModuleId,
     DuplicateDependency,
     SelfDependency,
     CircularDependency,
     MissingRequiredDependency,
     RequiredDependencyDisabled,
     IncompatibleContractVersion,
-    UnknownConfiguredModule
+    UnknownConfiguredModule,
+    DuplicateDeclaredCapability,
+    InvalidCapabilityNamespace
 }
 
 public sealed record ModuleGraphValidationError(
@@ -133,6 +164,14 @@ public static class ModuleGraphValidator
 
         foreach (var descriptor in descriptors)
         {
+            if (ModuleIdFormat.IsReserved(descriptor.ModuleId))
+            {
+                errors.Add(new ModuleGraphValidationError(
+                    ModuleGraphValidationErrorCode.ReservedModuleId,
+                    descriptor.ModuleId,
+                    $"ModuleId '{descriptor.ModuleId}' is reserved by OwnCore host/system infrastructure."));
+            }
+
             if (!byId.TryAdd(descriptor.ModuleId, descriptor))
             {
                 errors.Add(new ModuleGraphValidationError(
@@ -149,6 +188,36 @@ public static class ModuleGraphValidator
                 ImmutableArray<ModuleDescriptor>.Empty,
                 ImmutableArray<ModuleDescriptor>.Empty,
                 errors.ToImmutableArray());
+        }
+
+        // 校验模块能力声明：严禁声明 system.*、跨模块命名空间或重复能力
+        var globalCapabilities = new HashSet<string>(
+            SystemCapabilities.AllDeclarations.Select(d => d.Name),
+            StringComparer.Ordinal);
+
+        foreach (var descriptor in descriptors)
+        {
+            var seenModuleCaps = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var cap in descriptor.DeclaredCapabilities)
+            {
+                if (CapabilityFormat.HasNamespacePrefix(cap.Name, SystemCapabilities.Namespace)
+                    || !CapabilityFormat.HasNamespacePrefix(cap.Name, descriptor.ModuleId))
+                {
+                    errors.Add(new ModuleGraphValidationError(
+                        ModuleGraphValidationErrorCode.InvalidCapabilityNamespace,
+                        descriptor.ModuleId,
+                        $"Module '{descriptor.ModuleId}' declared out-of-namespace capability '{cap.Name}'. Capabilities must use '<moduleId>.*' and never '{SystemCapabilities.Namespace}.*'."));
+                    continue;
+                }
+
+                if (!seenModuleCaps.Add(cap.Name) || !globalCapabilities.Add(cap.Name))
+                {
+                    errors.Add(new ModuleGraphValidationError(
+                        ModuleGraphValidationErrorCode.DuplicateDeclaredCapability,
+                        descriptor.ModuleId,
+                        $"Module '{descriptor.ModuleId}' declared duplicate capability '{cap.Name}'."));
+                }
+            }
         }
 
         // 拒绝配置文件中拼错或未知的模块开关（Fail-Closed）

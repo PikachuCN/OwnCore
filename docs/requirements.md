@@ -1,45 +1,40 @@
-# OwnCore 需求规格与首版边界
+# OwnCore 需求规格与阶段边界
 
-本文档维护 OwnCore 基础架构与首个业务闭环的产品及工程需求边界，明确区分当前已实现项、契约预留扩展与首版非目标。
+本文档维护 OwnCore 工程基座与多 Agent 长期记忆核心契约（[ADR-009](decisions/ADR-009-multi-agent-memory-contracts-and-core-isolation.md)）的产品及工程边界，明确区分当前已实现项、已锁定契约与后续分批实施目标。
 
-## 1. 数据权威归属与单向解耦
+## 1. 数据权威归属与核心纯净边界
 
-- **Memory 是私人写作原件的唯一权威真相源（System of Record）**：负责原件持久化、乐观并发修订（`ContentRevision`）、历史版本精确定位 `(EntryId, Revision, BlockId)`、检索、结构化 Canonical JSON 导出/恢复与可读 Markdown 导出。
-- **Blog 为纯策展与私有快照预览模块**：零私人原稿存储；首版仅接收经 Host 可信预投影得到的不可变 `ApprovedMemoryProjection` 并落盘至独立的 `blog.db`；修改 Memory 原件绝不自动改变已定格快照，修改或删除预览绝不回写 Memory 原件。
-- **关闭模块不丢资产**：在 `owncore.json` 中关闭 `blog` 并重启后，Blog 业务零激活（接口返回真实 JSON `404`、工作台入口消失、`blog.db` 不被业务打开或删除），Memory 原件仍 100% 可查、可检索、可导出；重新启用后原有预览数据完好。
+- **`OwnCore.Memory` 是多 Agent 长期记忆的唯一权威真相源（System of Record）**：支持离线、无模型、无 Blog 独立运行，负责原子记忆项、只追加不可变修订链、双时间生效语义、空间与来源正交隔离、离线中文检索与结构化 Canonical JSON 导出/恢复。
+- **核心层彻底去业务化**：`OwnCore.Core` 保持纯 `.NET 10` 内核，仅保留通用 32 位小写十六进制前缀校验、正交版本原语、`SystemCapabilities`（4 项 `system.*`）、5 维不可变 `AccessContext` 与模块依赖图/能力命名空间校验器；零 `mem_`/`prv_`/`blk_`/`tmp_` 前缀与零硬编码 `memory.*`/`blog.*` 能力。
+- **`OwnCore.Blog` 后置独立演进**：按 ADR-009 移出当前核心闭环，未来以独立自管 Markdown 方式另行设计，不再强依赖 Memory 块选段预投影。
+- **禁用模块不丢资产**：禁用业务模块时零 DI 注册、零端点挂载、零业务迁移且其能力绝不进入活动能力目录，但磁盘数据完整保留并支持受控维护态只读导出。
 
-## 2. 记录、块模型与身份演化规则
+## 2. 多 Agent 记忆 v2 契约与安全不变量
 
-- `MemoryEntry` 为聚合根与乐观并发修订单位；`Block` 为扁平有序、稳定 `BlockId` 的编辑定位与授权选择单位，**不等同于独立长期语义记忆**。
-- 首版 `Block.Kind` 仅实现 `paragraph`（载荷 `{ "text": "..." }`），数据结构开放预留图片、音频、视频、标题、表格、引用及自定义块扩展，不提前实现嵌套块树。
-- **稳定 ID 编码规范（统一小写，仅为定位标识、非授权凭证）**：
-  - `EntryId`：`mem_` + `Guid.CreateVersion7().ToString("N")`
-  - `BlockId`：`blk_` + `Guid.NewGuid().ToString("N")`
-  - `PreviewId`：`prv_` + `Guid.NewGuid().ToString("N")`（`pub_` 留给未来审批公开发布）
-  - 前端新建未保存块临时 ID：`tmp_` + 32 位小写十六进制；保存后由服务端统一签发权威 `blk_` 并返回 `blockIdMappings`。
-- **Block 身份规则**：
-  - 编辑正文、调整顺序：保留原 `BlockId`；
-  - 复制块：生成新 `BlockId`；
-  - 段中拆分：前半段保留原 `BlockId`，后半段生成新 `BlockId`；
-  - 段首插入空段（偏移 0 处回车）：**原正文块保留原 `BlockId`**，上方新空段生成新 `BlockId`；
-  - 合并块：保留目标（前）块 `BlockId`，被吸收块 `BlockId` 退役且**永不复用**；历史修订仍可按现行权限定位查询，合并后绝不自动扩大旧授权覆盖范围。
-- **统一拒绝规则（Fail-Closed）**：空选择、**重复 `BlockId`**（全链路统一明确拒绝，禁止静默去重）、无权限、跨记录错误引用、版本不匹配一律明确拒绝，严禁自动回退全文。
-- **预览版本新鲜度**：历史查询按现行权限放行；创建预览默认只接受所有者所见的确切当前修订，若原件已升级至更新修订则返回 `409 Conflict` 要求重新确认，绝不自动改取最新版。
+- **强类型定位标识（归属 `OwnCore.Memory.Contracts`，仅为定位符、绝非授权凭证）**：
+  - `MemoryId`（`mem_<32hex>`）、`SpaceId`（`spc_<32hex>`）、`ProposalId`（`prop_<32hex>`）、`SourceRefId`（`src_<32hex>`）、`SpaceGrantId`（`gnt_<32hex>`）、`PurgeLedgerEntryId`（`prg_<32hex>`）。
+  - 统一拒绝非法前缀、大写十六进制、缩略串、已退役 `blk_`/`tmp_`/`prv_` 与 `default` 结构体。
+- **宿主集中冻结能力目录（`TrustedCapabilityCatalog`）**：
+  - 仅汇总 `SystemCapabilities` 与**已启用模块**的 `ModuleDescriptor.DeclaredCapabilities`；
+  - 严格校验命名空间（`<moduleId>.*`，禁止声明 `system.*` 与保留模块 ID）与重复声明；
+  - **声明不等于授权**：`OwnerAutoGrant = false` 不自动授予 Owner；Owner 专属能力（`AgentGrantable = false`，含 `system.diagnostics.read`、`system.backup.execute`、`system.identities.manage`、`memory.review`、`memory.space.manage`、`memory.purge`）严禁向 Agent 或受限测试主体开放。
+- **空间与来源正交授权（Fail-Closed）**：
+  - 请求范围（`MemorySpaceRequestScope`）与服务端独立解析并强绑定 `PrincipalId` 的授权范围（`MemorySpaceAuthorizationScope`）严格分离；
+  - 显式空数组 `spaceIds: []` 拒收 `422 EMPTY_SPACE_SELECTION`，重复 ID 全链路拒收 `422 DUPLICATE_IDENTIFIER`（严禁静默去重），显式混合含未授权空间整次拒收 `403 SPACE_ACCESS_DENIED`（防枚举零部分返回），省略 `spaceIds: null` 泛搜严格限定在已授权集合 `S_auth` 内；
+  - 来源摘录可见性按记忆-来源链接独立控制（`ExcerptShareMode` 唯一默认值为 `owner_only`，受限或已删除来源必须置空 `excerpt`/`locatorRedactedLabel`），结论独立性严格区分 `owner_standalone_conclusion` 与 `source_bound_derivation`。
+- **只追加不可变修订链与并发冲突**：
+  - 严格区分内容承载修订与纯控制事件 `cancel_scheduled`；纠错修订标记 `invalidatesRevision` 并继承前序截断；并发旧修订返回 `409 REVISION_CONFLICT` 保留草稿；回滚预览明确返回 `permissionsRestored: false` 绝不复活已撤销权限。
 
-## 3. 单人多身份安全与访问范围
+## 3. 工作台与同源安全要求
 
-- 支持 `Owner`、`System`、`Agent`、`Device`、`Service`、`RestrictedTest` 身份枚举；首版仅实现 `Owner` 与仅在隔离测试实例启用的 `RestrictedTest`。
-- `AccessContext` 严格区分 5 个正交维度：`Principal`、`CallerModule`、`Capabilities`、`Scope`、`ServerProvenance`（客户端声明 `ClientOriginDeclaration` 独立存放，绝不作为授权依据）。
-- **请求选择范围与授权范围严格分离**：Owner 主动操作可在自身有效权限下选定目标修订与块集合；受限主体可选择的 `BlockId` 必须受服务端独立确定的授权范围约束，绝不由当次请求自行决定授权上限。
-- 认证（Host）与资源授权（资源拥有者）分离；浏览器使用内置 `HttpOnly + SameSite=Strict` Cookie 与 Antiforgery 防护；支持会话过期、退出与撤销；日志与异常严禁泄漏凭证与私人正文。
+- 个人工作台为独立静态 SPA（`React + TypeScript strict + Vite + pnpm + 原生 CSS Tokens`），由 `OwnCore.Host` 同源静态托管，零 Node 运行时、零 `localStorage` 凭据、零跨模块 import；
+- 跨模块导航意图（`navigationIntents.ts`）仅传递无害定位 ID（如 `{ spaceId, principalId? }`），严禁传递记忆正文或凭据；
+- 浏览器会话使用内置 `HttpOnly + SameSite=Strict` Cookie、瞬态 `DataProtection` 与全写路径 Antiforgery；无效 Bearer 绝不回退 Cookie；SPA fallback 严禁吞掉 `/api/**` 的真实 `401/403/404`。
 
-## 4. 私有预览与工作台要求
+## 4. 当前实现边界与分批计划
 
-- 预览是私有快照而非公开发布，仅存 `blog.db`，经鉴权 `GET /api/blog/previews/{previewId}` 返回 HTML 转义内容，附 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 与严格 CSP；严禁写入 `public/` 或 `wwwroot/`。
-- 个人工作台为独立静态 SPA（`React + TypeScript strict + Vite + pnpm + 原生 CSS Tokens`），暖色、克制、响应式，不使用重型后台模板；支持 `zh-CN` / `en-US` 实时切换且不改原文、不丢未保存草稿；按后端 `/api/system/capabilities` 动态显隐模块入口；SPA fallback 严禁吞掉 `/api/**` 的真实 `401/403/404`。
-
-## 5. 当前实现边界与首版非目标
-
-- **当前已实现（Foundation Baseline）**：纯核心契约、ISP 宿主与受控存储端口、SQLite 单库适配器、Memory 纯契约、Host 组合根与基础认证/诊断端点、工作台空壳与 Design Tokens、自动化架构守卫与真实运行验证程序。
-- **计划中（Core Modules 里程碑）**：`OwnCore.Memory` 领域实现与端点、`OwnCore.Blog` 领域实现与私有预览端点、`web/workspace/src/modules/memory/` 与 `modules/blog/` 业务页面、端到端隐私防泄漏与双空目录独立恢复验证。
-- **首版非目标**：不建远期空工程；不做真实公开发布与外部静态站生成器联动；不做 `source_deleted` 删除用例与跨模块通知；不做多用户/OIDC/RBAC/通用授权票据平台；不做运行时热加载/微前端；不做完整富文本编辑器；运行期不连公网。
+- **当前已实现（基座 + 阶段 C 批次 C0）**：纯 `.NET 10` 去业务化核心、ISP 宿主与受控存储端口、SQLite 单库适配器、Host 组合根与 `TrustedCapabilityCatalog`、脱敏轮转日志/一致性迁移包/双空目录恢复、Memory v2 纯契约与 12 份严格 JSON 样例、工作台空壳与 v2 类型、自动化架构守卫与真实运行验证程序。
+- **后续分批实施（严格按批次授权推进）**：
+  - **C1**：Host 全局身份目录（`host-identity.db`）与本机非迁移多凭据库（`state/host-auth.db`）、Shell 路由/语言包/退出保护修复与身份管理页；
+  - **C2 / C2.5**：`OwnCore.Memory` 独立存储、空间隔离、不可变修订链、离线中文检索与早期可体验闭环；
+  - **C3 / C4 / 后置**：治理深水区与清除清单隔离恢复、完整记忆中心与独立演示体验包、外挂整理与独立 Blog 模块。

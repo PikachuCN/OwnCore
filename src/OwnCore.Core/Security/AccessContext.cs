@@ -1,5 +1,7 @@
 using System.Collections.Frozen;
+using System.Collections.Immutable;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace OwnCore.Core.Security;
 
@@ -13,28 +15,77 @@ public enum PrincipalKind
     RestrictedTest
 }
 
-public static class OwnCoreCapabilities
+/// <summary>
+/// 统一能力标识格式校验（&lt;namespace&gt;.&lt;segment&gt;[.&lt;segment&gt;]*，全小写 ASCII）。
+/// </summary>
+public static class CapabilityFormat
 {
-    public const string SystemCapabilitiesRead = "system.capabilities.read";
-    public const string SystemDiagnosticsRead = "system.diagnostics.read";
-    public const string SystemBackupExecute = "system.backup.execute";
-    public const string MemoryRead = "memory.read";
-    public const string MemoryWrite = "memory.write";
-    public const string MemoryProjectionRead = "memory.projection.read";
-    public const string BlogPreviewCreate = "blog.preview.create";
-    public const string BlogPreviewRead = "blog.preview.read";
+    private static readonly Regex Pattern = new(
+        "^[a-z][a-z0-9-]*\\.[a-z0-9]+(?:[.-][a-z0-9]+)*$",
+        RegexOptions.Compiled);
 
-    public static readonly FrozenSet<string> OwnerDefaultCapabilities = new[]
+    public static bool IsValid(string? capability) =>
+        !string.IsNullOrEmpty(capability) && Pattern.IsMatch(capability);
+
+    public static bool HasNamespacePrefix(string? capability, string namespacePrefix)
     {
-        SystemCapabilitiesRead,
-        SystemDiagnosticsRead,
-        SystemBackupExecute,
-        MemoryRead,
-        MemoryWrite,
-        MemoryProjectionRead,
-        BlogPreviewCreate,
-        BlogPreviewRead
-    }.ToFrozenSet(StringComparer.Ordinal);
+        if (!IsValid(capability) || string.IsNullOrWhiteSpace(namespacePrefix))
+        {
+            return false;
+        }
+
+        return capability!.StartsWith($"{namespacePrefix}.", StringComparison.Ordinal);
+    }
+}
+
+/// <summary>
+/// 纯能力元数据声明。
+/// 声明仅向可信宿主登记能力及其策略标志，绝不等同于自动向任何主体授予权限。
+/// </summary>
+public sealed record CapabilityDeclaration
+{
+    public string Name { get; }
+    public bool OwnerAutoGrant { get; }
+    public bool AgentGrantable { get; }
+
+    public CapabilityDeclaration(string name, bool ownerAutoGrant, bool agentGrantable)
+    {
+        if (!CapabilityFormat.IsValid(name))
+        {
+            throw new ArgumentException(
+                $"Capability name must match lowercase dotted format '<namespace>.<action>'. Invalid value: '{name}'.",
+                nameof(name));
+        }
+
+        Name = name;
+        OwnerAutoGrant = ownerAutoGrant;
+        AgentGrantable = agentGrantable;
+    }
+}
+
+/// <summary>
+/// 核心层唯一内置能力定义：仅限宿主系统自身 system.* 能力，严禁硬编码任何业务模块能力。
+/// 业务模块能力由各自 *.Contracts 与 ModuleDescriptor.DeclaredCapabilities 声明并由宿主冻结注册。
+/// </summary>
+public static class SystemCapabilities
+{
+    public const string Namespace = "system";
+
+    public const string CapabilitiesRead = "system.capabilities.read";
+    public const string DiagnosticsRead = "system.diagnostics.read";
+    public const string BackupExecute = "system.backup.execute";
+    public const string IdentitiesManage = "system.identities.manage";
+
+    public static readonly ImmutableArray<CapabilityDeclaration> AllDeclarations = ImmutableArray.Create(
+        new CapabilityDeclaration(CapabilitiesRead, ownerAutoGrant: true, agentGrantable: true),
+        new CapabilityDeclaration(DiagnosticsRead, ownerAutoGrant: true, agentGrantable: false),
+        new CapabilityDeclaration(BackupExecute, ownerAutoGrant: true, agentGrantable: false),
+        new CapabilityDeclaration(IdentitiesManage, ownerAutoGrant: true, agentGrantable: false));
+
+    public static readonly FrozenSet<string> OwnerExclusiveCapabilities = AllDeclarations
+        .Where(d => !d.AgentGrantable)
+        .Select(d => d.Name)
+        .ToFrozenSet(StringComparer.Ordinal);
 }
 
 public sealed record Principal
@@ -100,7 +151,7 @@ public sealed record ClientOriginDeclaration(
     [property: JsonPropertyName("entryPoint")] string? EntryPoint);
 
 /// <summary>
-/// 资源级授权范围（核心层不感知块）。集合在构造时强制冻结，外部不可强转篡改。
+/// 资源级授权范围（核心层不感知具体业务结构）。集合在构造时强制冻结，外部不可强转篡改。
 /// </summary>
 public sealed class ResourceScope
 {
@@ -198,9 +249,11 @@ public sealed class AccessContext
         var validatedCaps = new HashSet<string>(StringComparer.Ordinal);
         foreach (var cap in capabilities)
         {
-            if (string.IsNullOrWhiteSpace(cap))
+            if (!CapabilityFormat.IsValid(cap))
             {
-                throw new ArgumentException("Capabilities cannot contain empty entries.", nameof(capabilities));
+                throw new ArgumentException(
+                    $"Capabilities contains invalid capability identifier '{cap}'.",
+                    nameof(capabilities));
             }
 
             validatedCaps.Add(cap);
@@ -214,7 +267,7 @@ public sealed class AccessContext
     }
 
     public bool HasCapability(string capability) =>
-        !string.IsNullOrWhiteSpace(capability) && Capabilities.Contains(capability);
+        CapabilityFormat.IsValid(capability) && Capabilities.Contains(capability);
 
     public bool AllowsResource(string resourceId) => Scope.AllowsResource(resourceId);
 

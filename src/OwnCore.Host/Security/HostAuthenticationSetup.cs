@@ -32,6 +32,21 @@ internal static class HostAccessContextBridge
         TrustedAccessContextIssuer.CreateAuthenticated(
             principal, entryModule, grantedCapabilities, authorizedScope, serverProvenance);
 
+    internal static AccessContext CreateCatalogValidatedAuthenticated(
+        TrustedCapabilityCatalog catalog,
+        Principal principal,
+        string entryModule,
+        IEnumerable<string> requestedCapabilities,
+        ResourceScope authorizedScope,
+        ServerProvenance serverProvenance)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(principal);
+        var validated = catalog.ValidateGrantOrThrow(principal.Kind, requestedCapabilities);
+        return TrustedAccessContextIssuer.CreateAuthenticated(
+            principal, entryModule, validated, authorizedScope, serverProvenance);
+    }
+
     internal static AccessContext NarrowForDownstream(
         AccessContext sourceContext,
         string targetCallerModule,
@@ -64,6 +79,7 @@ public sealed class OwnCoreAccessContextMiddleware
         HttpContext context,
         SessionRevocationStore sessionStore,
         RuntimeCredentials credentials,
+        TrustedCapabilityCatalog capabilityCatalog,
         IAntiforgery antiforgery,
         TimeProvider timeProvider)
     {
@@ -84,17 +100,20 @@ public sealed class OwnCoreAccessContextMiddleware
                     accessContext = TrustedAccessContextIssuer.CreateAuthenticated(
                         new Principal(OwnCoreAuthConstants.OwnerPrincipalId, PrincipalKind.Owner),
                         "host",
-                        OwnCoreCapabilities.OwnerDefaultCapabilities,
+                        capabilityCatalog.OwnerAutoGrantedCapabilities,
                         ResourceScope.AllOwned,
                         new ServerProvenance("http-api", OwnCoreAuthConstants.BearerOwnerScheme, correlationId));
                 }
                 else if (credentials.RestrictedTestTokensEnabled
                          && SessionRevocationStore.FixedTimeSecretEquals(token, credentials.RestrictedTestToken))
                 {
+                    var restrictedCaps = capabilityCatalog.ValidateGrantOrThrow(
+                        PrincipalKind.RestrictedTest,
+                        new[] { SystemCapabilities.CapabilitiesRead });
                     accessContext = TrustedAccessContextIssuer.CreateAuthenticated(
                         new Principal(OwnCoreAuthConstants.RestrictedTestPrincipalId, PrincipalKind.RestrictedTest),
                         "host",
-                        new[] { OwnCoreCapabilities.SystemCapabilitiesRead },
+                        restrictedCaps,
                         ResourceScope.Empty,
                         new ServerProvenance("http-api", OwnCoreAuthConstants.RestrictedTestScheme, correlationId));
                 }
@@ -119,7 +138,7 @@ public sealed class OwnCoreAccessContextMiddleware
                     accessContext = TrustedAccessContextIssuer.CreateAuthenticated(
                         new Principal(principalId, parsedKind),
                         "host",
-                        OwnCoreCapabilities.OwnerDefaultCapabilities,
+                        capabilityCatalog.OwnerAutoGrantedCapabilities,
                         ResourceScope.AllOwned,
                         new ServerProvenance("http-web", OwnCoreAuthConstants.CookieScheme, correlationId));
                 }

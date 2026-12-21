@@ -55,7 +55,6 @@
         "dependencies": {
           "OwnCore.Core": "[1.0.0, )",
           "OwnCore.Hosting": "[1.0.0, )",
-          "OwnCore.Memory.Contracts": "[1.0.0, )",
           "OwnCore.Storage.Sqlite": "[1.0.0, )"
         }
       },

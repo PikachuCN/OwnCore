@@ -1,37 +1,63 @@
 # OwnCore 共享接口契约与合成样例（`docs/contracts/`）
 
-本目录是前后端（C# 与 TypeScript）及 `tests/OwnCore.Verifier` 的唯一共享契约与合成数据事实源。任何模块不得私建第二套 DTO 或擅自修改字段语义。
+本目录是前后端（C# `OwnCore.Memory.Contracts` 与 TypeScript `web/workspace/src/shell/contracts.ts`）及 `tests/OwnCore.Verifier` 的唯一共享契约与合成数据事实源。所有样例均在 `PropertyNameCaseInsensitive = false` 与 `JsonUnmappedMemberHandling.Disallow` 严格模式下校验；任何模块不得私建第二套 DTO 或擅自修改字段语义。
+
+> **架构换代说明**：依据 [ADR-009](../decisions/ADR-009-multi-agent-memory-contracts-and-core-isolation.md)，原基座阶段的 9 份旧块编辑与博客预投影样例（`memory-entry-*` 4 份、`memory-projection-*` 2 份、`blog-preview-*` 3 份）已正式退役或由以下多 Agent 记忆 v2 契约替代，不保留双轨兼容。
 
 ## 1. 标识编码规范（统一小写，仅为定位标识、绝非授权凭证）
 
-| 类型 | 格式规范 | 合法正则 | 用途说明 |
-|---|---|---|---|
-| `EntryId` | `mem_` + `Guid.CreateVersion7().ToString("N")` | `^mem_[0-9a-f]{32}$` | Memory 聚合根稳定标识 |
-| `BlockId` | `blk_` + `Guid.NewGuid().ToString("N")` | `^blk_[0-9a-f]{32}$` | Memory 内部块稳定定位标识 |
-| `PreviewId` | `prv_` + `Guid.NewGuid().ToString("N")` | `^prv_[0-9a-f]{32}$` | Blog 私有快照预览标识 |
-| `ClientTempId` | `tmp_` + 32 位小写十六进制 | `^tmp_[0-9a-f]{32}$` | 前端新建未保存块临时标识，保存后映射为服务端 `blk_` |
-| `PublishId`（预留） | `pub_` + 32 位小写十六进制 | `^pub_[0-9a-f]{32}$` | 保留给未来审批公开发布通路，首版不使用 |
+| 类型 | 归属程序集 | 格式规范 | 合法正则 | 用途说明 |
+|---|---|---|---|---|
+| `MemoryId` | `OwnCore.Memory.Contracts` | `mem_` + 32 位小写十六进制（UUIDv7） | `^mem_[0-9a-f]{32}$` | 原子记忆项稳定标识 |
+| `SpaceId` | `OwnCore.Memory.Contracts` | `spc_` + 32 位小写十六进制（UUIDv7） | `^spc_[0-9a-f]{32}$` | 记忆空间稳定标识（`owner_private` / `agent_private` / `shared`） |
+| `ProposalId` | `OwnCore.Memory.Contracts` | `prop_` + 32 位小写十六进制（UUIDv7） | `^prop_[0-9a-f]{32}$` | 候选记忆提议与审核项标识 |
+| `SourceRefId` | `OwnCore.Memory.Contracts` | `src_` + 32 位小写十六进制（UUIDv7） | `^src_[0-9a-f]{32}$` | 记忆来源证据引用标识 |
+| `SpaceGrantId` | `OwnCore.Memory.Contracts` | `gnt_` + 32 位小写十六进制（UUIDv7） | `^gnt_[0-9a-f]{32}$` | 空间细粒度授权记录标识 |
+| `PurgeLedgerEntryId` | `OwnCore.Memory.Contracts` | `prg_` + 32 位小写十六进制（UUIDv7） | `^prg_[0-9a-f]{32}$` | 零正文彻底删除墓碑与清除清单标识 |
 
-## 2. 统一规则与约束
+## 2. 核心安全与语义不变量
 
-1. **统一历史定位元组**：`(EntryId, Revision, BlockId)`。
-2. **统一拒绝重复 `BlockId`**：全链路（`MemorySelectionScope` 构造、HTTP 入口校验、Memory 边界检查）统一以 `DUPLICATE_BLOCK_ID` / `ProjectionRejectReason.DuplicateBlockSelection` 明确拒绝重复 `BlockId`，严禁任何层级静默去重。
-3. **请求选择范围 vs 服务端独立授权范围**：
-   - Owner 主动操作在自身有效权限下提交选定的 `(EntryId, Revision, SelectedBlockIds)`；
-   - 受限主体（如 `RestrictedTest` 或未来 `Agent`）可选择的 `BlockId` 必须受服务端独立确定的授权范围（`MemoryAuthorizedBlockScope`）严格约束，不能由当次请求自行决定授权上限。
-4. **预览 POST 响应统一 DTO（元数据 + 获准正文块）**：`POST /api/blog/previews` 成功响应（`201 Created`）统一返回预览元数据（`previewId`、`previewUrl`、`title`、`slug`、`sourceEntryId`、`sourceRevision`、`selectedBlockIds`、`createdAtUtc`）与经 Memory 边界筛选后的不可变 `approvedBlocks`；该响应及后续 `GET /api/blog/previews/{previewId}` 转义 HTML 均严禁包含未勾选块。
-5. **通用算法原则**：业务代码严禁硬编码段落位置、识别测试样例特定文本或针对合成测试数据写特判分支。
+1. **来源与审核分离、原文与结论分离**：
+   - `memory_source_links.excerptShareMode` 唯一默认值为 `owner_only`；仅 Owner 可显式扩大为 `source_space_members` 或单链接 `target_space_members`。
+   - 召回视图中，当来源对当前主体受限（`availability: "restricted"`）或已删除/清除（`availability: "deleted"`）时，`locatorRedactedLabel` 与 `excerpt` 必须为 `null`，严禁以摘要伪造原文。
+   - 区分 `owner_standalone_conclusion`（主人核准独立结论）与 `source_bound_derivation`（受源空间读权约束的派生结论）。
+2. **请求范围与服务端授权上限严格分离（`spaceIds` 四态契约）**：
+   - `spaceIds: null`（省略）：泛搜，服务端限定在当前主体活跃授权空间集 `S_auth` 内（无权时返空列表，零泄露）；
+   - `spaceIds: []`（显式空数组）：拒绝 `422 EMPTY_SPACE_SELECTION`；
+   - 含非法或重复 ID：统一拒绝 `422 INVALID_IDENTIFIER` / `422 DUPLICATE_IDENTIFIER`，**严禁静默去重**；
+   - 显式非空集合含任一未授权或不存在空间：全量预检整次拒绝 `403 SPACE_ACCESS_DENIED`（统一错误码不区分不存在与无权，绝不静默丢弃越权项返回部分结果）。
+3. **只追加不可变修订链与正交版本**：
+   - `ContentRevision`（修订号）、`ContentSchemaVersion`（Canonical JSON 结构版本 `schemaVersion`）与 `DbMigrationVersion` 三者正交独立；
+   - 修订记录只追加不改写旧行，纠错修订（`correction`）通过 `invalidatesRevision` 标记旧版并继承前序 `supersedesRevision`；回滚预览明确声明 `permissionsRestored: false`，绝不复活已撤销的 Agent 权限。
+4. **Owner 专属操作边界**：`memory.review`、`memory.space.manage`、`memory.purge` 与宿主系统管理能力严禁向 Agent 或受限测试主体开放。
 
-## 3. 共享合成样例清单（可直接供 C# / TypeScript / Verifier 解析）
+## 3. 共享合成样例清单（12 份，全部由 `OwnCore.Verifier --suite contracts` 严格反序列化校验）
 
 | 文件名 | 场景说明 |
 |---|---|
-| [memory-entry-create-request.valid.json](memory-entry-create-request.valid.json) | 前端新建两段私人随想请求（含正式格式 `tmp_` 临时 ID 与客户端声明） |
-| [memory-entry-create-response.valid.json](memory-entry-create-response.valid.json) | 写入成功响应（`201 Created`，含 `entryId`、`revision: 1`、`blockIdMappings` 与权威 `blk_`） |
-| [memory-entry-canonical.v1.json](memory-entry-canonical.v1.json) | 引擎无关 Canonical JSON 规范存档样例（`schemaVersion: 1`） |
-| [memory-entry-update-conflict.409.json](memory-entry-update-conflict.409.json) | 过期修订写入被拒绝响应（`409 Conflict` / `REVISION_CONFLICT`） |
-| [blog-preview-create-request.valid.json](blog-preview-create-request.valid.json) | 选定第一块创建私有预览请求（`uiConfirmIntent` 仅为界面意图，非授权凭证） |
-| [blog-preview-create-response.valid.json](blog-preview-create-response.valid.json) | 私有预览创建成功响应（`201 Created`，统一返回元数据 + `approvedBlocks`，仅含获准块） |
-| [blog-preview-stale-revision.409.json](blog-preview-stale-revision.409.json) | 预览所见修订已过期被拒响应（`409 Conflict` / `SOURCE_REVISION_STALE`，绝不自动取最新版） |
-| [memory-projection-reject-duplicate-block.422.json](memory-projection-reject-duplicate-block.422.json) | 重复 `BlockId` 统一拒绝响应（`422 Unprocessable Entity` / `DUPLICATE_BLOCK_ID`） |
-| [memory-projection-reject-unauthorized-block.403.json](memory-projection-reject-unauthorized-block.403.json) | 受限主体请求超出服务端独立授权范围的块被拒响应（`403 Forbidden` / `BLOCK_OUT_OF_AUTHORIZED_SCOPE`） |
+| [memory-proposal-create-request.valid.json](memory-proposal-create-request.valid.json) | Agent A 基于合成消息 S1 提交候选提议请求（强类型 `spc_`、`factKey`、`single`、默认 `owner_only` 来源） |
+| [memory-proposal-create-response.valid.json](memory-proposal-create-response.valid.json) | 共享空间默认人工审核返回 `201 Created`（`prop_`、`status: "pending"`、`riskLevel: "normal"`） |
+| [memory-proposal-approve-request.valid.json](memory-proposal-approve-request.valid.json) | Owner 审核确认提议请求（分离审核人编辑、结论独立性 `owner_standalone_conclusion` 与原文策略 `owner_only`） |
+| [memory-proposal-approve-response.valid.json](memory-proposal-approve-response.valid.json) | Owner 审核确认成功响应（签发权威 `mem_`、`revision: 1`、`verificationState: "owner_confirmed"`） |
+| [memory-recall-request.valid.json](memory-recall-request.valid.json) | 受限 Agent 显式空间范围召回请求（含来源引用开关与时间参数字段） |
+| [memory-recall-response.restricted-source.valid.json](memory-recall-response.restricted-source.valid.json) | 受限召回成功响应（展示已确认结论、`hasScheduledUpdate: true`，且 `owner_only` 来源返 `restricted` 与 `null` 摘录/定位） |
+| [memory-rollback-preview-response.valid.json](memory-rollback-preview-response.valid.json) | 未来计划未生效时回滚 V1 预览响应（`willCreateRevision: 3`、`pendingScheduledRevisionsToCancel: [2]`、`permissionsRestored: false`） |
+| [memory-item-canonical.v1.json](memory-item-canonical.v1.json) | 引擎无关 Canonical JSON v1 规范导出样例（`schemaVersion: 1`、`serverProvenance` 与 `clientOrigin` 分离、含 V1→V2 事实变化→V3 纠错继承截断的只追加修订链） |
+| [memory-revision-conflict.409.json](memory-revision-conflict.409.json) | 并发审批/更新过期修订冲突响应（`409 Conflict` / `REVISION_CONFLICT`，携带 `expectedRevision`、`currentRevision` 与 `currentStatement`） |
+| [memory-recall-reject-duplicate-space.422.json](memory-recall-reject-duplicate-space.422.json) | 显式 `spaceIds` 含重复空间标识统一拒绝响应（`422 Unprocessable Entity` / `DUPLICATE_IDENTIFIER`，严禁静默去重） |
+| [memory-recall-reject-space-access-denied.403.json](memory-recall-reject-space-access-denied.403.json) | 显式空间范围含未授权/不存在空间整次拒绝响应（`403 Forbidden` / `SPACE_ACCESS_DENIED`，防枚举零部分返回） |
+| [memory-cross-space-reject-source-denied.403.json](memory-cross-space-reject-source-denied.403.json) | 无源空间读源权或来源处于 `owner_only` 锁闭时跨空间引用入口拦截响应（`403 Forbidden` / `SOURCE_ACCESS_DENIED`，目标待审队列零写入） |
+
+## 4. 旧 9 份样例处置追溯表
+
+| 已退役旧样例 | 处置结论 | 新契约对应 / 依据 |
+|---|---|---|
+| `memory-entry-create-request.valid.json` | 替代 | `memory-proposal-create-request.valid.json` |
+| `memory-entry-create-response.valid.json` | 替代 | `memory-proposal-create-response.valid.json`、`memory-proposal-approve-request.valid.json`、`memory-proposal-approve-response.valid.json` |
+| `memory-entry-canonical.v1.json` | 替代 | `memory-item-canonical.v1.json` |
+| `memory-entry-update-conflict.409.json` | 替代 | `memory-revision-conflict.409.json` |
+| `memory-projection-reject-duplicate-block.422.json` | 替代 | `memory-recall-reject-duplicate-space.422.json` |
+| `memory-projection-reject-unauthorized-block.403.json` | 替代 | `memory-recall-reject-space-access-denied.403.json`、`memory-recall-response.restricted-source.valid.json`、`memory-cross-space-reject-source-denied.403.json` |
+| `blog-preview-create-request.valid.json` | 退役 | [ADR-009](../decisions/ADR-009-multi-agent-memory-contracts-and-core-isolation.md)（Blog 独立自管文章，不再消费 Memory 块选段） |
+| `blog-preview-create-response.valid.json` | 退役 | [ADR-009](../decisions/ADR-009-multi-agent-memory-contracts-and-core-isolation.md)（同时彻底移除 `Memory.Contracts` 中的旧 Blog 预览 DTO） |
+| `blog-preview-stale-revision.409.json` | 退役 | [ADR-009](../decisions/ADR-009-multi-agent-memory-contracts-and-core-isolation.md)（并发修订冲突已统一由 `memory-revision-conflict.409.json` 覆盖） |

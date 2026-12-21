@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "memoryId": "mem_019c0000000070008000000000000301",
+  "spaceId": "spc_019c000000007000800000000000a001",
+  "memoryKind": "decision",
+  "lifecycle": "long_term",
+  "factKey": "apollo.release.default_day",
+  "factCardinality": "single",
+  "recallEnabled": true,
+  "lifecycleStatus": "active",
+  "createdAtUtc": "2026-12-21T14:00:00Z",
+  "createdByPrincipalId": "agt_019c0000000070008000000000000002",
+  "revisions": [
+    {
+      "revision": 1,
+      "baseRevision": null,
+      "changeKind": "initial",
+      "supersedesRevision": null,
+      "invalidatesRevision": null,
+      "cancelsRevision": null,
+      "restoredFromRevision": null,
+      "statement": "项目 Apollo 默认周二发布（常规窗口）。",
+      "details": "合成消息 S1 经主人确认。",
+      "reason": null,
+      "verificationState": "owner_confirmed",
+      "originKind": "agent_inferred",
+      "validFrom": {
+        "raw": "2026-12-21",
+        "precision": "date"
+      },
+      "validTo": null,
+      "recordedAtUtc": "2026-12-21T14:00:00Z",
+      "actorPrincipalId": "agt_019c0000000070008000000000000002",
+      "reviewerPrincipalId": "owner:primary",
+      "serverProvenance": {
+        "channel": "http-web",
+        "authScheme": "OwnCoreCookie",
+        "correlationId": "corr_44444444555546668777888888888881"
+      },
+      "clientOrigin": {
+        "originChannel": "workspace-web",
+        "entryPoint": "memory-pending-review"
+      }
+    },
+    {
+      "revision": 2,
+      "baseRevision": 1,
+      "changeKind": "fact_change",
+      "supersedesRevision": 1,
+      "invalidatesRevision": null,
+      "cancelsRevision": null,
+      "restoredFromRevision": null,
+      "statement": "项目 Apollo 改为周四发布。",
+      "details": "自 2026-12-28 起切换为新发布窗口。",
+      "reason": "合成消息 S2 调整发布窗口。",
+      "verificationState": "owner_confirmed",
+      "originKind": "agent_inferred",
+      "validFrom": {
+        "raw": "2026-12-28",
+        "precision": "date"
+      },
+      "validTo": null,
+      "recordedAtUtc": "2026-12-22T10:15:00Z",
+      "actorPrincipalId": "agt_019c0000000070008000000000000003",
+      "reviewerPrincipalId": "owner:primary",
+      "serverProvenance": {
+        "channel": "http-web",
+        "authScheme": "OwnCoreCookie",
+        "correlationId": "corr_44444444555546668777888888888882"
+      },
+      "clientOrigin": {
+        "originChannel": "workspace-web",
+        "entryPoint": "memory-pending-review"
+      }
+    },
+    {
+      "revision": 3,
+      "baseRevision": 2,
+      "changeKind": "correction",
+      "supersedesRevision": 1,
+      "invalidatesRevision": 2,
+      "cancelsRevision": null,
+      "restoredFromRevision": null,
+      "statement": "项目 Apollo 改为周三发布。",
+      "details": "纠错 V2 记录误差并继承对 V1 的截断关系。",
+      "reason": "V2 记录星期有误，实际应为周三。",
+      "verificationState": "owner_confirmed",
+      "originKind": "owner_statement",
+      "validFrom": {
+        "raw": "2026-12-28",
+        "precision": "date"
+      },
+      "validTo": null,
+      "recordedAtUtc": "2026-12-29T09:00:00Z",
+      "actorPrincipalId": "owner:primary",
+      "reviewerPrincipalId": "owner:primary",
+      "serverProvenance": {
+        "channel": "http-web",
+        "authScheme": "OwnCoreCookie",
+        "correlationId": "corr_44444444555546668777888888888883"
+      },
+      "clientOrigin": {
+        "originChannel": "workspace-web",
+        "entryPoint": "memory-detail-correct"
+      }
+    }
+  ]
+}

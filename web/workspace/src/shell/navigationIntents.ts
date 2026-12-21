@@ -1,14 +1,13 @@
 /**
  * 跨模块导航意图契约（由工作台 shell 唯一维护）。
- * 严禁跨模块传递整篇记忆记录或正文内容；Memory 向 Blog 预览页仅传递标识元组，
- * 真实内容投影与权限校验完全由服务端可信编排器与 Memory 边界执行。
+ * 严禁跨模块传递整篇记忆记录、正文摘录或认证凭据；仅允许传递无害资源定位标识，
+ * 真实内容与权限校验完全由服务端可信边界执行。
  */
-export interface BlogPreviewSelectionIntent {
-  readonly sourceEntryId: string;
-  readonly sourceRevision: number;
-  readonly selectedBlockIds: readonly string[];
+export interface MemorySpaceAccessIntent {
+  readonly spaceId: string;
+  readonly principalId?: string;
 }
 
 export type WorkspaceNavigationIntent =
   | { readonly kind: 'none' }
-  | { readonly kind: 'create-blog-preview'; readonly payload: BlogPreviewSelectionIntent };
+  | { readonly kind: 'memory-space-access'; readonly payload: MemorySpaceAccessIntent };

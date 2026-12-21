@@ -1,0 +1,9 @@
+{
+  "errorCode": "REVISION_CONFLICT",
+  "message": "Target memory item has advanced to a newer revision; approval or update rejected to preserve optimistic concurrency.",
+  "memoryId": "mem_019c0000000070008000000000000301",
+  "proposalId": "prop_019c0000000070008000000000000202",
+  "expectedRevision": 1,
+  "currentRevision": 2,
+  "currentStatement": "项目 Apollo 改为周四发布。"
+}

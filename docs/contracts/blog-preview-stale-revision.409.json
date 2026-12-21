@@ -1,7 +1,0 @@
-{
-  "errorCode": "SOURCE_REVISION_STALE",
-  "message": "Source entry has advanced beyond the selected revision; preview creation requires re-confirmation.",
-  "entryId": "mem_019b3c4d5e6f7a8b9c0d1e2f3a4b5c6d",
-  "expectedRevision": 1,
-  "currentRevision": 2
-}

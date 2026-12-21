@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using OwnCore.Core.Primitives;
 using OwnCore.Core.Security;
+using OwnCore.Host;
 using OwnCore.Hosting.Security;
 using OwnCore.Hosting.Storage;
 using OwnCore.Memory.Contracts;
@@ -24,8 +25,17 @@ public static class ArchitectureGuardSuite
     private static readonly Regex AspNetAnyReferenceRegex =
         new(@"\bMicrosoft\.AspNetCore\b", RegexOptions.Compiled);
 
-    private static readonly Regex BlogProjectionReaderUsageRegex =
-        new(@"\bIMemoryProjectionReader\b", RegexOptions.Compiled);
+    // Core 严禁硬编码业务能力或业务 ID 前缀（ADR-009）
+    private static readonly Regex CoreForbiddenBusinessLiteralRegex =
+        new(@"""(?:memory\.|blog\.|mem_|prv_|blk_|tmp_|spc_|prop_|src_|gnt_|prg_)[^""]*""", RegexOptions.Compiled);
+
+    // Memory.Contracts 严禁残留旧块/博客预览契约或前缀（ADR-009）
+    private static readonly Regex MemoryContractsLegacyLeakRegex =
+        new(@"(?:""(?:prv_|blk_|tmp_)[^""]*""|\b(?:BlockId|ClientTempBlockId|PreviewId|CreateBlogPreviewRequest|CreateBlogPreviewResponse|ApprovedMemoryProjection|IMemoryProjectionReader)\b)", RegexOptions.Compiled);
+
+    // 生产工程与镜像严禁引用演示启动器 OwnCore.DemoLauncher
+    private static readonly Regex DemoLauncherReferenceRegex =
+        new(@"\bOwnCore\.DemoLauncher\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly HashSet<string> ApprovedBackendPackages = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -55,18 +65,19 @@ public static class ArchitectureGuardSuite
 
     public static void Run(VerifierContext ctx)
     {
-        Console.WriteLine("=== Suite: arch-guard (正向仓库守卫 + IL/反射边界 + 隔离负向自证样例) ===");
+        Console.WriteLine("=== Suite: arch-guard (正向仓库守卫 + Core去业务化 + IL/反射边界 + 隔离负向自证样例) ===");
 
-        // 1. 正向检查当前仓库全部工程（src/ + tests/ + Directory.Build.props + packages.lock.json + 前端）
+        // 1. 正向检查当前仓库全部工程（src/ + tests/ + Directory.Build.props + packages.lock.json + Dockerfile + 前端）
         var realViolations = InspectWorkspaceDependencies(ctx.RepoRoot, checkBusinessProjects: true, ctx);
         ctx.AssertTrue(
             realViolations.Count == 0,
             realViolations.Count == 0
-                ? "真实仓库 src/tests 依赖、锁文件白名单、友元白名单与前端边界守卫零违规"
+                ? "真实仓库 src/tests 依赖、Core去业务化、锁文件白名单、友元白名单、镜像与前端边界守卫零违规"
                 : "真实仓库存在架构违规: " + string.Join(" | ", realViolations));
 
-        // 2. 编译产物 IL 级程序集引用守卫
-        var coreRefs = typeof(ResourceId).Assembly.GetReferencedAssemblies().Select(a => a.Name ?? string.Empty).ToArray();
+        // 2. 编译产物 IL 级程序集引用与反射边界守卫
+        var coreAssembly = typeof(ResourceId).Assembly;
+        var coreRefs = coreAssembly.GetReferencedAssemblies().Select(a => a.Name ?? string.Empty).ToArray();
         ctx.AssertTrue(
             !coreRefs.Any(n => n.StartsWith("Microsoft.AspNetCore", StringComparison.OrdinalIgnoreCase)
                                || n.StartsWith("System.Data", StringComparison.OrdinalIgnoreCase)
@@ -74,21 +85,71 @@ public static class ArchitectureGuardSuite
                                || n.StartsWith("OwnCore.", StringComparison.OrdinalIgnoreCase)),
             "IL 守卫：OwnCore.Core 零引用 AspNetCore、System.Data、Sqlite 及任何其他 OwnCore 程序集");
 
+        var coreTypeNames = coreAssembly.GetTypes().Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
         ctx.AssertTrue(
-            typeof(ResourceId).Assembly.GetTypes().All(t => !string.Equals(t.Name, "BlockId", StringComparison.Ordinal)),
-            "纯内核守卫：OwnCore.Core 不包含 BlockId 领域类型");
+            !coreTypeNames.Contains("BlockId")
+            && !coreTypeNames.Contains("ClientTempBlockId")
+            && !coreTypeNames.Contains("PreviewId")
+            && !coreTypeNames.Contains("OwnCoreCapabilities"),
+            "纯内核守卫：OwnCore.Core 不包含 BlockId/ClientTempBlockId/PreviewId/OwnCoreCapabilities");
+
+        var coreStringFields = coreAssembly.GetTypes()
+            .SelectMany(t => t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+            .Where(f => f.FieldType == typeof(string))
+            .Select(f => (Type: f.DeclaringType?.Name ?? string.Empty, Name: f.Name, Value: f.GetValue(null) as string ?? string.Empty))
+            .ToArray();
+
+        var coreBusinessLeaks = coreStringFields
+            .Where(f => f.Value.StartsWith("memory.", StringComparison.OrdinalIgnoreCase)
+                        || f.Value.StartsWith("blog.", StringComparison.OrdinalIgnoreCase)
+                        || f.Value is "mem_" or "prv_" or "blk_" or "tmp_" or "spc_" or "prop_" or "src_" or "gnt_" or "prg_")
+            .Select(f => $"{f.Type}.{f.Name}='{f.Value}'")
+            .ToArray();
+        ctx.AssertTrue(
+            coreBusinessLeaks.Length == 0,
+            coreBusinessLeaks.Length == 0
+                ? "Core 去业务化反射守卫：OwnCore.Core 零硬编码 memory.*/blog.* 能力与业务 ID 前缀常量"
+                : "OwnCore.Core 残留业务常量: " + string.Join(", ", coreBusinessLeaks));
+
+        var systemCapConsts = typeof(SystemCapabilities)
+            .GetFields(BindingFlags.Public | BindingFlags.Static)
+            .Where(f => f.FieldType == typeof(string) && f.Name != nameof(SystemCapabilities.Namespace))
+            .Select(f => f.GetValue(null) as string ?? string.Empty)
+            .ToArray();
+        ctx.AssertTrue(
+            systemCapConsts.Length == 4
+            && systemCapConsts.All(c => CapabilityFormat.HasNamespacePrefix(c, SystemCapabilities.Namespace)),
+            "Core 系统能力守卫：SystemCapabilities 仅包含严格符合 system.* 命名空间的 4 项宿主系统能力");
 
         var sqliteRefs = typeof(WritePauseGate).Assembly.GetReferencedAssemblies().Select(a => a.Name ?? string.Empty).ToArray();
         ctx.AssertTrue(
             !sqliteRefs.Any(n => n.StartsWith("Microsoft.AspNetCore", StringComparison.OrdinalIgnoreCase)),
             "IL 守卫：OwnCore.Storage.Sqlite 编译产物零依赖任何 Microsoft.AspNetCore.* 程序集");
 
-        var contractsRefs = typeof(BlockId).Assembly.GetReferencedAssemblies().Select(a => a.Name ?? string.Empty).ToArray();
+        var contractsAssembly = typeof(MemoryId).Assembly;
+        var contractsRefs = contractsAssembly.GetReferencedAssemblies().Select(a => a.Name ?? string.Empty).ToArray();
         ctx.AssertTrue(
             !contractsRefs.Any(n => n.StartsWith("Microsoft.AspNetCore", StringComparison.OrdinalIgnoreCase)
                                     || n.Contains("Sqlite", StringComparison.OrdinalIgnoreCase)
                                     || (n.StartsWith("OwnCore.", StringComparison.OrdinalIgnoreCase) && n != "OwnCore.Core")),
             "IL 守卫：OwnCore.Memory.Contracts 仅依赖 OwnCore.Core，零 Web/Sqlite");
+
+        var contractTypeNames = contractsAssembly.GetTypes().Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+        ctx.AssertTrue(
+            !contractTypeNames.Contains("BlockId")
+            && !contractTypeNames.Contains("ClientTempBlockId")
+            && !contractTypeNames.Contains("PreviewId")
+            && !contractTypeNames.Contains("CreateBlogPreviewRequest")
+            && !contractTypeNames.Contains("CreateBlogPreviewResponse")
+            && !contractTypeNames.Contains("ApprovedMemoryProjection")
+            && !contractTypeNames.Contains("IMemoryProjectionReader"),
+            "契约换代守卫：OwnCore.Memory.Contracts 彻底退役旧块、选段与 Blog 预览类型（零双轨残留）");
+
+        var hostRefs = typeof(OwnCoreHostFactory).Assembly.GetReferencedAssemblies().Select(a => a.Name ?? string.Empty).ToArray();
+        ctx.AssertTrue(
+            !hostRefs.Any(n => string.Equals(n, "OwnCore.DemoLauncher", StringComparison.OrdinalIgnoreCase)
+                               || string.Equals(n, "OwnCore.Memory.Contracts", StringComparison.OrdinalIgnoreCase)),
+            "IL 守卫：OwnCore.Host 零依赖 OwnCore.DemoLauncher 且 C0 阶段无冗余业务契约编译依赖");
 
         // 3. P0-1 守卫：OwnCore.Hosting 不得向业务模块公开任何构造/修改/返回 AccessContext 的工厂入口（仅允许只读 TryGetAccessContext）
         var hostingPublicAccessContextLeak = typeof(HttpContextAccessReader).Assembly
@@ -135,11 +196,13 @@ public static class ArchitectureGuardSuite
             simulatedLeaks.Count >= 2,
             "负向自证 0：递归类型守卫成功捕获 Task<DbConnection> 与 Action<DbConnection>（消除假通过）");
 
+        // 5. ADR-009 受控决策与召回封装防伪造守卫（等价升级原 ApprovedMemoryProjection 守卫）
         ctx.AssertTrue(
-            typeof(ApprovedMemoryProjection).GetConstructors(BindingFlags.Public | BindingFlags.Instance).Length == 0,
-            "投影防伪造守卫：ApprovedMemoryProjection 无公开构造器（仅 OwnCore.Memory 友元可构造）");
+            typeof(MemoryAccessDecision).GetConstructors(BindingFlags.Public | BindingFlags.Instance).Length == 0
+            && typeof(AuthorizedRecallEnvelope).GetConstructors(BindingFlags.Public | BindingFlags.Instance).Length == 0,
+            "受控边界防伪造守卫：MemoryAccessDecision 与 AuthorizedRecallEnvelope 均无公开构造器（仅 OwnCore.Memory 友元可构造）");
 
-        // 5. 隔离临时目录负向合成样例自证
+        // 6. 隔离临时目录负向合成样例自证
         RunNegativeSelfProof(ctx);
     }
 
@@ -241,6 +304,17 @@ public static class ArchitectureGuardSuite
             }
         }
 
+        // 0b. 扫描生产 Dockerfile 严禁引用 OwnCore.DemoLauncher
+        var dockerfilePath = Path.Combine(rootDir, "Dockerfile");
+        if (File.Exists(dockerfilePath))
+        {
+            var dockerText = File.ReadAllText(dockerfilePath);
+            if (DemoLauncherReferenceRegex.IsMatch(dockerText))
+            {
+                violations.Add("ProductionForbiddenDemoLauncherRef:Dockerfile");
+            }
+        }
+
         // 1. 扫描 src/ 与 tests/ 全部 .csproj 与 packages.lock.json
         foreach (var topDir in new[] { "src", "tests" })
         {
@@ -264,12 +338,14 @@ public static class ArchitectureGuardSuite
         // 明确区分尚不存在的业务工程：报 NOT RUN，绝不记为 PASS
         if (checkBusinessProjects && reporter is not null)
         {
-            foreach (var upcomingProj in new[] { "src/OwnCore.Memory", "src/OwnCore.Blog" })
+            if (!Directory.Exists(Path.Combine(rootDir, "src", "OwnCore.Memory")))
             {
-                if (!Directory.Exists(Path.Combine(rootDir, upcomingProj)))
-                {
-                    reporter.RecordNotRun(upcomingProj, "业务工程尚未创建，待后续接入守卫实测");
-                }
+                reporter.RecordNotRun("src/OwnCore.Memory", "Memory 业务工程尚未创建（计划于 C2 接入守卫实测）");
+            }
+
+            if (!Directory.Exists(Path.Combine(rootDir, "src", "OwnCore.Blog")))
+            {
+                reporter.RecordNotRun("src/OwnCore.Blog", "独立 Blog 工程按 ADR-009 后置至后续阶段，尚未创建");
             }
         }
 
@@ -389,6 +465,15 @@ public static class ArchitectureGuardSuite
                     violations.Add($"CoreUnexpectedInternalsVisibleTo:{friend}");
                 }
             }
+
+            foreach (var csFile in EnumerateSourceCsFiles(projDir))
+            {
+                var text = File.ReadAllText(csFile);
+                if (CoreForbiddenBusinessLiteralRegex.IsMatch(text))
+                {
+                    violations.Add($"CoreForbiddenBusinessLiteral:{Path.GetFileName(csFile)}");
+                }
+            }
         }
         else if (projName == "OwnCore.Hosting")
         {
@@ -409,6 +494,15 @@ public static class ArchitectureGuardSuite
                     violations.Add($"MemoryContractsUnexpectedInternalsVisibleTo:{friend}");
                 }
             }
+
+            foreach (var csFile in EnumerateSourceCsFiles(projDir))
+            {
+                var text = File.ReadAllText(csFile);
+                if (MemoryContractsLegacyLeakRegex.IsMatch(text))
+                {
+                    violations.Add($"MemoryContractsLegacyLeak:{Path.GetFileName(csFile)}");
+                }
+            }
         }
         else if (projName == "OwnCore.Storage.Sqlite")
         {
@@ -418,6 +512,16 @@ public static class ArchitectureGuardSuite
                 if (AspNetAnyReferenceRegex.IsMatch(text))
                 {
                     violations.Add($"SqliteForbiddenAspNetReference:{Path.GetFileName(csFile)}");
+                }
+            }
+        }
+        else if (projName == "OwnCore.Host")
+        {
+            foreach (var r in projRefs)
+            {
+                if (string.Equals(r, "OwnCore.DemoLauncher", StringComparison.OrdinalIgnoreCase))
+                {
+                    violations.Add("ProductionForbiddenDemoLauncherRef:OwnCore.Host.csproj");
                 }
             }
         }
@@ -443,18 +547,6 @@ public static class ArchitectureGuardSuite
                          && !r.EndsWith(".Contracts", StringComparison.OrdinalIgnoreCase))
                 {
                     violations.Add($"ModuleForbiddenCrossImplRef:{projName}->{r}");
-                }
-            }
-
-            if (string.Equals(projName, "OwnCore.Blog", StringComparison.OrdinalIgnoreCase))
-            {
-                foreach (var csFile in EnumerateSourceCsFiles(projDir))
-                {
-                    var text = File.ReadAllText(csFile);
-                    if (BlogProjectionReaderUsageRegex.IsMatch(text))
-                    {
-                        violations.Add($"BlogForbiddenProjectionReaderUsage:{Path.GetFileName(csFile)}");
-                    }
                 }
             }
         }
@@ -524,7 +616,7 @@ public static class ArchitectureGuardSuite
         var tempDir = VerifierContext.CreateMarkedTempDirectory(ctx.RepoRoot, "arch-neg");
         try
         {
-            // 负向样例 1：Core 违规使用 Web SDK + 引用 Sqlite + 非法友元
+            // 负向样例 1：Core 违规使用 Web SDK + 引用 Sqlite + 非法友元 + 硬编码业务能力与前缀
             WriteSample(tempDir, "src/OwnCore.Core/OwnCore.Core.csproj", """
                 <Project Sdk="Microsoft.NET.Sdk.Web">
                   <ItemGroup>
@@ -534,8 +626,15 @@ public static class ArchitectureGuardSuite
                   </ItemGroup>
                 </Project>
                 """);
+            WriteSample(tempDir, "src/OwnCore.Core/BadBusinessLeak.cs", """
+                public static class BadCoreLeak
+                {
+                    public const string BadCap = "memory.read";
+                    public const string BadPrefix = "mem_";
+                }
+                """);
 
-            // 负向样例 2：Hosting / Memory.Contracts 非法友元扩散
+            // 负向样例 2：Hosting / Memory.Contracts 非法友元扩散 + Memory.Contracts 混入旧预览 DTO
             WriteSample(tempDir, "src/OwnCore.Hosting/OwnCore.Hosting.csproj", """
                 <Project Sdk="Microsoft.NET.Sdk">
                   <ItemGroup>
@@ -550,8 +649,24 @@ public static class ArchitectureGuardSuite
                   </ItemGroup>
                 </Project>
                 """);
+            WriteSample(tempDir, "src/OwnCore.Memory.Contracts/LegacyPreviewLeak.cs", """
+                public readonly record struct PreviewId(string Value)
+                {
+                    public const string Prefix = "prv_";
+                }
+                """);
 
-            // 负向样例 3：Blog 越界引用 Memory 实现、Host、Sqlite、Dapper 及使用 IMemoryProjectionReader
+            // 负向样例 2b：生产 Host 与 Dockerfile 违规引用 OwnCore.DemoLauncher
+            WriteSample(tempDir, "src/OwnCore.Host/OwnCore.Host.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk.Web">
+                  <ItemGroup>
+                    <ProjectReference Include="..\OwnCore.DemoLauncher\OwnCore.DemoLauncher.csproj" />
+                  </ItemGroup>
+                </Project>
+                """);
+            WriteSample(tempDir, "Dockerfile", "COPY src/OwnCore.DemoLauncher/OwnCore.DemoLauncher.csproj src/OwnCore.DemoLauncher/\n");
+
+            // 负向样例 3：业务模块越界引用其他模块实现、Host、Sqlite 与未批准 NuGet 包
             WriteSample(tempDir, "src/OwnCore.Blog/OwnCore.Blog.csproj", """
                 <Project Sdk="Microsoft.NET.Sdk">
                   <ItemGroup>
@@ -562,7 +677,6 @@ public static class ArchitectureGuardSuite
                   </ItemGroup>
                 </Project>
                 """);
-            WriteSample(tempDir, "src/OwnCore.Blog/BadReader.cs", "public class Bad { IMemoryProjectionReader? _r; }\n");
 
             // 负向样例 3b：POSIX 正斜杠与混合路径斜杠跨实现/Host/Sqlite 违规引用
             WriteSample(tempDir, "src/OwnCore.SamplePosixBad/OwnCore.SamplePosixBad.csproj", """
@@ -666,8 +780,16 @@ public static class ArchitectureGuardSuite
             ctx.AssertTrue(
                 !detected.Any(v => v.Contains("OwnCore.SampleValidModule", StringComparison.Ordinal)),
                 "正向防误报自证（跨平台路径）：反斜杠/正斜杠/混合路径合法引用 Core、Hosting、Contracts 零误报");
-            ctx.AssertTrue(detected.Any(v => v.StartsWith("BlogForbiddenProjectionReaderUsage:", StringComparison.Ordinal)),
-                "负向自证 8：拦截 Blog 源码解析/使用 IMemoryProjectionReader");
+
+            ctx.AssertTrue(detected.Any(v => v.StartsWith("CoreForbiddenBusinessLiteral:", StringComparison.Ordinal)),
+                "负向自证 8a：拦截 OwnCore.Core 源码重新硬编码 memory.* 能力或 mem_/prv_ 业务前缀");
+            ctx.AssertTrue(detected.Any(v => v.StartsWith("MemoryContractsLegacyLeak:", StringComparison.Ordinal)),
+                "负向自证 8b：拦截 OwnCore.Memory.Contracts 混入已退役的 PreviewId/BlockId/prv_ 契约");
+            ctx.AssertTrue(
+                detected.Contains("ProductionForbiddenDemoLauncherRef:OwnCore.Host.csproj")
+                && detected.Contains("ProductionForbiddenDemoLauncherRef:Dockerfile"),
+                "负向自证 8c：拦截生产 Host 工程与 Dockerfile 引用 OwnCore.DemoLauncher");
+
             ctx.AssertTrue(detected.Any(v => v.StartsWith("SqliteMissingPrivateAssetsCompile:", StringComparison.Ordinal)),
                 "负向自证 9：拦截 Storage.Sqlite 漏写 PrivateAssets=compile");
             ctx.AssertTrue(detected.Any(v => v.StartsWith("SqliteForbiddenAspNetReference:", StringComparison.Ordinal)),

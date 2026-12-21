@@ -78,13 +78,14 @@ public static class OwnCoreHostFactory
             kestrel.Listen(bindAddress, options.Network.Port);
         });
 
-        // 1. 模块元数据无副作用前置校验（基座默认空内置模块清单，不提前建假业务模块）
+        // 1. 模块元数据无副作用前置校验与按已启用模块冻结宿主集中能力目录（禁用模块能力绝不进入运行目录）
         var registeredModules = overrides?.RegisteredModules ?? Array.Empty<IOwnCoreModuleDescriptorProvider>();
         var enabledFlags = options.Modules.ToDictionary(
             kv => kv.Key,
             kv => kv.Value.Enabled,
             StringComparer.Ordinal);
         var modulePlan = ModuleBootstrapper.BuildPlan(registeredModules, enabledFlags);
+        var capabilityCatalog = TrustedCapabilityCatalog.BuildFromModulePlan(modulePlan);
 
         // 2. 运行期凭据从独立秘密文件（*_FILE）或环境变量/测试覆盖注入，绝不入库
         var credentials = overrides?.Credentials ?? new RuntimeCredentials(
@@ -123,6 +124,7 @@ public static class OwnCoreHostFactory
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(credentials);
         builder.Services.AddSingleton(modulePlan);
+        builder.Services.AddSingleton(capabilityCatalog);
         builder.Services.AddSingleton(timeProvider);
         builder.Services.AddSingleton(logRedactor);
         builder.Services.AddSingleton(_ => new OwnCoreAuditLogger(

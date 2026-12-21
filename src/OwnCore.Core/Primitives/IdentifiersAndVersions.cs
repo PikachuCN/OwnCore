@@ -1,17 +1,23 @@
+using System.Text.RegularExpressions;
+
 namespace OwnCore.Core.Primitives;
 
 /// <summary>
-/// 统一的小写十六进制稳定标识编码辅助。所有标识仅为定位符号，绝非授权凭证。
+/// 统一的小写十六进制稳定标识编码辅助。核心层不定义任何具体业务前缀；
+/// 所有标识仅为定位符号，绝非授权凭证。
 /// </summary>
 public static class IdentifierFormat
 {
-    public const string MemoryEntryPrefix = "mem_";
-    public const string PrivatePreviewPrefix = "prv_";
     public const int HexLength = 32;
+
+    private static readonly Regex PrefixPattern = new("^[a-z][a-z0-9]{1,7}_$", RegexOptions.Compiled);
+
+    public static bool IsValidPrefix(string? prefix) =>
+        !string.IsNullOrEmpty(prefix) && PrefixPattern.IsMatch(prefix);
 
     public static bool IsValidPrefixedHex(string? value, string expectedPrefix)
     {
-        if (string.IsNullOrEmpty(value))
+        if (string.IsNullOrEmpty(value) || !IsValidPrefix(expectedPrefix))
         {
             return false;
         }
@@ -39,19 +45,35 @@ public static class IdentifierFormat
         return true;
     }
 
-    public static ResourceId NewMemoryEntryId() =>
-        new($"{MemoryEntryPrefix}{Guid.CreateVersion7():N}");
+    public static string NewPrefixedVersion7Value(string prefix)
+    {
+        if (!IsValidPrefix(prefix))
+        {
+            throw new ArgumentException($"Prefix must match '^[a-z][a-z0-9]{{1,7}}_$'. Invalid value: '{prefix}'.", nameof(prefix));
+        }
 
-    public static ResourceId NewPrivatePreviewId() =>
-        new($"{PrivatePreviewPrefix}{Guid.NewGuid():N}");
+        return $"{prefix}{Guid.CreateVersion7():N}";
+    }
+
+    public static string NewPrefixedRandomValue(string prefix)
+    {
+        if (!IsValidPrefix(prefix))
+        {
+            throw new ArgumentException($"Prefix must match '^[a-z][a-z0-9]{{1,7}}_$'. Invalid value: '{prefix}'.", nameof(prefix));
+        }
+
+        return $"{prefix}{Guid.NewGuid():N}";
+    }
 }
 
 /// <summary>
-/// 稳定资源标识。核心层不感知具体业务块结构，仅要求非空小写规范标识。
+/// 稳定资源标识。核心层不感知具体业务模块实体或编辑器结构，仅要求非空规范标识。
 /// </summary>
 public readonly record struct ResourceId
 {
     public string Value { get; }
+
+    public bool IsValid => !string.IsNullOrWhiteSpace(Value);
 
     public ResourceId(string value)
     {
@@ -65,7 +87,7 @@ public readonly record struct ResourceId
 
     public bool HasPrefix(string prefix) => IdentifierFormat.IsValidPrefixedHex(Value, prefix);
 
-    public override string ToString() => Value;
+    public override string ToString() => Value ?? string.Empty;
 }
 
 /// <summary>
@@ -74,6 +96,8 @@ public readonly record struct ResourceId
 public readonly record struct ContentRevision
 {
     public long Number { get; }
+
+    public bool IsValid => Number >= 1;
 
     public ContentRevision(long number)
     {
@@ -85,7 +109,15 @@ public readonly record struct ContentRevision
         Number = number;
     }
 
-    public ContentRevision Next() => new(Number + 1);
+    public ContentRevision Next()
+    {
+        if (Number < 1)
+        {
+            throw new InvalidOperationException("Cannot advance an uninitialized default ContentRevision.");
+        }
+
+        return new ContentRevision(Number + 1);
+    }
 
     public override string ToString() => Number.ToString();
 }
@@ -96,6 +128,8 @@ public readonly record struct ContentRevision
 public readonly record struct ContentSchemaVersion
 {
     public int Value { get; }
+
+    public bool IsValid => Value >= 1;
 
     public ContentSchemaVersion(int value)
     {

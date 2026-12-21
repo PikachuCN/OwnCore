@@ -1,0 +1,4 @@
+{
+  "errorCode": "SPACE_ACCESS_DENIED",
+  "message": "One or more requested spaces are not authorized for this principal."
+}

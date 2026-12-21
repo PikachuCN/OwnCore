@@ -4,7 +4,7 @@ This document defines the canonical, model-agnostic and harness-agnostic enginee
 
 ## 1. Core Architectural Principles
 
-- **Small Core**: `OwnCore.Core` remains a pure `.NET 10` library with zero ASP.NET Core Web, zero database drivers, zero relational abstractions, and zero `BlockId` or editor structures.
+- **Small Core**: `OwnCore.Core` remains a pure `.NET 10` library with zero ASP.NET Core Web, zero database drivers, zero relational abstractions, zero business ID prefixes (`mem_`/`prv_`/`blk_`/`tmp_`), and zero hardcoded business capabilities (`memory.*`/`blog.*`).
 - **Stable Contracts**: Cross-module collaboration uses thin `*.Contracts` assemblies and versioned JSON fixtures in `docs/contracts/`. Never create duplicate ad-hoc DTOs.
 - **Independent Modules**: Each module owns an isolated database bound by the composition root via `IModuleSqlExecutor<TModuleMarker>`. Business modules must never reference another module's implementation project.
 - **Parallel-Friendly Boundaries**: Minimize edits to shared files, isolate module directories on both backend and frontend, and never add unapproved backend dependencies.
@@ -20,12 +20,13 @@ This document defines the canonical, model-agnostic and harness-agnostic enginee
 1. **`OwnCore.Core`**: Must use `Microsoft.NET.Sdk` with zero `<FrameworkReference>`, zero `<PackageReference>`, zero `<ProjectReference>`, and `<InternalsVisibleTo>` restricted exclusively to `OwnCore.Hosting`.
 2. **`OwnCore.Hosting`**: Exposes only read-only `HttpContextAccessReader` publicly; `TrustedAccessContextIssuer` is `internal` with `<InternalsVisibleTo>` restricted exclusively to `OwnCore.Host`.
 3. **`OwnCore.Storage.Sqlite`**: Sole project allowed to directly reference `Microsoft.Data.Sqlite` (must set `PrivateAssets="compile"`). Its source and compiled IL must contain zero `Microsoft.AspNetCore.*` references. It must not parse domain Canonical JSON.
-4. **`OwnCore.Memory.Contracts`**: References only `OwnCore.Core`; `<InternalsVisibleTo>` restricted exclusively to `OwnCore.Memory` so only `Memory` can construct `ApprovedMemoryProjection`.
-5. **Business Modules (`OwnCore.Memory`, `OwnCore.Blog`, and future modules)**:
+4. **`OwnCore.Memory.Contracts`**: References only `OwnCore.Core`; `<InternalsVisibleTo>` restricted exclusively to `OwnCore.Memory` so only `Memory` can construct `MemoryAccessDecision` and `AuthorizedRecallEnvelope`. Must contain zero retired Block or Blog preview types (`BlockId`, `PreviewId`, `prv_`, `blk_`, `tmp_`).
+5. **Business Modules (`OwnCore.Memory` and future modules)**:
    - Must not reference `Microsoft.Data.Sqlite`, `OwnCore.Storage.Sqlite`, `OwnCore.Host`, or other business module implementation projects.
    - Must not access raw `DbConnection`, arbitrary filesystem paths, global database registries, or cross-database `ATTACH` / `JOIN`.
    - Domain use-case layers must not depend on `HttpContext`, cookies, or `ISqlTransactionSession`; they depend only on `AccessContext` and module-local repository interfaces.
-   - `OwnCore.Blog` must not resolve or reference `IMemoryProjectionReader` and must not receive an un-narrowed Owner `AccessContext`; it consumes only an immutable `ApprovedMemoryProjection` supplied by trusted Host orchestration.
+   - Capabilities are declared strictly within `<moduleId>.*` via pure `ModuleDescriptor.DeclaredCapabilities` and frozen by `OwnCore.Host`'s `TrustedCapabilityCatalog` for enabled modules only; declaration does not equal authorization, and Owner-exclusive capabilities (`AgentGrantable = false`) are never open to Agents.
+   - Production `OwnCore.Host` and `Dockerfile` must contain zero references to `OwnCore.DemoLauncher`.
 6. **Frontend Workspace (`web/workspace/`)**:
    - `src/modules/<A>/` must never import internal files from `src/modules/<B>/` or pass full memory records across modules (use `src/shell/navigationIntents.ts` ID tuples only).
    - Never store long-lived authentication credentials in `localStorage` or log private memory content.
@@ -34,11 +35,11 @@ This document defines the canonical, model-agnostic and harness-agnostic enginee
 
 ## 4. Security, Authorization & Data Rules
 
-- `AccessContext` uses frozen immutable collections (`FrozenSet<string>`) constructed solely by trusted Host/Hosting infrastructure. Client headers, query parameters, and `ClientOriginDeclaration` are never authorization proofs.
-- Strictly separate **requested selection scope** (`MemorySelectionScope`) from **server-determined authorization scope** (`MemoryAuthorizedBlockScope`). Restricted principals cannot widen their authorized block ceiling through request payloads.
-- Fail closed by default: empty selections, duplicate `BlockId`s (explicitly rejected across all layers—never silently deduplicated), stale/mismatched revisions, cross-entry references, and unauthorized principals must be rejected without ever falling back to full-entry output.
-- Never satisfy tests via hardcoded paragraph indices, canary string matching, or test-specific branches.
-- Private blog previews live exclusively in `blog.db` (never `public/` or `wwwroot/`) and are served via authenticated endpoints with HTML escaping, `Cache-Control: no-store`, and strict CSP.
+- `AccessContext` uses frozen immutable collections (`FrozenSet<string>`) constructed solely by trusted Host/Hosting infrastructure, validated against the enabled-module `TrustedCapabilityCatalog`. Client headers, query parameters, and `ClientOriginDeclaration` are never authorization proofs.
+- Strictly separate **requested space scope** (`MemorySpaceRequestScope`) from **server-determined authorization scope** (`MemorySpaceAuthorizationScope`). Restricted principals cannot widen their authorized space or capability ceiling through request payloads.
+- Separate conclusion readability from source excerpt visibility (`ExcerptShareMode` defaults exclusively to `owner_only`; `DerivationMode` distinguishes `owner_standalone_conclusion` from `source_bound_derivation`).
+- Fail closed by default: explicit empty `spaceIds: []`, duplicate identifiers (`SpaceId`, `SourceRefId`, `MemoryId`, or capability grants—explicitly rejected across all layers, never silently deduplicated), stale/mismatched revisions, mixed unauthorized space scopes, cross-principal grant mismatches, disabled-module capabilities, and unauthorized principals must be rejected without ever falling back to partial or full output.
+- Never satisfy tests via hardcoded indices, canary string matching, or test-specific branches.
 - Logs, error responses, and audit records must never contain raw credentials, session tokens, or unauthorized private text.
 - Separate a disabled module's **business lifecycle** (zero DI registration, zero routes, zero migrations, zero background tasks) from its **controlled maintenance lifecycle** (read-only offline snapshot and structured export without activating business services or running normal migrations).
 

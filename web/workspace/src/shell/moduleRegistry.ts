@@ -16,7 +16,7 @@ export interface WorkspaceModuleRegistration {
 }
 
 /**
- * 基座默认空模块清单：后续按需接入 memory / blog 等业务模块懒加载注册项。
+ * 基座默认空模块清单：后续按批次接入 memory 等业务模块懒加载注册项。
  */
 export const REGISTERED_WORKSPACE_MODULES: readonly WorkspaceModuleRegistration[] = [];
 
