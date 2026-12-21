@@ -17,7 +17,7 @@ on:
         default: false
         type: boolean
       publish_mode:
-        description: "draft-only（先保留草稿人工核对）或 publish（草稿校验通过后正式发布）"
+        description: "draft-only（仅推送候选 draft-* 索引并创建草稿 Release，绝不推进正式版本标签）或 publish（全部核验后推进正式版本标签并发布）"
         required: true
         default: "draft-only"
         type: choice
@@ -92,14 +92,16 @@ jobs:
         with:
           dotnet-version: "11.0.101"
 
-      - name: Run full baseline verification and devctl self-tests on target SHA
+      - name: Run full baseline verification, workflow/compose validators and self-tests on target SHA
         run: |
           bash scripts/verify-baseline.sh
           node scripts/core/owncore-devctl.mjs validate-workflows
+          node scripts/core/owncore-ops.mjs validate-compose
           node scripts/tests/test-devctl.mjs
+          node scripts/tests/test-ops.mjs
 
   build-and-push-platform:
-    name: 分平台构建、离线打包、原生测试与按 Digest 推送 GHCR (${{ matrix.platform }})
+    name: 单次构建、原生测试并推送同一实测镜像至 GHCR (${{ matrix.platform }})
     needs: [preflight-and-verify]
     environment: release
     permissions:
@@ -142,20 +144,13 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Build, package offline archive, verify native SQLite and original entrypoint
+      - name: Build ONCE from controlled Git commit, package offline archive, verify native SQLite and original entrypoint
         run: |
           bash scripts/owncore-build.sh \
             --mode local-fast \
             --version "${{ inputs.version }}" \
             --platform "${{ matrix.platform }}" \
             --output-dir "artifacts/platform-${{ matrix.arch }}"
-
-      - name: Compute lowercase GHCR image name
-        id: meta
-        run: |
-          IMAGE_LOWER="$(printf '%s' "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          echo "image=${IMAGE_LOWER}" >> "${GITHUB_OUTPUT}"
-          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
 
       - name: Log in to GitHub Container Registry (GHCR)
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
@@ -164,34 +159,66 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push platform image to GHCR by immutable digest only (no mutable tags)
-        id: push_digest
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          platforms: ${{ matrix.platform }}
-          build-args: |
-            OWNCORE_VERSION=${{ inputs.version }}
-            OWNCORE_COMMIT_SHA=${{ inputs.commit_sha }}
-            OWNCORE_BUILD_TIME=${{ steps.meta.outputs.build_time }}
-          outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true
-
-      - name: Record GHCR digest into platform metadata
+      - name: Push EXACT already-tested local image (no second rebuild) and verify registry config.digest matches tested imageConfigDigest
         env:
-          DIGEST: ${{ steps.push_digest.outputs.digest }}
           ARCH: ${{ matrix.arch }}
-          IMAGE_NAME: ${{ steps.meta.outputs.image }}
+          INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          printf '%s\n' "${DIGEST}" > "artifacts/platform-${ARCH}/ghcr-digest-${ARCH}.txt"
-          node -e '
-            const fs = require("fs");
-            const p = `artifacts/platform-${process.env.ARCH}/build-manifest.json`;
+          IMAGE_LOWER="$(printf '%s' "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="${INPUT_COMMIT_SHA:0:12}"
+          MANIFEST_PATH="artifacts/platform-${ARCH}/build-manifest.json"
+
+          TESTED_CONFIG_DIGEST="$(node --input-type=module -e '
+            import fs from "node:fs";
+            const m = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const d = m.platforms?.[0]?.imageConfigDigest || m.platforms?.[0]?.imageId || "";
+            if (!/^sha256:[0-9a-f]{64}$/.test(d)) process.exit(1);
+            process.stdout.write(d);
+          ' "${MANIFEST_PATH}")"
+
+          # 推送同一已实测本地镜像至仅内部暂存标识（绝不触碰正式版本标签）
+          STAGING_REF="${IMAGE_LOWER}:staging-${RUN_ID}-${SHORT_SHA}-${ARCH}"
+          docker tag "${TESTED_CONFIG_DIGEST}" "${STAGING_REF}"
+          docker push "${STAGING_REF}"
+
+          # 从远端 registry 回读平台 manifest digest 与该 manifest 实际指向的 config.digest
+          REGISTRY_MANIFEST_DIGEST="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${STAGING_REF}" | awk -F'@' -v repo="${IMAGE_LOWER}" '$1==repo {print $2; exit}')"
+          if ! printf '%s' "${REGISTRY_MANIFEST_DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "[FAIL] Failed to resolve pushed registry manifest digest for ${STAGING_REF}" >&2
+            exit 1
+          fi
+
+          RAW_MANIFEST="$(docker buildx imagetools inspect --raw "${IMAGE_LOWER}@${REGISTRY_MANIFEST_DIGEST}")"
+          REGISTRY_CONFIG_DIGEST="$(printf '%s' "${RAW_MANIFEST}" | node --input-type=module -e '
+            import fs from "node:fs";
+            const raw = JSON.parse(fs.readFileSync(0, "utf8"));
+            process.stdout.write(raw?.config?.digest || "");
+          ')"
+
+          if [ "${REGISTRY_CONFIG_DIGEST}" != "${TESTED_CONFIG_DIGEST}" ]; then
+            echo "[FAIL] Registry config.digest (${REGISTRY_CONFIG_DIGEST}) != tested imageConfigDigest (${TESTED_CONFIG_DIGEST})!" >&2
+            exit 1
+          fi
+
+          printf '%s\n' "${REGISTRY_MANIFEST_DIGEST}" > "artifacts/platform-${ARCH}/ghcr-digest-${ARCH}.txt"
+          ARCH="${ARCH}" \
+          IMAGE_LOWER="${IMAGE_LOWER}" \
+          REGISTRY_MANIFEST_DIGEST="${REGISTRY_MANIFEST_DIGEST}" \
+          REGISTRY_CONFIG_DIGEST="${REGISTRY_CONFIG_DIGEST}" \
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            import { writeSha256Sums } from "./scripts/core/lib/common.mjs";
+            const dir = `artifacts/platform-${process.env.ARCH}`;
+            const p = path.join(dir, "build-manifest.json");
             const m = JSON.parse(fs.readFileSync(p, "utf8"));
-            if (Array.isArray(m.platforms) && m.platforms[0]) {
-              m.platforms[0].repoDigest = `${process.env.IMAGE_NAME}@${process.env.DIGEST}`;
-            }
+            m.platforms[0].registryManifestDigest = process.env.REGISTRY_MANIFEST_DIGEST;
+            m.platforms[0].registryManifestConfigDigest = process.env.REGISTRY_CONFIG_DIGEST;
+            m.platforms[0].repoDigest = `${process.env.IMAGE_LOWER}@${process.env.REGISTRY_MANIFEST_DIGEST}`;
             fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
+            await writeSha256Sums(dir, ["build-manifest.json", m.platforms[0].archiveFile]);
           '
 
       - name: Upload verified platform release bundle
@@ -201,12 +228,13 @@ jobs:
           path: |
             artifacts/platform-${{ matrix.arch }}/*.docker.tar.gz
             artifacts/platform-${{ matrix.arch }}/build-manifest.json
+            artifacts/platform-${{ matrix.arch }}/SHA256SUMS
             artifacts/platform-${{ matrix.arch }}/ghcr-digest-${{ matrix.arch }}.txt
           retention-days: 14
           if-no-files-found: error
 
   merge-manifest-and-release:
-    name: 合并双架构 GHCR 清单、校验制品、草稿发布与回读
+    name: 先验双架构与不可变摘要、再合并索引并草稿/正式发布回读
     needs: [preflight-and-verify, build-and-push-platform]
     environment: release
     runs-on: ubuntu-24.04
@@ -236,6 +264,23 @@ jobs:
           name: owncore-release-platform-arm64
           path: artifacts/incoming/arm64
 
+      - name: Gate BEFORE tagging — read real platform test results, verify dual-arch SHA/version/archive/config/manifest digests
+        id: gate
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          IMAGE_LOWER="$(printf '%s' "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=${IMAGE_LOWER}" >> "${GITHUB_OUTPUT}"
+
+          node scripts/core/owncore-devctl.mjs merge-release-bundles \
+            --platform-dirs "artifacts/incoming/amd64,artifacts/incoming/arm64" \
+            --output-dir "artifacts/final-release" \
+            --version "${INPUT_VERSION}" \
+            --commit-sha "${INPUT_COMMIT_SHA}" \
+            --image-repo "${IMAGE_LOWER}"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
@@ -246,72 +291,63 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Merge linux/amd64 and linux/arm64 manifests into immutable version & commit tags (never latest)
+      - name: Create & readback-verify multi-arch GHCR index (draft-only uses candidate draft-* tag; never advances official version tag until publish)
         id: merge
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+          INPUT_PUBLISH_MODE: ${{ inputs.publish_mode }}
+          IMAGE_NAME: ${{ steps.gate.outputs.image }}
         run: |
           set -euo pipefail
-          IMAGE_LOWER="$(printf '%s' "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           SHORT_SHA="${INPUT_COMMIT_SHA:0:12}"
           DIGEST_AMD64="$(tr -d '\r\n' < artifacts/incoming/amd64/ghcr-digest-amd64.txt)"
           DIGEST_ARM64="$(tr -d '\r\n' < artifacts/incoming/arm64/ghcr-digest-arm64.txt)"
 
-          docker buildx imagetools create \
-            -t "${IMAGE_LOWER}:${INPUT_VERSION}" \
-            -t "${IMAGE_LOWER}:sha-${SHORT_SHA}" \
-            "${IMAGE_LOWER}@${DIGEST_AMD64}" \
-            "${IMAGE_LOWER}@${DIGEST_ARM64}"
+          if [ "${INPUT_PUBLISH_MODE}" = "publish" ]; then
+            INDEX_TAG="${INPUT_VERSION}"
+            docker buildx imagetools create \
+              -t "${IMAGE_NAME}:${INPUT_VERSION}" \
+              -t "${IMAGE_NAME}:sha-${SHORT_SHA}" \
+              "${IMAGE_NAME}@${DIGEST_AMD64}" \
+              "${IMAGE_NAME}@${DIGEST_ARM64}"
+          else
+            # draft-only 副作用隔离：绝不推送或推进正式 :<version> 标签，仅创建候选 draft-<version>-sha-<12位> 索引供核验
+            INDEX_TAG="draft-${INPUT_VERSION}-sha-${SHORT_SHA}"
+            docker buildx imagetools create \
+              -t "${IMAGE_NAME}:${INDEX_TAG}" \
+              "${IMAGE_NAME}@${DIGEST_AMD64}" \
+              "${IMAGE_NAME}@${DIGEST_ARM64}"
+          fi
 
-          docker buildx imagetools inspect "${IMAGE_LOWER}:${INPUT_VERSION}" | tee artifacts/ghcr-manifest-inspect.txt
-          INDEX_DIGEST="$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "${IMAGE_LOWER}:${INPUT_VERSION}" | tr -d '"')"
-          echo "image=${IMAGE_LOWER}" >> "${GITHUB_OUTPUT}"
-          echo "index_digest=${INDEX_DIGEST}" >> "${GITHUB_OUTPUT}"
+          INDEX_DIGEST="$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "${IMAGE_NAME}:${INDEX_TAG}" | tr -d '"')"
+          RAW_INDEX="$(docker buildx imagetools inspect --raw "${IMAGE_NAME}@${INDEX_DIGEST}")"
 
-      - name: Assemble dual-arch release directory, SHA256SUMS, and reviewable changelog
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-          INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
-          IMAGE_NAME: ${{ steps.merge.outputs.image }}
-          INDEX_DIGEST: ${{ steps.merge.outputs.index_digest }}
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/final-release
-          cp artifacts/incoming/amd64/*.docker.tar.gz artifacts/final-release/
-          cp artifacts/incoming/arm64/*.docker.tar.gz artifacts/final-release/
-
-          node --input-type=module -e '
+          # 回读索引内两平台映射，确保 linux/amd64 与 linux/arm64 精确指向已实测平台清单 digest
+          printf '%s' "${RAW_INDEX}" | DIGEST_AMD64="${DIGEST_AMD64}" DIGEST_ARM64="${DIGEST_ARM64}" node --input-type=module -e '
             import fs from "node:fs";
-            import path from "node:path";
-            import { writeSha256Sums } from "./scripts/core/lib/common.mjs";
-            const amd = JSON.parse(fs.readFileSync("artifacts/incoming/amd64/build-manifest.json", "utf8"));
-            const arm = JSON.parse(fs.readFileSync("artifacts/incoming/arm64/build-manifest.json", "utf8"));
-            const merged = {
-              schemaVersion: 1,
-              mode: "release-dual-arch",
-              releaseEligible: Boolean(amd.releaseEligible && arm.releaseEligible),
-              version: process.env.INPUT_VERSION,
-              commitSha: process.env.INPUT_COMMIT_SHA,
-              shortSha: process.env.INPUT_COMMIT_SHA.slice(0, 12),
-              sourceClean: Boolean(amd.sourceClean && arm.sourceClean),
-              builtAtUtc: new Date().toISOString(),
-              ghcrIndexDigest: `${process.env.IMAGE_NAME}@${process.env.INDEX_DIGEST}`,
-              platforms: [...amd.platforms, ...arm.platforms],
-              verification: {
-                controlledGitSource: { status: "PASS", exitCode: 0 },
-                frontend: { status: "PASS", exitCode: 0 },
-                backendBuild: { status: "PASS", exitCode: 0 },
-                verifierSuites: { status: "PASS", exitCode: 0 },
-                unknownSuiteNegative: { status: "PASS", exitCode: 0 },
-                dockerOriginalEntrypointSmoke: { status: "PASS", exitCode: 0 },
-                archiveLoadAndRunSmoke: { status: "PASS", exitCode: 0 }
+            const idx = JSON.parse(fs.readFileSync(0, "utf8"));
+            const map = new Map();
+            for (const m of (idx.manifests || [])) {
+              if (m?.platform?.os && m?.platform?.architecture) {
+                map.set(`${m.platform.os}/${m.platform.architecture}`, m.digest);
               }
-            };
-            const outDir = "artifacts/final-release";
-            fs.writeFileSync(path.join(outDir, "build-manifest.json"), JSON.stringify(merged, null, 2) + "\n");
-            await writeSha256Sums(outDir, ["build-manifest.json", ...merged.platforms.map((p) => p.archiveFile)]);
+            }
+            if (map.get("linux/amd64") !== process.env.DIGEST_AMD64) {
+              console.error("[FAIL] Index linux/amd64 digest mismatch:", map.get("linux/amd64"), process.env.DIGEST_AMD64);
+              process.exit(1);
+            }
+            if (map.get("linux/arm64") !== process.env.DIGEST_ARM64) {
+              console.error("[FAIL] Index linux/arm64 digest mismatch:", map.get("linux/arm64"), process.env.DIGEST_ARM64);
+              process.exit(1);
+            }
+            console.log("[PASS] Readback verified two-platform GHCR index mappings:", Object.fromEntries(map));
           '
+
+          node scripts/core/owncore-devctl.mjs record-ghcr-index \
+            --artifacts-dir artifacts/final-release \
+            --index-digest "${INDEX_DIGEST}" \
+            --index-tag "${INDEX_TAG}"
 
           node scripts/core/owncore-devctl.mjs verify-artifacts \
             --artifacts-dir artifacts/final-release \
@@ -319,18 +355,17 @@ jobs:
             --expected-version "${INPUT_VERSION}" \
             --require-dual-arch
 
-          node scripts/core/owncore-devctl.mjs changelog \
-            --version "${INPUT_VERSION}" \
-            --target-sha "${INPUT_COMMIT_SHA}" \
-            --output "artifacts/final-release/CHANGELOG-${INPUT_VERSION}.md"
+          echo "index_digest=${INDEX_DIGEST}" >> "${GITHUB_OUTPUT}"
+          echo "index_tag=${INDEX_TAG}" >> "${GITHUB_OUTPUT}"
 
-      - name: Create verified Draft GitHub Release and optionally publish with full readback
+      - name: Create verified Draft Release, verify remote asset digests & GHCR index before publish, and readback
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_PUBLISH_MODE: ${{ inputs.publish_mode }}
+          INDEX_TAG: ${{ steps.merge.outputs.index_tag }}
         run: |
           set -euo pipefail
           EXTRA_ARGS=()
@@ -342,6 +377,7 @@ jobs:
             --target-sha "${INPUT_COMMIT_SHA}" \
             --artifacts-dir artifacts/final-release \
             --channel github-api \
+            --ghcr-tag "${INDEX_TAG}" \
             --prerelease "${INPUT_PRERELEASE}" \
             --non-interactive \
             --confirm-release "${INPUT_VERSION}:${INPUT_COMMIT_SHA}" \

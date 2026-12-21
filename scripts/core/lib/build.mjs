@@ -359,8 +359,9 @@ export async function verifyArtifactsDir({
         continue;
       }
       const loadedImageId = inspectId.stdout.trim();
-      if (plat.imageId && loadedImageId !== plat.imageId) {
-        errors.push(`加载镜像 ID 不符（expected=${plat.imageId}, actual=${loadedImageId}）`);
+      const expectedConfigDigest = plat.imageConfigDigest || plat.imageId;
+      if (expectedConfigDigest && loadedImageId !== expectedConfigDigest) {
+        errors.push(`加载镜像 config digest 不符（expected=${expectedConfigDigest}, actual=${loadedImageId}）`);
         continue;
       }
       try {
@@ -636,6 +637,20 @@ export async function runBuild({
           }
 
           const imageId = runCommand('docker', ['image', 'inspect', '--format', '{{.Id}}', imageTag]).stdout.trim();
+          const rootfsRaw = runCommand('docker', [
+            'image',
+            'inspect',
+            '--format',
+            '{{json .RootFS.Layers}}',
+            imageTag,
+          ]).stdout.trim();
+          let rootfsDiffIds = [];
+          try {
+            const parsedLayers = JSON.parse(rootfsRaw);
+            if (Array.isArray(parsedLayers)) rootfsDiffIds = parsedLayers;
+          } catch {
+            rootfsDiffIds = [];
+          }
           const repoDigestsRaw = runCommand('docker', [
             'image',
             'inspect',
@@ -674,13 +689,17 @@ export async function runBuild({
 
           const archiveStat = fs.statSync(archivePath);
           const archiveSha256 = await sha256File(archivePath);
-          log(`  [PASS] 已生成离线镜像归档：${archiveFile} (${archiveStat.size} bytes, sha256=${archiveSha256})`);
+          log(`  [PASS] 已生成离线镜像归档：${archiveFile} (${archiveStat.size} bytes, sha256=${archiveSha256}, configDigest=${imageId})`);
 
           platformsOut.push({
             platform: targetPlat,
             rid,
             imageTag,
             imageId,
+            imageConfigDigest: imageId,
+            rootfsDiffIds,
+            registryManifestDigest: null,
+            registryManifestConfigDigest: null,
             repoDigest,
             archiveFile,
             archiveSizeBytes: archiveStat.size,

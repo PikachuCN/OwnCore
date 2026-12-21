@@ -25,7 +25,8 @@ import {
 import { runBuild, verifyArtifactsDir } from '../core/lib/build.mjs';
 import { generateReleaseChangelog } from '../core/lib/changelog.mjs';
 import { runPush } from '../core/lib/push.mjs';
-import { runRelease } from '../core/lib/release.mjs';
+import { createGitHubClient, runRelease } from '../core/lib/release.mjs';
+import { mergeAndValidatePlatformBundles, verifyGhcrIndexAgainstManifest } from '../core/lib/release-merge.mjs';
 import { validateGitHubWorkflows } from '../core/lib/workflow-validator.mjs';
 
 const repoRoot = findRepoRoot();
@@ -61,22 +62,32 @@ function createFakeGzipTar(targetFilePath, payloadText) {
   return { size: gz.length, sha256: sha256Buffer(gz) };
 }
 
-async function createVerifiedArtifactsFixture(dir, { version, commitSha, dualArch = true, releaseEligible = true }) {
+async function createVerifiedArtifactsFixture(dir, { version, commitSha, dualArch = true, releaseEligible = true, platformsOverride = null }) {
   fs.mkdirSync(dir, { recursive: true });
   const shortSha = commitSha.slice(0, 12);
   const platforms = [];
-  const archList = dualArch ? [['linux/amd64', 'amd64', 'linux-x64'], ['linux/arm64', 'arm64', 'linux-arm64']] : [['linux/amd64', 'amd64', 'linux-x64']];
+  const archList =
+    platformsOverride ||
+    (dualArch
+      ? [['linux/amd64', 'amd64', 'linux-x64'], ['linux/arm64', 'arm64', 'linux-arm64']]
+      : [['linux/amd64', 'amd64', 'linux-x64']]);
 
   for (const [plat, arch, rid] of archList) {
     const archiveFile = `owncore-${version}-${shortSha}-linux-${arch}.docker.tar.gz`;
     const full = path.join(dir, archiveFile);
     const info = createFakeGzipTar(full, `owncore-fixture-${plat}-${commitSha}`);
+    const imageConfigDigest = `sha256:${sha256Buffer(Buffer.from('config-' + plat + commitSha))}`;
+    const registryManifestDigest = `sha256:${sha256Buffer(Buffer.from('manifest-' + plat + commitSha))}`;
     platforms.push({
       platform: plat,
       rid,
       imageTag: `owncore:${version}-${arch}`,
-      imageId: `sha256:${sha256Buffer(Buffer.from(plat + commitSha))}`,
-      repoDigest: `ghcr.io/pikachucn/owncore@sha256:${sha256Buffer(Buffer.from('digest-' + plat + commitSha))}`,
+      imageId: imageConfigDigest,
+      imageConfigDigest,
+      rootfsDiffIds: [`sha256:${sha256Buffer(Buffer.from('layer0-' + plat))}`],
+      registryManifestDigest,
+      registryManifestConfigDigest: imageConfigDigest,
+      repoDigest: `ghcr.io/pikachucn/owncore@${registryManifestDigest}`,
       archiveFile,
       archiveSizeBytes: info.size,
       archiveSha256: info.sha256,
@@ -85,15 +96,23 @@ async function createVerifiedArtifactsFixture(dir, { version, commitSha, dualArc
     });
   }
 
+  const indexDigest = `sha256:${sha256Buffer(Buffer.from('index-' + version + commitSha))}`;
   const manifest = {
     schemaVersion: 1,
-    mode: dualArch ? 'release-dual-arch' : 'local-fast',
+    mode: platforms.length > 1 ? 'release-dual-arch' : 'local-fast',
     releaseEligible,
     version,
     commitSha,
     shortSha,
     sourceClean: true,
     builtAtUtc: new Date().toISOString(),
+    ghcr: {
+      repository: 'ghcr.io/pikachucn/owncore',
+      indexDigest: platforms.length > 1 ? indexDigest : null,
+      indexTag: version,
+      expectedPlatformManifests: Object.fromEntries(platforms.map((p) => [p.platform, p.registryManifestDigest])),
+      expectedPlatformConfigs: Object.fromEntries(platforms.map((p) => [p.platform, p.imageConfigDigest])),
+    },
     platforms,
     verification: {
       controlledGitSource: { status: 'PASS', exitCode: 0 },
@@ -111,14 +130,51 @@ async function createVerifiedArtifactsFixture(dir, { version, commitSha, dualArc
   return manifest;
 }
 
-function startMockGitHubAndGhcrServer({ failAssetUploadOnceName = null } = {}) {
+function registerFixtureGhcrIndex(mock, manifest, tagOverride = null) {
+  const tag = tagOverride || manifest.version;
+  const indexDigest = manifest.ghcr?.indexDigest || `sha256:${sha256Buffer(Buffer.from('index-' + tag))}`;
+  const indexBody = {
+    mediaType: 'application/vnd.oci.image.index.v1+json',
+    manifests: manifest.platforms.map((p) => {
+      const [osName, archName] = p.platform.split('/');
+      return {
+        digest: p.registryManifestDigest,
+        platform: { os: osName, architecture: archName },
+      };
+    }),
+  };
+  mock.ghcrManifests.set(tag, { digest: indexDigest, body: indexBody });
+  mock.ghcrManifests.set(indexDigest, { digest: indexDigest, body: indexBody });
+  for (const p of manifest.platforms) {
+    mock.ghcrManifests.set(p.registryManifestDigest, {
+      digest: p.registryManifestDigest,
+      body: {
+        mediaType: 'application/vnd.oci.image.manifest.v1+json',
+        config: { digest: p.imageConfigDigest },
+      },
+    });
+  }
+  return indexDigest;
+}
+
+function startMockGitHubAndGhcrServer({
+  failAssetUploadOnceName = null,
+  omitDigestForAssets = new Set(),
+  disableAssetDownload = false,
+} = {}) {
   let nextReleaseId = 100;
   let nextAssetId = 500;
   let failOnceUsed = false;
   const releases = new Map();
+  const assetBytesById = new Map();
   const tags = new Map();
   const ghcrManifests = new Map();
   const requestLog = [];
+  const stateControl = {
+    omitDigestForAssets,
+    disableAssetDownload,
+    patchCallCount: 0,
+  };
 
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -133,16 +189,34 @@ function startMockGitHubAndGhcrServer({ failAssetUploadOnceName = null } = {}) {
         res.end(JSON.stringify(obj));
       };
 
-      // GHCR manifest inspection
+      // GHCR manifest inspection (supports both tag and @digest / sha256:...)
       const ghcrMatch = /^\/v2\/([^/]+\/[^/]+)\/manifests\/(.+)$/.exec(urlObj.pathname);
       if (ghcrMatch && req.method === 'GET') {
-        const tag = decodeURIComponent(ghcrMatch[2]);
-        const item = ghcrManifests.get(tag);
+        const ref = decodeURIComponent(ghcrMatch[2]);
+        const item = ghcrManifests.get(ref);
         if (!item) {
           sendJson(404, { errors: [{ code: 'MANIFEST_UNKNOWN' }] });
           return;
         }
         sendJson(200, item.body, { 'docker-content-digest': item.digest });
+        return;
+      }
+
+      // Download release asset binary (Accept: application/octet-stream)
+      const getAssetMatch = /\/repos\/[^/]+\/[^/]+\/releases\/assets\/(\d+)$/.exec(urlObj.pathname);
+      if (req.method === 'GET' && getAssetMatch) {
+        if (stateControl.disableAssetDownload) {
+          sendJson(404, { message: 'Asset download unavailable' });
+          return;
+        }
+        const assetId = Number(getAssetMatch[1]);
+        const stored = assetBytesById.get(assetId);
+        if (!stored) {
+          sendJson(404, { message: 'Asset not found' });
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(stored.length) });
+        res.end(stored);
         return;
       }
 
@@ -200,17 +274,24 @@ function startMockGitHubAndGhcrServer({ failAssetUploadOnceName = null } = {}) {
         }
         if (failAssetUploadOnceName && name === failAssetUploadOnceName && !failOnceUsed) {
           failOnceUsed = true;
-          // 模拟远端半成品/瞬断 500
           sendJson(500, { message: 'Simulated transient upload failure' });
           return;
         }
+        const assetId = ++nextAssetId;
+        const storedBuf = Buffer.from(bodyBuf);
+        if (stateControl.corruptSameLengthOnUploadName === name && storedBuf.length > 0) {
+          storedBuf[0] = storedBuf[0] === 0x30 ? 0x31 : 0x30;
+        }
+        assetBytesById.set(assetId, storedBuf);
         const asset = {
-          id: ++nextAssetId,
+          id: assetId,
           name,
-          size: bodyBuf.length,
+          size: storedBuf.length,
           state: 'uploaded',
-          digest: `sha256:${sha256Buffer(bodyBuf)}`,
         };
+        if (!stateControl.omitDigestForAssets.has(name) && !stateControl.omitDigestForAssets.has('*')) {
+          asset.digest = `sha256:${sha256Buffer(storedBuf)}`;
+        }
         rel.assets.push(asset);
         sendJson(201, asset);
         return;
@@ -220,6 +301,7 @@ function startMockGitHubAndGhcrServer({ failAssetUploadOnceName = null } = {}) {
       const delAssetMatch = /\/repos\/[^/]+\/[^/]+\/releases\/assets\/(\d+)$/.exec(urlObj.pathname);
       if (req.method === 'DELETE' && delAssetMatch) {
         const assetId = Number(delAssetMatch[1]);
+        assetBytesById.delete(assetId);
         for (const rel of releases.values()) {
           rel.assets = rel.assets.filter((a) => a.id !== assetId);
         }
@@ -242,6 +324,7 @@ function startMockGitHubAndGhcrServer({ failAssetUploadOnceName = null } = {}) {
           return;
         }
         if (req.method === 'PATCH') {
+          stateControl.patchCallCount++;
           const patch = JSON.parse(bodyBuf.toString('utf8'));
           Object.assign(rel, patch);
           if (rel.draft === false) {
@@ -275,9 +358,11 @@ function startMockGitHubAndGhcrServer({ failAssetUploadOnceName = null } = {}) {
       resolve({
         baseUrl: `http://127.0.0.1:${addr.port}`,
         releases,
+        assetBytesById,
         tags,
         ghcrManifests,
         requestLog,
+        stateControl,
         close: () => new Promise((r) => server.close(r)),
       });
     });
@@ -763,16 +848,7 @@ async function main() {
       assert.ok(clText.includes('回退提示'));
 
       // F. 模拟部分失败（上传 SHA256SUMS 时模拟 500）-> 精准定位步骤并保存续办状态
-      mock.ghcrManifests.set('v0.1.0', {
-        digest: 'sha256:' + 'a'.repeat(64),
-        body: {
-          mediaType: 'application/vnd.oci.image.index.v1+json',
-          manifests: [
-            { platform: { os: 'linux', architecture: 'amd64' } },
-            { platform: { os: 'linux', architecture: 'arm64' } },
-          ],
-        },
-      });
+      const expectedIndexDigest = registerFixtureGhcrIndex(mock, manifest);
 
       const partialFail = await runRelease(
         {
@@ -831,8 +907,16 @@ async function main() {
       assert.equal(resumedOk.state.readback.tagCommitSha, pushedSha);
       assert.equal(resumedOk.state.readback.releaseUrl, 'https://github.com/PikachuCN/OwnCore/releases/tag/v0.1.0');
       assert.equal(resumedOk.state.readback.assets.length, 5);
-      assert.equal(resumedOk.state.readback.ghcr.digest, 'sha256:' + 'a'.repeat(64));
+      assert.equal(resumedOk.state.readback.ghcr.indexDigest, expectedIndexDigest);
       assert.deepEqual(resumedOk.state.readback.ghcr.platforms, ['linux/amd64', 'linux/arm64']);
+      assert.equal(
+        resumedOk.state.readback.ghcr.platformMappings['linux/amd64'].registryManifestDigest,
+        manifest.platforms.find((p) => p.platform === 'linux/amd64').registryManifestDigest
+      );
+      assert.equal(
+        resumedOk.state.readback.ghcr.platformMappings['linux/arm64'].imageConfigDigest,
+        manifest.platforms.find((p) => p.platform === 'linux/arm64').imageConfigDigest
+      );
 
       // I. 重复请求（无论是否带 --resume）必须拒绝，绝不覆盖旧版本
       const dupFresh = await runRelease(
@@ -895,6 +979,352 @@ async function main() {
       assert.equal(incCl.commitCount, 1);
       assert.ok(incCl.markdown.includes('v0.1.0..'));
       assert.ok(incCl.markdown.includes('支持增量更新日志'));
+    } finally {
+      await mock.close();
+      safeRemoveMarkedTempDir(testTempBase, tempDir);
+    }
+  });
+
+  // 7. R4-01：单次构建不可变标识合并门禁（缺架构 / 错 SHA / 替换镜像 / 失败状态负例 + 双平台索引回读正例）
+  await test('R4-01 双架构产物合并与 GHCR 索引映射门禁（缺架构 / 错 SHA / 替换镜像 / 失败状态拦截 + 双平台回读）', async () => {
+    const tempDir = createMarkedTempDir(testTempBase, 'r4-01-merge');
+    const mock = await startMockGitHubAndGhcrServer();
+    try {
+      const shaOk = '1'.repeat(40);
+      const shaWrong = '2'.repeat(40);
+
+      const amdDir = path.join(tempDir, 'amd64');
+      const armDir = path.join(tempDir, 'arm64');
+      await createVerifiedArtifactsFixture(amdDir, {
+        version: 'v0.1.0',
+        commitSha: shaOk,
+        platformsOverride: [['linux/amd64', 'amd64', 'linux-x64']],
+      });
+      await createVerifiedArtifactsFixture(armDir, {
+        version: 'v0.1.0',
+        commitSha: shaOk,
+        platformsOverride: [['linux/arm64', 'arm64', 'linux-arm64']],
+      });
+
+      // 负例 1：缺少架构（仅有 amd64）
+      const missingArch = await mergeAndValidatePlatformBundles({
+        platformDirs: [amdDir],
+        outputDir: path.join(tempDir, 'out-missing'),
+        expectedVersion: 'v0.1.0',
+        expectedCommitSha: shaOk,
+        log: () => {},
+      });
+      assert.equal(missingArch.ok, false);
+      assert.ok(missingArch.errors.some((e) => e.includes('linux/arm64')));
+
+      // 负例 2：错误 SHA（arm64 为不同提交构建）
+      const armWrongShaDir = path.join(tempDir, 'arm64-wrong-sha');
+      await createVerifiedArtifactsFixture(armWrongShaDir, {
+        version: 'v0.1.0',
+        commitSha: shaWrong,
+        platformsOverride: [['linux/arm64', 'arm64', 'linux-arm64']],
+      });
+      const wrongShaRes = await mergeAndValidatePlatformBundles({
+        platformDirs: [amdDir, armWrongShaDir],
+        outputDir: path.join(tempDir, 'out-wrong-sha'),
+        expectedVersion: 'v0.1.0',
+        expectedCommitSha: shaOk,
+        log: () => {},
+      });
+      assert.equal(wrongShaRes.ok, false);
+      assert.ok(wrongShaRes.errors.some((e) => e.includes('commitSha')));
+
+      // 负例 3：替换镜像（已推送 registry manifest 的 config.digest != 已实测 imageConfigDigest）
+      const armSwappedDir = path.join(tempDir, 'arm64-swapped');
+      fs.cpSync(armDir, armSwappedDir, { recursive: true });
+      const swappedManifestPath = path.join(armSwappedDir, 'build-manifest.json');
+      const swappedManifest = JSON.parse(fs.readFileSync(swappedManifestPath, 'utf8'));
+      swappedManifest.platforms[0].registryManifestConfigDigest = `sha256:${'f'.repeat(64)}`;
+      fs.writeFileSync(swappedManifestPath, JSON.stringify(swappedManifest, null, 2) + '\n');
+      const swappedRes = await mergeAndValidatePlatformBundles({
+        platformDirs: [amdDir, armSwappedDir],
+        outputDir: path.join(tempDir, 'out-swapped'),
+        expectedVersion: 'v0.1.0',
+        expectedCommitSha: shaOk,
+        log: () => {},
+      });
+      assert.equal(swappedRes.ok, false);
+      assert.ok(swappedRes.errors.some((e) => e.includes('测试镜像与推送镜像不一致')));
+
+      // 负例 4：某平台真实测试门禁为 FAIL / BLOCKED -> 严禁硬编码 PASS 放行
+      const armFailedDir = path.join(tempDir, 'arm64-failed-gate');
+      fs.cpSync(armDir, armFailedDir, { recursive: true });
+      const failedManifestPath = path.join(armFailedDir, 'build-manifest.json');
+      const failedManifest = JSON.parse(fs.readFileSync(failedManifestPath, 'utf8'));
+      failedManifest.verification.verifierSuites = { status: 'FAIL', exitCode: 1 };
+      fs.writeFileSync(failedManifestPath, JSON.stringify(failedManifest, null, 2) + '\n');
+      const failedGateRes = await mergeAndValidatePlatformBundles({
+        platformDirs: [amdDir, armFailedDir],
+        outputDir: path.join(tempDir, 'out-failed-gate'),
+        expectedVersion: 'v0.1.0',
+        expectedCommitSha: shaOk,
+        log: () => {},
+      });
+      assert.equal(failedGateRes.ok, false);
+      assert.ok(failedGateRes.errors.some((e) => e.includes('verifierSuites')));
+
+      // 正例：双架构合法产物合并 -> 真实保留分平台验证结果与区分 archiveSha256 / imageConfigDigest / registryManifestDigest
+      const mergedOutDir = path.join(tempDir, 'out-valid');
+      const mergedRes = await mergeAndValidatePlatformBundles({
+        platformDirs: [amdDir, armDir],
+        outputDir: mergedOutDir,
+        expectedVersion: 'v0.1.0',
+        expectedCommitSha: shaOk,
+        log: () => {},
+      });
+      assert.equal(mergedRes.ok, true, mergedRes.errors.join('; '));
+      assert.equal(mergedRes.manifest.platforms.length, 2);
+      assert.equal(mergedRes.manifest.verification.verifierSuites.byPlatform['linux/amd64'], 'PASS');
+      assert.equal(mergedRes.manifest.verification.verifierSuites.byPlatform['linux/arm64'], 'PASS');
+      assert.notEqual(
+        mergedRes.manifest.platforms[0].archiveSha256,
+        mergedRes.manifest.platforms[0].imageConfigDigest
+      );
+      assert.notEqual(
+        mergedRes.manifest.platforms[0].imageConfigDigest,
+        mergedRes.manifest.platforms[0].registryManifestDigest
+      );
+
+      // 回读索引中的两平台映射正反例
+      const idxDigest = registerFixtureGhcrIndex(mock, mergedRes.manifest, 'v0.1.0');
+      const client = createGitHubClient({
+        token: 'test-tok',
+        apiBaseUrl: mock.baseUrl,
+        uploadBaseUrl: mock.baseUrl,
+        ghcrBaseUrl: mock.baseUrl,
+      });
+      const idxOk = await verifyGhcrIndexAgainstManifest({
+        client,
+        tagOrDigest: 'v0.1.0',
+        buildManifest: mergedRes.manifest,
+        expectedIndexDigest: idxDigest,
+      });
+      assert.equal(idxOk.ok, true, idxOk.errors.join('; '));
+      assert.deepEqual(idxOk.platforms, ['linux/amd64', 'linux/arm64']);
+
+      // 索引内 arm64 平台指向被替换的 manifest digest -> 必须阻断
+      const armEntry = mergedRes.manifest.platforms.find((p) => p.platform === 'linux/arm64');
+      mock.ghcrManifests.set(armEntry.registryManifestDigest, {
+        digest: armEntry.registryManifestDigest,
+        body: {
+          mediaType: 'application/vnd.oci.image.manifest.v1+json',
+          config: { digest: `sha256:${'e'.repeat(64)}` },
+        },
+      });
+      const idxBadConfig = await verifyGhcrIndexAgainstManifest({
+        client,
+        tagOrDigest: 'v0.1.0',
+        buildManifest: mergedRes.manifest,
+        expectedIndexDigest: idxDigest,
+      });
+      assert.equal(idxBadConfig.ok, false);
+      assert.ok(idxBadConfig.errors.some((e) => e.includes('config.digest 不匹配')));
+    } finally {
+      await mock.close();
+      safeRemoveMarkedTempDir(testTempBase, tempDir);
+    }
+  });
+
+  // 8. R4-02：续传与发布前远端摘要/额外旧附件/GHCR 索引核验（失败必须保留草稿且绝不调用发布）
+  await test('R4-02 续传与发布前远端摘要核验（同长异内容 / 缺摘要下载复算与阻断 / 额外旧附件 / 保留草稿不调用发布）', async () => {
+    const tempDir = createMarkedTempDir(testTempBase, 'r4-02-verify');
+    const mock = await startMockGitHubAndGhcrServer();
+    try {
+      const bareRepo = path.join(tempDir, 'origin.git');
+      const workRepo = path.join(tempDir, 'work');
+      fs.mkdirSync(bareRepo, { recursive: true });
+      runGit(bareRepo, ['init', '--bare', '-b', 'main']);
+      initGitRepo(workRepo);
+      fs.writeFileSync(path.join(workRepo, 'file.txt'), 'release-check\n');
+      runGit(workRepo, ['add', '.']);
+      runGit(workRepo, ['commit', '-m', '新增: 发布核验测试提交']);
+      runGit(workRepo, ['remote', 'add', 'origin', bareRepo]);
+      runGit(workRepo, ['push', 'origin', 'main']);
+      const sha = runGit(workRepo, ['rev-parse', 'HEAD']).stdout.trim();
+
+      const testHooks = {
+        originTestPolicy: { allowedBareRepoPath: bareRepo, allowedTempRoot: testTempBase },
+        token: 'test-token-r402',
+        repositorySlug: 'PikachuCN/OwnCore',
+        apiBaseUrl: mock.baseUrl,
+        uploadBaseUrl: mock.baseUrl,
+        ghcrBaseUrl: mock.baseUrl,
+      };
+
+      // 场景 1：缺失 digest 且无法下载复算 -> 发布前 Fail-Closed 阻断，保留草稿且 patchCallCount === 0
+      const art1 = path.join(tempDir, 'art-v0.1.1');
+      const m1 = await createVerifiedArtifactsFixture(art1, { version: 'v0.1.1', commitSha: sha, dualArch: true });
+      registerFixtureGhcrIndex(mock, m1, 'v0.1.1');
+      mock.stateControl.omitDigestForAssets = new Set(['SHA256SUMS']);
+      mock.stateControl.disableAssetDownload = true;
+      mock.stateControl.patchCallCount = 0;
+
+      const missingDigestBlocked = await runRelease(
+        {
+          repoRoot: workRepo,
+          version: 'v0.1.1',
+          targetSha: sha,
+          artifactsDir: art1,
+          channel: 'github-api',
+          nonInteractive: true,
+          confirmRelease: `v0.1.1:${sha}`,
+          log: () => {},
+          logError: () => {},
+        },
+        testHooks
+      );
+      assert.equal(missingDigestBlocked.exitCode, EXIT_CODES.FAIL);
+      assert.equal(missingDigestBlocked.failedStep, 'verify-draft-pre-publish');
+      assert.equal(mock.stateControl.patchCallCount, 0, 'MUST NOT call publish PATCH when remote digest cannot be verified');
+      const draft1 = mock.releases.get(missingDigestBlocked.state.draftReleaseId);
+      assert.equal(draft1.draft, true, 'Draft MUST be preserved on pre-publish verification failure');
+
+      // 场景 2：开启下载端点但将远端草稿中 SHA256SUMS 替换为【同长度不同内容】字节 -> 续办发现并重传修复，或发布前拦截同长异内容
+      mock.stateControl.disableAssetDownload = false;
+      const sumsAsset = draft1.assets.find((a) => a.name === 'SHA256SUMS');
+      const origBytes = mock.assetBytesById.get(sumsAsset.id);
+      const sameLenCorrupt = Buffer.from(origBytes);
+      sameLenCorrupt[0] = sameLenCorrupt[0] === 0x30 ? 0x31 : 0x30;
+      mock.assetBytesById.set(sumsAsset.id, sameLenCorrupt);
+
+      // 在草稿上注入一个额外旧附件 -> 续办前即拒绝，保留草稿且绝不调用发布
+      draft1.assets.push({ id: 9999, name: 'stale-legacy-file.txt', size: 12, state: 'uploaded', digest: `sha256:${'9'.repeat(64)}` });
+      const extraAssetRes = await runRelease(
+        {
+          repoRoot: workRepo,
+          version: 'v0.1.1',
+          targetSha: sha,
+          artifactsDir: art1,
+          channel: 'github-api',
+          resumeStatePath: missingDigestBlocked.statePath,
+          nonInteractive: true,
+          confirmRelease: `v0.1.1:${sha}`,
+          log: () => {},
+          logError: () => {},
+        },
+        testHooks
+      );
+      assert.equal(extraAssetRes.exitCode, EXIT_CODES.FAIL);
+      assert.equal(mock.stateControl.patchCallCount, 0, 'MUST NOT publish when draft contains extra stale asset');
+      assert.equal(draft1.draft, true);
+
+      // 移除额外旧附件后保留同长异内容 SHA256SUMS -> 续办时绝不因“同名同长 uploaded”跳过，而是下载复算识破同长异内容、删除重传，并用下载复算完成发布前核验与发布后回读！
+      draft1.assets = draft1.assets.filter((a) => a.name !== 'stale-legacy-file.txt');
+      const prevSumsAssetId = sumsAsset.id;
+      const resumedFix = await runRelease(
+        {
+          repoRoot: workRepo,
+          version: 'v0.1.1',
+          targetSha: sha,
+          artifactsDir: art1,
+          channel: 'github-api',
+          resumeStatePath: missingDigestBlocked.statePath,
+          nonInteractive: true,
+          confirmRelease: `v0.1.1:${sha}`,
+          log: () => {},
+          logError: () => {},
+        },
+        testHooks
+      );
+      assert.equal(resumedFix.exitCode, EXIT_CODES.OK);
+      assert.notEqual(
+        resumedFix.state.uploadedAssets.SHA256SUMS.assetId,
+        prevSumsAssetId,
+        'Resume MUST detect same-length different-content asset and re-upload instead of skipping'
+      );
+      const sumsReadback = resumedFix.state.readback.assets.find((a) => a.name === 'SHA256SUMS');
+      assert.equal(sumsReadback.verificationSource, 'download-rehash');
+      assert.equal(resumedFix.state.published, true);
+      assert.equal(mock.stateControl.patchCallCount, 1);
+
+      // 场景 3：草稿已通过附件核验，但 GHCR 索引指向错误 digest -> 发布前阻断，保留草稿且绝不调用发布
+      const art2 = path.join(tempDir, 'art-v0.1.2');
+      const m2 = await createVerifiedArtifactsFixture(art2, { version: 'v0.1.2', commitSha: sha, dualArch: true });
+      registerFixtureGhcrIndex(mock, m2, 'v0.1.2');
+      // 篡改远端 GHCR 索引 digest
+      mock.ghcrManifests.get('v0.1.2').digest = `sha256:${'d'.repeat(64)}`;
+      mock.stateControl.omitDigestForAssets = new Set();
+      mock.stateControl.patchCallCount = 0;
+
+      const badGhcrPrePub = await runRelease(
+        {
+          repoRoot: workRepo,
+          version: 'v0.1.2',
+          targetSha: sha,
+          artifactsDir: art2,
+          channel: 'github-api',
+          nonInteractive: true,
+          confirmRelease: `v0.1.2:${sha}`,
+          log: () => {},
+          logError: () => {},
+        },
+        testHooks
+      );
+      assert.equal(badGhcrPrePub.exitCode, EXIT_CODES.FAIL);
+      assert.equal(badGhcrPrePub.failedStep, 'verify-ghcr-pre-publish');
+      assert.equal(mock.stateControl.patchCallCount, 0, 'MUST NOT publish when GHCR index digest does not match verified manifest');
+      assert.equal(mock.releases.get(badGhcrPrePub.state.draftReleaseId).draft, true);
+
+      // 场景 4：上传阶段发生同长度不同内容篡改 -> 发布前草稿核验拦截，保留草稿且绝不调用发布
+      const art3 = path.join(tempDir, 'art-v0.1.3');
+      const m3 = await createVerifiedArtifactsFixture(art3, { version: 'v0.1.3', commitSha: sha, dualArch: true });
+      registerFixtureGhcrIndex(mock, m3, 'v0.1.3');
+      mock.stateControl.corruptSameLengthOnUploadName = 'SHA256SUMS';
+      mock.stateControl.patchCallCount = 0;
+
+      const sameLenPrePubBlocked = await runRelease(
+        {
+          repoRoot: workRepo,
+          version: 'v0.1.3',
+          targetSha: sha,
+          artifactsDir: art3,
+          channel: 'github-api',
+          nonInteractive: true,
+          confirmRelease: `v0.1.3:${sha}`,
+          log: () => {},
+          logError: () => {},
+        },
+        testHooks
+      );
+      mock.stateControl.corruptSameLengthOnUploadName = null;
+      assert.equal(sameLenPrePubBlocked.exitCode, EXIT_CODES.FAIL);
+      assert.equal(sameLenPrePubBlocked.failedStep, 'verify-draft-pre-publish');
+      assert.equal(mock.stateControl.patchCallCount, 0, 'MUST NOT publish when uploaded asset has same length but different content');
+      assert.equal(mock.releases.get(sameLenPrePubBlocked.state.draftReleaseId).draft, true);
+
+      // 场景 5：draft-only 模式仅关联候选 draft-* GHCR 索引并保留草稿，绝不推进正式版本标签或调用发布
+      const art4 = path.join(tempDir, 'art-v0.1.4');
+      const m4 = await createVerifiedArtifactsFixture(art4, { version: 'v0.1.4', commitSha: sha, dualArch: true });
+      const draftTag = `draft-v0.1.4-sha-${sha.slice(0, 12)}`;
+      registerFixtureGhcrIndex(mock, m4, draftTag);
+      mock.stateControl.patchCallCount = 0;
+
+      const draftOnlyRes = await runRelease(
+        {
+          repoRoot: workRepo,
+          version: 'v0.1.4',
+          targetSha: sha,
+          artifactsDir: art4,
+          channel: 'github-api',
+          draftOnly: true,
+          ghcrTagOverride: draftTag,
+          nonInteractive: true,
+          confirmRelease: `v0.1.4:${sha}`,
+          log: () => {},
+          logError: () => {},
+        },
+        testHooks
+      );
+      assert.equal(draftOnlyRes.exitCode, EXIT_CODES.OK);
+      assert.equal(draftOnlyRes.draftOnly, true);
+      assert.equal(mock.stateControl.patchCallCount, 0);
+      assert.equal(mock.releases.get(draftOnlyRes.state.draftReleaseId).draft, true);
+      assert.equal(mock.tags.has('v0.1.4'), false, 'draft-only MUST NOT create official Git tag');
     } finally {
       await mock.close();
       safeRemoveMarkedTempDir(testTempBase, tempDir);

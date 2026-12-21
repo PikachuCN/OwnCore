@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   EXIT_CODES,
@@ -6,11 +7,13 @@ import {
   inspectToolchain,
   parseCliArgs,
   promptLine,
+  writeSha256Sums,
 } from './lib/common.mjs';
 import { runBuild, verifyArtifactsDir } from './lib/build.mjs';
 import { generateReleaseChangelog } from './lib/changelog.mjs';
 import { runPush } from './lib/push.mjs';
 import { runRelease } from './lib/release.mjs';
+import { isValidSha256Digest, mergeAndValidatePlatformBundles } from './lib/release-merge.mjs';
 import { validateGitHubWorkflows } from './lib/workflow-validator.mjs';
 
 function printMainHelp() {
@@ -286,12 +289,67 @@ async function main() {
         prerelease: flags.prerelease !== undefined ? String(flags.prerelease) === 'true' : undefined,
         allowSingleArch: Boolean(flags['allow-single-arch']),
         requireGhcr: !Boolean(flags['no-require-ghcr']),
+        ghcrTagOverride: typeof flags['ghcr-tag'] === 'string' ? flags['ghcr-tag'] : null,
         resumeStatePath: typeof flags.resume === 'string' ? flags.resume : null,
         dryRun: Boolean(flags['dry-run']),
         nonInteractive: Boolean(flags['non-interactive']),
         confirmRelease: typeof flags['confirm-release'] === 'string' ? flags['confirm-release'] : null,
       });
       process.exit(res.exitCode);
+      break;
+    }
+
+    case 'merge-release-bundles': {
+      if (
+        typeof flags['platform-dirs'] !== 'string' ||
+        typeof flags['output-dir'] !== 'string' ||
+        typeof flags.version !== 'string' ||
+        typeof flags['commit-sha'] !== 'string'
+      ) {
+        console.error(
+          '[FAIL] merge-release-bundles 需要参数：--platform-dirs <dir1,dir2> --output-dir <dir> --version <vX.Y.Z> --commit-sha <40位SHA>'
+        );
+        process.exit(EXIT_CODES.BLOCKED);
+      }
+      const platformDirs = flags['platform-dirs'].split(',').map((s) => s.trim()).filter(Boolean);
+      const res = await mergeAndValidatePlatformBundles({
+        platformDirs,
+        outputDir: flags['output-dir'],
+        expectedVersion: flags.version,
+        expectedCommitSha: flags['commit-sha'],
+        imageRepository: typeof flags['image-repo'] === 'string' ? flags['image-repo'] : 'ghcr.io/pikachucn/owncore',
+      });
+      if (!res.ok) {
+        for (const e of res.errors) console.error(`[FAIL] ${e}`);
+        process.exit(EXIT_CODES.FAIL);
+      }
+      process.exit(EXIT_CODES.OK);
+      break;
+    }
+
+    case 'record-ghcr-index': {
+      if (
+        typeof flags['artifacts-dir'] !== 'string' ||
+        typeof flags['index-digest'] !== 'string' ||
+        typeof flags['index-tag'] !== 'string'
+      ) {
+        console.error('[FAIL] record-ghcr-index 需要参数：--artifacts-dir <dir> --index-digest <sha256:...> --index-tag <tag>');
+        process.exit(EXIT_CODES.BLOCKED);
+      }
+      if (!isValidSha256Digest(flags['index-digest'])) {
+        console.error(`[FAIL] 无效 index-digest：${flags['index-digest']}`);
+        process.exit(EXIT_CODES.FAIL);
+      }
+      const artDir = path.resolve(flags['artifacts-dir']);
+      const manifestPath = path.join(artDir, 'build-manifest.json');
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      manifest.ghcr = manifest.ghcr || {};
+      manifest.ghcr.indexDigest = flags['index-digest'];
+      manifest.ghcr.indexTag = flags['index-tag'];
+      fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+      await writeSha256Sums(artDir, ['build-manifest.json', ...manifest.platforms.map((p) => p.archiveFile)]);
+      console.log(`[PASS] 已记录并校验 GHCR 多架构索引摘要：${flags['index-tag']} -> ${flags['index-digest']}`);
+      process.exit(EXIT_CODES.OK);
       break;
     }
 

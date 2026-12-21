@@ -95,6 +95,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/owncore-release.ps1 
   - 分平台按不可变 digest 推送至 GHCR 后，经 `docker buildx imagetools create` 合并为统一多架构 OCI 清单，仅打不可变版本标签 `ghcr.io/pikachucn/owncore:<version>` 与提交标签 `ghcr.io/pikachucn/owncore:sha-<12位SHA>`，**严禁生成或以 `:latest` 作为部署基准**。
   - 全部外部 Action 均固定到完整 40 位提交 SHA。
 
+### 单次构建不可变标识链（测试对象 == 离线包 == GHCR 发布对象）
+为杜绝「先构建测试一次、再用不同时间戳二次构建推送」导致测试对象与发布对象脱节，发布工作流强制每架构**只构建一次**并明确区分四类不可变摘要：
+1. **`archiveSha256`**：离线镜像归档（`*.docker.tar.gz`）文件内容 SHA-256。
+2. **`imageConfigDigest`**：本地构建并执行零 Node / 非 root / 原生 `sqlite-real` / 原入口 HTTP 冒烟与 `docker load` 复验后的镜像配置摘要（`docker image inspect --format '{{.Id}}'`）。
+3. **`registryManifestDigest` 与 `registryManifestConfigDigest`**：直接推送上述已实测本地镜像（绝不二次调用 `build-push-action` 重编）至内部暂存标识后，从 GHCR 回读的平台清单 digest 及其内部 `config.digest`，强制断言 `registryManifestConfigDigest === imageConfigDigest`。
+4. **`ghcrIndexDigest`**：仅在 `merge-release-bundles` 读取两平台真实验证状态、版本、提交 SHA、归档哈希与 config/manifest 一致性全部通过后，方才经 `docker buildx imagetools create` 合并多架构索引，并回读索引内 `linux/amd64` 与 `linux/arm64` 映射摘要。
+
+### `draft-only` 模式的精确副作用说明（绝不静默推进正式版本标签）
+- `publish_mode=draft-only` 时：
+  1. 向 GHCR 推送单平台内部暂存镜像（`staging-<runId>-<12位SHA>-<arch>`）并仅创建候选多架构索引 `ghcr.io/pikachucn/owncore:draft-<version>-sha-<12位SHA>`，**绝不创建或推进正式 `:<version>` 或 `:sha-<12位SHA>` 镜像标签**。
+  2. 创建 GitHub **草稿（Draft）Release** 并完成全部附件上传、远端真实 SHA-256 摘要校验与候选 GHCR 索引关联核验；只要处于 Draft 状态，GitHub **不会创建公开 Git 标签 `refs/tags/<version>`**。
+- 仅当主人显式批准 `publish_mode=publish` 时，工作流才推进正式不可变镜像标签（`:<version>`、`:sha-<12位SHA>`，严禁 `:latest`）并走「草稿上传 → 发布前真实远端摘要与双架构 GHCR 索引校验 → 正式发布 → 发布后标签/URL/附件摘要/GHCR 索引全量回读」链路。
+- 任何附件存在**同长异内容**、**缺失摘要且无法下载复算**、**草稿残留额外旧附件**或 **GHCR 索引平台映射不符**，发布前即 Fail-Closed 阻断，保留草稿且**绝不调用发布接口**。
+
 ### 模拟（QEMU）与原生（Native ARM64）差异说明
 
 | 维度 | 原生 ARM64 Runner（`ubuntu-24.04-arm` / 物理 ARM64） | x86_64 + QEMU binfmt 用户态模拟 |

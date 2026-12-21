@@ -83,8 +83,18 @@ export function validateGitHubWorkflows(repoRoot) {
       if (!/^permissions:\s*\{\s*\}\s*$/m.test(content)) {
         errors.push('release.yml: 顶层 permissions 必须为 {}（零默认权限），写权限仅限发布 job。');
       }
-      if (!/imagetools\s+create/.test(content)) {
+      if (/docker\/build-push-action/.test(content)) {
+        errors.push('release.yml: 禁止在实测后通过 docker/build-push-action 二次构建，必须直接推送已实测的同一镜像。');
+      }
+      if (!/merge-release-bundles/.test(content)) {
+        errors.push('release.yml: 缺少调用共享 merge-release-bundles 读取真实验证结果与不可变摘要核验的步骤。');
+      }
+      const mergePos = content.indexOf('merge-release-bundles');
+      const imagetoolsPos = content.indexOf('imagetools create');
+      if (imagetoolsPos < 0) {
         errors.push('release.yml: 缺少 GHCR 多架构清单合并步骤（docker buildx imagetools create）。');
+      } else if (mergePos < 0 || mergePos > imagetoolsPos) {
+        errors.push('release.yml: 必须先执行 merge-release-bundles 全量校验通过后才允许执行 imagetools create 推进标签。');
       }
       if (!/draft/i.test(content)) {
         errors.push('release.yml: 缺少草稿创建与校验后再发布步骤。');

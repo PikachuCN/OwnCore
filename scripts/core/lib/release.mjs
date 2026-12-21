@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -12,6 +13,7 @@ import {
 import { generateReleaseChangelog } from './changelog.mjs';
 import { verifyArtifactsDir } from './build.mjs';
 import { validateOriginUrls } from './push.mjs';
+import { isValidSha256Digest, verifyGhcrIndexAgainstManifest } from './release-merge.mjs';
 
 export const RELEASE_CHANNELS = Object.freeze(['ci-dispatch', 'github-api']);
 const DEFAULT_REPOSITORY_SLUG = 'PikachuCN/OwnCore';
@@ -27,7 +29,7 @@ function resolveGitHubToken(explicitToken = null) {
   return null;
 }
 
-function createGitHubClient({
+export function createGitHubClient({
   token,
   repositorySlug = DEFAULT_REPOSITORY_SLUG,
   apiBaseUrl = 'https://api.github.com',
@@ -134,6 +136,21 @@ function createGitHubClient({
       }
       return data;
     },
+    async downloadReleaseAssetSha256(assetId) {
+      const url = `${apiBaseUrl.replace(/\/$/, '')}/repos/${owner}/${repo}/releases/assets/${assetId}`;
+      const headers = {
+        ...baseHeaders,
+        Accept: 'application/octet-stream',
+      };
+      const res = await fetch(url, { method: 'GET', headers, redirect: 'follow' });
+      if (!res.ok) {
+        return { ok: false, status: res.status, sha256: null, size: 0 };
+      }
+      const arrBuf = await res.arrayBuffer();
+      const buf = Buffer.from(arrBuf);
+      const digest = crypto.createHash('sha256').update(buf).digest('hex');
+      return { ok: true, status: res.status, sha256: digest, size: buf.length };
+    },
     async getGitTagCommitSha(tag) {
       const { status, data } = await apiJson(
         'GET',
@@ -161,9 +178,9 @@ function createGitHubClient({
         },
       });
     },
-    async inspectGhcrManifest(tag) {
+    async inspectGhcrManifest(tagOrDigest) {
       const imagePath = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
-      const url = `${ghcrBaseUrl.replace(/\/$/, '')}/v2/${imagePath}/manifests/${encodeURIComponent(tag)}`;
+      const url = `${ghcrBaseUrl.replace(/\/$/, '')}/v2/${imagePath}/manifests/${encodeURIComponent(tagOrDigest)}`;
       const headers = {
         Accept: [
           'application/vnd.oci.image.index.v1+json',
@@ -178,7 +195,7 @@ function createGitHubClient({
       }
       const res = await fetch(url, { method: 'GET', headers });
       if (res.status === 404) {
-        return { found: false, status: 404, digest: null, platforms: [] };
+        return { found: false, status: 404, digest: null, platforms: [], manifests: [], configDigest: null };
       }
       const text = await res.text();
       if (!res.ok) {
@@ -191,20 +208,139 @@ function createGitHubClient({
         data = null;
       }
       const digest = res.headers.get('docker-content-digest') || null;
-      const platforms = Array.isArray(data?.manifests)
-        ? data.manifests
-            .filter((m) => m?.platform?.os && m?.platform?.architecture && m.platform.os !== 'unknown')
-            .map((m) => `${m.platform.os}/${m.platform.architecture}`)
-        : [];
+      const manifests = Array.isArray(data?.manifests) ? data.manifests : [];
+      const platforms = manifests
+        .filter((m) => m?.platform?.os && m?.platform?.architecture && m.platform.os !== 'unknown')
+        .map((m) => `${m.platform.os}/${m.platform.architecture}`);
+      const configDigest = data?.config?.digest || null;
       return {
         found: true,
         status: res.status,
         mediaType: data?.mediaType || res.headers.get('content-type') || null,
         digest,
         platforms,
+        manifests,
+        configDigest,
       };
     },
   };
+}
+
+/**
+ * 核实远端 Release 附件的真实 SHA-256 摘要（严禁仅凭 name/size/uploaded 放行，严禁缺失时用本地哈希回填）：
+ * 1) 校验 state === 'uploaded' 且 size 精确一致；
+ * 2) 若远端 API 返回有效 sha256 digest，直接比对；
+ * 3) 若远端未提供 digest，强制通过资产下载端点流式下载复算真实 SHA-256；无法下载或复算不符则 Fail-Closed 阻断。
+ */
+async function verifyRemoteAssetIntegrity(client, remoteAsset, localAsset) {
+  if (!remoteAsset) {
+    return { ok: false, verifiedDigest: null, source: null, reason: `远端缺少附件 '${localAsset.name}'` };
+  }
+  if (remoteAsset.state !== 'uploaded') {
+    return {
+      ok: false,
+      verifiedDigest: null,
+      source: null,
+      reason: `远端附件 '${localAsset.name}' 状态异常：state=${remoteAsset.state}`,
+    };
+  }
+  if (remoteAsset.size !== localAsset.size) {
+    return {
+      ok: false,
+      verifiedDigest: null,
+      source: null,
+      reason: `远端附件 '${localAsset.name}' 大小不符：remoteSize=${remoteAsset.size}, expectedSize=${localAsset.size}`,
+    };
+  }
+
+  const expectedDigest = `sha256:${localAsset.sha256}`;
+  if (isValidSha256Digest(remoteAsset.digest)) {
+    if (remoteAsset.digest.toLowerCase() !== expectedDigest.toLowerCase()) {
+      return {
+        ok: false,
+        verifiedDigest: remoteAsset.digest,
+        source: 'api-digest',
+        reason: `远端附件 '${localAsset.name}' 摘要不符（同长异内容或篡改）：remote=${remoteAsset.digest}, expected=${expectedDigest}`,
+      };
+    }
+    return { ok: true, verifiedDigest: remoteAsset.digest.toLowerCase(), source: 'api-digest', reason: null };
+  }
+
+  // 远端 API 缺少 digest：严禁以本地值回填，强制下载复算真实内容哈希
+  const dl = await client.downloadReleaseAssetSha256(remoteAsset.id);
+  if (!dl.ok || !dl.sha256) {
+    return {
+      ok: false,
+      verifiedDigest: null,
+      source: 'download-failed',
+      reason: `远端附件 '${localAsset.name}' 缺失 digest 且无法下载复算（HTTP ${dl.status}），已 Fail-Closed 阻断。`,
+    };
+  }
+  const actualDigest = `sha256:${dl.sha256}`;
+  if (dl.size !== localAsset.size || actualDigest !== expectedDigest) {
+    return {
+      ok: false,
+      verifiedDigest: actualDigest,
+      source: 'download-rehash',
+      reason: `远端附件 '${localAsset.name}' 下载复算摘要不符：actual=${actualDigest} (size=${dl.size}), expected=${expectedDigest} (size=${localAsset.size})`,
+    };
+  }
+  return { ok: true, verifiedDigest: actualDigest, source: 'download-rehash', reason: null };
+}
+
+/**
+ * 严格校验远端 Release（草稿或已发布）的目标提交、精确附件集合（拦截额外旧附件）与全部附件真实摘要。
+ */
+async function verifyRemoteReleaseExactState(client, releaseObj, { expectedTag, expectedSha, expectedDraft, assetsToPublish }) {
+  const errors = [];
+  if (!releaseObj) {
+    return { ok: false, errors: ['远端 Release 对象不存在。'], verifiedAssets: [] };
+  }
+  if (releaseObj.draft !== expectedDraft) {
+    errors.push(`Release #${releaseObj.id} draft 状态不符：expected=${expectedDraft}, actual=${releaseObj.draft}`);
+  }
+  if (releaseObj.tag_name !== expectedTag) {
+    errors.push(`Release #${releaseObj.id} tag_name 不符：expected=${expectedTag}, actual=${releaseObj.tag_name}`);
+  }
+  if (releaseObj.target_commitish !== expectedSha) {
+    errors.push(
+      `Release #${releaseObj.id} target_commitish 不符：expected=${expectedSha}, actual=${releaseObj.target_commitish}`
+    );
+  }
+
+  const remoteAssets = Array.isArray(releaseObj.assets) ? releaseObj.assets : [];
+  const expectedNames = new Set(assetsToPublish.map((a) => a.name));
+  const remoteByName = new Map();
+
+  for (const ra of remoteAssets) {
+    if (!expectedNames.has(ra.name)) {
+      errors.push(`检测到非预期额外/旧附件，拒绝放行：'${ra.name}' (id=${ra.id})`);
+      continue;
+    }
+    if (remoteByName.has(ra.name)) {
+      errors.push(`远端存在重复同名附件：'${ra.name}'`);
+      continue;
+    }
+    remoteByName.set(ra.name, ra);
+  }
+
+  const verifiedAssets = [];
+  for (const localAsset of assetsToPublish) {
+    const ra = remoteByName.get(localAsset.name);
+    const check = await verifyRemoteAssetIntegrity(client, ra, localAsset);
+    if (!check.ok) {
+      errors.push(check.reason);
+    } else {
+      verifiedAssets.push({
+        name: localAsset.name,
+        size: ra.size,
+        digest: check.verifiedDigest,
+        verificationSource: check.source,
+      });
+    }
+  }
+
+  return { ok: errors.length === 0, errors, verifiedAssets };
 }
 
 function saveReleaseState(statePath, state) {
@@ -235,6 +371,7 @@ export async function runRelease(
     prerelease = undefined,
     allowSingleArch = false,
     requireGhcr = true,
+    ghcrTagOverride = null,
     resumeStatePath = null,
     dryRun = false,
     nonInteractive = false,
@@ -245,7 +382,7 @@ export async function runRelease(
   },
   internalTestHooks = null
 ) {
-  log(`=== OwnCore 一键 Release（严格复用已验收制品，绝不静默重编、绝不部署、绝不覆盖旧版本）===`);
+  log(`=== OwnCore 一键 Release（严格复用已验收制品，发布前实测远端摘要与索引，绝不静默重编或覆盖旧版本）===`);
 
   if (!RELEASE_CHANNELS.includes(channel)) {
     logError(`[FAIL] 无效发布通道 '${channel}'，允许值：${RELEASE_CHANNELS.join(', ')}`);
@@ -279,7 +416,9 @@ export async function runRelease(
       return { exitCode: EXIT_CODES.FAIL };
     }
     if (priorState.published === true) {
-      logError(`[FAIL] 版本 ${semver.version} 在状态记录中已正式发布（${priorState.publishedUrl || priorState.draftHtmlUrl}），拒绝重复发布或覆盖旧版本。`);
+      logError(
+        `[FAIL] 版本 ${semver.version} 在状态记录中已正式发布（${priorState.publishedUrl || priorState.draftHtmlUrl}），拒绝重复发布或覆盖旧版本。`
+      );
       return { exitCode: EXIT_CODES.FAIL, duplicate: true };
     }
   }
@@ -294,7 +433,11 @@ export async function runRelease(
   }
 
   // 4. 解析目标提交并校验已位于远端 main
-  const resolvedSha = (targetSha || priorState?.commitSha || runGit(repoRoot, ['rev-parse', '--verify', 'HEAD']).stdout.trim()).trim();
+  const resolvedSha = (
+    targetSha ||
+    priorState?.commitSha ||
+    runGit(repoRoot, ['rev-parse', '--verify', 'HEAD']).stdout.trim()
+  ).trim();
   if (!isFullSha(resolvedSha)) {
     logError(`[FAIL] 目标提交 SHA 无效（必须为 40 位完整 SHA）：${resolvedSha}`);
     return { exitCode: EXIT_CODES.FAIL };
@@ -319,15 +462,15 @@ export async function runRelease(
     allowFailure: true,
   });
   if (onRemoteMain.status !== 0) {
-    logError(
-      `[FAIL] 目标提交 ${resolvedSha} 尚未包含在远端 origin/main (${remoteMainSha}) 中！禁止发布未推送提交。`
-    );
+    logError(`[FAIL] 目标提交 ${resolvedSha} 尚未包含在远端 origin/main (${remoteMainSha}) 中！禁止发布未推送提交。`);
     return { exitCode: EXIT_CODES.FAIL };
   }
 
   // 5. 校验已验收制品与摘要（绝不静默重编）
   const resolvedArtifactsDir = path.resolve(
-    artifactsDir || priorState?.artifactsDir || path.join(repoRoot, 'artifacts', 'release', `${semver.version}-${resolvedSha.slice(0, 12)}`)
+    artifactsDir ||
+      priorState?.artifactsDir ||
+      path.join(repoRoot, 'artifacts', 'release', `${semver.version}-${resolvedSha.slice(0, 12)}`)
   );
   if (!fs.existsSync(resolvedArtifactsDir)) {
     logError(`[FAIL] 已验收制品目录不存在：${resolvedArtifactsDir}。禁止静默重编，请先运行一键编译产出并验收制品。`);
@@ -370,7 +513,7 @@ export async function runRelease(
     return { exitCode: EXIT_CODES.FAIL, duplicate: true };
   }
 
-  // 7. 生成可审阅更新日志
+  // 7. 生成可审阅更新日志（若已存在且处于断点续办，保留已有或按相同目标确定性生成）
   const changelogFileName = `CHANGELOG-${semver.version}.md`;
   const changelogPath = path.join(resolvedArtifactsDir, changelogFileName);
   const changelog = generateReleaseChangelog({
@@ -403,7 +546,7 @@ export async function runRelease(
     });
   }
 
-  // 9. 初始化 GitHub API 客户端（如具备令牌或处于测试钩子，前置核对同名发布/草稿冲突）
+  // 9. 初始化 GitHub API 客户端并前置核对同名发布/草稿冲突
   const token = internalTestHooks?.token ?? resolveGitHubToken();
   const canQueryApi = Boolean(token || internalTestHooks?.apiBaseUrl);
   const client = canQueryApi
@@ -430,7 +573,7 @@ export async function runRelease(
     const draftMatch = releases.find((r) => r.tag_name === semver.version && r.draft === true);
     if (draftMatch) {
       if (priorState && String(priorState.draftReleaseId) === String(draftMatch.id)) {
-        if (draftMatch.target_commitish && draftMatch.target_commitish !== resolvedSha) {
+        if (draftMatch.target_commitish !== resolvedSha) {
           logError(
             `[FAIL] 远端草稿 ${draftMatch.id} 目标提交（${draftMatch.target_commitish}）与续办 SHA（${resolvedSha}）不一致，拒绝继续。`
           );
@@ -452,13 +595,19 @@ export async function runRelease(
     return { exitCode: EXIT_CODES.BLOCKED, changelogPath };
   }
 
+  const resolvedGhcrTag = ghcrTagOverride || buildManifest?.ghcr?.indexTag || semver.version;
+  const expectedGhcrIndexDigest = buildManifest?.ghcr?.indexDigest || null;
+
   // 10. 完整展示发布信息与变更日志路径
   log('');
   log('--- 待发布核对清单 ---');
-  log(`  发布版本     : ${semver.version}${resolvedPrerelease ? ' (prerelease)' : ' (stable)'}`);
+  log(`  发布版本     : ${semver.version}${resolvedPrerelease ? ' (prerelease)' : ' (stable)'}${draftOnly ? ' [draft-only]' : ''}`);
   log(`  公开范围     : PUBLIC GitHub Release (${internalTestHooks?.repositorySlug || DEFAULT_REPOSITORY_SLUG}) + GHCR`);
-  log(`  发布通道     : ${channel}${channel === 'ci-dispatch' ? ` (workflow publish_mode=${publishMode})` : ' (draft -> upload -> verify -> publish -> readback)'}`);
+  log(
+    `  发布通道     : ${channel}${channel === 'ci-dispatch' ? ` (workflow publish_mode=${publishMode})` : ' (draft -> upload -> pre-publish digest & GHCR index verify -> publish -> readback)'}`
+  );
   log(`  目标主干 SHA : ${resolvedSha}（已核实位于远端 origin/main=${remoteMainSha}）`);
+  log(`  GHCR 索引核验: ${requireGhcr ? `${resolvedGhcrTag} (expectedIndex=${expectedGhcrIndexDigest || '<from-registry-mapping>'})` : '未强制'}`);
   log(`  变更日志     : ${changelogPath}（${changelog.isFirstRelease ? '首次发布' : `自 ${changelog.previousTag} 起`}，共 ${changelog.commitCount} 条提交）`);
   log('  已验收附件   :');
   for (const asset of assetsToPublish) {
@@ -468,15 +617,6 @@ export async function runRelease(
 
   if (dryRun) {
     log(`[DRY-RUN] 发布前全量校验与更新日志生成已通过，未对远端执行任何创建或修改。`);
-    if (channel === 'ci-dispatch') {
-      log(
-        `[DRY-RUN] 若正式执行将派发 .github/workflows/release.yml：{ ref: "main", inputs: { version: "${semver.version}", commit_sha: "${resolvedSha}", prerelease: "${resolvedPrerelease}", publish_mode: "${publishMode}" } }`
-      );
-    } else {
-      log(
-        `[DRY-RUN] 若正式执行将走 github-api 链路：创建草稿 -> 上传 ${assetsToPublish.length} 个已验收附件 -> 校验草稿附件 -> 正式发布 -> 回读标签 SHA、URL、附件摘要与 GHCR 清单。`
-      );
-    }
     return {
       exitCode: EXIT_CODES.OK,
       dryRun: true,
@@ -518,6 +658,7 @@ export async function runRelease(
         draftReleaseId: null,
         draftHtmlUrl: null,
         uploadedAssets: {},
+        draftVerified: false,
         published: false,
         publishedUrl: null,
         readback: null,
@@ -526,7 +667,7 @@ export async function runRelease(
         updatedAtUtc: new Date().toISOString(),
       };
 
-  // 12A. CI 手动批准发布通道（串联 Release 与 GHCR，避免双重创建）
+  // 12A. CI 手动批准发布通道
   if (channel === 'ci-dispatch') {
     try {
       await client.dispatchReleaseWorkflow({
@@ -549,7 +690,7 @@ export async function runRelease(
     }
   }
 
-  // 12B. GitHub API 草稿 -> 上传 -> 草稿校验 -> 发布 -> 全量回读（可断点续办）
+  // 12B. GitHub API：草稿 -> 逐件上传（续传必验真实摘要） -> 发布前全量核验（提交/精确附件集/真实远端摘要/GHCR双架构索引） -> 发布 -> 发布后全量回读
   let currentStep = 'create-draft';
   try {
     let draft = existingDraftForResume;
@@ -569,23 +710,38 @@ export async function runRelease(
       draft = await client.getReleaseById(draft.id);
     }
 
+    const expectedAssetNames = new Set(assetsToPublish.map((a) => a.name));
+    const extraOnDraft = (draft.assets || []).filter((a) => !expectedAssetNames.has(a.name));
+    if (extraOnDraft.length > 0) {
+      currentStep = 'verify-draft-assets-clean';
+      throw new Error(
+        `草稿 Release #${draft.id} 存在非预期额外/旧附件（${extraOnDraft.map((a) => a.name).join(', ')}），已保留草稿并拒绝发布。`
+      );
+    }
+
     const remoteAssetsByName = new Map((draft.assets || []).map((a) => [a.name, a]));
     for (const asset of assetsToPublish) {
       currentStep = `upload-asset:${asset.name}`;
       const existing = remoteAssetsByName.get(asset.name);
-      if (existing && existing.state === 'uploaded' && existing.size === asset.size) {
-        log(`  [SKIP] 续办跳过已完整上传附件：${asset.name} (id=${existing.id}, size=${existing.size})`);
-        state.uploadedAssets[asset.name] = {
-          assetId: existing.id,
-          size: existing.size,
-          sha256: asset.sha256,
-          state: existing.state,
-        };
-        saveReleaseState(statePath, state);
-        continue;
-      }
-
       if (existing) {
+        // 续传绝不凭同名+同长跳过：必须核验真实远端摘要（缺失时下载复算）
+        const remoteCheck = await verifyRemoteAssetIntegrity(client, existing, asset);
+        if (remoteCheck.ok) {
+          log(
+            `  [SKIP] 续办经真实远端摘要复验一致，跳过重传：${asset.name} (id=${existing.id}, digest=${remoteCheck.verifiedDigest}, via=${remoteCheck.source})`
+          );
+          state.uploadedAssets[asset.name] = {
+            assetId: existing.id,
+            size: existing.size,
+            sha256: asset.sha256,
+            remoteDigest: remoteCheck.verifiedDigest,
+            verificationSource: remoteCheck.source,
+            state: existing.state,
+          };
+          saveReleaseState(statePath, state);
+          continue;
+        }
+        log(`  [REUPLOAD] 草稿已有附件 '${asset.name}' 未通过真实摘要核验（${remoteCheck.reason}），删除后重新上传...`);
         await client.deleteReleaseAsset(existing.id);
       }
 
@@ -594,32 +750,60 @@ export async function runRelease(
         assetId: uploaded.id,
         size: uploaded.size,
         sha256: asset.sha256,
+        remoteDigest: uploaded.digest || null,
         state: uploaded.state || 'uploaded',
       };
       saveReleaseState(statePath, state);
       log(`  [PASS] 已上传附件：${asset.name} (${uploaded.size} bytes)`);
     }
 
-    // 草稿完整校验
-    currentStep = 'verify-draft';
+    // 发布前严格草稿核验（目标提交、精确附件集无多余旧附件、每件真实远端摘要——缺摘要则下载复算或阻断）
+    currentStep = 'verify-draft-pre-publish';
     const verifiedDraft = await client.getReleaseById(draft.id);
-    if (!verifiedDraft || verifiedDraft.draft !== true) {
-      throw new Error(`草稿校验失败：Release #${draft.id} 不再处于 draft 状态。`);
+    const draftVerify = await verifyRemoteReleaseExactState(client, verifiedDraft, {
+      expectedTag: semver.version,
+      expectedSha: resolvedSha,
+      expectedDraft: true,
+      assetsToPublish,
+    });
+    if (!draftVerify.ok) {
+      throw new Error(`发布前草稿核验失败（已保留草稿，绝不调用发布）：${draftVerify.errors.join(' | ')}`);
     }
-    const verifiedMap = new Map((verifiedDraft.assets || []).map((a) => [a.name, a]));
-    for (const asset of assetsToPublish) {
-      const ra = verifiedMap.get(asset.name);
-      if (!ra || ra.state !== 'uploaded' || ra.size !== asset.size) {
-        throw new Error(`草稿附件校验不完整：${asset.name}（remoteSize=${ra?.size}, expectedSize=${asset.size}, state=${ra?.state}）`);
+    log(`  [PASS] 发布前草稿核验通过：Release #${draft.id} 目标提交、${draftVerify.verifiedAssets.length} 个附件集合与真实远端摘要全部一致`);
+
+    // 发布前校验 GHCR 索引与双架构已验收镜像精确关联（失败保留草稿、绝不调用发布）
+    let prePublishGhcr = null;
+    if (requireGhcr) {
+      currentStep = 'verify-ghcr-pre-publish';
+      prePublishGhcr = await verifyGhcrIndexAgainstManifest({
+        client,
+        tagOrDigest: resolvedGhcrTag,
+        buildManifest,
+        expectedIndexDigest: expectedGhcrIndexDigest,
+      });
+      if (!prePublishGhcr.ok) {
+        throw new Error(`发布前 GHCR 索引关联核验失败（已保留草稿，绝不调用发布）：${prePublishGhcr.errors.join(' | ')}`);
       }
+      log(
+        `  [PASS] 发布前 GHCR 索引核验通过：${resolvedGhcrTag} -> ${prePublishGhcr.indexDigest} (platforms=${prePublishGhcr.platforms.join(', ')})`
+      );
     }
-    log(`  [PASS] 草稿 Release #${draft.id} 全部 ${assetsToPublish.length} 个附件校验通过`);
+
+    state.draftVerified = true;
+    saveReleaseState(statePath, state);
 
     if (draftOnly) {
-      state.draftVerified = true;
-      saveReleaseState(statePath, state);
-      log(`[PASS] 已按 draft-only 模式完成草稿创建、附件上传与草稿校验（id=${draft.id}, url=${state.draftHtmlUrl}），未正式发布。`);
-      return { exitCode: EXIT_CODES.OK, draftOnly: true, statePath, state };
+      log(
+        `[PASS] 已按 draft-only 模式完成草稿创建、附件上传、真实远端摘要核验${requireGhcr ? '与候选 GHCR 索引关联核验' : ''}（id=${draft.id}, url=${state.draftHtmlUrl}），未正式发布或推送正式版本标签。`
+      );
+      return {
+        exitCode: EXIT_CODES.OK,
+        draftOnly: true,
+        statePath,
+        state,
+        prePublishVerifiedAssets: draftVerify.verifiedAssets,
+        prePublishGhcr,
+      };
     }
 
     // 正式发布草稿
@@ -630,7 +814,7 @@ export async function runRelease(
     saveReleaseState(statePath, state);
     log(`  [PASS] 草稿已正式发布：${state.publishedUrl}`);
 
-    // 全量回读：标签所指提交、Release URL、附件摘要与 GHCR 清单
+    // 发布后全量回读：标签所指提交、已发布 Release URL、精确附件集合与真实远端摘要、GHCR 双平台索引映射
     currentStep = 'readback-tag';
     const readbackTagSha = await client.getGitTagCommitSha(semver.version);
     if (readbackTagSha !== resolvedSha) {
@@ -639,37 +823,35 @@ export async function runRelease(
 
     currentStep = 'readback-release';
     const readbackRelease = await client.getReleaseByTag(semver.version);
-    if (!readbackRelease || readbackRelease.draft !== false) {
-      throw new Error(`Release 回读失败或仍为草稿：${semver.version}`);
-    }
-    const readbackAssets = [];
-    const readbackMap = new Map((readbackRelease.assets || []).map((a) => [a.name, a]));
-    for (const asset of assetsToPublish) {
-      const ra = readbackMap.get(asset.name);
-      if (!ra || ra.size !== asset.size) {
-        throw new Error(`回读附件缺失或大小不符：${asset.name}`);
-      }
-      if (ra.digest && ra.digest !== `sha256:${asset.sha256}`) {
-        throw new Error(`回读附件摘要不符：${asset.name}（remote=${ra.digest}, expected=sha256:${asset.sha256}）`);
-      }
-      readbackAssets.push({
-        name: ra.name,
-        size: ra.size,
-        digest: ra.digest || `sha256:${asset.sha256}`,
-      });
+    const readbackVerify = await verifyRemoteReleaseExactState(client, readbackRelease, {
+      expectedTag: semver.version,
+      expectedSha: resolvedSha,
+      expectedDraft: false,
+      assetsToPublish,
+    });
+    if (!readbackVerify.ok) {
+      throw new Error(`发布后 Release 回读校验失败：${readbackVerify.errors.join(' | ')}`);
     }
 
     currentStep = 'readback-ghcr';
-    const ghcrResult = await client.inspectGhcrManifest(semver.version);
-    if (requireGhcr && (!ghcrResult.found || !ghcrResult.digest)) {
-      throw new Error(`GHCR 镜像清单回读失败：未找到标签 ${semver.version} 的清单或缺少 digest。`);
+    let ghcrReadback = null;
+    if (requireGhcr) {
+      ghcrReadback = await verifyGhcrIndexAgainstManifest({
+        client,
+        tagOrDigest: resolvedGhcrTag,
+        buildManifest,
+        expectedIndexDigest: expectedGhcrIndexDigest || prePublishGhcr?.indexDigest || null,
+      });
+      if (!ghcrReadback.ok) {
+        throw new Error(`发布后 GHCR 索引回读失败：${ghcrReadback.errors.join(' | ')}`);
+      }
     }
 
     state.readback = {
       tagCommitSha: readbackTagSha,
       releaseUrl: readbackRelease.html_url,
-      assets: readbackAssets,
-      ghcr: ghcrResult,
+      assets: readbackVerify.verifiedAssets,
+      ghcr: ghcrReadback,
       verifiedAtUtc: new Date().toISOString(),
     };
     saveReleaseState(statePath, state);
@@ -677,8 +859,10 @@ export async function runRelease(
     log(`[PASS] Release ${semver.version} 发布并全量回读成功：`);
     log(`  - Release URL : ${state.readback.releaseUrl}`);
     log(`  - Tag SHA     : ${state.readback.tagCommitSha}`);
-    log(`  - Assets      : ${readbackAssets.length} 个附件大小/摘要核验一致`);
-    log(`  - GHCR Digest : ${ghcrResult.digest || '<not-required>'} (platforms=${ghcrResult.platforms.join(', ') || '-'})`);
+    log(`  - Assets      : ${readbackVerify.verifiedAssets.length} 个附件真实远端摘要核验一致`);
+    log(
+      `  - GHCR Index  : ${ghcrReadback?.indexDigest || '<not-required>'} (platforms=${ghcrReadback?.platforms?.join(', ') || '-'})`
+    );
 
     return { exitCode: EXIT_CODES.OK, statePath, state };
   } catch (err) {
