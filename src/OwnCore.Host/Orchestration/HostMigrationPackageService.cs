@@ -1430,7 +1430,7 @@ public sealed class HostMigrationPackageService
             if (missing.Length > 0)
             {
                 throw new InvalidOperationException(
-                    $"Cross-database principal reference mismatch during restore: module '{mod.ModuleId}' references principal(s) not present in restored host-identity.db: {string.Join(", ", missing)}.");
+                    $"[CROSS_DB_PRINCIPAL_REFERENCE_MISMATCH] Cross-database principal reference mismatch during restore: module '{mod.ModuleId}' references principal(s) not present in restored host-identity.db: {string.Join(", ", missing)}.");
             }
         }
     }
