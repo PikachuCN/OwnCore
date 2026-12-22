@@ -424,8 +424,9 @@ public static class PersistenceAndMigrationSuite
             ctx.AssertEqual(73, negProc.ExitCode, $"真实 Host 子进程负例（仅日志不可写）：返回精确受控退出码 73（绝非 0/124/125/134/139）");
             ctx.AssertTrue(
                 negDiag.Contains("[OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE]", StringComparison.Ordinal)
+                && negDiag.Contains($"dir={Path.GetFullPath(blockedPath)}", StringComparison.Ordinal)
                 && !negDiag.Contains(unlockSecret, StringComparison.Ordinal),
-                "真实 Host 子进程负例：输出可识别受控标识 [OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE] 且零明文凭据泄漏");
+                "真实 Host 子进程负例：输出可识别受控标识 [OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE]、命中被测日志目录且零明文凭据泄漏");
         }
     }
 
@@ -438,7 +439,51 @@ public static class PersistenceAndMigrationSuite
         return port;
     }
 
-    private static Process StartHostSubprocess(string hostDll, string dataDir, string logDir, int port, string ownerSecret)
+    private static OwnCoreOptions BindOptionsFromConfigFile(string configFilePath, out string resolvedBackupDir)
+    {
+        var fullCfgPath = Path.GetFullPath(configFilePath);
+        var cfgRoot = new ConfigurationBuilder()
+            .AddJsonFile(fullCfgPath, optional: false, reloadOnChange: false)
+            .Build();
+
+        var section = cfgRoot.GetSection(OwnCoreOptions.SectionName);
+        var bound = new OwnCoreOptions();
+        section.Bind(bound);
+
+        var rawDataDir = section[nameof(OwnCoreOptions.DataDirectory)];
+        if (string.IsNullOrWhiteSpace(rawDataDir))
+        {
+            throw new InvalidOperationException($"Test configuration '{fullCfgPath}' does not define OwnCore.DataDirectory.");
+        }
+
+        var fullDataDir = Path.GetFullPath(bound.DataDirectory);
+        bound.DataDirectory = fullDataDir;
+
+        var rawBackupDir = section[nameof(OwnCoreOptions.BackupDirectory)];
+        var dataParent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(fullDataDir)) ?? Path.GetDirectoryName(fullCfgPath) ?? Path.GetFullPath(".");
+        resolvedBackupDir = string.IsNullOrWhiteSpace(rawBackupDir)
+            ? Path.Combine(dataParent, "backups")
+            : Path.GetFullPath(bound.BackupDirectory);
+        bound.BackupDirectory = resolvedBackupDir;
+
+        return bound;
+    }
+
+    private static ProcessStartInfo CreateIsolatedHostSubprocessStartInfo(
+        string hostDll,
+        string instanceName,
+        string dataDir,
+        string stateDir,
+        string attachmentsDir,
+        string backupDir,
+        string tempDir,
+        string logDir,
+        bool enableFileLogging,
+        int port,
+        string ownerSecret,
+        string? configFilePath = null,
+        IReadOnlyDictionary<string, string>? extraEnvironment = null,
+        string? ownerApiToken = null)
     {
         var psi = new ProcessStartInfo("dotnet")
         {
@@ -447,17 +492,66 @@ public static class PersistenceAndMigrationSuite
             UseShellExecute = false
         };
         psi.ArgumentList.Add(hostDll);
-        psi.ArgumentList.Add("--OwnCore:InstanceName=subproc-log-probe");
-        psi.ArgumentList.Add($"--OwnCore:DataDirectory={dataDir}");
-        psi.ArgumentList.Add("--OwnCore:Logging:EnableFileLogging=true");
-        psi.ArgumentList.Add($"--OwnCore:Logging:LogDirectory={logDir}");
+        psi.ArgumentList.Add($"--OwnCore:InstanceName={instanceName}");
+        psi.ArgumentList.Add($"--OwnCore:DataDirectory={Path.GetFullPath(dataDir)}");
+        psi.ArgumentList.Add($"--OwnCore:StateDirectory={Path.GetFullPath(stateDir)}");
+        psi.ArgumentList.Add($"--OwnCore:AttachmentsDirectory={Path.GetFullPath(attachmentsDir)}");
+        psi.ArgumentList.Add($"--OwnCore:BackupDirectory={Path.GetFullPath(backupDir)}");
+        psi.ArgumentList.Add($"--OwnCore:TempDirectory={Path.GetFullPath(tempDir)}");
+        psi.ArgumentList.Add($"--OwnCore:Logging:EnableFileLogging={(enableFileLogging ? "true" : "false")}");
+        psi.ArgumentList.Add($"--OwnCore:Logging:LogDirectory={Path.GetFullPath(logDir)}");
         psi.ArgumentList.Add("--OwnCore:Network:BindAddress=127.0.0.1");
         psi.ArgumentList.Add($"--OwnCore:Network:Port={port}");
         psi.ArgumentList.Add("--OwnCore:Network:AllowContainerWildcardBind=false");
         psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         psi.Environment["DOTNET_NOLOGO"] = "1";
         psi.Environment["OWNCORE_OWNER_CREDENTIAL"] = ownerSecret;
-        psi.Environment.Remove("OWNCORE_CONFIG_PATH");
+
+        if (!string.IsNullOrWhiteSpace(ownerApiToken))
+        {
+            psi.Environment["OWNCORE_OWNER_API_TOKEN"] = ownerApiToken;
+        }
+        else
+        {
+            psi.Environment.Remove("OWNCORE_OWNER_API_TOKEN");
+        }
+
+        if (!string.IsNullOrWhiteSpace(configFilePath))
+        {
+            psi.Environment["OWNCORE_CONFIG_PATH"] = Path.GetFullPath(configFilePath);
+        }
+        else
+        {
+            psi.Environment.Remove("OWNCORE_CONFIG_PATH");
+        }
+
+        if (extraEnvironment is not null)
+        {
+            foreach (var kv in extraEnvironment)
+            {
+                psi.Environment[kv.Key] = kv.Value;
+            }
+        }
+
+        return psi;
+    }
+
+    private static Process StartHostSubprocess(string hostDll, string dataDir, string logDir, int port, string ownerSecret)
+    {
+        var fullData = Path.GetFullPath(dataDir);
+        var instParent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(fullData)) ?? Path.GetFullPath(".");
+        var psi = CreateIsolatedHostSubprocessStartInfo(
+            hostDll,
+            instanceName: "subproc-log-probe",
+            dataDir: fullData,
+            stateDir: Path.Combine(instParent, "state"),
+            attachmentsDir: Path.Combine(instParent, "attachments"),
+            backupDir: Path.Combine(instParent, "backups"),
+            tempDir: Path.Combine(instParent, "tmp"),
+            logDir: logDir,
+            enableFileLogging: true,
+            port: port,
+            ownerSecret: ownerSecret);
         return Process.Start(psi) ?? throw new InvalidOperationException("Failed to start OwnCore.Host subprocess.");
     }
 
@@ -2028,23 +2122,19 @@ public static class PersistenceAndMigrationSuite
             Directory.CreateDirectory(blockedStateDataDir);
 
             // (a) StateDirectory 为常规文件阻塞路径 -> 退出 73 + STATE_STORAGE_UNWRITABLE 且绝不半途建 host-identity.db
-            var psiState = new ProcessStartInfo("dotnet")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false
-            };
-            psiState.ArgumentList.Add(hostDll);
-            psiState.ArgumentList.Add("--OwnCore:InstanceName=state-fail-probe");
-            psiState.ArgumentList.Add($"--OwnCore:DataDirectory={blockedStateDataDir}");
-            psiState.ArgumentList.Add($"--OwnCore:StateDirectory={Path.Combine(blockedStateFile, "nested")}");
-            psiState.ArgumentList.Add("--OwnCore:Logging:EnableFileLogging=false");
-            psiState.ArgumentList.Add("--OwnCore:Network:BindAddress=127.0.0.1");
-            psiState.ArgumentList.Add($"--OwnCore:Network:Port={GetFreeLoopbackPort()}");
-            psiState.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-            psiState.Environment["DOTNET_NOLOGO"] = "1";
-            psiState.Environment["OWNCORE_OWNER_CREDENTIAL"] = subSecret;
-            psiState.Environment.Remove("OWNCORE_CONFIG_PATH");
+            var blockedStateTarget = Path.GetFullPath(Path.Combine(blockedStateFile, "nested"));
+            var psiState = CreateIsolatedHostSubprocessStartInfo(
+                hostDll,
+                instanceName: "state-fail-probe",
+                dataDir: blockedStateDataDir,
+                stateDir: blockedStateTarget,
+                attachmentsDir: Path.Combine(c1Root, "blocked-state-att"),
+                backupDir: Path.Combine(c1Root, "blocked-state-bkp"),
+                tempDir: Path.Combine(c1Root, "blocked-state-tmp"),
+                logDir: Path.Combine(c1Root, "blocked-state-logs"),
+                enableFileLogging: false,
+                port: GetFreeLoopbackPort(),
+                ownerSecret: subSecret);
 
             using var stateProc = Process.Start(psiState) ?? throw new InvalidOperationException("Failed to start Host subprocess for state failure test.");
             var stateErrTask = stateProc.StandardError.ReadToEndAsync();
@@ -2055,34 +2145,31 @@ public static class PersistenceAndMigrationSuite
             ctx.AssertEqual(73, stateProc.ExitCode, "C1 不可写 StateDirectory 子进程负例：精确返回受控退出码 73");
             ctx.AssertTrue(
                 stateDiag.Contains("[OWNCORE_FATAL][STATE_STORAGE_UNWRITABLE]", StringComparison.Ordinal)
+                && stateDiag.Contains($"dir={blockedStateTarget}", StringComparison.Ordinal)
                 && !stateDiag.Contains(subSecret, StringComparison.Ordinal)
                 && !File.Exists(Path.Combine(blockedStateDataDir, "host-identity", "host-identity.db")),
-                "C1 不可写 StateDirectory 子进程负例：输出 STATE_STORAGE_UNWRITABLE、零凭据泄漏且零半途初始化 host-identity.db");
+                "C1 不可写 StateDirectory 子进程负例：输出 STATE_STORAGE_UNWRITABLE、命中被测状态目录、零凭据泄漏且零半途初始化 host-identity.db");
 
             // (b) data/host-identity 路径被常规文件阻塞 -> 退出 73 + IDENTITY_STORAGE_UNWRITABLE
             var blockedIdDataDir = Path.Combine(c1Root, "blocked-id-data");
             var blockedIdStateDir = Path.Combine(c1Root, "blocked-id-state");
             Directory.CreateDirectory(blockedIdDataDir);
             Directory.CreateDirectory(blockedIdStateDir);
-            await File.WriteAllTextAsync(Path.Combine(blockedIdDataDir, "host-identity"), "blocks-host-identity-dir").ConfigureAwait(false);
+            var blockedIdTarget = Path.GetFullPath(Path.Combine(blockedIdDataDir, "host-identity"));
+            await File.WriteAllTextAsync(blockedIdTarget, "blocks-host-identity-dir").ConfigureAwait(false);
 
-            var psiId = new ProcessStartInfo("dotnet")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false
-            };
-            psiId.ArgumentList.Add(hostDll);
-            psiId.ArgumentList.Add("--OwnCore:InstanceName=id-fail-probe");
-            psiId.ArgumentList.Add($"--OwnCore:DataDirectory={blockedIdDataDir}");
-            psiId.ArgumentList.Add($"--OwnCore:StateDirectory={blockedIdStateDir}");
-            psiId.ArgumentList.Add("--OwnCore:Logging:EnableFileLogging=false");
-            psiId.ArgumentList.Add("--OwnCore:Network:BindAddress=127.0.0.1");
-            psiId.ArgumentList.Add($"--OwnCore:Network:Port={GetFreeLoopbackPort()}");
-            psiId.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-            psiId.Environment["DOTNET_NOLOGO"] = "1";
-            psiId.Environment["OWNCORE_OWNER_CREDENTIAL"] = subSecret;
-            psiId.Environment.Remove("OWNCORE_CONFIG_PATH");
+            var psiId = CreateIsolatedHostSubprocessStartInfo(
+                hostDll,
+                instanceName: "id-fail-probe",
+                dataDir: blockedIdDataDir,
+                stateDir: blockedIdStateDir,
+                attachmentsDir: Path.Combine(c1Root, "blocked-id-att"),
+                backupDir: Path.Combine(c1Root, "blocked-id-bkp"),
+                tempDir: Path.Combine(c1Root, "blocked-id-tmp"),
+                logDir: Path.Combine(c1Root, "blocked-id-logs"),
+                enableFileLogging: false,
+                port: GetFreeLoopbackPort(),
+                ownerSecret: subSecret);
 
             using var idProc = Process.Start(psiId) ?? throw new InvalidOperationException("Failed to start Host subprocess for identity failure test.");
             var idErrTask = idProc.StandardError.ReadToEndAsync();
@@ -2093,9 +2180,10 @@ public static class PersistenceAndMigrationSuite
             ctx.AssertEqual(73, idProc.ExitCode, "C1 不可写 host-identity 子进程负例：精确返回受控退出码 73");
             ctx.AssertTrue(
                 idDiag.Contains("[OWNCORE_FATAL][IDENTITY_STORAGE_UNWRITABLE]", StringComparison.Ordinal)
+                && idDiag.Contains($"dir={blockedIdTarget}", StringComparison.Ordinal)
                 && !idDiag.Contains(subSecret, StringComparison.Ordinal)
                 && !File.Exists(Path.Combine(blockedIdStateDir, HostIdentityConstants.AuthDatabaseFileName)),
-                "C1 不可写 host-identity 子进程负例：输出 IDENTITY_STORAGE_UNWRITABLE 且零半途初始化 host-auth.db");
+                "C1 不可写 host-identity 子进程负例：输出 IDENTITY_STORAGE_UNWRITABLE、命中被测身份目录且零半途初始化 host-auth.db");
         }
 
         // 4. 迁移包混入 host-auth.db / -wal / -shm / state/ 强制拒绝守卫
@@ -2369,43 +2457,63 @@ public static class PersistenceAndMigrationSuite
         ctx.AssertTrue(liveFullRejected && liveSnapRejected && Directory.GetDirectories(bkpDir).Length == bkpCountBeforeMissing,
             "R8-01 活备 Fail-Closed：缺失 host-identity.db 时活机 full-consistent 与 snapshot-only 均抛出 HostIdentityStoreIntegrityException 且不产清单");
 
-        // 3c. R8-02：同一故障副本启动真实 Host 子进程 -> 返回精确受控退出码 74、绝不生成替代 host-identity 目录或新库！
+        // 3c. R8-02 & R8-03：同一故障副本启动真实 Host 子进程 -> 显式通过 CLI 绑定夹具实际目录（不清除环境变量、保留生产优先级），
+        //     逐项断言精确退出码 74 + 精确 ErrorCode + 精确 dataDir/stateDir + 脱敏 + 零重建！
+        Dictionary<string, string>? decoyContainerEnv = null;
+        string? decoyData = null;
         if (hostDll is not null)
         {
-            async Task<(int ExitCode, string Diag)> RunHostExpectFailAsync(string cfgFile)
+            async Task<(int ExitCode, string Diag, string ExpectedDataDir, string ExpectedStateDir)> RunHostExpectFailAsync(
+                string cfgFile,
+                IReadOnlyDictionary<string, string>? extraEnv = null)
             {
-                var psi = new ProcessStartInfo("dotnet")
-                {
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false
-                };
-                psi.ArgumentList.Add(hostDll);
-                psi.ArgumentList.Add("--OwnCore:Network:BindAddress=127.0.0.1");
-                psi.ArgumentList.Add($"--OwnCore:Network:Port={GetFreeLoopbackPort()}");
-                psi.ArgumentList.Add("--OwnCore:Logging:EnableFileLogging=false");
-                psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-                psi.Environment["DOTNET_NOLOGO"] = "1";
-                psi.Environment["OWNCORE_CONFIG_PATH"] = cfgFile;
-                psi.Environment["OWNCORE_OWNER_CREDENTIAL"] = ownerSecret;
+                var bound = BindOptionsFromConfigFile(cfgFile, out var resolvedBackupDir);
+                var expectedDataDir = Path.GetFullPath(bound.DataDirectory);
+                var expectedStateDir = bound.ResolveStateDirectory();
+                var psi = CreateIsolatedHostSubprocessStartInfo(
+                    hostDll,
+                    instanceName: bound.InstanceName,
+                    dataDir: expectedDataDir,
+                    stateDir: expectedStateDir,
+                    attachmentsDir: bound.ResolveAttachmentsDirectory(),
+                    backupDir: resolvedBackupDir,
+                    tempDir: bound.ResolveTempDirectory(),
+                    logDir: bound.ResolveLogDirectory(),
+                    enableFileLogging: false,
+                    port: GetFreeLoopbackPort(),
+                    ownerSecret: ownerSecret,
+                    configFilePath: cfgFile,
+                    extraEnvironment: extraEnv);
+
                 using var p = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start Host subprocess.");
                 var errTask = p.StandardError.ReadToEndAsync();
                 var outTask = p.StandardOutput.ReadToEndAsync();
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                 await p.WaitForExitAsync(cts.Token).ConfigureAwait(false);
                 var diag = (await errTask.ConfigureAwait(false)) + "\n" + (await outTask.ConfigureAwait(false));
-                return (p.ExitCode, diag);
+                return (p.ExitCode, diag, expectedDataDir, expectedStateDir);
             }
 
-            var (missCode, missDiag) = await RunHostExpectFailAsync(instCfgPath).ConfigureAwait(false);
+            static bool HasExactIdentityIntegrityFailure(
+                string diag,
+                string expectedErrorCode,
+                string expectedDataDir,
+                string expectedStateDir,
+                string secretToExclude) =>
+                diag.Contains("[OWNCORE_FATAL][IDENTITY_STORE_MISSING_OR_CORRUPT]", StringComparison.Ordinal)
+                && diag.Contains($"code={expectedErrorCode}", StringComparison.Ordinal)
+                && diag.Contains($"dataDir={expectedDataDir}", StringComparison.Ordinal)
+                && diag.Contains($"stateDir={expectedStateDir}", StringComparison.Ordinal)
+                && !diag.Contains(secretToExclude, StringComparison.Ordinal);
+
+            var (missCode, missDiag, missDataDir, missStateDir) = await RunHostExpectFailAsync(instCfgPath).ConfigureAwait(false);
             ctx.AssertEqual(74, missCode, "R8-02 重启拒建新身份：已初始化实例缺 host-identity 时 Host 返回受控退出码 74");
             ctx.AssertTrue(
-                missDiag.Contains("[OWNCORE_FATAL][IDENTITY_STORE_MISSING_OR_CORRUPT]", StringComparison.Ordinal)
-                && !missDiag.Contains(ownerSecret, StringComparison.Ordinal)
+                HasExactIdentityIntegrityFailure(missDiag, "HOST_IDENTITY_STORE_MISSING", missDataDir, missStateDir, ownerSecret)
                 && !Directory.Exists(hostIdDir),
-                "R8-02 零静默建库：输出脱敏恢复提示且绝不重新创建 data/host-identity 目录或替代库");
+                "R8-02/R8-03 缺失身份库精确断言：精确报 HOST_IDENTITY_STORE_MISSING、命中被测 dataDir/stateDir、脱敏且零重建目录");
 
-            // 3d. 无新标记文件的旧版 C1 实例对照（移除 marker 与 anchor，仅留 state/host-auth.db）-> 同样拒启 (74) 且冷备拒！
+            // 3d. 无新标记文件的旧版 C1 实例对照（移除 marker 与 anchor，仅留 state/host-auth.db）-> 同样拒启 (74 / HOST_IDENTITY_STORE_MISSING) 且冷备拒！
             var legacyC1Copy = Path.Combine(r8Root, "legacy-c1-state-only-evidence");
             CopyDirectoryRecursive(inst, legacyC1Copy);
             File.Delete(Path.Combine(legacyC1Copy, "data", HostIdentityLifecycleGuard.DataIdentityMarkerFileName));
@@ -2429,18 +2537,19 @@ public static class PersistenceAndMigrationSuite
                 }
             })).ConfigureAwait(false);
 
-            var (legCode, _) = await RunHostExpectFailAsync(legacyC1Cfg).ConfigureAwait(false);
+            var (legCode, legDiag, legDataDir, legStateDir) = await RunHostExpectFailAsync(legacyC1Cfg).ConfigureAwait(false);
             var legColdExit = await HostMaintenanceCli.RunAsync(new[]
             {
                 "cold-backup", "--instance-dir", legacyC1Copy, "--mode", "full-consistent"
             }).ConfigureAwait(false);
             ctx.AssertTrue(
                 legCode == 74
+                && HasExactIdentityIntegrityFailure(legDiag, "HOST_IDENTITY_STORE_MISSING", legDataDir, legStateDir, ownerSecret)
                 && legColdExit != 0
                 && !Directory.Exists(Path.Combine(legacyC1Copy, "data", HostIdentityConstants.ModuleId)),
-                "R8 兼容既有 C1 实例（仅凭 state/host-auth.db）：无额外标记文件时重启(74)与冷备同样 Fail-Closed 且零建库");
+                "R8/R8-03 兼容既有 C1 实例（仅凭 state/host-auth.db）：精确报 HOST_IDENTITY_STORE_MISSING 并命中夹具目录，冷备失败且零建库");
 
-            // 3e. 损坏/截断的 host-identity.db + 错配实例 ID（不同 sourceInstanceId）均须启动与冷备 Fail-Closed
+            // 3e. 损坏/截断的 host-identity.db + 错配实例 ID（不同 sourceInstanceId）均须精确报对应 ErrorCode 且命中夹具目录
             var corruptCopy = Path.Combine(r8Root, "corrupt-identity-db");
             CopyDirectoryRecursive(inst, corruptCopy);
             var corruptDbDir = Path.Combine(corruptCopy, "data", HostIdentityConstants.ModuleId);
@@ -2460,12 +2569,16 @@ public static class PersistenceAndMigrationSuite
                     Logging = new { EnableFileLogging = false }
                 }
             })).ConfigureAwait(false);
-            var (corruptCode, _) = await RunHostExpectFailAsync(corruptCfg).ConfigureAwait(false);
+            var (corruptCode, corruptDiag, corruptDataDir, corruptStateDir) = await RunHostExpectFailAsync(corruptCfg).ConfigureAwait(false);
             var corruptColdExit = await HostMaintenanceCli.RunAsync(new[]
             {
                 "cold-backup", "--instance-dir", corruptCopy, "--mode", "snapshot-only"
             }).ConfigureAwait(false);
-            ctx.AssertTrue(corruptCode == 74 && corruptColdExit != 0, "R8 损坏身份库守卫：非 SQLite/截断 host-identity.db 导致启动(74)与冷备双双 Fail-Closed");
+            ctx.AssertTrue(
+                corruptCode == 74
+                && HasExactIdentityIntegrityFailure(corruptDiag, "HOST_IDENTITY_STORE_CORRUPT", corruptDataDir, corruptStateDir, ownerSecret)
+                && corruptColdExit != 0,
+                "R8/R8-03 损坏身份库守卫：精确报 HOST_IDENTITY_STORE_CORRUPT 并命中夹具目录（绝非缺失误通过），冷备同步失败");
 
             // 错配 sourceInstanceId（将另一全新实例生成的 host-identity.db 塞入原实例）-> 启动与冷备双双 Fail-Closed
             var foreignInst = Path.Combine(r8Root, "foreign-inst");
@@ -2505,33 +2618,234 @@ public static class PersistenceAndMigrationSuite
                     Logging = new { EnableFileLogging = false }
                 }
             })).ConfigureAwait(false);
-            var (misCode, misDiag) = await RunHostExpectFailAsync(mismatchCfg).ConfigureAwait(false);
+            var (misCode, misDiag, misDataDir, misStateDir) = await RunHostExpectFailAsync(mismatchCfg).ConfigureAwait(false);
             var misColdExit = await HostMaintenanceCli.RunAsync(new[]
             {
                 "cold-backup", "--instance-dir", mismatchCopy, "--mode", "full-consistent"
             }).ConfigureAwait(false);
             ctx.AssertTrue(
                 misCode == 74
-                && misDiag.Contains("HOST_IDENTITY_INSTANCE_MISMATCH", StringComparison.Ordinal)
+                && HasExactIdentityIntegrityFailure(misDiag, "HOST_IDENTITY_INSTANCE_MISMATCH", misDataDir, misStateDir, ownerSecret)
                 && misColdExit != 0,
-                "R8 实例标识冲突守卫：跨实例错配 host-identity.db 时启动(74/HOST_IDENTITY_INSTANCE_MISMATCH)与冷备均 Fail-Closed");
+                "R8/R8-03 实例标识冲突守卫：精确报 HOST_IDENTITY_INSTANCE_MISMATCH 并命中夹具目录，冷备同步失败");
 
-            // 3f. 干净恢复实例（state 为空但 data/.owncore-host-identity-initialized.json 存在）若移走 host-identity -> 同样拒启与拒备！
+            // 3f. 干净恢复实例（camelCase 恢复配置 + state 为空但 data/.owncore-host-identity-initialized.json 存在）若移走 host-identity -> 同样精确拒启与拒备！
             var restoredPreBootMissing = Path.Combine(r8Root, "restored-empty-state-missing-id");
             var firstFullPkg = Directory.GetDirectories(bkpDir, "mig_*").Single();
             await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(firstFullPkg, restoredPreBootMissing, "r8-restored-miss").ConfigureAwait(false);
             Directory.Delete(Path.Combine(restoredPreBootMissing, "data", HostIdentityConstants.ModuleId), recursive: true);
-            var (restMissCode, _) = await RunHostExpectFailAsync(Path.Combine(restoredPreBootMissing, "owncore.json")).ConfigureAwait(false);
+            var restoredPreBootCfg = Path.Combine(restoredPreBootMissing, "owncore.json");
+            var (restMissCode, restMissDiag, restMissDataDir, restMissStateDir) = await RunHostExpectFailAsync(restoredPreBootCfg).ConfigureAwait(false);
             var restMissCold = await HostMaintenanceCli.RunAsync(new[]
             {
                 "cold-backup", "--instance-dir", restoredPreBootMissing, "--mode", "full-consistent"
             }).ConfigureAwait(false);
-            ctx.AssertTrue(restMissCode == 74 && restMissCold != 0,
-                "R8 恢复后首启前缺库守卫：即便新 state 为空，移除恢复出的 host-identity 后启动(74)与冷备仍 Fail-Closed");
+            ctx.AssertTrue(
+                restMissCode == 74
+                && HasExactIdentityIntegrityFailure(restMissDiag, "HOST_IDENTITY_STORE_MISSING", restMissDataDir, restMissStateDir, ownerSecret)
+                && !Directory.Exists(Path.Combine(restoredPreBootMissing, "data", HostIdentityConstants.ModuleId))
+                && restMissCold != 0,
+                "R8/R8-03 恢复后首启前缺库守卫（兼容 camelCase 恢复配置）：精确报 HOST_IDENTITY_STORE_MISSING、命中恢复目录、零重建且冷备失败");
+
+            // 3g. R8-03 冲突容器环境变量回归自证（模拟 Dockerfile 11 项 OwnCore__* 指向“空 data + 有 host-auth.db 的 state”诱饵目录）：
+            //     1) 证明未传 CLI 覆盖时生产优先级（owncore.json < Env）仍生效且会命中诱饵目录报 MISSING（揭示假通过根因）；
+            //     2) 证明经隔离辅助函数启动 PascalCase 损坏/错配、camelCase 恢复配置、省略可选目录的默认派生配置，在 11 项冲突环境变量下均精确命中各自夹具目录并产出各自预期错误码，绝不误入诱饵目录！
+            var decoyRoot = Path.Combine(r8Root, "decoy-container-env");
+            decoyData = Path.GetFullPath(Path.Combine(decoyRoot, "data"));
+            var decoyState = Path.GetFullPath(Path.Combine(decoyRoot, "state"));
+            var decoyAtt = Path.GetFullPath(Path.Combine(decoyRoot, "attachments"));
+            var decoyBkp = Path.GetFullPath(Path.Combine(decoyRoot, "backups"));
+            var decoyLogs = Path.GetFullPath(Path.Combine(decoyRoot, "logs"));
+            var decoyTmp = Path.GetFullPath(Path.Combine(decoyRoot, "tmp"));
+            var decoyWww = Path.GetFullPath(Path.Combine(decoyRoot, "wwwroot"));
+            Directory.CreateDirectory(decoyData);
+            Directory.CreateDirectory(decoyAtt);
+            Directory.CreateDirectory(decoyBkp);
+            Directory.CreateDirectory(decoyLogs);
+            Directory.CreateDirectory(decoyTmp);
+            Directory.CreateDirectory(decoyWww);
+            CopyDirectoryRecursive(Path.Combine(foreignInst, "state"), decoyState);
+
+            decoyContainerEnv = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["OwnCore__DataDirectory"] = decoyData,
+                ["OwnCore__StateDirectory"] = decoyState,
+                ["OwnCore__AttachmentsDirectory"] = decoyAtt,
+                ["OwnCore__BackupDirectory"] = decoyBkp,
+                ["OwnCore__Logging__EnableFileLogging"] = "true",
+                ["OwnCore__Logging__LogDirectory"] = decoyLogs,
+                ["OwnCore__TempDirectory"] = decoyTmp,
+                ["OwnCore__StaticWorkspaceDirectory"] = decoyWww,
+                ["OwnCore__Network__BindAddress"] = "0.0.0.0",
+                ["OwnCore__Network__Port"] = "8080",
+                ["OwnCore__Network__AllowContainerWildcardBind"] = "true"
+            };
+
+            // (i) 生产优先级对照（独立诱饵目录 rawDecoyRoot）：仅设 OWNCORE_CONFIG_PATH=corruptCfg 不传 CLI 目录覆盖 ->
+            //     环境变量必须按生产优先级覆盖 JSON 命中 rawDecoyData 报 MISSING（非 CORRUPT），
+            //     同时证明仅查退出码 74 而不查具体错误码与目录会被错误目录掩盖！
+            var rawDecoyRoot = Path.Combine(r8Root, "decoy-raw-precedence");
+            var rawDecoyData = Path.GetFullPath(Path.Combine(rawDecoyRoot, "data"));
+            var rawDecoyState = Path.GetFullPath(Path.Combine(rawDecoyRoot, "state"));
+            Directory.CreateDirectory(rawDecoyData);
+            CopyDirectoryRecursive(Path.Combine(foreignInst, "state"), rawDecoyState);
+
+            var rawPrecedencePsi = new ProcessStartInfo("dotnet")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            rawPrecedencePsi.ArgumentList.Add(hostDll);
+            rawPrecedencePsi.ArgumentList.Add("--OwnCore:Network:BindAddress=127.0.0.1");
+            rawPrecedencePsi.ArgumentList.Add($"--OwnCore:Network:Port={GetFreeLoopbackPort()}");
+            rawPrecedencePsi.ArgumentList.Add("--OwnCore:Network:AllowContainerWildcardBind=false");
+            rawPrecedencePsi.ArgumentList.Add("--OwnCore:Logging:EnableFileLogging=false");
+            rawPrecedencePsi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+            rawPrecedencePsi.Environment["DOTNET_NOLOGO"] = "1";
+            rawPrecedencePsi.Environment["OWNCORE_CONFIG_PATH"] = corruptCfg;
+            rawPrecedencePsi.Environment["OWNCORE_OWNER_CREDENTIAL"] = ownerSecret;
+            foreach (var kv in decoyContainerEnv)
+            {
+                rawPrecedencePsi.Environment[kv.Key] = kv.Value;
+            }
+            rawPrecedencePsi.Environment["OwnCore__DataDirectory"] = rawDecoyData;
+            rawPrecedencePsi.Environment["OwnCore__StateDirectory"] = rawDecoyState;
+            using (var rawProc = Process.Start(rawPrecedencePsi) ?? throw new InvalidOperationException("Failed to start raw precedence probe."))
+            {
+                var rawErr = rawProc.StandardError.ReadToEndAsync();
+                var rawOut = rawProc.StandardOutput.ReadToEndAsync();
+                using var rawCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await rawProc.WaitForExitAsync(rawCts.Token).ConfigureAwait(false);
+                var rawDiag = (await rawErr.ConfigureAwait(false)) + "\n" + (await rawOut.ConfigureAwait(false));
+                ctx.AssertTrue(
+                    rawProc.ExitCode == 74
+                    && HasExactIdentityIntegrityFailure(rawDiag, "HOST_IDENTITY_STORE_MISSING", rawDecoyData, rawDecoyState, ownerSecret)
+                    && !HasExactIdentityIntegrityFailure(rawDiag, "HOST_IDENTITY_STORE_CORRUPT", corruptDataDir, corruptStateDir, ownerSecret),
+                    "R8-03 生产优先级与防假通过对照：不传 CLI 覆盖时 OwnCore__* 环境变量按生产优先级命中诱饵目录，精确错误码+目录断言绝不误判为 CORRUPT 通过");
+            }
+
+            // (ii) 在 11 项冲突容器环境变量下，隔离辅助函数分别命中 PascalCase 损坏/错配、camelCase 恢复配置与省略可选字段的默认派生配置！
+            var (envCorruptCode, envCorruptDiag, envCorruptData, envCorruptState) = await RunHostExpectFailAsync(corruptCfg, decoyContainerEnv).ConfigureAwait(false);
+            ctx.AssertTrue(
+                envCorruptCode == 74
+                && HasExactIdentityIntegrityFailure(envCorruptDiag, "HOST_IDENTITY_STORE_CORRUPT", envCorruptData, envCorruptState, ownerSecret)
+                && !envCorruptDiag.Contains(decoyData, StringComparison.Ordinal),
+                "R8-03 冲突容器环境回归（损坏库）：保留 11 项 OwnCore__* 时仍精确命中损坏夹具目录并报 HOST_IDENTITY_STORE_CORRUPT");
+
+            var (envMisCode, envMisDiag, envMisData, envMisState) = await RunHostExpectFailAsync(mismatchCfg, decoyContainerEnv).ConfigureAwait(false);
+            ctx.AssertTrue(
+                envMisCode == 74
+                && HasExactIdentityIntegrityFailure(envMisDiag, "HOST_IDENTITY_INSTANCE_MISMATCH", envMisData, envMisState, ownerSecret)
+                && !envMisDiag.Contains(decoyData, StringComparison.Ordinal),
+                "R8-03 冲突容器环境回归（跨实例错配）：保留 11 项 OwnCore__* 时仍精确命中错配夹具目录并报 HOST_IDENTITY_INSTANCE_MISMATCH");
+
+            var (envRestCode, envRestDiag, envRestData, envRestState) = await RunHostExpectFailAsync(restoredPreBootCfg, decoyContainerEnv).ConfigureAwait(false);
+            ctx.AssertTrue(
+                envRestCode == 74
+                && HasExactIdentityIntegrityFailure(envRestDiag, "HOST_IDENTITY_STORE_MISSING", envRestData, envRestState, ownerSecret)
+                && !envRestDiag.Contains(decoyData, StringComparison.Ordinal),
+                "R8-03 冲突容器环境回归（camelCase 恢复配置）：保留 11 项 OwnCore__* 时仍精确命中恢复夹具目录并报 HOST_IDENTITY_STORE_MISSING");
+
+            // 省略 StateDirectory / AttachmentsDirectory / BackupDirectory / TempDirectory 的最小默认派生配置对照
+            var derivedCorruptCopy = Path.Combine(r8Root, "derived-defaults-corrupt");
+            CopyDirectoryRecursive(corruptCopy, derivedCorruptCopy);
+            var derivedMinimalCfg = Path.Combine(derivedCorruptCopy, "owncore.json");
+            await File.WriteAllTextAsync(derivedMinimalCfg, JsonSerializer.Serialize(new
+            {
+                ownCore = new
+                {
+                    instanceName = "r8-derived-minimal",
+                    dataDirectory = Path.Combine(derivedCorruptCopy, "data")
+                }
+            })).ConfigureAwait(false);
+            var (envDerCode, envDerDiag, envDerData, envDerState) = await RunHostExpectFailAsync(derivedMinimalCfg, decoyContainerEnv).ConfigureAwait(false);
+            ctx.AssertTrue(
+                envDerCode == 74
+                && string.Equals(envDerData, Path.GetFullPath(Path.Combine(derivedCorruptCopy, "data")), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(envDerState, Path.GetFullPath(Path.Combine(derivedCorruptCopy, "state")), StringComparison.OrdinalIgnoreCase)
+                && HasExactIdentityIntegrityFailure(envDerDiag, "HOST_IDENTITY_STORE_CORRUPT", envDerData, envDerState, ownerSecret)
+                && !envDerDiag.Contains(decoyData, StringComparison.Ordinal),
+                "R8-03 冲突容器环境回归（默认派生路径 + camelCase）：省略 State/Attachments/Backup 时正确推导同级目录并报 HOST_IDENTITY_STORE_CORRUPT");
+
+            // (iii) 确认诱饵 decoyData 全程保持绝对空白（零误写污染）
+            ctx.AssertEqual(0, Directory.GetFileSystemEntries(decoyData).Length,
+                "R8-03 冲突容器环境回归：诱饵容器 /app/data 等价目录全程零误写污染");
         }
 
         // 4. 移回原 data/host-identity：Host 正常启动、原 sourceInstanceId/Agent/旧本机凭据全部恢复可用，双模式冷备 1→FAIL→1 并双路恢复读回一致！
         Directory.Move(movedHostIdDir, hostIdDir);
+
+        // 4a. 在 11 项冲突容器 OwnCore__* 环境变量存在时，通过隔离辅助函数启动真实恢复 Host 子进程仍正常就绪且零污染诱饵目录
+        if (hostDll is not null && decoyContainerEnv is not null && decoyData is not null)
+        {
+            var recBound = BindOptionsFromConfigFile(instCfgPath, out var recResolvedBkp);
+            var recSubPort = GetFreeLoopbackPort();
+            var recSubPsi = CreateIsolatedHostSubprocessStartInfo(
+                hostDll,
+                instanceName: recBound.InstanceName,
+                dataDir: recBound.DataDirectory,
+                stateDir: recBound.ResolveStateDirectory(),
+                attachmentsDir: recBound.ResolveAttachmentsDirectory(),
+                backupDir: recResolvedBkp,
+                tempDir: recBound.ResolveTempDirectory(),
+                logDir: recBound.ResolveLogDirectory(),
+                enableFileLogging: false,
+                port: recSubPort,
+                ownerSecret: ownerSecret,
+                configFilePath: instCfgPath,
+                extraEnvironment: decoyContainerEnv,
+                ownerApiToken: ownerApiToken);
+
+            using var recSubProc = Process.Start(recSubPsi) ?? throw new InvalidOperationException("Failed to start recovered Host subprocess.");
+            var recSubErr = recSubProc.StandardError.ReadToEndAsync();
+            var recSubOut = recSubProc.StandardOutput.ReadToEndAsync();
+            try
+            {
+                var recSubUrl = $"http://127.0.0.1:{recSubPort}";
+                var ready = false;
+                for (var i = 0; i < 60; i++)
+                {
+                    if (recSubProc.HasExited) break;
+                    if (await HostHealthCheckClient.ProbeAsync($"{recSubUrl}/api/system/health").ConfigureAwait(false) == 0)
+                    {
+                        ready = true;
+                        break;
+                    }
+                    await Task.Delay(125).ConfigureAwait(false);
+                }
+
+                ctx.AssertTrue(ready, "R8-03 冲突容器环境回归（正常实例子进程）：保留 11 项 OwnCore__* 时移回恢复实例正常启动并通过健康检查");
+                if (ready)
+                {
+                    using var http = new HttpClient { BaseAddress = new Uri(recSubUrl) };
+                    using var agentReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities");
+                    agentReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", origAgentToken);
+                    var agentResp = await http.SendAsync(agentReq).ConfigureAwait(false);
+                    http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                    var recSubList = await http.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+                    ctx.AssertTrue(
+                        agentResp.StatusCode == HttpStatusCode.OK
+                        && recSubList.GetProperty("sourceInstanceId").GetString() == origSourceInstanceId
+                        && recSubList.GetProperty("identities").EnumerateArray().Any(i => i.GetProperty("principalId").GetString() == origAgentId),
+                        "R8-03 冲突容器环境回归（正常实例子进程）：精确命中被测实例身份与原 Agent 凭据 (200)");
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (!recSubProc.HasExited) recSubProc.Kill(entireProcessTree: true);
+                }
+                catch { /* ignore */ }
+                await recSubProc.WaitForExitAsync().ConfigureAwait(false);
+                _ = await recSubErr.ConfigureAwait(false);
+                _ = await recSubOut.ConfigureAwait(false);
+            }
+
+            ctx.AssertEqual(0, Directory.GetFileSystemEntries(decoyData).Length,
+                "R8-03 冲突容器环境回归（正常实例子进程）：诱饵目录启动后依然零误写污染");
+        }
 
         await using (var recoveredApp = OwnCoreHostFactory.CreateApplication(
             new[] { "--OwnCore:Network:Port=0" },

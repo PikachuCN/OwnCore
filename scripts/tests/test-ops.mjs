@@ -1804,6 +1804,64 @@ async function main() {
     }
   });
 
+  function getPropCaseInsensitive(obj, targetKey) {
+    if (!obj || typeof obj !== 'object') return undefined;
+    const lowered = targetKey.toLowerCase();
+    for (const key of Object.keys(obj)) {
+      if (key.toLowerCase() === lowered) {
+        return obj[key];
+      }
+    }
+    return undefined;
+  }
+
+  function buildIsolatedHostCliArgs(instDir, port, overrides = {}) {
+    const cfgPath = path.join(instDir, 'owncore.json');
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    const sec = getPropCaseInsensitive(parsed, 'OwnCore') || {};
+    const logSec = getPropCaseInsensitive(sec, 'Logging') || {};
+    const resolvePathField = (overrideVal, rawVal, fallbackPath) => {
+      if (overrideVal) return path.resolve(overrideVal);
+      if (typeof rawVal === 'string' && rawVal.trim().length > 0) {
+        return path.resolve(instDir, rawVal);
+      }
+      return path.resolve(fallbackPath);
+    };
+
+    const instanceName = overrides.instanceName || getPropCaseInsensitive(sec, 'InstanceName') || 'local';
+    const dataDir = resolvePathField(overrides.dataDirOverride, getPropCaseInsensitive(sec, 'DataDirectory'), path.join(instDir, 'data'));
+    const dataParent = path.dirname(dataDir);
+    const stateDir = resolvePathField(overrides.stateDirOverride, getPropCaseInsensitive(sec, 'StateDirectory'), path.join(dataParent, 'state'));
+    const attachmentsDir = resolvePathField(overrides.attDirOverride, getPropCaseInsensitive(sec, 'AttachmentsDirectory'), path.join(dataParent, 'attachments'));
+    const backupDir = resolvePathField(overrides.bkpDirOverride, getPropCaseInsensitive(sec, 'BackupDirectory'), path.join(dataParent, 'backups'));
+    const tempDir = resolvePathField(overrides.tempDirOverride, getPropCaseInsensitive(sec, 'TempDirectory'), path.join(dataParent, 'tmp'));
+    const logDir = resolvePathField(overrides.logDirOverride, getPropCaseInsensitive(logSec, 'LogDirectory'), path.join(dataParent, 'logs'));
+
+    return {
+      cfgPath,
+      dataDir,
+      stateDir,
+      attachmentsDir,
+      backupDir,
+      tempDir,
+      logDir,
+      args: [
+        hostDllPath,
+        `--OwnCore:InstanceName=${instanceName}`,
+        `--OwnCore:DataDirectory=${dataDir}`,
+        `--OwnCore:StateDirectory=${stateDir}`,
+        `--OwnCore:AttachmentsDirectory=${attachmentsDir}`,
+        `--OwnCore:BackupDirectory=${backupDir}`,
+        `--OwnCore:TempDirectory=${tempDir}`,
+        `--OwnCore:Logging:EnableFileLogging=false`,
+        `--OwnCore:Logging:LogDirectory=${logDir}`,
+        `--OwnCore:Network:BindAddress=127.0.0.1`,
+        `--OwnCore:Network:Port=${port}`,
+        `--OwnCore:Network:AllowContainerWildcardBind=false`,
+      ],
+    };
+  }
+
   await test('10. C1 真实 Host 端到端运维：deploy 创建 state/、无业务模块 host-identity 全量活备 + 双空目录恢复（含删 db/ 内置纯 JSON 恢复）+ 保留身份且旧凭据 401 + 拒绝 host-auth 污染与目录重叠', async () => {
     const tempDir = createMarkedTempDir(testTempBase, 'ops-c1-host-id');
     const runningChildren = [];
@@ -1821,22 +1879,17 @@ async function main() {
 
     async function startRealHost(instDir, { ownerSecret, ownerToken }) {
       const port = await getFreePort();
+      const isolated = buildIsolatedHostCliArgs(instDir, port);
       const child = spawn(
         'dotnet',
-        [
-          hostDllPath,
-          `--OwnCore:Network:BindAddress=127.0.0.1`,
-          `--OwnCore:Network:Port=${port}`,
-          `--OwnCore:Network:AllowContainerWildcardBind=false`,
-          `--OwnCore:Logging:EnableFileLogging=false`,
-        ],
+        isolated.args,
         {
           cwd: repoRoot,
           env: {
             ...process.env,
             DOTNET_CLI_TELEMETRY_OPTOUT: '1',
             DOTNET_NOLOGO: '1',
-            OWNCORE_CONFIG_PATH: path.join(instDir, 'owncore.json'),
+            OWNCORE_CONFIG_PATH: isolated.cfgPath,
             OWNCORE_OWNER_CREDENTIAL: ownerSecret,
             OWNCORE_OWNER_API_TOKEN: ownerToken,
           },
@@ -2106,27 +2159,18 @@ async function main() {
       });
     }
 
-    async function startRealHost(instDir, { ownerSecret, ownerToken, dataDirOverride = null, stateDirOverride = null, attDirOverride = null, bkpDirOverride = null }) {
+    async function startRealHost(instDir, { ownerSecret, ownerToken, extraEnv = null, ...dirOverrides }) {
       const port = await getFreePort();
-      const args = [
-        hostDllPath,
-        `--OwnCore:Network:BindAddress=127.0.0.1`,
-        `--OwnCore:Network:Port=${port}`,
-        `--OwnCore:Network:AllowContainerWildcardBind=false`,
-        `--OwnCore:Logging:EnableFileLogging=false`,
-      ];
-      if (dataDirOverride) args.push(`--OwnCore:DataDirectory=${dataDirOverride}`);
-      if (stateDirOverride) args.push(`--OwnCore:StateDirectory=${stateDirOverride}`);
-      if (attDirOverride) args.push(`--OwnCore:AttachmentsDirectory=${attDirOverride}`);
-      if (bkpDirOverride) args.push(`--OwnCore:BackupDirectory=${bkpDirOverride}`);
+      const isolated = buildIsolatedHostCliArgs(instDir, port, dirOverrides);
 
-      const child = spawn('dotnet', args, {
+      const child = spawn('dotnet', isolated.args, {
         cwd: repoRoot,
         env: {
           ...process.env,
+          ...(extraEnv || {}),
           DOTNET_CLI_TELEMETRY_OPTOUT: '1',
           DOTNET_NOLOGO: '1',
-          OWNCORE_CONFIG_PATH: path.join(instDir, 'owncore.json'),
+          OWNCORE_CONFIG_PATH: isolated.cfgPath,
           OWNCORE_OWNER_CREDENTIAL: ownerSecret,
           OWNCORE_OWNER_API_TOKEN: ownerToken,
         },
@@ -2166,25 +2210,16 @@ async function main() {
       };
     }
 
-    function runRealHostExpectExit74(instDir, { ownerSecret, dataDirOverride = null, stateDirOverride = null, attDirOverride = null, bkpDirOverride = null }) {
-      const args = [
-        hostDllPath,
-        '--OwnCore:Network:BindAddress=127.0.0.1',
-        '--OwnCore:Network:Port=0',
-        '--OwnCore:Network:AllowContainerWildcardBind=false',
-        '--OwnCore:Logging:EnableFileLogging=false',
-      ];
-      if (dataDirOverride) args.push(`--OwnCore:DataDirectory=${dataDirOverride}`);
-      if (stateDirOverride) args.push(`--OwnCore:StateDirectory=${stateDirOverride}`);
-      if (attDirOverride) args.push(`--OwnCore:AttachmentsDirectory=${attDirOverride}`);
-      if (bkpDirOverride) args.push(`--OwnCore:BackupDirectory=${bkpDirOverride}`);
-      return runCommand('dotnet', args, {
+    function runRealHostExpectExit74(instDir, { ownerSecret, extraEnv = null, ...dirOverrides }) {
+      const isolated = buildIsolatedHostCliArgs(instDir, 0, dirOverrides);
+      return runCommand('dotnet', isolated.args, {
         cwd: repoRoot,
         env: {
           ...process.env,
+          ...(extraEnv || {}),
           DOTNET_CLI_TELEMETRY_OPTOUT: '1',
           DOTNET_NOLOGO: '1',
-          OWNCORE_CONFIG_PATH: path.join(instDir, 'owncore.json'),
+          OWNCORE_CONFIG_PATH: isolated.cfgPath,
           OWNCORE_OWNER_CREDENTIAL: ownerSecret,
         },
         allowFailure: true,
@@ -2255,7 +2290,14 @@ async function main() {
         });
 
         const hostOverrides = layout.isCompose
-          ? { dataDirOverride: dataDir, stateDirOverride: stateDir, attDirOverride: attDir, bkpDirOverride: bkpDir }
+          ? {
+              dataDirOverride: dataDir,
+              stateDirOverride: stateDir,
+              attDirOverride: attDir,
+              bkpDirOverride: bkpDir,
+              tempDirOverride: path.join(instDir, 'tmp'),
+              logDirOverride: path.join(instDir, 'logs'),
+            }
           : {};
 
         // 1) 启动真实 Host -> 创建合成 Agent + 签发凭据 -> 停机
@@ -2358,11 +2400,38 @@ async function main() {
           assert.equal(fs.readFileSync(path.join(instDir, 'instance-state.json'), 'utf8'), rawStateBeforeMove);
         }
 
-        // 3c) R8-02：同一缺库状态下重启真实 Host -> 必须精确退出 74，输出受控诊断且绝不重新生成 host-identity 目录！
-        const restartFail = runRealHostExpectExit74(instDir, { ownerSecret, ...hostOverrides });
-        assert.equal(restartFail.status, 74, `[${layout.label}] Host startup MUST exit 74 on missing host-identity, got ${restartFail.status}: ${restartFail.stderr}`);
-        assert.ok((restartFail.stderr + restartFail.stdout).includes('[OWNCORE_FATAL][IDENTITY_STORE_MISSING_OR_CORRUPT]'));
-        assert.equal(fs.existsSync(hostIdDir), false, `[${layout.label}] Failed startup MUST NOT silently create replacement host-identity directory`);
+        // 3c) R8-02 & R8-03：同一缺库状态下重启真实 Host（含冲突 OwnCore__* 诱饵环境变量回归）-> 必须精确退出 74，
+        //     输出受控诊断、精确 code=HOST_IDENTITY_STORE_MISSING、精确命中被测 dataDir/stateDir、脱敏且绝不重新生成 host-identity 目录！
+        const decoyDir = path.join(tempDir, `decoy-env-${layout.label}`);
+        const decoyData = path.join(decoyDir, 'data');
+        const decoyState = path.join(decoyDir, 'state');
+        fs.mkdirSync(decoyData, { recursive: true });
+        fs.mkdirSync(decoyState, { recursive: true });
+        const decoyEnv = {
+          OwnCore__DataDirectory: decoyData,
+          OwnCore__StateDirectory: decoyState,
+          OwnCore__AttachmentsDirectory: path.join(decoyDir, 'attachments'),
+          OwnCore__BackupDirectory: path.join(decoyDir, 'backups'),
+          OwnCore__TempDirectory: path.join(decoyDir, 'tmp'),
+          OwnCore__Logging__EnableFileLogging: 'true',
+          OwnCore__Logging__LogDirectory: path.join(decoyDir, 'logs'),
+          OwnCore__Network__BindAddress: '0.0.0.0',
+          OwnCore__Network__Port: '8080',
+          OwnCore__Network__AllowContainerWildcardBind: 'true',
+        };
+        for (const [probeLabel, extraEnv] of [['clean-env', null], ['decoy-container-env', decoyEnv]]) {
+          const restartFail = runRealHostExpectExit74(instDir, { ownerSecret, extraEnv, ...hostOverrides });
+          const restartDiag = `${restartFail.stderr}\n${restartFail.stdout}`;
+          assert.equal(restartFail.status, 74, `[${layout.label}/${probeLabel}] Host startup MUST exit 74 on missing host-identity, got ${restartFail.status}: ${restartFail.stderr}`);
+          assert.ok(restartDiag.includes('[OWNCORE_FATAL][IDENTITY_STORE_MISSING_OR_CORRUPT]'), `[${layout.label}/${probeLabel}] missing fatal tag: ${restartDiag}`);
+          assert.ok(restartDiag.includes('code=HOST_IDENTITY_STORE_MISSING'), `[${layout.label}/${probeLabel}] missing exact code=HOST_IDENTITY_STORE_MISSING: ${restartDiag}`);
+          assert.ok(restartDiag.includes(`dataDir=${path.resolve(dataDir)}`), `[${layout.label}/${probeLabel}] diag MUST hit fixture dataDir: ${restartDiag}`);
+          assert.ok(restartDiag.includes(`stateDir=${path.resolve(stateDir)}`), `[${layout.label}/${probeLabel}] diag MUST hit fixture stateDir: ${restartDiag}`);
+          assert.equal(restartDiag.includes(decoyData), false, `[${layout.label}/${probeLabel}] diag MUST NOT hit decoy container dataDir`);
+          assert.equal(restartDiag.includes(ownerSecret), false, `[${layout.label}/${probeLabel}] diag MUST redact ownerSecret`);
+          assert.equal(fs.existsSync(hostIdDir), false, `[${layout.label}/${probeLabel}] Failed startup MUST NOT silently create replacement host-identity directory`);
+        }
+        assert.equal(fs.readdirSync(decoyData).length, 0, `[${layout.label}] decoy container dataDir MUST remain empty`);
 
         // 4) 将原 host-identity 目录移回原位 -> 1 → FAIL → 1 恢复验证（双模式冷备、双路径空目录恢复与原位重启）
         fs.renameSync(movedOutDir, hostIdDir);
