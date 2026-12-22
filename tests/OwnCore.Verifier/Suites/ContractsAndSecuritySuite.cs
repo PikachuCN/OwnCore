@@ -282,6 +282,88 @@ public static class ContractsAndSecuritySuite
             && closeWgReq is { CloseReason: ShortTermInvalidationReason.ClosedByActor, OwnerPrincipalId: null },
             "C1.5 契约正向：BatchApproveProposalsRequest 与 CloseWorkingGroupRequest 严格反序列化通过");
 
+        // R11-03 回归：CreateMemoryProposalRequest 复用完整 WorkingGroupRefDto（禁止旧裸键 workingGroupKey 并存）
+        var createProposalNode = JsonNode.Parse(File.ReadAllText(Path.Combine(contractsDir, "memory-proposal-create-request.valid.json")))!.AsObject();
+        createProposalNode["lifecycle"] = "short_term";
+        createProposalNode.Remove("workingGroupKey");
+        createProposalNode["workingGroup"] = new JsonObject
+        {
+            ["spaceId"] = "spc_019c000000007000800000000000a001",
+            ["ownerPrincipalId"] = "agt_019c0000000070008000000000000002",
+            ["workingGroupKey"] = "W1"
+        };
+        var createWithWgParsed = false;
+        CreateMemoryProposalRequest? parsedCreateWithWg = null;
+        try
+        {
+            parsedCreateWithWg = createProposalNode.Deserialize<CreateMemoryProposalRequest>(jsonOpts);
+            createWithWgParsed = parsedCreateWithWg is { WorkingGroup.SpaceId: "spc_019c000000007000800000000000a001", WorkingGroup.OwnerPrincipalId: "agt_019c0000000070008000000000000002", WorkingGroup.WorkingGroupKey: "W1" };
+        }
+        catch (JsonException)
+        {
+            createWithWgParsed = false;
+        }
+        ctx.AssertTrue(createWithWgParsed, "R11-03 正向：CreateMemoryProposalRequest 接受完整 workingGroup 三元坐标（含 spaceId/ownerPrincipalId/workingGroupKey）");
+
+        // R11-03 坐标解析契约校验（外层与组空间一致、Owner 必传归属、非 Owner 绑定自身/拒他人）
+        var wgSpaceA = new SpaceId("spc_019c000000007000800000000000a001");
+        var wgSpaceB = new SpaceId("spc_019c000000007000800000000000a002");
+        var ownerPrincipal = new Principal("owner:primary", PrincipalKind.Owner);
+        var agt1Principal = new Principal("agt_019c0000000070008000000000000002", PrincipalKind.Agent);
+        var agt2Id = "agt_019c0000000070008000000000000003";
+
+        var wgOwnerOk = WorkingGroupCoordinateValidator.TryResolveForProposal(
+            ownerPrincipal, wgSpaceA, parsedCreateWithWg!.WorkingGroup!, out var wgOwnerRes, out _);
+        var wgOwnerMissing = WorkingGroupCoordinateValidator.TryResolveForProposal(
+            ownerPrincipal, wgSpaceA, new WorkingGroupRefDto { SpaceId = wgSpaceA.Value, OwnerPrincipalId = null, WorkingGroupKey = "W1" }, out _, out var wgOwnerMissingReason);
+        var wgAgentSelfOmit = WorkingGroupCoordinateValidator.TryResolveForProposal(
+            agt1Principal, wgSpaceA, new WorkingGroupRefDto { SpaceId = wgSpaceA.Value, OwnerPrincipalId = null, WorkingGroupKey = "W1" }, out var wgAgentSelfRes, out _);
+        var wgAgentOtherDeny = WorkingGroupCoordinateValidator.TryResolveForProposal(
+            agt1Principal, wgSpaceA, new WorkingGroupRefDto { SpaceId = wgSpaceA.Value, OwnerPrincipalId = agt2Id, WorkingGroupKey = "W1" }, out _, out var wgAgentOtherReason);
+        var wgSpaceMismatch = WorkingGroupCoordinateValidator.TryResolveForProposal(
+            ownerPrincipal, wgSpaceB, parsedCreateWithWg.WorkingGroup!, out _, out var wgMismatchReason);
+
+        ctx.AssertTrue(
+            wgOwnerOk && wgOwnerRes == new ResolvedWorkingGroupCoordinate(wgSpaceA, agt1Principal.PrincipalId, "W1")
+            && !wgOwnerMissing && wgOwnerMissingReason == MemoryRejectReason.WorkingGroupOwnerRequired
+            && wgAgentSelfOmit && wgAgentSelfRes == new ResolvedWorkingGroupCoordinate(wgSpaceA, agt1Principal.PrincipalId, "W1")
+            && !wgAgentOtherDeny && wgAgentOtherReason == MemoryRejectReason.Unauthorized
+            && !wgSpaceMismatch && wgMismatchReason == MemoryRejectReason.WorkingGroupSpaceMismatch,
+            "R11-03 坐标契约校验：外层/组空间一致、Owner 显式归属（缺失拒 WorkingGroupOwnerRequired）、非 Owner 绑定自身且传他人拒 Unauthorized");
+
+        var createProposalBareKeyNode = JsonNode.Parse(File.ReadAllText(Path.Combine(contractsDir, "memory-proposal-create-request.valid.json")))!.AsObject();
+        createProposalBareKeyNode["lifecycle"] = "short_term";
+        createProposalBareKeyNode.Remove("workingGroup");
+        createProposalBareKeyNode["workingGroupKey"] = "W1";
+        var bareWorkingGroupKeyRejected = false;
+        try
+        {
+            _ = createProposalBareKeyNode.Deserialize<CreateMemoryProposalRequest>(jsonOpts);
+        }
+        catch (JsonException)
+        {
+            bareWorkingGroupKeyRejected = true;
+        }
+        ctx.AssertTrue(bareWorkingGroupKeyRejected, "R11-03 负向：CreateMemoryProposalRequest 严格拒绝已移除的旧裸键 workingGroupKey（杜绝两套冲突坐标并存）");
+
+        AssertJsonRejected<WorkingGroupRefDto>(
+            ctx,
+            """{"spaceId":null,"workingGroupKey":"W1"}""",
+            jsonOpts,
+            "R11-03 负向：WorkingGroupRefDto 拒绝 spaceId=null");
+
+        AssertJsonRejected<WorkingGroupRefDto>(
+            ctx,
+            """{"spaceId":"spc_019c000000007000800000000000a001","workingGroupKey":null}""",
+            jsonOpts,
+            "R11-03 负向：WorkingGroupRefDto 拒绝 workingGroupKey=null");
+
+        AssertJsonRejected<WorkingGroupRefDto>(
+            ctx,
+            """{"spaceId":"spc_019c000000007000800000000000a001","workingGroupKey":"   "}""",
+            jsonOpts,
+            "R11-03 负向：WorkingGroupRefDto 拒绝空白 workingGroupKey");
+
         // ServerProvenance.CredentialId 正反向核验（Cookie 省略向后兼容；Bearer 携带 credentialId；非法空白拒绝）
         var provWithoutCred = new ServerProvenance("http-web", "OwnCoreCookie", "corr_1");
         var provWithCred = new ServerProvenance("http-api", "AgentBearer", "corr_2", "cred_019c0000000070008000000000000001");
@@ -1432,6 +1514,64 @@ public static class ContractsAndSecuritySuite
             && previewLaptop.IsAuthorized && previewLaptop.EffectiveAuthorizedSpaceIds.SequenceEqual(realLaptopEval.EffectiveAuthorizedSpaceIds)
             && previewLaptop.EffectiveAuthorizedSpaceIds.OrderBy(s => s.Value).SequenceEqual(new[] { spcX, spcPub }.OrderBy(s => s.Value)),
             "M15-03 契约与预览策略：EvaluatePreviewSpaceRequest 仅 Owner+memory.review 可调，且同 Agent 双凭据预览结果与真实鉴权判定逐项一致");
+
+        // 5f. R11-02 成对回归：预览结果不得超出查看者（Owner）自身资源范围上限，也不得超出目标凭据授权
+        var ownerFullPreviewCtx = HostAccessContextBridge.NarrowForDownstream(
+            ownerCtx, "memory", new[] { MemoryCapabilities.Read, MemoryCapabilities.Review }, ResourceScope.AllOwned);
+        var ownerOnlyXPreviewCtx = HostAccessContextBridge.NarrowForDownstream(
+            ownerCtx, "memory", new[] { MemoryCapabilities.Read, MemoryCapabilities.Review }, ResourceScope.Explicit(new[] { spcX.Value }));
+        var ownerEmptyPreviewCtx = HostAccessContextBridge.NarrowForDownstream(
+            ownerCtx, "memory", new[] { MemoryCapabilities.Read, MemoryCapabilities.Review }, ResourceScope.Empty);
+
+        MemorySpaceRequestScope.TryCreate(new[] { spcX.Value, spcPub.Value }, out var reqXPub, out _, out _);
+
+        // 对照 1：全量 Owner 保持与真实目标 100% 一致（泛搜 laptop=2 项、显式 phone[spcPub]=允许）
+        var fullPreviewLaptopWild = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerFullPreviewCtx, laptopBounds, MemoryAccessOperation.Recall, wildcardScope!, dualKeyGrant);
+        var fullPreviewPhonePub = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerFullPreviewCtx, phoneBounds, MemoryAccessOperation.Recall, reqPub!, dualKeyGrant);
+        ctx.AssertTrue(
+            fullPreviewLaptopWild.IsAuthorized
+            && fullPreviewLaptopWild.EffectiveAuthorizedSpaceIds.OrderBy(s => s.Value).SequenceEqual(new[] { spcX, spcPub }.OrderBy(s => s.Value))
+            && fullPreviewPhonePub.IsAuthorized
+            && fullPreviewPhonePub.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcPub }),
+            "R11-02 对照（全量 Owner）：泛搜预览笔记本=2 项、显式预览手机 spcPub=允许，与真实目标完全一致");
+
+        // 对照 2：收窄为 [spcX] 的 Owner 预览（泛搜仅可展示交集；显式越界 spcPub 或混合 [spcX, spcPub] 整体拒绝；仍受目标上限约束）
+        var onlyXPreviewLaptopWild = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerOnlyXPreviewCtx, laptopBounds, MemoryAccessOperation.Recall, wildcardScope!, dualKeyGrant);
+        var onlyXPreviewPhoneWild = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerOnlyXPreviewCtx, phoneBounds, MemoryAccessOperation.Recall, wildcardScope!, dualKeyGrant);
+        var onlyXPreviewPhonePub = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerOnlyXPreviewCtx, phoneBounds, MemoryAccessOperation.Recall, reqPub!, dualKeyGrant);
+        var onlyXPreviewLaptopPub = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerOnlyXPreviewCtx, laptopBounds, MemoryAccessOperation.Recall, reqPub!, dualKeyGrant);
+        var onlyXPreviewLaptopMixed = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerOnlyXPreviewCtx, laptopBounds, MemoryAccessOperation.Recall, reqXPub!, dualKeyGrant);
+        var onlyXPreviewLaptopX = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerOnlyXPreviewCtx, laptopBounds, MemoryAccessOperation.Recall, reqX!, dualKeyGrant);
+        var onlyXPreviewPhoneX = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerOnlyXPreviewCtx, phoneBounds, MemoryAccessOperation.Recall, reqX!, dualKeyGrant);
+
+        ctx.AssertTrue(
+            onlyXPreviewLaptopWild.IsAuthorized
+            && onlyXPreviewLaptopWild.SpaceScopeMode == AuthorizedSpaceScopeMode.ExplicitSet
+            && onlyXPreviewLaptopWild.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcX })
+            && onlyXPreviewPhoneWild.IsAuthorized
+            && onlyXPreviewPhoneWild.HasNoAuthorizedSpaces,
+            "R11-02 收窄 Owner([spcX]) 泛搜预览：预览笔记本收敛为 [spcX]（1 项）、预览手机收敛为空集（0 项）");
+
+        ctx.AssertTrue(
+            !onlyXPreviewPhonePub.IsAuthorized && onlyXPreviewPhonePub.RejectReason == MemoryRejectReason.SpaceAccessDenied
+            && !onlyXPreviewLaptopPub.IsAuthorized && onlyXPreviewLaptopPub.RejectReason == MemoryRejectReason.SpaceAccessDenied
+            && !onlyXPreviewLaptopMixed.IsAuthorized && onlyXPreviewLaptopMixed.RejectReason == MemoryRejectReason.SpaceAccessDenied
+            && onlyXPreviewLaptopX.IsAuthorized && onlyXPreviewLaptopX.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcX })
+            && !onlyXPreviewPhoneX.IsAuthorized && onlyXPreviewPhoneX.RejectReason == MemoryRejectReason.SpaceAccessDenied,
+            "R11-02 收窄 Owner([spcX]) 显式预览：越界 spcPub 与混合 [spcX, spcPub] 整体拒绝 SpaceAccessDenied，合规 spcX 仍受目标凭据上限约束");
+
+        // 对照 3：空集 Owner(ExplicitSet([])) 预览（泛搜恒为空集；任意显式空间均拒绝 SpaceAccessDenied）
+        var emptyPreviewLaptopWild = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerEmptyPreviewCtx, laptopBounds, MemoryAccessOperation.Recall, wildcardScope!, dualKeyGrant);
+        var emptyPreviewPhoneWild = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerEmptyPreviewCtx, phoneBounds, MemoryAccessOperation.Recall, wildcardScope!, dualKeyGrant);
+        var emptyPreviewPhonePub = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerEmptyPreviewCtx, phoneBounds, MemoryAccessOperation.Recall, reqPub!, dualKeyGrant);
+        var emptyPreviewLaptopX = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerEmptyPreviewCtx, laptopBounds, MemoryAccessOperation.Recall, reqX!, dualKeyGrant);
+
+        ctx.AssertTrue(
+            emptyPreviewLaptopWild.IsAuthorized && emptyPreviewLaptopWild.HasNoAuthorizedSpaces
+            && emptyPreviewPhoneWild.IsAuthorized && emptyPreviewPhoneWild.HasNoAuthorizedSpaces
+            && !emptyPreviewPhonePub.IsAuthorized && emptyPreviewPhonePub.RejectReason == MemoryRejectReason.SpaceAccessDenied
+            && !emptyPreviewLaptopX.IsAuthorized && emptyPreviewLaptopX.RejectReason == MemoryRejectReason.SpaceAccessDenied,
+            "R11-02 空集 Owner([]) 预览：泛搜均返回空集（0 项），显式预览 spcPub/spcX 全部拒绝 SpaceAccessDenied");
     }
 
     private static void VerifyModuleDependencyGraph(VerifierContext ctx)

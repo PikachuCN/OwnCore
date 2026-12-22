@@ -1,15 +1,25 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, OwnCoreApiError } from '../apiClient';
 import type {
-  AgentResourceRestrictionMode,
   HostCredentialSummaryDto,
   HostEffectiveResourceScopeDto,
   HostIdentitiesListResponse,
   HostIdentityItemDto,
-  HostWideningAffectedCredentialDto,
   UpdateAgentIdentityRequestDto,
 } from '../contracts';
 import { useI18n } from '../i18n';
+import {
+  applyDraftChange,
+  buildMinimalUpdatePayload,
+  buildPendingWideningSummary,
+  createDraftFromIdentity,
+  createEmptyEditDraft,
+  parseResourceListInput,
+  resolveReloadState,
+  type IdentityEditDraft,
+  type PendingWideningConfirmation,
+  type UiResourceMode,
+} from './wideningDraft';
 
 interface OneTimeTokenReveal {
   readonly credentialId: string;
@@ -19,42 +29,7 @@ interface OneTimeTokenReveal {
   readonly revokedCredentialId?: string;
 }
 
-interface PendingWideningConfirmation {
-  readonly principalId: string;
-  readonly basePayload: UpdateAgentIdentityRequestDto;
-  readonly errorCode: 'WIDENING_CONFIRMATION_REQUIRED' | 'WIDENING_CONFIRMATION_STALE';
-  readonly identityVersion: number;
-  readonly wideningConfirmationDigest: string | null;
-  readonly targetResourceRestrictionMode: AgentResourceRestrictionMode;
-  readonly targetAllowedResourceIds: readonly string[];
-  readonly affectedCredentials: readonly HostWideningAffectedCredentialDto[];
-}
-
 type ExpiryMode = 'never' | '7d' | '30d' | 'custom';
-type UiResourceMode = 'unrestricted_by_host' | 'explicit_list' | 'explicit_deny_all';
-
-function parseResourceListInput(raw: string): string[] {
-  return raw
-    .split(/[\r\n,]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
-}
-
-function toUiResourceMode(identity: HostIdentityItemDto): UiResourceMode {
-  if (identity.resourceRestrictionMode === 'unrestricted_by_host') {
-    return 'unrestricted_by_host';
-  }
-  return identity.allowedResourceIds.length === 0 ? 'explicit_deny_all' : 'explicit_list';
-}
-
-function sameSortedStringList(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  const sa = [...a].sort();
-  const sb = [...b].sort();
-  return sa.every((v, idx) => v === sb[idx]);
-}
 
 function formatUtcDisplay(iso: string | null): string {
   if (!iso) {
@@ -101,12 +76,16 @@ export default function IdentitiesPage(): React.JSX.Element {
   const [newResourceMode, setNewResourceMode] = useState<UiResourceMode>('unrestricted_by_host');
   const [newResourcesText, setNewResourcesText] = useState('');
 
-  // 编辑选中 Agent 表单状态
-  const [editName, setEditName] = useState('');
-  const [editRoleTag, setEditRoleTag] = useState('');
-  const [editCapabilities, setEditCapabilities] = useState<string[]>([]);
-  const [editResourceMode, setEditResourceMode] = useState<UiResourceMode>('explicit_deny_all');
-  const [editResourcesText, setEditResourcesText] = useState('');
+  // 编辑选中 Agent 表单草稿（统一通过 wideningDraft 状态机变更，任一字段编辑即作废旧确认）
+  const [editDraft, setEditDraft] = useState<IdentityEditDraft>(() => createEmptyEditDraft());
+
+  // 供异步重载读取最新态，避免旧闭包覆盖同页撤钥期间的一致草稿
+  const selectedPrincipalIdRef = useRef<string | null>(null);
+  selectedPrincipalIdRef.current = selectedPrincipalId;
+  const editDraftRef = useRef<IdentityEditDraft>(editDraft);
+  editDraftRef.current = editDraft;
+  const pendingWideningRef = useRef<PendingWideningConfirmation | null>(pendingWidening);
+  pendingWideningRef.current = pendingWidening;
 
   // 签发新凭据表单状态
   const [credLabel, setCredLabel] = useState('');
@@ -116,44 +95,66 @@ export default function IdentitiesPage(): React.JSX.Element {
   const [credExpiryMode, setCredExpiryMode] = useState<ExpiryMode>('never');
   const [credCustomExpiry, setCredCustomExpiry] = useState('');
 
-  const loadIdentities = useCallback(async () => {
-    setLoading(true);
-    setErrorBanner(null);
-    try {
-      const res = await apiClient.listHostIdentities();
-      setData(res);
-      setNewCapabilities((prev) => {
-        const filtered = prev.filter((c) => res.availableAgentCapabilities.includes(c));
-        return filtered.length > 0
-          ? filtered
-          : res.availableAgentCapabilities.includes('system.capabilities.read')
-            ? ['system.capabilities.read']
-            : [...res.availableAgentCapabilities];
-      });
-      setCredCaps((prev) => {
-        const filtered = prev.filter((c) => res.availableAgentCapabilities.includes(c));
-        return filtered.length > 0
-          ? filtered
-          : res.availableAgentCapabilities.includes('system.capabilities.read')
-            ? ['system.capabilities.read']
-            : [...res.availableAgentCapabilities];
-      });
-      setSelectedPrincipalId((prev) => {
-        if (prev && res.identities.some((i) => i.principalId === prev)) {
-          return prev;
+  const loadIdentities = useCallback(
+    async (options?: { forceResetDraft?: boolean; selectPrincipalId?: string }) => {
+      const forceReset = options?.forceResetDraft ?? true;
+      setLoading(true);
+      setErrorBanner(null);
+      try {
+        const res = await apiClient.listHostIdentities();
+        setData(res);
+        setNewCapabilities((prev) => {
+          const filtered = prev.filter((c) => res.availableAgentCapabilities.includes(c));
+          return filtered.length > 0
+            ? filtered
+            : res.availableAgentCapabilities.includes('system.capabilities.read')
+              ? ['system.capabilities.read']
+              : [...res.availableAgentCapabilities];
+        });
+        setCredCaps((prev) => {
+          const filtered = prev.filter((c) => res.availableAgentCapabilities.includes(c));
+          return filtered.length > 0
+            ? filtered
+            : res.availableAgentCapabilities.includes('system.capabilities.read')
+              ? ['system.capabilities.read']
+              : [...res.availableAgentCapabilities];
+        });
+
+        const preferredId = options?.selectPrincipalId ?? selectedPrincipalIdRef.current;
+        let nextSelectedId: string | null = null;
+        if (preferredId && res.identities.some((i) => i.principalId === preferredId)) {
+          nextSelectedId = preferredId;
+        } else {
+          const firstAgent = res.identities.find((i) => i.principalKind === 'Agent');
+          nextSelectedId = firstAgent?.principalId ?? res.identities[0]?.principalId ?? null;
         }
-        const firstAgent = res.identities.find((i) => i.principalKind === 'Agent');
-        return firstAgent?.principalId ?? res.identities[0]?.principalId ?? null;
-      });
-    } catch (err) {
-      setErrorBanner(t('identities.loadFailed', { detail: formatErrorDetail(err) }));
-    } finally {
-      setLoading(false);
-    }
-  }, [t]);
+
+        const nextSelected =
+          nextSelectedId !== null
+            ? res.identities.find((i) => i.principalId === nextSelectedId) ?? null
+            : null;
+        const principalChanged = nextSelectedId !== selectedPrincipalIdRef.current;
+
+        setSelectedPrincipalId(nextSelectedId);
+        const resolved = resolveReloadState(
+          nextSelected,
+          editDraftRef.current,
+          pendingWideningRef.current,
+          forceReset || principalChanged,
+        );
+        setEditDraft(resolved.draft);
+        setPendingWidening(resolved.pendingWidening);
+      } catch (err) {
+        setErrorBanner(t('identities.loadFailed', { detail: formatErrorDetail(err) }));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
-    void loadIdentities();
+    void loadIdentities({ forceResetDraft: true });
     return () => {
       setOneTimeReveal(null);
     };
@@ -166,18 +167,16 @@ export default function IdentitiesPage(): React.JSX.Element {
     return data.identities.find((i) => i.principalId === selectedPrincipalId) ?? null;
   }, [data, selectedPrincipalId]);
 
-  useEffect(() => {
-    if (!selectedIdentity) {
-      return;
+  function updateEditDraft(patch: Partial<IdentityEditDraft>): void {
+    const next = applyDraftChange(editDraft, pendingWidening, patch);
+    setEditDraft(next.draft);
+    setPendingWidening(next.pendingWidening);
+    if (next.invalidatedWidening) {
+      setStatusBanner(t('identities.wideningInvalidatedByEdit'));
     }
-    setEditName(selectedIdentity.displayName);
-    setEditRoleTag(selectedIdentity.roleTag ?? '');
-    setEditCapabilities([...selectedIdentity.allowedCapabilities]);
-    setEditResourceMode(toUiResourceMode(selectedIdentity));
-    setEditResourcesText(selectedIdentity.allowedResourceIds.join(', '));
-  }, [selectedIdentity]);
+  }
 
-  function toggleSelection(list: string[], cap: string): string[] {
+  function toggleSelection(list: readonly string[], cap: string): string[] {
     return list.includes(cap) ? list.filter((c) => c !== cap) : [...list, cap];
   }
 
@@ -216,6 +215,8 @@ export default function IdentitiesPage(): React.JSX.Element {
       setStatusBanner(null);
       setErrorBanner(null);
       setSelectedPrincipalId(principalId);
+      const nextTarget = data?.identities.find((i) => i.principalId === principalId) ?? null;
+      setEditDraft(nextTarget ? createDraftFromIdentity(nextTarget) : createEmptyEditDraft());
     }
   }
 
@@ -254,8 +255,7 @@ export default function IdentitiesPage(): React.JSX.Element {
       setNewRoleTag('');
       setNewResourceMode('unrestricted_by_host');
       setNewResourcesText('');
-      await loadIdentities();
-      setSelectedPrincipalId(created.principalId);
+      await loadIdentities({ forceResetDraft: true, selectPrincipalId: created.principalId });
       setStatusBanner(t('identities.createdSuccess', { name: createdDisplayName, id: created.principalId }));
     } catch (err) {
       setErrorBanner(t('identities.actionFailed', { detail: formatErrorDetail(err) }));
@@ -300,38 +300,13 @@ export default function IdentitiesPage(): React.JSX.Element {
     setStatusBanner(null);
     setPendingWidening(null);
 
-    const parsedExplicit = parseResourceListInput(editResourcesText);
-    if (editResourceMode === 'explicit_list' && parsedExplicit.length === 0) {
+    const built = buildMinimalUpdatePayload(selectedIdentity, editDraft);
+    if (!built.ok) {
       setErrorBanner(t('identities.explicitListRequiresOne'));
       return;
     }
 
-    const nextMode: AgentResourceRestrictionMode =
-      editResourceMode === 'unrestricted_by_host' ? 'unrestricted_by_host' : 'explicit_set';
-    const nextResources: string[] =
-      editResourceMode === 'explicit_list' ? parsedExplicit : [];
-
-    const resourceUnchanged =
-      selectedIdentity.resourceRestrictionMode === nextMode &&
-      (nextMode === 'unrestricted_by_host' || sameSortedStringList(selectedIdentity.allowedResourceIds, nextResources));
-
-    const trimmedName = editName.trim();
-    const trimmedRole = editRoleTag.trim() || null;
-
-    // 仅改名称/角色/能力时省略资源限制字段，保证绝不误改权限
-    const patchBody: UpdateAgentIdentityRequestDto = {
-      ...(trimmedName !== selectedIdentity.displayName ? { displayName: trimmedName } : {}),
-      ...(trimmedRole !== (selectedIdentity.roleTag ?? null) ? { roleTag: trimmedRole } : {}),
-      ...(!sameSortedStringList(selectedIdentity.allowedCapabilities, editCapabilities)
-        ? { allowedCapabilities: editCapabilities }
-        : {}),
-      ...(!resourceUnchanged
-        ? nextMode === 'unrestricted_by_host'
-          ? { resourceRestrictionMode: 'unrestricted_by_host' as const }
-          : { resourceRestrictionMode: 'explicit_set' as const, allowedResourceIds: nextResources }
-        : {}),
-    };
-
+    const patchBody = built.payload;
     if (Object.keys(patchBody).length === 0) {
       setStatusBanner(t('identities.savedSuccess'));
       return;
@@ -341,7 +316,7 @@ export default function IdentitiesPage(): React.JSX.Element {
     try {
       await apiClient.updateAgentIdentity(selectedIdentity.principalId, patchBody);
       setPendingWidening(null);
-      await loadIdentities();
+      await loadIdentities({ forceResetDraft: true });
       setStatusBanner(t('identities.savedSuccess'));
     } catch (err) {
       if (!captureWideningError(selectedIdentity.principalId, patchBody, err)) {
@@ -370,7 +345,7 @@ export default function IdentitiesPage(): React.JSX.Element {
 
       await apiClient.updateAgentIdentity(pendingWidening.principalId, payloadToSend);
       setPendingWidening(null);
-      await loadIdentities();
+      await loadIdentities({ forceResetDraft: true });
       setStatusBanner(t('identities.savedSuccess'));
     } catch (err) {
       if (!captureWideningError(pendingWidening.principalId, pendingWidening.basePayload, err)) {
@@ -384,8 +359,7 @@ export default function IdentitiesPage(): React.JSX.Element {
   function handleCancelWidening(): void {
     setPendingWidening(null);
     if (selectedIdentity) {
-      setEditResourceMode(toUiResourceMode(selectedIdentity));
-      setEditResourcesText(selectedIdentity.allowedResourceIds.join(', '));
+      setEditDraft(createDraftFromIdentity(selectedIdentity));
     }
     setStatusBanner(t('identities.wideningCanceled'));
   }
@@ -399,7 +373,7 @@ export default function IdentitiesPage(): React.JSX.Element {
     setStatusBanner(null);
     try {
       await apiClient.setAgentIdentityEnabled(selectedIdentity.principalId, targetEnabled);
-      await loadIdentities();
+      await loadIdentities({ forceResetDraft: true });
       setStatusBanner(targetEnabled ? t('identities.toggledEnabled') : t('identities.toggledDisabled'));
     } catch (err) {
       setErrorBanner(t('identities.actionFailed', { detail: formatErrorDetail(err) }));
@@ -447,7 +421,7 @@ export default function IdentitiesPage(): React.JSX.Element {
         label: issued.label,
         plainTextTokenOnce: issued.plainTextTokenOnce,
       });
-      await loadIdentities();
+      await loadIdentities({ forceResetDraft: false });
     } catch (err) {
       setErrorBanner(t('identities.actionFailed', { detail: formatErrorDetail(err) }));
     } finally {
@@ -472,7 +446,7 @@ export default function IdentitiesPage(): React.JSX.Element {
         plainTextTokenOnce: rotated.plainTextTokenOnce,
         revokedCredentialId: rotated.revokedCredentialId,
       });
-      await loadIdentities();
+      await loadIdentities({ forceResetDraft: false });
     } catch (err) {
       setErrorBanner(t('identities.actionFailed', { detail: formatErrorDetail(err) }));
     } finally {
@@ -492,7 +466,7 @@ export default function IdentitiesPage(): React.JSX.Element {
       if (oneTimeReveal?.credentialId === cred.credentialId) {
         setOneTimeReveal(null);
       }
-      await loadIdentities();
+      await loadIdentities({ forceResetDraft: false });
       setStatusBanner(t('identities.revokedSuccess', { id: cred.credentialId }));
     } catch (err) {
       setErrorBanner(t('identities.actionFailed', { detail: formatErrorDetail(err) }));
@@ -541,8 +515,9 @@ export default function IdentitiesPage(): React.JSX.Element {
           <button
             type="button"
             className="oc-btn"
+            data-testid="refresh-identities-btn"
             disabled={loading}
-            onClick={() => void loadIdentities()}
+            onClick={() => void loadIdentities({ forceResetDraft: true })}
           >
             {t('identities.refresh')}
           </button>
@@ -798,80 +773,105 @@ export default function IdentitiesPage(): React.JSX.Element {
                       </div>
                     )}
 
-                    {pendingWidening && pendingWidening.principalId === selectedIdentity.principalId && (
-                      <div className="oc-widening-panel" role="alertdialog" data-testid="widening-confirm-panel">
-                        <h3 className="oc-subsection-title">{t('identities.wideningTitle')}</h3>
-                        {pendingWidening.errorCode === 'WIDENING_CONFIRMATION_STALE' && (
-                          <div className="oc-alert-error" data-testid="widening-stale-banner">
-                            {pendingWidening.affectedCredentials.length === 0
-                              ? t('identities.wideningStaleNowEmpty')
-                              : t('identities.wideningStaleNotice')}
-                          </div>
-                        )}
-                        {pendingWidening.affectedCredentials.length > 0 && (
-                          <>
-                            <p className="oc-muted">
-                              {t('identities.wideningDesc', {
-                                count: pendingWidening.affectedCredentials.length,
-                                version: pendingWidening.identityVersion,
-                              })}
+                    {pendingWidening && pendingWidening.principalId === selectedIdentity.principalId && (() => {
+                      const summary = buildPendingWideningSummary(pendingWidening);
+                      return (
+                        <div className="oc-widening-panel" role="alertdialog" data-testid="widening-confirm-panel">
+                          <h3 className="oc-subsection-title">{t('identities.wideningTitle')}</h3>
+                          {pendingWidening.errorCode === 'WIDENING_CONFIRMATION_STALE' && (
+                            <div className="oc-alert-error" data-testid="widening-stale-banner">
+                              {pendingWidening.affectedCredentials.length === 0
+                                ? t('identities.wideningStaleNowEmpty')
+                                : t('identities.wideningStaleNotice')}
+                            </div>
+                          )}
+                          <div className="oc-widening-summary" data-testid="widening-pending-summary">
+                            <p className="oc-meta-line">
+                              <strong>{t('identities.wideningPendingSummaryHeading')}:</strong>
                             </p>
                             <p className="oc-meta-line">
                               <strong>{t('identities.wideningTargetLabel')}:</strong>{' '}
-                              <code>
-                                {formatEffectiveScope({
-                                  mode: pendingWidening.targetResourceRestrictionMode,
-                                  resourceIds: pendingWidening.targetAllowedResourceIds,
-                                })}
-                              </code>
+                              <code data-testid="widening-target-scope">{formatEffectiveScope(summary.targetScope)}</code>
                             </p>
-                            <ul className="oc-widening-list" data-testid="widening-affected-list">
-                              {pendingWidening.affectedCredentials.map((aff) => (
-                                <li key={aff.credentialId} className="oc-widening-item">
-                                  <div>
-                                    <strong>{aff.label}</strong> · <code>{aff.tokenPrefix}...</code>{' '}
-                                    <span className="oc-mono-small">({aff.credentialId})</span>
-                                  </div>
-                                  <div className="oc-meta-line">
-                                    <span>
-                                      {t('identities.wideningScopeBefore')}:{' '}
-                                      <code>{formatEffectiveScope(aff.effectiveBefore)}</code>
-                                    </span>{' '}
-                                    →{' '}
-                                    <span>
-                                      {t('identities.wideningScopeAfter')}:{' '}
-                                      <code>{formatEffectiveScope(aff.effectiveAfter)}</code>
-                                    </span>
-                                  </div>
-                                </li>
-                              ))}
-                            </ul>
-                          </>
-                        )}
-                        <div className="oc-inline-actions">
-                          <button
-                            type="button"
-                            className="oc-btn oc-btn-primary"
-                            data-testid="widening-confirm-btn"
-                            disabled={busyAction !== null}
-                            onClick={() => void handleConfirmWidening()}
-                          >
-                            {pendingWidening.wideningConfirmationDigest
-                              ? t('identities.wideningConfirmBtn')
-                              : t('identities.wideningRetryEmptyBtn')}
-                          </button>
-                          <button
-                            type="button"
-                            className="oc-btn"
-                            data-testid="widening-cancel-btn"
-                            disabled={busyAction !== null}
-                            onClick={handleCancelWidening}
-                          >
-                            {t('identities.wideningCancelBtn')}
-                          </button>
+                            {summary.hasDisplayNameChange && (
+                              <p className="oc-meta-line">
+                                <strong>{t('identities.wideningPendingNameLabel')}:</strong>{' '}
+                                <code>{summary.displayName}</code>
+                              </p>
+                            )}
+                            {summary.hasRoleTagChange && (
+                              <p className="oc-meta-line">
+                                <strong>{t('identities.wideningPendingRoleLabel')}:</strong>{' '}
+                                <code>{summary.roleTag ?? t('identities.wideningPendingRoleEmpty')}</code>
+                              </p>
+                            )}
+                            {summary.hasCapabilitiesChange && (
+                              <p className="oc-meta-line">
+                                <strong>{t('identities.wideningPendingCapsLabel')}:</strong>{' '}
+                                <code data-testid="widening-pending-caps">
+                                  {summary.allowedCapabilities && summary.allowedCapabilities.length > 0
+                                    ? summary.allowedCapabilities.join(', ')
+                                    : t('identities.wideningPendingCapsEmpty')}
+                                </code>
+                              </p>
+                            )}
+                          </div>
+                          {pendingWidening.affectedCredentials.length > 0 && (
+                            <>
+                              <p className="oc-muted">
+                                {t('identities.wideningDesc', {
+                                  count: pendingWidening.affectedCredentials.length,
+                                  version: pendingWidening.identityVersion,
+                                })}
+                              </p>
+                              <ul className="oc-widening-list" data-testid="widening-affected-list">
+                                {pendingWidening.affectedCredentials.map((aff) => (
+                                  <li key={aff.credentialId} className="oc-widening-item">
+                                    <div>
+                                      <strong>{aff.label}</strong> · <code>{aff.tokenPrefix}...</code>{' '}
+                                      <span className="oc-mono-small">({aff.credentialId})</span>
+                                    </div>
+                                    <div className="oc-meta-line">
+                                      <span>
+                                        {t('identities.wideningScopeBefore')}:{' '}
+                                        <code>{formatEffectiveScope(aff.effectiveBefore)}</code>
+                                      </span>{' '}
+                                      →{' '}
+                                      <span>
+                                        {t('identities.wideningScopeAfter')}:{' '}
+                                        <code>{formatEffectiveScope(aff.effectiveAfter)}</code>
+                                      </span>
+                                    </div>
+                                  </li>
+                                ))}
+                              </ul>
+                            </>
+                          )}
+                          <div className="oc-inline-actions">
+                            <button
+                              type="button"
+                              className="oc-btn oc-btn-primary"
+                              data-testid="widening-confirm-btn"
+                              disabled={busyAction !== null}
+                              onClick={() => void handleConfirmWidening()}
+                            >
+                              {pendingWidening.wideningConfirmationDigest
+                                ? t('identities.wideningConfirmBtn')
+                                : t('identities.wideningRetryEmptyBtn')}
+                            </button>
+                            <button
+                              type="button"
+                              className="oc-btn"
+                              data-testid="widening-cancel-btn"
+                              disabled={busyAction !== null}
+                              onClick={handleCancelWidening}
+                            >
+                              {t('identities.wideningCancelBtn')}
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     <form className="oc-form-full" onSubmit={(e) => void handleSaveProfile(e)}>
                       <div className="oc-form-grid-2">
@@ -881,8 +881,8 @@ export default function IdentitiesPage(): React.JSX.Element {
                             type="text"
                             className="oc-input"
                             data-testid="edit-agent-name"
-                            value={editName}
-                            onChange={(e) => setEditName(e.target.value)}
+                            value={editDraft.displayName}
+                            onChange={(e) => updateEditDraft({ displayName: e.target.value })}
                             required
                             maxLength={120}
                           />
@@ -892,8 +892,9 @@ export default function IdentitiesPage(): React.JSX.Element {
                           <input
                             type="text"
                             className="oc-input"
-                            value={editRoleTag}
-                            onChange={(e) => setEditRoleTag(e.target.value)}
+                            data-testid="edit-agent-role"
+                            value={editDraft.roleTag}
+                            onChange={(e) => updateEditDraft({ roleTag: e.target.value })}
                             maxLength={64}
                           />
                         </label>
@@ -906,8 +907,13 @@ export default function IdentitiesPage(): React.JSX.Element {
                             <label key={cap} className="oc-checkbox-item">
                               <input
                                 type="checkbox"
-                                checked={editCapabilities.includes(cap)}
-                                onChange={() => setEditCapabilities((prev) => toggleSelection(prev, cap))}
+                                data-testid={`edit-cap-${cap}`}
+                                checked={editDraft.allowedCapabilities.includes(cap)}
+                                onChange={() =>
+                                  updateEditDraft({
+                                    allowedCapabilities: toggleSelection(editDraft.allowedCapabilities, cap),
+                                  })
+                                }
                               />
                               <code>{cap}</code>
                             </label>
@@ -923,11 +929,8 @@ export default function IdentitiesPage(): React.JSX.Element {
                               type="radio"
                               name="editResourceMode"
                               value="unrestricted_by_host"
-                              checked={editResourceMode === 'unrestricted_by_host'}
-                              onChange={() => {
-                                setEditResourceMode('unrestricted_by_host');
-                                setPendingWidening(null);
-                              }}
+                              checked={editDraft.resourceMode === 'unrestricted_by_host'}
+                              onChange={() => updateEditDraft({ resourceMode: 'unrestricted_by_host' })}
                             />
                             <span>{t('identities.resourceModeUnrestricted')}</span>
                           </label>
@@ -936,11 +939,8 @@ export default function IdentitiesPage(): React.JSX.Element {
                               type="radio"
                               name="editResourceMode"
                               value="explicit_list"
-                              checked={editResourceMode === 'explicit_list'}
-                              onChange={() => {
-                                setEditResourceMode('explicit_list');
-                                setPendingWidening(null);
-                              }}
+                              checked={editDraft.resourceMode === 'explicit_list'}
+                              onChange={() => updateEditDraft({ resourceMode: 'explicit_list' })}
                             />
                             <span>{t('identities.resourceModeExplicitList')}</span>
                           </label>
@@ -949,28 +949,22 @@ export default function IdentitiesPage(): React.JSX.Element {
                               type="radio"
                               name="editResourceMode"
                               value="explicit_deny_all"
-                              checked={editResourceMode === 'explicit_deny_all'}
-                              onChange={() => {
-                                setEditResourceMode('explicit_deny_all');
-                                setPendingWidening(null);
-                              }}
+                              checked={editDraft.resourceMode === 'explicit_deny_all'}
+                              onChange={() => updateEditDraft({ resourceMode: 'explicit_deny_all' })}
                             />
                             <span>{t('identities.resourceModeDenyAll')}</span>
                           </label>
                         </div>
-                        {editResourceMode === 'unrestricted_by_host' && (
+                        {editDraft.resourceMode === 'unrestricted_by_host' && (
                           <p className="oc-muted">{t('identities.resourceModeUnrestrictedNote')}</p>
                         )}
-                        {editResourceMode === 'explicit_list' && (
+                        {editDraft.resourceMode === 'explicit_list' && (
                           <textarea
                             className="oc-textarea"
                             data-testid="edit-agent-resources"
                             rows={2}
-                            value={editResourcesText}
-                            onChange={(e) => {
-                              setEditResourcesText(e.target.value);
-                              setPendingWidening(null);
-                            }}
+                            value={editDraft.resourcesText}
+                            onChange={(e) => updateEditDraft({ resourcesText: e.target.value })}
                             placeholder={t('identities.allowedResourcesPlaceholder')}
                           />
                         )}

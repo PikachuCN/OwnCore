@@ -28,7 +28,99 @@ public enum MemoryRejectReason
     InvalidRevision,
     SpaceAccessDenied,
     SourceAccessDenied,
-    CrossSpaceDerivationForbidden
+    CrossSpaceDerivationForbidden,
+    WorkingGroupSpaceMismatch,
+    WorkingGroupOwnerRequired
+}
+
+/// <summary>
+/// 解析并核验后的工作组完整三元坐标（空间 + 归属主体 + 工作组键）。
+/// </summary>
+public sealed record ResolvedWorkingGroupCoordinate(
+    SpaceId SpaceId,
+    string OwnerPrincipalId,
+    string WorkingGroupKey);
+
+/// <summary>
+/// 工作组三元坐标契约校验器（纯确定性契约逻辑，不涉存储/服务）：
+/// - 外层 spaceId 与 workingGroup.spaceId 必须完全一致；
+/// - Owner 必须显式指明 ownerPrincipalId（缺失拒 WorkingGroupOwnerRequired）；
+/// - 非 Owner（Agent / Service 等）省略或等于自身时绑定自身，传他人一律拒 Unauthorized。
+/// </summary>
+public static class WorkingGroupCoordinateValidator
+{
+    public static bool TryResolveForProposal(
+        Principal actor,
+        SpaceId outerSpaceId,
+        WorkingGroupRefDto workingGroup,
+        out ResolvedWorkingGroupCoordinate? resolved,
+        out MemoryRejectReason? rejectReason)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        ArgumentNullException.ThrowIfNull(workingGroup);
+        resolved = null;
+        rejectReason = null;
+
+        if (!outerSpaceId.IsValid || !SpaceId.TryParse(workingGroup.SpaceId, out var wgSpaceId))
+        {
+            rejectReason = MemoryRejectReason.InvalidIdentifier;
+            return false;
+        }
+
+        if (wgSpaceId != outerSpaceId)
+        {
+            rejectReason = MemoryRejectReason.WorkingGroupSpaceMismatch;
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(workingGroup.WorkingGroupKey)
+            || workingGroup.WorkingGroupKey.Any(char.IsControl))
+        {
+            rejectReason = MemoryRejectReason.InvalidIdentifier;
+            return false;
+        }
+
+        var trimmedKey = workingGroup.WorkingGroupKey.Trim();
+        if (actor.Kind == PrincipalKind.Owner)
+        {
+            if (string.IsNullOrWhiteSpace(workingGroup.OwnerPrincipalId))
+            {
+                rejectReason = MemoryRejectReason.WorkingGroupOwnerRequired;
+                return false;
+            }
+
+            if (workingGroup.OwnerPrincipalId.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+            {
+                rejectReason = MemoryRejectReason.InvalidIdentifier;
+                return false;
+            }
+
+            resolved = new ResolvedWorkingGroupCoordinate(wgSpaceId, workingGroup.OwnerPrincipalId, trimmedKey);
+            return true;
+        }
+
+        if (workingGroup.OwnerPrincipalId is null)
+        {
+            resolved = new ResolvedWorkingGroupCoordinate(wgSpaceId, actor.PrincipalId, trimmedKey);
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(workingGroup.OwnerPrincipalId)
+            || workingGroup.OwnerPrincipalId.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+        {
+            rejectReason = MemoryRejectReason.InvalidIdentifier;
+            return false;
+        }
+
+        if (!string.Equals(workingGroup.OwnerPrincipalId, actor.PrincipalId, StringComparison.Ordinal))
+        {
+            rejectReason = MemoryRejectReason.Unauthorized;
+            return false;
+        }
+
+        resolved = new ResolvedWorkingGroupCoordinate(wgSpaceId, actor.PrincipalId, trimmedKey);
+        return true;
+    }
 }
 
 /// <summary>
@@ -453,7 +545,11 @@ public static class MemorySpaceAuthorizationPolicy
 
     /// <summary>
     /// Owner 模拟预览入口：先强制校验 ownerActor 为具备 memory.review 的合法 Owner，
-    /// 再复用与真实请求 100% 同一套私有策略核对 targetBounds（身份上限或指定有效凭据）求值。
+    /// 再复用与真实请求 100% 同一套私有策略核对 targetBounds（身份上限或指定有效凭据）求值，
+    /// 最后在不混用 OwnerAllOwned 与 UnrestrictedByHost 的前提下叠加查看者 ownerActor.Scope 上限：
+    /// - 全量 Owner（OwnerAllOwned）：与目标主体真实授权结果完全一致；
+    /// - 收窄 Owner（ExplicitSet）：泛搜仅返回目标结果与查看者上限的交集（空集返回 HasNoAuthorizedSpaces=true），
+    ///   显式请求包含任一超出查看者上限的空间时整次拒绝 SpaceAccessDenied。
     /// </summary>
     public static MemorySpaceAuthorizationCheckResult EvaluatePreviewSpaceRequest(
         AccessContext ownerActor,
@@ -482,13 +578,75 @@ public static class MemorySpaceAuthorizationPolicy
             return Reject(MemoryRejectReason.ForbiddenCapability, MemoryCapabilities.Review);
         }
 
-        return EvaluateSpaceRequestCore(
+        var targetResult = EvaluateSpaceRequestCore(
             targetBounds.Principal,
             targetBounds.EffectiveCapabilities,
             targetBounds.Scope,
             operation,
             requestedScope,
             targetServerAuthorizationScope);
+
+        if (!targetResult.IsAuthorized)
+        {
+            return targetResult;
+        }
+
+        // 未收窄全量 Owner：预览可展示范围完全等于目标主体真实授权结果
+        if (ownerActor.Scope.Mode == ResourceScopeMode.OwnerAllOwned)
+        {
+            return targetResult;
+        }
+
+        // 已收窄查看者（ExplicitSet）：显式请求若含任一超出查看者上限的空间则整次 Fail-Closed 拒绝
+        if (!requestedScope.IsWildcardAuthorizedOnly)
+        {
+            foreach (var requestedSpace in requestedScope.RequestedSpaceIds)
+            {
+                if (!ownerActor.Scope.AllowsResource(requestedSpace.Value))
+                {
+                    return Reject(MemoryRejectReason.SpaceAccessDenied);
+                }
+            }
+
+            return targetResult;
+        }
+
+        // 泛搜预览：将目标授权结果收敛至查看者自身资源上限（绝不超出查看者，也不超出目标）
+        if (ownerActor.Scope.IsExplicitEmpty)
+        {
+            return new MemorySpaceAuthorizationCheckResult(
+                true,
+                null,
+                AuthorizedSpaceScopeMode.ExplicitSet,
+                ImmutableArray<SpaceId>.Empty);
+        }
+
+        if (targetResult.SpaceScopeMode == AuthorizedSpaceScopeMode.AllOwned)
+        {
+            var viewerSpaces = ownerActor.Scope.AllowedResourceIds
+                .Select(raw => SpaceId.TryParse(raw, out var sid) ? (SpaceId?)sid : null)
+                .Where(sid => sid.HasValue)
+                .Select(sid => sid!.Value)
+                .OrderBy(sid => sid.Value, StringComparer.Ordinal)
+                .ToImmutableArray();
+
+            return new MemorySpaceAuthorizationCheckResult(
+                true,
+                null,
+                AuthorizedSpaceScopeMode.ExplicitSet,
+                viewerSpaces);
+        }
+
+        var intersectedPreviewSpaces = targetResult.EffectiveAuthorizedSpaceIds
+            .Where(sid => ownerActor.Scope.AllowsResource(sid.Value))
+            .OrderBy(sid => sid.Value, StringComparer.Ordinal)
+            .ToImmutableArray();
+
+        return new MemorySpaceAuthorizationCheckResult(
+            true,
+            null,
+            AuthorizedSpaceScopeMode.ExplicitSet,
+            intersectedPreviewSpaces);
     }
 
     private static MemorySpaceAuthorizationCheckResult EvaluateSpaceRequestCore(

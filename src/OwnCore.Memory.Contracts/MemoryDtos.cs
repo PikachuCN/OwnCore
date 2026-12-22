@@ -56,6 +56,7 @@ public static class MemoryContractErrorCodes
     public const string WorkingGroupClosed = "WORKING_GROUP_CLOSED";
     public const string WorkingGroupAlreadyClosed = "WORKING_GROUP_ALREADY_CLOSED";
     public const string WorkingGroupOwnerRequired = "WORKING_GROUP_OWNER_REQUIRED";
+    public const string WorkingGroupSpaceMismatch = "WORKING_GROUP_SPACE_MISMATCH";
     public const string CrossSpaceDerivationDisabled = "CROSS_SPACE_DERIVATION_DISABLED";
     public const string SubmitterSourceGrantRevoked = "SUBMITTER_SOURCE_GRANT_REVOKED";
     public const string SourceRevisionRetracted = "SOURCE_REVISION_RETRACTED";
@@ -79,6 +80,7 @@ public sealed record WorkingGroupRefDto
 {
     [JsonRequired]
     [JsonPropertyName("spaceId")]
+    [JsonConverter(typeof(StrictRequiredStringJsonConverter))]
     public required string SpaceId { get; init; }
 
     [JsonPropertyName("ownerPrincipalId")]
@@ -86,6 +88,7 @@ public sealed record WorkingGroupRefDto
 
     [JsonRequired]
     [JsonPropertyName("workingGroupKey")]
+    [JsonConverter(typeof(StrictRequiredStringJsonConverter))]
     public required string WorkingGroupKey { get; init; }
 }
 
@@ -183,8 +186,8 @@ public sealed record CreateMemoryProposalRequest
     [JsonPropertyName("subjectKey")]
     public string? SubjectKey { get; init; }
 
-    [JsonPropertyName("workingGroupKey")]
-    public string? WorkingGroupKey { get; init; }
+    [JsonPropertyName("workingGroup")]
+    public WorkingGroupRefDto? WorkingGroup { get; init; }
 
     [JsonPropertyName("expiresAtUtc")]
     public DateTimeOffset? ExpiresAtUtc { get; init; }

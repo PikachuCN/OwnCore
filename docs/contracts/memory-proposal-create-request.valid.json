@@ -7,7 +7,7 @@
   "lifecycle": "long_term",
   "subjectKind": "project",
   "subjectKey": "apollo",
-  "workingGroupKey": null,
+  "workingGroup": null,
   "expiresAtUtc": null,
   "promotedFromRefs": [],
   "factKey": "apollo.release.default_day",

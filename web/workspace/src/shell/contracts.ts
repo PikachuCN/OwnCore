@@ -103,7 +103,7 @@ export interface CreateMemoryProposalRequest {
   readonly lifecycle: MemoryLifecycle;
   readonly subjectKind?: MemorySubjectKind;
   readonly subjectKey?: string | null;
-  readonly workingGroupKey?: string | null;
+  readonly workingGroup?: WorkingGroupRefDto | null;
   readonly expiresAtUtc?: string | null;
   readonly promotedFromRefs?: readonly MemoryRevisionRefDto[];
   readonly factKey?: string | null;
