@@ -11,6 +11,7 @@ using OwnCore.Host.Operations;
 using OwnCore.Host.Orchestration;
 using OwnCore.Host.Security;
 using OwnCore.Hosting.Modules;
+using OwnCore.Hosting.Security;
 using OwnCore.Hosting.Storage;
 using OwnCore.Storage.Sqlite;
 
@@ -148,6 +149,8 @@ public static class OwnCoreHostFactory
         builder.Services.AddSingleton<HostIdentityStore>();
         builder.Services.AddSingleton<HostAuthStore>();
         builder.Services.AddSingleton<HostIdentityAndCredentialService>();
+        builder.Services.AddSingleton<IHostPrincipalPreviewBoundsResolver, HostPrincipalPreviewBoundsResolver>();
+        builder.Services.AddSingleton<TrustedServiceContextIssuer>();
         builder.Services.AddSingleton<HostBackupOrchestrator>();
         builder.Services.AddSingleton<HostMigrationPackageService>();
 

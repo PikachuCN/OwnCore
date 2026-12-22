@@ -118,6 +118,10 @@ bash scripts/owncore-ops.sh rollback --instance prod --image ghcr.io/pikachucn/o
 
 ### 版本兼容规则
 - **数据契约、表结构迁移与应用版本正交**：应用补丁升级不改变 `DbMigrationVersion` 时支持直接切回上一固定镜像；一旦执行向前 SQLite 迁移，回滚**必须**使用升级前已验证备份恢复至干净目录后再启动旧版镜像。
+- **阶段 C · C1（V1）→ C1.5（V2）宿主身份库迁移与回滚规范**：
+  - `host-identity.db` 在 C1.5 升级至迁移版本 `V2`（新增 `resource_restriction_mode` 与 `identity_version` 两列）。**升级遵循零意外扩大原则**：所有旧版 C1 Agent（包含原 `allowed_resource_ids_json = []` 的 Agent）一律自动归入 `explicit_set`，绝不自动放宽为 `unrestricted_by_host`；Owner 自动标记为 `owner_all_owned`。
+  - **升级前必做无侵入冷备**：先停机执行 `cold-backup --mode full-consistent`。C1.5 二进制对未升级的 V1 源库冷备严格只读、不原地改写表结构，且导出保持 `schemaVersion: 1`（不含 V2 独有字段），确保与原版 C1 严格 JSON 导入器兼容。
+  - **严格禁止旧版 C1 直接打开 V2 库**：若需从 C1.5 回滚回 C1，严禁直接用旧版 C1 启动已迁移为 V2 的目录；必须先通过 `owncore-ops restore` 将升级前的 V1 备份包恢复至全新空目录（快照与纯 JSON 双路均支持），再以原版 C1 镜像/二进制启动该恢复目录，且旧实例 Agent 凭据绝不复活。
 - **禁用模块升级**：处于 `Enabled=false` 的模块在升级重启时不执行业务迁移，物理库原样保留；仍受维护态只读备份保护。
 
 ### 常见故障排查

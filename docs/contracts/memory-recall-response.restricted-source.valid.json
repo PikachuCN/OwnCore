@@ -7,6 +7,10 @@
       "spaceId": "spc_019c000000007000800000000000a001",
       "memoryKind": "decision",
       "lifecycle": "long_term",
+      "subjectKind": "project",
+      "subjectKey": "apollo",
+      "workingGroupKey": null,
+      "expiresAtUtc": null,
       "factKey": "apollo.release.default_day",
       "statement": "项目 Apollo 默认周二发布（常规窗口）。",
       "verificationState": "owner_confirmed",
@@ -24,6 +28,8 @@
       "validityCertainty": "confirmed_after_recorded",
       "recordedAtUtc": "2026-12-21T14:00:00Z",
       "hasScheduledUpdate": true,
+      "hasPendingCompetingProposal": false,
+      "hasConfirmedFactConflict": false,
       "postHocAudit": null,
       "sources": [
         {
@@ -36,5 +42,6 @@
       ]
     }
   ],
-  "uncertainStartItems": []
+  "uncertainStartItems": [],
+  "recordKind": "actual_recall_delivery"
 }

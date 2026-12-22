@@ -247,6 +247,7 @@ public static class PersistenceAndMigrationSuite
             await VerifyColdBackupLayoutResolutionAsync(ctx, tempDir).ConfigureAwait(false);
             await VerifyStateDirectoryIsolationAndOverlapFailuresAsync(ctx, tempDir).ConfigureAwait(false);
             await VerifyIdentityLifecycleAndMissingIdentityFailClosedAsync(ctx, tempDir).ConfigureAwait(false);
+            await VerifyC15V1ToV2MigrationAndNonIntrusiveBackupAsync(ctx, tempDir).ConfigureAwait(false);
         }
         finally
         {
@@ -755,6 +756,7 @@ public static class PersistenceAndMigrationSuite
                     displayName = "Migration Persisted Agent",
                     roleTag = "migrator",
                     allowedCapabilities = new[] { "system.capabilities.read" },
+                    resourceRestrictionMode = "explicit_set",
                     allowedResourceIds = new[] { "res_mig_1" }
                 })
             })
@@ -2360,6 +2362,7 @@ public static class PersistenceAndMigrationSuite
                     displayName = "R8 Guarded Agent",
                     roleTag = "audit",
                     allowedCapabilities = new[] { "system.capabilities.read" },
+                    resourceRestrictionMode = "explicit_set",
                     allowedResourceIds = new[] { "res_r8_1" }
                 }).ConfigureAwait(false);
                 ctx.AssertEqual(HttpStatusCode.Created, createRes.StatusCode, "R8 基线：合法全新 C1 实例初始化并创建合成 Agent");
@@ -2981,6 +2984,453 @@ public static class PersistenceAndMigrationSuite
         foreach (var dir in Directory.GetDirectories(sourceDir))
         {
             CopyDirectoryRecursive(dir, Path.Combine(destDir, Path.GetFileName(dir)));
+        }
+    }
+
+    private sealed class LegacyV1IdentitySeedMigration : IModuleMigration
+    {
+        public DbMigrationVersion Version => new(1);
+        public string Description => "Seed genuine C1 V1 host-identity schema (9 columns)";
+
+        public async Task ApplyAsync(ISqlTransactionSession session, CancellationToken ct = default)
+        {
+            await session.ExecuteNonQueryAsync("""
+                CREATE TABLE instance_meta (
+                    meta_key TEXT PRIMARY KEY,
+                    meta_value TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                );
+                """, Array.Empty<SqlParam>(), ct).ConfigureAwait(false);
+
+            await session.ExecuteNonQueryAsync("""
+                CREATE TABLE identities (
+                    principal_id TEXT PRIMARY KEY,
+                    principal_kind TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    role_tag TEXT NULL,
+                    allowed_capabilities_json TEXT NOT NULL,
+                    allowed_resource_ids_json TEXT NOT NULL,
+                    is_enabled INTEGER NOT NULL,
+                    created_at_utc TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                );
+                """, Array.Empty<SqlParam>(), ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<(int MaxVersion, int IdentitiesColumnCount)> InspectHostIdentitySchemaAsync(string dbPath)
+    {
+        var exec = new SqliteModuleSqlExecutor<HostIdentityStorageMarker>(dbPath, new WritePauseGate());
+        var verRows = await exec.QueryAsync(
+            "SELECT COALESCE(MAX(version), 0) FROM __owncore_migrations;",
+            Array.Empty<SqlParam>(),
+            r => r.GetInt32(0)).ConfigureAwait(false);
+        var colRows = await exec.QueryAsync(
+            "PRAGMA table_info(identities);",
+            Array.Empty<SqlParam>(),
+            r => r.GetString(1)).ConfigureAwait(false);
+        return (verRows[0], colRows.Count);
+    }
+
+    private static async Task VerifyC15V1ToV2MigrationAndNonIntrusiveBackupAsync(VerifierContext ctx, string tempDir)
+    {
+        var c15Root = Path.Combine(tempDir, "c15-v1-v2");
+        var v1Src = Path.Combine(c15Root, "v1-src");
+        var v1Data = Path.Combine(v1Src, "data");
+        var v1State = Path.Combine(v1Src, "state");
+        var v1Attachments = Path.Combine(v1Src, "attachments");
+        var v1Backups = Path.Combine(v1Src, "backups");
+        var v1Logs = Path.Combine(v1Src, "logs");
+        Directory.CreateDirectory(v1Data);
+        Directory.CreateDirectory(v1State);
+        Directory.CreateDirectory(v1Attachments);
+        Directory.CreateDirectory(v1Backups);
+        Directory.CreateDirectory(v1Logs);
+
+        const string ownerSecret = "c15-v1v2-owner-secret-7788";
+        const string ownerApiToken = "c15-v1v2-owner-token-7799";
+        const string v1SourceInstanceId = "inst_019c000000007000800000000000c151";
+        const string legacyEmptyAgentId = "agt_019c000000007000800000000000e101";
+        const string legacyScopedAgentId = "agt_019c000000007000800000000000e102";
+        const string spc1 = "spc_019c000000007000800000000000a001";
+        var nowStr = "2026-12-22T08:00:00.0000000+00:00";
+
+        // 1. 构造真实 C1 V1 host-identity.db（仅执行 V1 迁移：__owncore_migrations=1，identities 精确 9 列）
+        var v1IdDbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(v1Data, HostIdentityConstants.ModuleId);
+        Directory.CreateDirectory(Path.GetDirectoryName(v1IdDbPath)!);
+        {
+            var exec = new SqliteModuleSqlExecutor<HostIdentityStorageMarker>(v1IdDbPath, new WritePauseGate());
+            await SqliteMigrationRunner.ApplyMigrationsAsync(exec, new IModuleMigration[] { new LegacyV1IdentitySeedMigration() }).ConfigureAwait(false);
+            await exec.ExecuteInTransactionAsync(async (tx, token) =>
+            {
+                await tx.ExecuteNonQueryAsync(
+                    "INSERT INTO instance_meta(meta_key, meta_value, updated_at_utc) VALUES ('source_instance_id', @v, @t), ('calendar_timezone', 'UTC', @t);",
+                    new[] { new SqlParam("@v", v1SourceInstanceId), new SqlParam("@t", nowStr) }, token).ConfigureAwait(false);
+
+                await tx.ExecuteNonQueryAsync("""
+                    INSERT INTO identities(principal_id, principal_kind, display_name, role_tag, allowed_capabilities_json, allowed_resource_ids_json, is_enabled, created_at_utc, updated_at_utc)
+                    VALUES
+                        ('owner:primary', 'Owner', 'Owner', 'owner', '[]', '[]', 1, @t, @t),
+                        (@e1, 'Agent', 'Legacy Empty Agent', 'legacy-empty', '["system.capabilities.read"]', '[]', 1, @t, @t),
+                        (@e2, 'Agent', 'Legacy Scoped Agent', 'legacy-scoped', '["system.capabilities.read"]', @r2, 1, @t, @t);
+                    """,
+                    new[]
+                    {
+                        new SqlParam("@t", nowStr),
+                        new SqlParam("@e1", legacyEmptyAgentId),
+                        new SqlParam("@e2", legacyScopedAgentId),
+                        new SqlParam("@r2", JsonSerializer.Serialize(new[] { spc1 }))
+                    }, token).ConfigureAwait(false);
+                return 0;
+            }).ConfigureAwait(false);
+        }
+
+        // 同时构造真实 state/host-auth.db 与活跃凭据，并写入 C1 持久化初始化标记
+        var v1AuthDbPath = Path.Combine(v1State, HostIdentityConstants.AuthDatabaseFileName);
+        string staleV1Token;
+        {
+            var authExec = new SqliteModuleSqlExecutor<HostAuthStorageMarker>(v1AuthDbPath, new WritePauseGate());
+            var authStore = new HostAuthStore(authExec, TimeProvider.System);
+            await authStore.InitializeAsync().ConfigureAwait(false);
+            await authStore.BindSourceInstanceIdAsync(v1SourceInstanceId, v1Data, v1State).ConfigureAwait(false);
+            var issued = await authStore.IssueCredentialAsync(
+                legacyEmptyAgentId,
+                "legacy-v1-key",
+                new[] { "system.capabilities.read" },
+                resourceScopeIds: null,
+                expiresAtUtc: null).ConfigureAwait(false);
+            staleV1Token = issued.PlainTextTokenOnce;
+        }
+
+        HostIdentityLifecycleGuard.WriteDataIdentityMarkerAtomic(v1Data, v1SourceInstanceId, "v1-seed", DateTimeOffset.Parse(nowStr));
+        HostIdentityLifecycleGuard.WriteStateAnchorAtomic(v1State, v1SourceInstanceId, DateTimeOffset.Parse(nowStr));
+        File.WriteAllText(Path.Combine(v1Src, "owncore.json"), JsonSerializer.Serialize(new
+        {
+            OwnCore = new
+            {
+                InstanceName = "v1-src",
+                DataDirectory = "./data",
+                StateDirectory = "./state",
+                AttachmentsDirectory = "./attachments",
+                BackupDirectory = "./backups",
+                Network = new { BindAddress = "127.0.0.1", Port = 0, AllowContainerWildcardBind = false },
+                Security = new { EnableRestrictedTestTokens = false, SessionLifetimeMinutes = 30 },
+                Logging = new { LogDirectory = "./logs" },
+                Modules = new Dictionary<string, object>()
+            }
+        }));
+
+        var (v1SchemaBefore, v1ColsBefore) = await InspectHostIdentitySchemaAsync(v1IdDbPath).ConfigureAwait(false);
+        var v1HashBefore = await SqliteSingleDbBackupService.ComputeSha256HexAsync(v1IdDbPath).ConfigureAwait(false);
+        ctx.AssertTrue(
+            v1SchemaBefore == 1 && v1ColsBefore == 9,
+            "V-M15-01D-R 前置：源 V1 host-identity.db 精确满足 __owncore_migrations=1 且 identities=9 列");
+
+        // 2. 升级前使用新 C1.5 二进制对未迁移 V1 源库执行无侵入冷备（full-consistent）
+        var v1ColdExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", v1Src, "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        ctx.AssertEqual(0, v1ColdExit, "V-M15-01D-R 无侵入冷备：新二进制对真实 V1 源库执行 full-consistent 冷备返回 0");
+
+        var v1HashAfterCold = await SqliteSingleDbBackupService.ComputeSha256HexAsync(v1IdDbPath).ConfigureAwait(false);
+        var (v1SchemaAfterCold, v1ColsAfterCold) = await InspectHostIdentitySchemaAsync(v1IdDbPath).ConfigureAwait(false);
+        ctx.AssertTrue(
+            v1HashAfterCold == v1HashBefore && v1SchemaAfterCold == 1 && v1ColsAfterCold == 9,
+            "V-M15-01D-R 零原地篡改：对 V1 源库冷备后源文件 SHA-256 字节级不变，仍为 V1 且 9 列");
+
+        var v1BackupDir = Directory.GetDirectories(v1Backups).Single();
+        var v1Manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(v1BackupDir, "migration-manifest.json")));
+        var v1IdModEntry = v1Manifest.RootElement.GetProperty("modules").EnumerateArray()
+            .Single(m => m.GetProperty("moduleId").GetString() == HostIdentityConstants.ModuleId);
+        var v1ExportRaw = File.ReadAllText(Path.Combine(v1BackupDir, "export", "host-identity.export.json"));
+        using var v1ExportDoc = JsonDocument.Parse(v1ExportRaw);
+        ctx.AssertTrue(
+            v1IdModEntry.GetProperty("highestAppliedMigrationVersion").GetInt32() == 1
+            && v1ExportDoc.RootElement.GetProperty("schemaVersion").GetInt32() == 1
+            && !v1ExportRaw.Contains("resourceRestrictionMode", StringComparison.Ordinal),
+            "V-M15-01D-R V1 备份包兼容守卫：清单记 V1，导出为 schemaVersion=1 且不含 V2 独有字段以保旧版 C1 严苛反序列化回滚兼容");
+
+        // 3. 路径 A（快照恢复至空目录 A -> 启动 C1.5 Host 升级至 V2，严禁意外扩大旧 [] Agent）
+        var emptyA = Path.Combine(c15Root, "restore-v1-snap-A");
+        var snapARes = await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(v1BackupDir, emptyA, "restore-v1-snap-A").ConfigureAwait(false);
+        ctx.AssertEqual("snapshot-only", snapARes.RestoreMode, "V-M15-01D-R 路径 A：V1 快照恢复至空目录 A 成功");
+
+        string unrestrictedAgentId;
+        await using (var appA = OwnCoreHostFactory.CreateApplication(
+            new[] { "--OwnCore:Network:Port=0" },
+            new OwnCoreHostOverrides
+            {
+                ConfigFilePath = Path.Combine(emptyA, "owncore.json"),
+                IsolateFromProcessEnvironment = true,
+                Credentials = new RuntimeCredentials(ownerSecret, ownerApiToken, null, false)
+            }))
+        {
+            await appA.StartAsync().ConfigureAwait(false);
+            try
+            {
+                var addrA = appA.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+                using var httpA = new HttpClient { BaseAddress = new Uri(addrA) };
+                using var staleReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities");
+                staleReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", staleV1Token);
+                ctx.AssertEqual(HttpStatusCode.Unauthorized, (await httpA.SendAsync(staleReq).ConfigureAwait(false)).StatusCode,
+                    "V-M15-01D-R 路径 A：旧实例 V1 凭据绝不复活 (401)");
+
+                httpA.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                var listA = await httpA.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+                var idsA = listA.GetProperty("identities").EnumerateArray().ToArray();
+                var ownerA = idsA.Single(i => i.GetProperty("principalId").GetString() == "owner:primary");
+                var legacyEmptyA = idsA.Single(i => i.GetProperty("principalId").GetString() == legacyEmptyAgentId);
+                var legacyScopedA = idsA.Single(i => i.GetProperty("principalId").GetString() == legacyScopedAgentId);
+                ctx.AssertTrue(
+                    listA.GetProperty("sourceInstanceId").GetString() == v1SourceInstanceId
+                    && ownerA.GetProperty("resourceRestrictionMode").GetString() == "owner_all_owned"
+                    && legacyEmptyA.GetProperty("resourceRestrictionMode").GetString() == "explicit_set"
+                    && legacyEmptyA.GetProperty("allowedResourceIds").GetArrayLength() == 0
+                    && legacyEmptyA.GetProperty("identityVersion").GetInt64() == 1L
+                    && legacyScopedA.GetProperty("resourceRestrictionMode").GetString() == "explicit_set"
+                    && legacyScopedA.GetProperty("allowedResourceIds").EnumerateArray().Select(x => x.GetString()).SequenceEqual(new[] { spc1 }),
+                    "V-M15-01D-R 路径 A（V1->V2 零扩大）：旧 [] Agent 严格保为 explicit_set([])，旧 [spc1] 与 owner_all_owned 精确保留");
+
+                // 给旧 [] Agent 签发新凭据，确认真实运行态严格为 ExplicitSet([]) 而非 UnrestrictedByHost
+                var reissueEmptyRes = await httpA.PostAsJsonAsync($"/api/host/identities/{legacyEmptyAgentId}/credentials", new
+                {
+                    label = "post-upgrade-check",
+                    capabilityCeiling = new[] { "system.capabilities.read" }
+                }).ConfigureAwait(false);
+                var newEmptyTok = (await reissueEmptyRes.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("plainTextTokenOnce").GetString()!;
+                using var checkPlain = new HttpClient { BaseAddress = new Uri(addrA) };
+                using var capReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities");
+                capReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", newEmptyTok);
+                var capJson = await (await checkPlain.SendAsync(capReq).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                ctx.AssertTrue(
+                    capJson.GetProperty("resourceScopeMode").GetString() == "explicit_set"
+                    && capJson.GetProperty("allowedResourceIds").GetArrayLength() == 0,
+                    "V-M15-01D-R 路径 A 运行态核验：旧 [] Agent 签发新凭据后生效态严格为 explicit_set([])，绝不意外扩大");
+
+                // 额外新增一个 unrestricted_by_host Agent 供后续 V2 备份双路恢复闭环验证
+                var addUnresRes = await httpA.PostAsJsonAsync("/api/host/identities", new
+                {
+                    displayName = "V2 Unrestricted Agent",
+                    allowedCapabilities = new[] { "system.capabilities.read" },
+                    resourceRestrictionMode = "unrestricted_by_host"
+                }).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Created, addUnresRes.StatusCode, "V-M15-01D-R 升级后创建 V2 unrestricted_by_host Agent");
+                unrestrictedAgentId = (await addUnresRes.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("principalId").GetString()!;
+            }
+            finally
+            {
+                await appA.StopAsync().ConfigureAwait(false);
+            }
+        }
+
+        var (schemaA, colsA) = await InspectHostIdentitySchemaAsync(HostBackupOrchestrator.ResolveModuleDatabasePath(Path.Combine(emptyA, "data"), HostIdentityConstants.ModuleId)).ConfigureAwait(false);
+        ctx.AssertTrue(schemaA == 2 && colsA == 11, "V-M15-01D-R 路径 A：启动升级后目标库确为 __owncore_migrations=2 且 identities=11 列");
+
+        // 4. 路径 B（删 db/ 纯 V1 JSON 恢复至空目录 B -> 启动 C1.5 Host，零扩大）
+        var v1JsonOnlyCopy = Path.Combine(c15Root, "v1-backup-json-only");
+        CopyDirectoryRecursive(v1BackupDir, v1JsonOnlyCopy);
+        Directory.Delete(Path.Combine(v1JsonOnlyCopy, "db"), recursive: true);
+        var emptyB = Path.Combine(c15Root, "restore-v1-json-B");
+        var jsonBRes = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+            v1JsonOnlyCopy, emptyB, "restore-v1-json-B",
+            (_, _) => throw new InvalidOperationException("No extra modules")).ConfigureAwait(false);
+        ctx.AssertTrue(jsonBRes.RestoreMode == "canonical-json-only" && !jsonBRes.CopiedAnySqliteDatabaseFile,
+            "V-M15-01D-R 路径 B：删 db/ 纯 V1 JSON 重建 V2 库成功");
+
+        await using (var appB = OwnCoreHostFactory.CreateApplication(
+            new[] { "--OwnCore:Network:Port=0" },
+            new OwnCoreHostOverrides
+            {
+                ConfigFilePath = Path.Combine(emptyB, "owncore.json"),
+                IsolateFromProcessEnvironment = true,
+                Credentials = new RuntimeCredentials(ownerSecret, ownerApiToken, null, false)
+            }))
+        {
+            await appB.StartAsync().ConfigureAwait(false);
+            try
+            {
+                var addrB = appB.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+                using var httpB = new HttpClient { BaseAddress = new Uri(addrB) };
+                httpB.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                var listB = await httpB.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+                var idsB = listB.GetProperty("identities").EnumerateArray().ToArray();
+                var legacyEmptyB = idsB.Single(i => i.GetProperty("principalId").GetString() == legacyEmptyAgentId);
+                var legacyScopedB = idsB.Single(i => i.GetProperty("principalId").GetString() == legacyScopedAgentId);
+                ctx.AssertTrue(
+                    listB.GetProperty("sourceInstanceId").GetString() == v1SourceInstanceId
+                    && legacyEmptyB.GetProperty("resourceRestrictionMode").GetString() == "explicit_set"
+                    && legacyEmptyB.GetProperty("allowedResourceIds").GetArrayLength() == 0
+                    && legacyScopedB.GetProperty("resourceRestrictionMode").GetString() == "explicit_set"
+                    && legacyScopedB.GetProperty("allowedResourceIds").EnumerateArray().Select(x => x.GetString()).SequenceEqual(new[] { spc1 }),
+                    "V-M15-01D-R 路径 B（纯 V1 JSON 导入 V2）：旧 [] Agent 同样严格保为 explicit_set([])，零扩大");
+            }
+            finally
+            {
+                await appB.StopAsync().ConfigureAwait(false);
+            }
+        }
+
+        // 5. V2 备份与双路恢复闭环（三态同时精确保留）
+        var v2ColdExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", emptyA, "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        ctx.AssertEqual(0, v2ColdExit, "V-M15-01D-R V2 源库全量冷备返回 0");
+        var v2BackupDir = Directory.GetDirectories(Path.Combine(emptyA, "backups")).Single();
+        using (var v2ExportDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(v2BackupDir, "export", "host-identity.export.json"))))
+        {
+            ctx.AssertEqual(2, v2ExportDoc.RootElement.GetProperty("schemaVersion").GetInt32(), "V-M15-01D-R V2 导出 schemaVersion=2");
+        }
+
+        var emptyC = Path.Combine(c15Root, "restore-v2-snap-C");
+        await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(v2BackupDir, emptyC, "restore-v2-snap-C").ConfigureAwait(false);
+        var v2JsonOnlyCopy = Path.Combine(c15Root, "v2-backup-json-only");
+        CopyDirectoryRecursive(v2BackupDir, v2JsonOnlyCopy);
+        Directory.Delete(Path.Combine(v2JsonOnlyCopy, "db"), recursive: true);
+        var emptyD = Path.Combine(c15Root, "restore-v2-json-D");
+        await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+            v2JsonOnlyCopy, emptyD, "restore-v2-json-D",
+            (_, _) => throw new InvalidOperationException("No extra modules")).ConfigureAwait(false);
+
+        foreach (var (dirLabel, dirPath) in new[] { ("V2 快照空目录 C", emptyC), ("V2 纯 JSON 空目录 D", emptyD) })
+        {
+            await using var appV2 = OwnCoreHostFactory.CreateApplication(
+                new[] { "--OwnCore:Network:Port=0" },
+                new OwnCoreHostOverrides
+                {
+                    ConfigFilePath = Path.Combine(dirPath, "owncore.json"),
+                    IsolateFromProcessEnvironment = true,
+                    Credentials = new RuntimeCredentials(ownerSecret, ownerApiToken, null, false)
+                });
+            await appV2.StartAsync().ConfigureAwait(false);
+            try
+            {
+                var addr = appV2.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+                using var http = new HttpClient { BaseAddress = new Uri(addr) };
+                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                var list = await http.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+                var ids = list.GetProperty("identities").EnumerateArray().ToArray();
+                ctx.AssertTrue(
+                    ids.Single(i => i.GetProperty("principalId").GetString() == legacyEmptyAgentId).GetProperty("resourceRestrictionMode").GetString() == "explicit_set"
+                    && ids.Single(i => i.GetProperty("principalId").GetString() == legacyScopedAgentId).GetProperty("allowedResourceIds").GetArrayLength() == 1
+                    && ids.Single(i => i.GetProperty("principalId").GetString() == unrestrictedAgentId).GetProperty("resourceRestrictionMode").GetString() == "unrestricted_by_host",
+                    $"V-M15-01D-R {dirLabel}：三态（explicit_set [] / explicit_set [spc1] / unrestricted_by_host）完整往返保真");
+            }
+            finally
+            {
+                await appV2.StopAsync().ConfigureAwait(false);
+            }
+        }
+
+        // 6. 负向 Fail-Closed 校验：未知高版本 V3、版本号与表列矛盾、缺失 __owncore_migrations、以及矛盾 V2 JSON 导入清理零残留
+        async Task AssertCorruptSchemaRejectedAsync(string caseName, Func<string, Task> mutateDb)
+        {
+            var badInst = Path.Combine(c15Root, "bad-schema-" + caseName);
+            CopyDirectoryRecursive(v1Src, badInst);
+            var badDbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(Path.Combine(badInst, "data"), HostIdentityConstants.ModuleId);
+            await mutateDb(badDbPath).ConfigureAwait(false);
+
+            var badOpts = new OwnCoreOptions
+            {
+                InstanceName = "bad-" + caseName,
+                DataDirectory = Path.Combine(badInst, "data"),
+                StateDirectory = Path.Combine(badInst, "state"),
+                AttachmentsDirectory = Path.Combine(badInst, "attachments"),
+                BackupDirectory = Path.Combine(badInst, "backups")
+            };
+            var guardRejected = false;
+            try
+            {
+                await HostIdentityLifecycleGuard.EnsureSafeForStartupAsync(badOpts, badInst).ConfigureAwait(false);
+            }
+            catch (HostIdentityStoreIntegrityException ex) when (ex.ErrorCode == "HOST_IDENTITY_STORE_CORRUPT")
+            {
+                guardRejected = true;
+            }
+
+            var coldRejectedExit = await HostMaintenanceCli.RunAsync(new[]
+            {
+                "cold-backup", "--instance-dir", badInst, "--mode", "full-consistent"
+            }).ConfigureAwait(false);
+            ctx.AssertTrue(
+                guardRejected && coldRejectedExit != 0,
+                $"V-M15-01D-R 负向 Fail-Closed（{caseName}）：启动守卫与冷备均拒绝并报 HOST_IDENTITY_STORE_CORRUPT");
+        }
+
+        await AssertCorruptSchemaRejectedAsync("unknown-v3", async dbPath =>
+        {
+            var exec = new SqliteModuleSqlExecutor<HostIdentityStorageMarker>(dbPath, new WritePauseGate());
+            await exec.ExecuteInTransactionAsync(async (tx, token) =>
+            {
+                await tx.ExecuteNonQueryAsync(
+                    "INSERT INTO __owncore_migrations(version, description, applied_at_utc) VALUES (3, 'future-v3', '2026-12-22T00:00:00Z');",
+                    Array.Empty<SqlParam>(), token).ConfigureAwait(false);
+                return 0;
+            }).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+
+        await AssertCorruptSchemaRejectedAsync("v2-marker-with-v1-cols", async dbPath =>
+        {
+            var exec = new SqliteModuleSqlExecutor<HostIdentityStorageMarker>(dbPath, new WritePauseGate());
+            await exec.ExecuteInTransactionAsync(async (tx, token) =>
+            {
+                await tx.ExecuteNonQueryAsync(
+                    "INSERT INTO __owncore_migrations(version, description, applied_at_utc) VALUES (2, 'fake-v2', '2026-12-22T00:00:00Z');",
+                    Array.Empty<SqlParam>(), token).ConfigureAwait(false);
+                return 0;
+            }).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+
+        await AssertCorruptSchemaRejectedAsync("v1-marker-with-v2-cols", async dbPath =>
+        {
+            var exec = new SqliteModuleSqlExecutor<HostIdentityStorageMarker>(dbPath, new WritePauseGate());
+            await exec.ExecuteInTransactionAsync(async (tx, token) =>
+            {
+                await tx.ExecuteNonQueryAsync("ALTER TABLE identities ADD COLUMN resource_restriction_mode TEXT NOT NULL DEFAULT 'explicit_set';", Array.Empty<SqlParam>(), token).ConfigureAwait(false);
+                await tx.ExecuteNonQueryAsync("ALTER TABLE identities ADD COLUMN identity_version INTEGER NOT NULL DEFAULT 1;", Array.Empty<SqlParam>(), token).ConfigureAwait(false);
+                return 0;
+            }).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+
+        await AssertCorruptSchemaRejectedAsync("missing-migrations-table", async dbPath =>
+        {
+            var exec = new SqliteModuleSqlExecutor<HostIdentityStorageMarker>(dbPath, new WritePauseGate());
+            await exec.ExecuteInTransactionAsync(async (tx, token) =>
+            {
+                await tx.ExecuteNonQueryAsync("DROP TABLE __owncore_migrations;", Array.Empty<SqlParam>(), token).ConfigureAwait(false);
+                return 0;
+            }).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+
+        // 矛盾 V2 JSON 导入负例（全部拒绝且清理半成品 .db）
+        var badJsonImports = new (string Label, string Json)[]
+        {
+            ("Agent 使用 owner_all_owned", $$"""{"module":"host-identity","schemaVersion":2,"sourceInstanceId":"{{v1SourceInstanceId}}","instanceMeta":[{"metaKey":"source_instance_id","metaValue":"{{v1SourceInstanceId}}","updatedAtUtc":"{{nowStr}}"}],"identities":[{"principalId":"owner:primary","principalKind":"Owner","displayName":"Owner","roleTag":"owner","allowedCapabilities":[],"allowedResourceIds":[],"resourceRestrictionMode":"owner_all_owned","isEnabled":true,"createdAtUtc":"{{nowStr}}","updatedAtUtc":"{{nowStr}}"},{"principalId":"{{legacyEmptyAgentId}}","principalKind":"Agent","displayName":"Bad","roleTag":null,"allowedCapabilities":[],"allowedResourceIds":[],"resourceRestrictionMode":"owner_all_owned","isEnabled":true,"createdAtUtc":"{{nowStr}}","updatedAtUtc":"{{nowStr}}"}]}"""),
+            ("unrestricted_by_host 夹带非空列表", $$"""{"module":"host-identity","schemaVersion":2,"sourceInstanceId":"{{v1SourceInstanceId}}","instanceMeta":[{"metaKey":"source_instance_id","metaValue":"{{v1SourceInstanceId}}","updatedAtUtc":"{{nowStr}}"}],"identities":[{"principalId":"owner:primary","principalKind":"Owner","displayName":"Owner","roleTag":"owner","allowedCapabilities":[],"allowedResourceIds":[],"resourceRestrictionMode":"owner_all_owned","isEnabled":true,"createdAtUtc":"{{nowStr}}","updatedAtUtc":"{{nowStr}}"},{"principalId":"{{legacyEmptyAgentId}}","principalKind":"Agent","displayName":"Bad","roleTag":null,"allowedCapabilities":[],"allowedResourceIds":["{{spc1}}"],"resourceRestrictionMode":"unrestricted_by_host","isEnabled":true,"createdAtUtc":"{{nowStr}}","updatedAtUtc":"{{nowStr}}"}]}"""),
+            ("Owner 使用 explicit_set", $$"""{"module":"host-identity","schemaVersion":2,"sourceInstanceId":"{{v1SourceInstanceId}}","instanceMeta":[{"metaKey":"source_instance_id","metaValue":"{{v1SourceInstanceId}}","updatedAtUtc":"{{nowStr}}"}],"identities":[{"principalId":"owner:primary","principalKind":"Owner","displayName":"Owner","roleTag":"owner","allowedCapabilities":[],"allowedResourceIds":[],"resourceRestrictionMode":"explicit_set","isEnabled":true,"createdAtUtc":"{{nowStr}}","updatedAtUtc":"{{nowStr}}"}]}"""),
+            ("V2 缺少 resourceRestrictionMode", $$"""{"module":"host-identity","schemaVersion":2,"sourceInstanceId":"{{v1SourceInstanceId}}","instanceMeta":[{"metaKey":"source_instance_id","metaValue":"{{v1SourceInstanceId}}","updatedAtUtc":"{{nowStr}}"}],"identities":[{"principalId":"owner:primary","principalKind":"Owner","displayName":"Owner","roleTag":"owner","allowedCapabilities":[],"allowedResourceIds":[],"isEnabled":true,"createdAtUtc":"{{nowStr}}","updatedAtUtc":"{{nowStr}}"}]}"""),
+            ("不支持的 schemaVersion=3", $$"""{"module":"host-identity","schemaVersion":3,"sourceInstanceId":"{{v1SourceInstanceId}}","instanceMeta":[{"metaKey":"source_instance_id","metaValue":"{{v1SourceInstanceId}}","updatedAtUtc":"{{nowStr}}"}],"identities":[]}""")
+        };
+        var badIdx = 0;
+        foreach (var (label, json) in badJsonImports)
+        {
+            badIdx++;
+            var targetDb = Path.Combine(c15Root, $"bad-json-import-{badIdx}", "host-identity.db");
+            var participant = new HostIdentityExportParticipant(targetDb);
+            var rejected = false;
+            try
+            {
+                using var ms = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
+                await participant.ImportIntoCleanStoreAsync(ms).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException)
+            {
+                rejected = true;
+            }
+            ctx.AssertTrue(
+                rejected && !File.Exists(targetDb),
+                $"V-M15-01D-R 矛盾 JSON 导入负向（{label}）：Fail-Closed 拒绝且彻底清理半成品库");
         }
     }
 }

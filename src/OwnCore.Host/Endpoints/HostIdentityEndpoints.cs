@@ -17,6 +17,9 @@ public sealed class CreateAgentIdentityRequest
     [JsonPropertyName("allowedCapabilities")]
     public IReadOnlyList<string>? AllowedCapabilities { get; init; }
 
+    [JsonPropertyName("resourceRestrictionMode")]
+    public string? ResourceRestrictionMode { get; init; }
+
     [JsonPropertyName("allowedResourceIds")]
     public IReadOnlyList<string>? AllowedResourceIds { get; init; }
 }
@@ -32,11 +35,17 @@ public sealed class UpdateAgentIdentityRequest
     [JsonPropertyName("allowedCapabilities")]
     public IReadOnlyList<string>? AllowedCapabilities { get; init; }
 
+    [JsonPropertyName("resourceRestrictionMode")]
+    public string? ResourceRestrictionMode { get; init; }
+
     [JsonPropertyName("allowedResourceIds")]
     public IReadOnlyList<string>? AllowedResourceIds { get; init; }
 
     [JsonPropertyName("isEnabled")]
     public bool? IsEnabled { get; init; }
+
+    [JsonPropertyName("wideningConfirmationDigest")]
+    public string? WideningConfirmationDigest { get; init; }
 }
 
 public sealed class IssueAgentCredentialRequest
@@ -112,7 +121,7 @@ public static class HostIdentityEndpoints
                 return denied!;
             }
 
-            var (ok, request, _, parseError) = await ReadStrictJsonBodyAsync<CreateAgentIdentityRequest>(httpContext, allowEmptyBody: false, ct).ConfigureAwait(false);
+            var (ok, request, presentProperties, parseError) = await ReadStrictJsonBodyAsync<CreateAgentIdentityRequest>(httpContext, allowEmptyBody: false, ct).ConfigureAwait(false);
             if (!ok || request is null)
             {
                 return parseError!;
@@ -123,7 +132,11 @@ public static class HostIdentityEndpoints
                 var created = await service.CreateAgentAsync(
                     request.DisplayName,
                     request.RoleTag,
+                    hasAllowedCapabilities: presentProperties.Contains("allowedCapabilities"),
                     request.AllowedCapabilities,
+                    hasResourceRestrictionMode: presentProperties.Contains("resourceRestrictionMode"),
+                    request.ResourceRestrictionMode,
+                    hasAllowedResourceIds: presentProperties.Contains("allowedResourceIds"),
                     request.AllowedResourceIds,
                     actor!,
                     ct).ConfigureAwait(false);
@@ -135,7 +148,9 @@ public static class HostIdentityEndpoints
                     displayName = created.DisplayName,
                     roleTag = created.RoleTag,
                     isEnabled = created.IsEnabled,
+                    identityVersion = created.IdentityVersion,
                     allowedCapabilities = created.AllowedCapabilities.ToArray(),
+                    resourceRestrictionMode = HostIdentitySerializationHelpers.ToWireMode(created.ResourceRestrictionMode),
                     allowedResourceIds = created.AllowedResourceIds.ToArray(),
                     createdAtUtc = created.CreatedAtUtc,
                     updatedAtUtc = created.UpdatedAtUtc
@@ -169,13 +184,20 @@ public static class HostIdentityEndpoints
             {
                 var updated = await service.UpdateAgentAsync(
                     principalId,
-                    presentProperties.Contains("displayName") ? request.DisplayName : null,
+                    hasDisplayName: presentProperties.Contains("displayName"),
+                    request.DisplayName,
                     hasRoleTag: presentProperties.Contains("roleTag"),
                     request.RoleTag,
-                    presentProperties.Contains("allowedCapabilities") ? request.AllowedCapabilities : null,
+                    hasAllowedCapabilities: presentProperties.Contains("allowedCapabilities"),
+                    request.AllowedCapabilities,
+                    hasResourceRestrictionMode: presentProperties.Contains("resourceRestrictionMode"),
+                    request.ResourceRestrictionMode,
                     hasAllowedResourceIds: presentProperties.Contains("allowedResourceIds"),
                     request.AllowedResourceIds,
-                    presentProperties.Contains("isEnabled") ? request.IsEnabled : null,
+                    hasIsEnabled: presentProperties.Contains("isEnabled"),
+                    request.IsEnabled,
+                    hasWideningConfirmationDigest: presentProperties.Contains("wideningConfirmationDigest"),
+                    request.WideningConfirmationDigest,
                     actor!,
                     ct).ConfigureAwait(false);
 
@@ -186,7 +208,9 @@ public static class HostIdentityEndpoints
                     displayName = updated.DisplayName,
                     roleTag = updated.RoleTag,
                     isEnabled = updated.IsEnabled,
+                    identityVersion = updated.IdentityVersion,
                     allowedCapabilities = updated.AllowedCapabilities.ToArray(),
+                    resourceRestrictionMode = HostIdentitySerializationHelpers.ToWireMode(updated.ResourceRestrictionMode),
                     allowedResourceIds = updated.AllowedResourceIds.ToArray(),
                     createdAtUtc = updated.CreatedAtUtc,
                     updatedAtUtc = updated.UpdatedAtUtc
@@ -326,8 +350,10 @@ public static class HostIdentityEndpoints
                 var rotated = await service.RotateCredentialAsync(
                     principalId,
                     credentialId,
-                    presentProperties.Contains("label") ? request?.Label : null,
-                    presentProperties.Contains("capabilityCeiling") ? request?.CapabilityCeiling : null,
+                    hasLabelOverride: presentProperties.Contains("label"),
+                    request?.Label,
+                    hasCapabilityOverride: presentProperties.Contains("capabilityCeiling"),
+                    request?.CapabilityCeiling,
                     hasResourceScopeOverride: presentProperties.Contains("resourceScopeIds"),
                     request?.ResourceScopeIds,
                     hasExpiresOverride: presentProperties.Contains("expiresAtUtc"),
@@ -478,8 +504,23 @@ public static class HostIdentityEndpoints
         }
     }
 
-    private static IResult ToDomainErrorResult(HostIdentityDomainException ex) =>
-        Results.Json(new
+    private static IResult ToDomainErrorResult(HostIdentityDomainException ex)
+    {
+        if (ex.WideningDetails is { } w)
+        {
+            return Results.Json(new
+            {
+                errorCode = ex.ErrorCode,
+                message = ex.Message,
+                identityVersion = w.IdentityVersion,
+                wideningConfirmationDigest = w.WideningConfirmationDigest,
+                targetResourceRestrictionMode = w.TargetResourceRestrictionMode,
+                targetAllowedResourceIds = w.TargetAllowedResourceIds,
+                affectedCredentials = w.AffectedCredentials
+            }, statusCode: ex.StatusCode);
+        }
+
+        return Results.Json(new
         {
             errorCode = ex.ErrorCode,
             message = ex.Message,
@@ -487,4 +528,5 @@ public static class HostIdentityEndpoints
             duplicateIdentifier = ex.ErrorCode is "DUPLICATE_IDENTIFIER" or "DUPLICATE_CAPABILITY" ? ex.OffendingValue : null,
             requiredCapability = ex.ErrorCode == "FORBIDDEN_CAPABILITY" ? ex.OffendingValue : null
         }, statusCode: ex.StatusCode);
+    }
 }

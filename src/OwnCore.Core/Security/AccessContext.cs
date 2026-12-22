@@ -107,6 +107,7 @@ public sealed record Principal
 
 /// <summary>
 /// 服务端可信来源信息，仅由可信基础设施填充，绝不由客户端参数声明覆盖。
+/// CredentialId 为可选可信凭据标识（如 Agent Bearer 认证后由宿主填入；非凭据通道为 null）。
 /// </summary>
 public sealed record ServerProvenance
 {
@@ -119,8 +120,12 @@ public sealed record ServerProvenance
     [JsonPropertyName("correlationId")]
     public string CorrelationId { get; }
 
+    [JsonPropertyName("credentialId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CredentialId { get; }
+
     [JsonConstructor]
-    public ServerProvenance(string channel, string authScheme, string correlationId)
+    public ServerProvenance(string channel, string authScheme, string correlationId, string? credentialId = null)
     {
         if (string.IsNullOrWhiteSpace(channel))
         {
@@ -137,9 +142,19 @@ public sealed record ServerProvenance
             throw new ArgumentException("CorrelationId cannot be empty.", nameof(correlationId));
         }
 
+        if (credentialId is not null)
+        {
+            if (string.IsNullOrWhiteSpace(credentialId)
+                || credentialId.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+            {
+                throw new ArgumentException("CredentialId cannot be blank or contain whitespace/control characters.", nameof(credentialId));
+            }
+        }
+
         Channel = channel;
         AuthScheme = authScheme;
         CorrelationId = correlationId;
+        CredentialId = credentialId;
     }
 }
 
@@ -151,33 +166,90 @@ public sealed record ClientOriginDeclaration(
     [property: JsonPropertyName("entryPoint")] string? EntryPoint);
 
 /// <summary>
+/// 宿主层资源限制三态模式（刻意不设 0 值成员，防止 default 被误解释）：
+/// - OwnerAllOwned = 1：仅限未收窄的 Owner 主体全量资源范围（非 Owner 任何路径遇到均在求交前 Fail-Closed 拒绝）；
+/// - UnrestrictedByHost = 2：Host 层未附加额外资源白名单限制，交由各业务模块自身授权表决定可见资源（绝不等同于全权限或 Owner）；
+/// - ExplicitSet = 3：Host 层显式限定资源 ID 集合；为空集合时严格表示拒绝一切资源（DenyAll）。
+/// </summary>
+public enum ResourceScopeMode
+{
+    OwnerAllOwned = 1,
+    UnrestrictedByHost = 2,
+    ExplicitSet = 3
+}
+
+/// <summary>
 /// 资源级授权范围（核心层不感知具体业务结构）。集合在构造时强制冻结，外部不可强转篡改。
 /// </summary>
 public sealed class ResourceScope
 {
-    public static readonly ResourceScope Empty = new(Array.Empty<string>(), allowAllOwnedByPrincipal: false);
-    public static readonly ResourceScope AllOwned = new(Array.Empty<string>(), allowAllOwnedByPrincipal: true);
+    public static readonly ResourceScope Empty = new(ResourceScopeMode.ExplicitSet, Array.Empty<string>());
+    public static readonly ResourceScope AllOwned = new(ResourceScopeMode.OwnerAllOwned, Array.Empty<string>());
+    public static readonly ResourceScope UnrestrictedByHost = new(ResourceScopeMode.UnrestrictedByHost, Array.Empty<string>());
 
+    public ResourceScopeMode Mode { get; }
     public FrozenSet<string> AllowedResourceIds { get; }
-    public bool AllowAllOwnedByPrincipal { get; }
 
-    public ResourceScope(IEnumerable<string> allowedResourceIds, bool allowAllOwnedByPrincipal)
+    /// <summary>
+    /// 仅当 Mode == OwnerAllOwned 时为 true；UnrestrictedByHost 严格返回 false（非全库通行证）。
+    /// </summary>
+    public bool AllowAllOwnedByPrincipal => Mode == ResourceScopeMode.OwnerAllOwned;
+
+    public bool IsExplicitEmpty => Mode == ResourceScopeMode.ExplicitSet && AllowedResourceIds.Count == 0;
+
+    public ResourceScope(ResourceScopeMode mode, IEnumerable<string> allowedResourceIds)
     {
+        if (!Enum.IsDefined(mode))
+        {
+            throw new ArgumentOutOfRangeException(nameof(mode), mode, "ResourceScopeMode must be a defined non-zero value.");
+        }
+
         ArgumentNullException.ThrowIfNull(allowedResourceIds);
 
         var cleaned = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in allowedResourceIds)
         {
-            if (string.IsNullOrWhiteSpace(id))
+            if (string.IsNullOrWhiteSpace(id) || id.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
             {
-                throw new ArgumentException("AllowedResourceIds cannot contain empty entries.", nameof(allowedResourceIds));
+                throw new ArgumentException("AllowedResourceIds cannot contain empty, whitespace, or control entries.", nameof(allowedResourceIds));
             }
 
             cleaned.Add(id);
         }
 
+        if (mode is ResourceScopeMode.OwnerAllOwned or ResourceScopeMode.UnrestrictedByHost && cleaned.Count > 0)
+        {
+            throw new ArgumentException(
+                $"ResourceScopeMode '{mode}' cannot carry explicit AllowedResourceIds.",
+                nameof(allowedResourceIds));
+        }
+
+        Mode = mode;
         AllowedResourceIds = cleaned.ToFrozenSet(StringComparer.Ordinal);
-        AllowAllOwnedByPrincipal = allowAllOwnedByPrincipal;
+    }
+
+    public static ResourceScope Explicit(IEnumerable<string> allowedResourceIds) =>
+        new(ResourceScopeMode.ExplicitSet, allowedResourceIds);
+
+    /// <summary>
+    /// 求交前主体—模式合法性校验：
+    /// - Owner 仅允许 OwnerAllOwned 或 ExplicitSet；
+    /// - Agent / Service 仅允许 UnrestrictedByHost 或 ExplicitSet；
+    /// - RestrictedTest 等其他受限主体仅允许 ExplicitSet。
+    /// </summary>
+    public bool IsCompatibleWithPrincipalKind(PrincipalKind principalKind)
+    {
+        if (!Enum.IsDefined(Mode) || !Enum.IsDefined(principalKind))
+        {
+            return false;
+        }
+
+        return principalKind switch
+        {
+            PrincipalKind.Owner => Mode is ResourceScopeMode.OwnerAllOwned or ResourceScopeMode.ExplicitSet,
+            PrincipalKind.Agent or PrincipalKind.Service => Mode is ResourceScopeMode.UnrestrictedByHost or ResourceScopeMode.ExplicitSet,
+            _ => Mode == ResourceScopeMode.ExplicitSet
+        };
     }
 
     public bool AllowsResource(string resourceId)
@@ -187,34 +259,135 @@ public sealed class ResourceScope
             return false;
         }
 
-        return AllowAllOwnedByPrincipal || AllowedResourceIds.Contains(resourceId);
+        return Mode switch
+        {
+            ResourceScopeMode.OwnerAllOwned => true,
+            ResourceScopeMode.UnrestrictedByHost => true,
+            ResourceScopeMode.ExplicitSet => AllowedResourceIds.Contains(resourceId),
+            _ => false
+        };
     }
 
     /// <summary>
-    /// 单调收窄：严格求交集，绝不可通过收窄扩大资源范围。
+    /// 同族单调收窄：严格求交集，绝不可通过收窄扩大资源范围，亦严禁混用 OwnerAllOwned 与 UnrestrictedByHost。
     /// </summary>
     public ResourceScope Intersect(ResourceScope narrowing)
     {
         ArgumentNullException.ThrowIfNull(narrowing);
 
-        if (AllowAllOwnedByPrincipal && narrowing.AllowAllOwnedByPrincipal)
+        if (!Enum.IsDefined(Mode) || !Enum.IsDefined(narrowing.Mode))
+        {
+            throw new InvalidOperationException("Cannot intersect undefined ResourceScopeMode values.");
+        }
+
+        if ((Mode == ResourceScopeMode.OwnerAllOwned && narrowing.Mode == ResourceScopeMode.UnrestrictedByHost)
+            || (Mode == ResourceScopeMode.UnrestrictedByHost && narrowing.Mode == ResourceScopeMode.OwnerAllOwned))
+        {
+            throw new InvalidOperationException(
+                "Cannot intersect OwnerAllOwned with UnrestrictedByHost across principal families.");
+        }
+
+        if (Mode == ResourceScopeMode.OwnerAllOwned && narrowing.Mode == ResourceScopeMode.OwnerAllOwned)
         {
             return AllOwned;
         }
 
-        if (AllowAllOwnedByPrincipal)
+        if (Mode == ResourceScopeMode.UnrestrictedByHost && narrowing.Mode == ResourceScopeMode.UnrestrictedByHost)
         {
-            return new ResourceScope(narrowing.AllowedResourceIds, allowAllOwnedByPrincipal: false);
+            return UnrestrictedByHost;
         }
 
-        if (narrowing.AllowAllOwnedByPrincipal)
+        if (Mode is ResourceScopeMode.OwnerAllOwned or ResourceScopeMode.UnrestrictedByHost)
         {
-            return new ResourceScope(AllowedResourceIds, allowAllOwnedByPrincipal: false);
+            return narrowing.AllowedResourceIds.Count == 0
+                ? Empty
+                : new ResourceScope(ResourceScopeMode.ExplicitSet, narrowing.AllowedResourceIds);
+        }
+
+        if (narrowing.Mode is ResourceScopeMode.OwnerAllOwned or ResourceScopeMode.UnrestrictedByHost)
+        {
+            return AllowedResourceIds.Count == 0
+                ? Empty
+                : new ResourceScope(ResourceScopeMode.ExplicitSet, AllowedResourceIds);
+        }
+
+        if (AllowedResourceIds.Count == 0 || narrowing.AllowedResourceIds.Count == 0)
+        {
+            return Empty;
         }
 
         var intersection = AllowedResourceIds.Intersect(narrowing.AllowedResourceIds, StringComparer.Ordinal);
-        return new ResourceScope(intersection, allowAllOwnedByPrincipal: false);
+        return new ResourceScope(ResourceScopeMode.ExplicitSet, intersection);
     }
+}
+
+/// <summary>
+/// 供只读授权预览边界传递的纯数据主体有效边界快照（不含 AccessContext、不含凭据明文）。
+/// </summary>
+public sealed class EffectivePrincipalBoundsSnapshot
+{
+    public Principal Principal { get; }
+    public FrozenSet<string> EffectiveCapabilities { get; }
+    public ResourceScope Scope { get; }
+    public string? CredentialId { get; }
+    public string? CredentialLabel { get; }
+    public DateTimeOffset? CredentialExpiresAtUtc { get; }
+
+    public bool IsSpecificCredential => CredentialId is not null;
+
+    public EffectivePrincipalBoundsSnapshot(
+        Principal principal,
+        IEnumerable<string> effectiveCapabilities,
+        ResourceScope scope,
+        string? credentialId = null,
+        string? credentialLabel = null,
+        DateTimeOffset? credentialExpiresAtUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(effectiveCapabilities);
+        ArgumentNullException.ThrowIfNull(scope);
+
+        if (!scope.IsCompatibleWithPrincipalKind(principal.Kind))
+        {
+            throw new ArgumentException(
+                $"ResourceScopeMode '{scope.Mode}' is incompatible with PrincipalKind '{principal.Kind}'.",
+                nameof(scope));
+        }
+
+        if (credentialId is not null)
+        {
+            if (string.IsNullOrWhiteSpace(credentialId)
+                || credentialId.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+            {
+                throw new ArgumentException("CredentialId cannot be blank or contain whitespace/control characters.", nameof(credentialId));
+            }
+        }
+
+        var validatedCaps = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var cap in effectiveCapabilities)
+        {
+            if (!CapabilityFormat.IsValid(cap))
+            {
+                throw new ArgumentException(
+                    $"EffectiveCapabilities contains invalid capability identifier '{cap}'.",
+                    nameof(effectiveCapabilities));
+            }
+
+            validatedCaps.Add(cap);
+        }
+
+        Principal = principal;
+        EffectiveCapabilities = validatedCaps.ToFrozenSet(StringComparer.Ordinal);
+        Scope = scope;
+        CredentialId = credentialId;
+        CredentialLabel = credentialLabel;
+        CredentialExpiresAtUtc = credentialExpiresAtUtc;
+    }
+
+    public bool HasCapability(string capability) =>
+        CapabilityFormat.IsValid(capability) && EffectiveCapabilities.Contains(capability);
+
+    public bool AllowsResource(string resourceId) => Scope.AllowsResource(resourceId);
 }
 
 /// <summary>
@@ -246,6 +419,13 @@ public sealed class AccessContext
             throw new ArgumentException("CallerModule cannot be empty.", nameof(callerModule));
         }
 
+        if (!scope.IsCompatibleWithPrincipalKind(principal.Kind))
+        {
+            throw new ArgumentException(
+                $"ResourceScopeMode '{scope.Mode}' is incompatible with PrincipalKind '{principal.Kind}'.",
+                nameof(scope));
+        }
+
         var validatedCaps = new HashSet<string>(StringComparer.Ordinal);
         foreach (var cap in capabilities)
         {
@@ -272,7 +452,7 @@ public sealed class AccessContext
     public bool AllowsResource(string resourceId) => Scope.AllowsResource(resourceId);
 
     /// <summary>
-    /// 保留原 Principal 与服务端来源，仅允许在现有权限与资源范围内单调收窄。
+    /// 保留原 Principal 与服务端来源（含 CredentialId），求交前校验主体与模式合法性，仅允许在现有权限与资源范围内单调收窄。
     /// </summary>
     internal AccessContext Narrow(
         string targetCallerModule,
@@ -281,6 +461,14 @@ public sealed class AccessContext
     {
         ArgumentNullException.ThrowIfNull(allowedCapabilities);
         ArgumentNullException.ThrowIfNull(narrowedScope);
+
+        if (!Scope.IsCompatibleWithPrincipalKind(Principal.Kind)
+            || !narrowedScope.IsCompatibleWithPrincipalKind(Principal.Kind))
+        {
+            throw new ArgumentException(
+                $"Narrowed ResourceScopeMode '{narrowedScope.Mode}' is incompatible with PrincipalKind '{Principal.Kind}'.",
+                nameof(narrowedScope));
+        }
 
         var capFilter = new HashSet<string>(allowedCapabilities, StringComparer.Ordinal);
         var narrowedCaps = Capabilities.Where(capFilter.Contains);

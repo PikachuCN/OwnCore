@@ -1,15 +1,19 @@
 /**
- * 与 docs/contracts/ 及后端 OwnCore.Memory.Contracts v2 严格对齐的共享契约类型。
- * 所有标识格式必须符合正式规范（mem_ / spc_ / prop_ / src_ / gnt_ / prg_ + 32 位小写十六进制）。
+ * 与 docs/contracts/ 及后端 OwnCore.Memory.Contracts v2（C1.5 校准）严格对齐的共享契约类型。
+ * 所有标识格式必须符合正式规范（mem_ / spc_ / prop_ / src_ / gnt_ / prg_ / rcl_ / revt_ + 32 位小写十六进制）。
  */
 
 export type LocaleCode = 'zh-CN' | 'en-US';
 
 export type MemorySpaceKind = 'owner_private' | 'agent_private' | 'shared';
+export type SharedAudienceMode = 'explicit_grants' | 'all_enabled_members';
+export type SpaceGrantEffect = 'allow' | 'deny';
 export type SpaceWritePolicy = 'manual_review' | 'auto_accept_new_only';
-export type MemoryKind = 'fact' | 'preference' | 'decision' | 'event' | 'context' | 'experience' | 'inference';
-export type MemoryLifecycle = 'temporary' | 'working' | 'long_term';
-export type MemoryLifecycleStatus = 'active' | 'archived' | 'purged';
+export type MemoryKind = 'fact' | 'preference' | 'decision' | 'event' | 'context' | 'experience';
+export type MemoryLifecycle = 'short_term' | 'long_term';
+export type MemoryLifecycleStatus = 'active' | 'inactive_expired' | 'archived' | 'purged';
+export type MemorySubjectKind = 'owner' | 'person' | 'agent' | 'project' | 'module' | 'general';
+export type ShortTermInvalidationReason = 'expired' | 'task_completed' | 'task_canceled' | 'superseded' | 'closed_by_actor';
 export type FactCardinality = 'single' | 'multi';
 export type VerificationState = 'auto_accepted' | 'owner_confirmed';
 export type MemoryOriginKind = 'owner_statement' | 'agent_inferred' | 'tool_verified' | 'imported';
@@ -21,7 +25,7 @@ export type RevisionChangeKind =
   | 'postpone_scheduled'
   | 'cancel_scheduled'
   | 'backfill'
-  | 'metadata_edit';
+  | 'wording_fix';
 export type ProposalKind = 'create' | 'fact_change' | 'correction' | 'postpone_scheduled' | 'cancel_scheduled';
 export type ProposalStatus = 'pending' | 'approved' | 'rejected' | 'superseded';
 export type ProposalRiskLevel = 'normal' | 'high_conflict' | 'high_cross_space';
@@ -31,11 +35,30 @@ export type SourceStatus = 'active' | 'deleted' | 'purged';
 export type SourceAvailability = 'visible' | 'restricted' | 'deleted';
 export type ExcerptShareMode = 'owner_only' | 'source_space_members' | 'target_space_members';
 export type DerivationMode = 'owner_standalone_conclusion' | 'source_bound_derivation';
+export type RecallRecordKind = 'simulated_preview' | 'actual_recall_delivery';
+export type RecallDeliveryOutcome = 'selected_not_confirmed' | 'server_write_completed' | 'client_aborted_or_write_failed';
+export type RecallTraceabilityLevel = 'exact_revision_pointer' | 'partial_projected';
+export type RecallProjectionKind = 'conclusion_only' | 'conclusion_with_sources' | 'uncertain_start_conclusion';
+export type PreviewScopeKind = 'identity_ceiling' | 'specific_credential';
+export type ReviewViewLevel = 'card' | 'full_effective';
+export type BatchApprovalItemStatus = 'approved' | 'rejected';
 
 export interface ServerProvenance {
   readonly channel: string;
   readonly authScheme: string;
   readonly correlationId: string;
+  readonly credentialId?: string | null;
+}
+
+export interface WorkingGroupRefDto {
+  readonly spaceId: string;
+  readonly ownerPrincipalId?: string | null;
+  readonly workingGroupKey: string;
+}
+
+export interface MemoryRevisionRefDto {
+  readonly memoryId: string;
+  readonly revision: number;
 }
 
 export interface ClientOriginDeclaration {
@@ -78,6 +101,11 @@ export interface CreateMemoryProposalRequest {
   readonly proposalKind: ProposalKind;
   readonly memoryKind: MemoryKind;
   readonly lifecycle: MemoryLifecycle;
+  readonly subjectKind?: MemorySubjectKind;
+  readonly subjectKey?: string | null;
+  readonly workingGroupKey?: string | null;
+  readonly expiresAtUtc?: string | null;
+  readonly promotedFromRefs?: readonly MemoryRevisionRefDto[];
   readonly factKey?: string | null;
   readonly factCardinality?: FactCardinality;
   readonly statement: string;
@@ -101,9 +129,14 @@ export interface CreateMemoryProposalResponse {
   readonly resultingRevision: number | null;
   readonly submittedByPrincipalId: string;
   readonly submittedAtUtc: string;
+  readonly requiresExpandedReview?: boolean;
+  readonly mandatoryExpandReasons?: readonly string[] | null;
+  readonly conflictGroupKey?: string | null;
+  readonly cardReviewTicketId?: string | null;
 }
 
 export interface ApproveMemoryProposalRequest {
+  readonly reviewTicketId: string;
   readonly expectedLatestRevision?: number | null;
   readonly changeKind: RevisionChangeKind;
   readonly editedStatement?: string | null;
@@ -128,11 +161,36 @@ export interface ApproveMemoryProposalResponse {
   readonly supersedesRevision: number | null;
   readonly cancelsRevision: number | null;
   readonly recordedAtUtc: string;
+  readonly replacesWordingOfRevision?: number | null;
+}
+
+export interface BatchApproveProposalItemDto {
+  readonly proposalId: string;
+  readonly approval: ApproveMemoryProposalRequest;
+}
+
+export interface BatchApproveProposalsRequest {
+  readonly items: readonly BatchApproveProposalItemDto[];
+}
+
+export interface BatchApproveProposalItemResultDto {
+  readonly proposalId: string;
+  readonly status: BatchApprovalItemStatus;
+  readonly errorCode?: string;
+  readonly staleReasons?: readonly string[];
+  readonly resultingMemoryId?: string;
+  readonly resultingRevision?: number;
+}
+
+export interface BatchApproveProposalsResponse {
+  readonly results: readonly BatchApproveProposalItemResultDto[];
 }
 
 export interface MemoryRecallRequest {
   readonly query?: string | null;
   readonly spaceIds?: readonly string[] | null;
+  readonly lifecycle?: MemoryLifecycle | null;
+  readonly workingGroup?: WorkingGroupRefDto | null;
   readonly onlyOwnerConfirmed?: boolean;
   readonly includeSourceRefs?: boolean;
   readonly knowledgeAsOfUtc?: string | null;
@@ -147,6 +205,10 @@ export interface MemoryRecallItemDto {
   readonly spaceId: string;
   readonly memoryKind: MemoryKind;
   readonly lifecycle: MemoryLifecycle;
+  readonly subjectKind: MemorySubjectKind;
+  readonly subjectKey: string | null;
+  readonly workingGroupKey: string | null;
+  readonly expiresAtUtc: string | null;
   readonly factKey: string | null;
   readonly statement: string;
   readonly verificationState: VerificationState;
@@ -158,6 +220,8 @@ export interface MemoryRecallItemDto {
   readonly validityCertainty: ValidityCertainty;
   readonly recordedAtUtc: string;
   readonly hasScheduledUpdate: boolean;
+  readonly hasPendingCompetingProposal: boolean;
+  readonly hasConfirmedFactConflict: boolean;
   readonly postHocAudit: PostHocAuditDto | null;
   readonly sources: readonly MemorySourceViewDto[];
 }
@@ -166,6 +230,66 @@ export interface MemoryRecallResponse {
   readonly totalCount: number;
   readonly items: readonly MemoryRecallItemDto[];
   readonly uncertainStartItems: readonly MemoryRecallItemDto[];
+  readonly recordKind?: RecallRecordKind;
+}
+
+export interface MemoryPreviewAsPrincipalRequest {
+  readonly targetPrincipalId: string;
+  readonly targetCredentialId?: string | null;
+  readonly query?: string | null;
+  readonly memoryId?: string | null;
+  readonly spaceIds?: readonly string[] | null;
+  readonly lifecycle?: MemoryLifecycle | null;
+  readonly workingGroup?: WorkingGroupRefDto | null;
+  readonly onlyOwnerConfirmed?: boolean;
+  readonly includeSourceRefs?: boolean;
+  readonly knowledgeAsOfUtc?: string | null;
+  readonly factAsOfUtc?: string | null;
+  readonly includeUnknownStart?: boolean;
+  readonly limit?: number;
+}
+
+export interface MemoryPreviewAsPrincipalResponse {
+  readonly recordKind: RecallRecordKind;
+  readonly targetPrincipalId: string;
+  readonly previewScopeKind: PreviewScopeKind;
+  readonly resolvedCredentialId: string | null;
+  readonly resolvedCredentialLabel: string | null;
+  readonly credentialExpiresBeforeFactAsOf: boolean;
+  readonly credentialExpiresAtUtc: string | null;
+  readonly totalCount: number;
+  readonly items: readonly MemoryRecallItemDto[];
+  readonly uncertainStartItems: readonly MemoryRecallItemDto[];
+}
+
+export interface MemoryRecallLogItemDto {
+  readonly logId: string;
+  readonly correlationId: string;
+  readonly calledAtUtc: string;
+  readonly principalId: string;
+  readonly principalKind: string;
+  readonly credentialId: string | null;
+  readonly spaceId: string;
+  readonly memoryId: string;
+  readonly revision: number;
+  readonly projectionKind: RecallProjectionKind;
+  readonly deliveryOutcome: RecallDeliveryOutcome;
+  readonly traceabilityLevel: RecallTraceabilityLevel;
+}
+
+export interface CloseWorkingGroupRequest {
+  readonly ownerPrincipalId?: string | null;
+  readonly closeReason: ShortTermInvalidationReason;
+}
+
+export interface CloseWorkingGroupResponse {
+  readonly spaceId: string;
+  readonly ownerPrincipalId: string;
+  readonly workingGroupKey: string;
+  readonly closeReason: ShortTermInvalidationReason;
+  readonly alreadyClosed: boolean;
+  readonly affectedCount: number;
+  readonly closedAtUtc: string;
 }
 
 export interface MemoryRollbackPreviewRequest {
@@ -201,6 +325,7 @@ export interface CanonicalMemoryRevisionDto {
   readonly reviewerPrincipalId: string | null;
   readonly serverProvenance: ServerProvenance;
   readonly clientOrigin: ClientOriginDeclaration | null;
+  readonly replacesWordingOfRevision?: number | null;
 }
 
 export interface CanonicalMemoryItemDto {
@@ -216,6 +341,12 @@ export interface CanonicalMemoryItemDto {
   readonly createdAtUtc: string;
   readonly createdByPrincipalId: string;
   readonly revisions: readonly CanonicalMemoryRevisionDto[];
+  readonly subjectKind?: MemorySubjectKind;
+  readonly subjectKey?: string | null;
+  readonly workingGroupKey?: string | null;
+  readonly workingGroupOwnerPrincipalId?: string | null;
+  readonly expiresAtUtc?: string | null;
+  readonly invalidationReason?: ShortTermInvalidationReason | null;
 }
 
 export interface MemoryRevisionConflictResponse {
@@ -228,9 +359,28 @@ export interface MemoryRevisionConflictResponse {
   readonly currentStatement?: string;
 }
 
+export type HostResourceRestrictionMode = 'owner_all_owned' | 'unrestricted_by_host' | 'explicit_set';
+export type AgentResourceRestrictionMode = 'unrestricted_by_host' | 'explicit_set';
+
+export interface HostEffectiveResourceScopeDto {
+  readonly mode: AgentResourceRestrictionMode;
+  readonly resourceIds: readonly string[];
+}
+
+export interface HostWideningAffectedCredentialDto {
+  readonly credentialId: string;
+  readonly label: string;
+  readonly tokenPrefix: string;
+  readonly expiresAtUtc: string | null;
+  readonly effectiveBefore: HostEffectiveResourceScopeDto;
+  readonly effectiveAfter: HostEffectiveResourceScopeDto;
+}
+
 export interface SystemCapabilitiesResponse {
   readonly principalId?: string;
   readonly principalKind: string;
+  readonly credentialId?: string | null;
+  readonly resourceScopeMode?: HostResourceRestrictionMode;
   readonly allowAllOwnedResources?: boolean;
   readonly allowedResourceIds?: readonly string[];
   readonly enabledModules: readonly string[];
@@ -250,6 +400,7 @@ export interface HostCredentialSummaryDto {
   readonly capabilityCeiling: readonly string[];
   readonly effectiveCapabilities: readonly string[];
   readonly resourceScopeIds: readonly string[] | null;
+  readonly effectiveResourceMode: AgentResourceRestrictionMode;
   readonly effectiveResourceIds: readonly string[];
   readonly expiresAtUtc: string | null;
   readonly revokedAtUtc: string | null;
@@ -271,8 +422,10 @@ export interface HostIdentityItemDto {
   readonly displayName: string;
   readonly roleTag: string | null;
   readonly isEnabled: boolean;
+  readonly identityVersion: number;
   readonly allowedCapabilities: readonly string[];
   readonly effectiveCapabilities: readonly string[];
+  readonly resourceRestrictionMode: HostResourceRestrictionMode;
   readonly allowedResourceIds: readonly string[];
   readonly createdAtUtc: string;
   readonly updatedAtUtc: string;
@@ -293,15 +446,18 @@ export interface CreateAgentIdentityRequestDto {
   readonly displayName: string;
   readonly roleTag?: string | null;
   readonly allowedCapabilities: readonly string[];
-  readonly allowedResourceIds: readonly string[];
+  readonly resourceRestrictionMode: AgentResourceRestrictionMode;
+  readonly allowedResourceIds?: readonly string[] | null;
 }
 
 export interface UpdateAgentIdentityRequestDto {
   readonly displayName?: string;
   readonly roleTag?: string | null;
   readonly allowedCapabilities?: readonly string[];
-  readonly allowedResourceIds?: readonly string[];
+  readonly resourceRestrictionMode?: AgentResourceRestrictionMode;
+  readonly allowedResourceIds?: readonly string[] | null;
   readonly isEnabled?: boolean;
+  readonly wideningConfirmationDigest?: string | null;
 }
 
 export interface IssueAgentCredentialRequestDto {
@@ -357,4 +513,9 @@ export interface ApiErrorPayload {
   readonly duplicateIdentifier?: string;
   readonly invalidIdentifier?: string;
   readonly requiredCapability?: string;
+  readonly identityVersion?: number;
+  readonly wideningConfirmationDigest?: string | null;
+  readonly targetResourceRestrictionMode?: AgentResourceRestrictionMode;
+  readonly targetAllowedResourceIds?: readonly string[];
+  readonly affectedCredentials?: readonly HostWideningAffectedCredentialDto[];
 }

@@ -74,6 +74,28 @@ public enum MemorySpaceKind
     Shared = 3
 }
 
+/// <summary>
+/// 共享空间的受众覆盖模式（仅 shared 空间允许设为 all_enabled_members；默认保守值 explicit_grants）。
+/// </summary>
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<SharedAudienceMode>))]
+public enum SharedAudienceMode
+{
+    ExplicitGrants = 0,
+    AllEnabledMembers = 1
+}
+
+/// <summary>
+/// 空间显式授权行效果（无 0 值成员，防止 default 被误解释）：
+/// - Allow = 1：显式按 5 项权限位裁决（显式行恒覆盖无行公共默认）；
+/// - Deny = 2：显式屏蔽该主体（5 项权限位必全为 false，且屏蔽必须保留活跃 deny 行）。
+/// </summary>
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<SpaceGrantEffect>))]
+public enum SpaceGrantEffect
+{
+    Allow = 1,
+    Deny = 2
+}
+
 [JsonConverter(typeof(StrictSnakeCaseEnumConverter<SpaceWritePolicy>))]
 public enum SpaceWritePolicy
 {
@@ -89,24 +111,53 @@ public enum MemoryKind
     Decision = 3,
     Event = 4,
     Context = 5,
-    Experience = 6,
-    Inference = 7
+    Experience = 6
 }
 
+/// <summary>
+/// 记忆生命周期两档（短期可跨会话接续并支持四类失效，长期通过提炼生成新提议而非原地改字段）。
+/// </summary>
 [JsonConverter(typeof(StrictSnakeCaseEnumConverter<MemoryLifecycle>))]
 public enum MemoryLifecycle
 {
-    Temporary = 1,
-    Working = 2,
-    LongTerm = 3
+    ShortTerm = 1,
+    LongTerm = 2
 }
 
 [JsonConverter(typeof(StrictSnakeCaseEnumConverter<MemoryLifecycleStatus>))]
 public enum MemoryLifecycleStatus
 {
     Active = 1,
-    Archived = 2,
-    Purged = 3
+    InactiveExpired = 2,
+    Archived = 3,
+    Purged = 4
+}
+
+/// <summary>
+/// 记忆主语归属分类（回答“关于谁”，与创建者/可见空间正交）。
+/// </summary>
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<MemorySubjectKind>))]
+public enum MemorySubjectKind
+{
+    Owner = 1,
+    Person = 2,
+    Agent = 3,
+    Project = 4,
+    Module = 5,
+    General = 6
+}
+
+/// <summary>
+/// 短期记忆退场原因（与物理删除分离，均保留只读历史）。
+/// </summary>
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<ShortTermInvalidationReason>))]
+public enum ShortTermInvalidationReason
+{
+    Expired = 1,
+    TaskCompleted = 2,
+    TaskCanceled = 3,
+    Superseded = 4,
+    ClosedByActor = 5
 }
 
 [JsonConverter(typeof(StrictSnakeCaseEnumConverter<FactCardinality>))]
@@ -145,7 +196,7 @@ public enum RevisionChangeKind
     PostponeScheduled = 5,
     CancelScheduled = 6,
     Backfill = 7,
-    MetadataEdit = 8
+    WordingFix = 8
 }
 
 public static class RevisionChangeKindExtensions
@@ -237,4 +288,64 @@ public enum DerivationMode
 {
     SourceBoundDerivation = 1,
     OwnerStandaloneConclusion = 2
+}
+
+/// <summary>
+/// 严格区分 Owner 模拟预览与历史实际召回投递（绝不将模拟预览混作历史留痕，亦不冒称模型已采用）。
+/// </summary>
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<RecallRecordKind>))]
+public enum RecallRecordKind
+{
+    SimulatedPreview = 1,
+    ActualRecallDelivery = 2
+}
+
+/// <summary>
+/// 真实召回响应写出终态（仅如实反映服务端写出阶段，绝不冒称客户端收到或模型已采用）。
+/// </summary>
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<RecallDeliveryOutcome>))]
+public enum RecallDeliveryOutcome
+{
+    SelectedNotConfirmed = 1,
+    ServerWriteCompleted = 2,
+    ClientAbortedOrWriteFailed = 3
+}
+
+/// <summary>
+/// 召回留痕对历史修订的还原可追溯度（来源脱敏、裁剪或不确定起点须显式标 partial_projected）。
+/// </summary>
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<RecallTraceabilityLevel>))]
+public enum RecallTraceabilityLevel
+{
+    ExactRevisionPointer = 1,
+    PartialProjected = 2
+}
+
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<RecallProjectionKind>))]
+public enum RecallProjectionKind
+{
+    ConclusionOnly = 1,
+    ConclusionWithSources = 2,
+    UncertainStartConclusion = 3
+}
+
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<PreviewScopeKind>))]
+public enum PreviewScopeKind
+{
+    IdentityCeiling = 1,
+    SpecificCredential = 2
+}
+
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<ReviewViewLevel>))]
+public enum ReviewViewLevel
+{
+    Card = 1,
+    FullEffective = 2
+}
+
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<BatchApprovalItemStatus>))]
+public enum BatchApprovalItemStatus
+{
+    Approved = 1,
+    Rejected = 2
 }

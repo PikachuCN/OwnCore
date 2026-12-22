@@ -96,6 +96,50 @@ public static class IdentifierListValidator
             out offendingIdentifier);
     }
 
+    public static bool TryValidateDistinctPromotedFromRefs(
+        IReadOnlyList<MemoryRevisionRefDto> rawRefs,
+        out ImmutableArray<(MemoryId MemoryId, ContentRevision Revision)> validatedRefs,
+        out MemoryRejectReason? rejectReason,
+        out string? offendingIdentifier)
+    {
+        ArgumentNullException.ThrowIfNull(rawRefs);
+        validatedRefs = ImmutableArray<(MemoryId, ContentRevision)>.Empty;
+        rejectReason = null;
+        offendingIdentifier = null;
+
+        var seenMemoryIds = new HashSet<string>(StringComparer.Ordinal);
+        var builder = ImmutableArray.CreateBuilder<(MemoryId, ContentRevision)>(rawRefs.Count);
+
+        foreach (var item in rawRefs)
+        {
+            if (item is null || !MemoryId.TryParse(item.MemoryId, out var memId))
+            {
+                rejectReason = MemoryRejectReason.InvalidIdentifier;
+                offendingIdentifier = item?.MemoryId;
+                return false;
+            }
+
+            if (item.Revision < 1)
+            {
+                rejectReason = MemoryRejectReason.InvalidRevision;
+                offendingIdentifier = item.MemoryId;
+                return false;
+            }
+
+            if (!seenMemoryIds.Add(memId.Value))
+            {
+                rejectReason = MemoryRejectReason.DuplicateIdentifier;
+                offendingIdentifier = memId.Value;
+                return false;
+            }
+
+            builder.Add((memId, new ContentRevision(item.Revision)));
+        }
+
+        validatedRefs = builder.MoveToImmutable();
+        return true;
+    }
+
     private delegate bool TryParseDelegate<T>(string? raw, out T parsed);
 
     private static bool TryValidateDistinct<T>(
@@ -215,11 +259,13 @@ public sealed class MemorySpaceRequestScope
 }
 
 /// <summary>
-/// 单个空间的有效细粒度权限（对应服务端 space_grants 活跃行）。
+/// 单个空间的有效细粒度权限（对应服务端 space_grants 活跃行，含显式 Allow 与显式 Deny 效果）。
+/// 当 Effect == Deny 时，全部 5 项 Can* 标志必须为 false。
 /// </summary>
 public sealed record MemorySpacePermission
 {
     public SpaceId SpaceId { get; }
+    public SpaceGrantEffect Effect { get; }
     public bool CanRead { get; }
     public bool CanPropose { get; }
     public bool CanReadHistory { get; }
@@ -232,39 +278,61 @@ public sealed record MemorySpacePermission
         bool canPropose,
         bool canReadHistory,
         bool canReadSource,
-        bool canExport)
+        bool canExport,
+        SpaceGrantEffect effect = SpaceGrantEffect.Allow)
     {
         if (!spaceId.IsValid)
         {
             throw new ArgumentException("SpaceId cannot be default or invalid.", nameof(spaceId));
         }
 
+        if (!Enum.IsDefined(effect))
+        {
+            throw new ArgumentOutOfRangeException(nameof(effect), effect, "SpaceGrantEffect must be a defined non-zero value.");
+        }
+
+        if (effect == SpaceGrantEffect.Deny && (canRead || canPropose || canReadHistory || canReadSource || canExport))
+        {
+            throw new ArgumentException(
+                "A Deny space grant must have all Can* permission flags set to false.",
+                nameof(effect));
+        }
+
         SpaceId = spaceId;
+        Effect = effect;
         CanRead = canRead;
         CanPropose = canPropose;
         CanReadHistory = canReadHistory;
         CanReadSource = canReadSource;
         CanExport = canExport;
     }
+
+    public static MemorySpacePermission Deny(SpaceId spaceId) =>
+        new(spaceId, canRead: false, canPropose: false, canReadHistory: false, canReadSource: false, canExport: false, effect: SpaceGrantEffect.Deny);
 }
 
 /// <summary>
 /// 服务端独立解析的空间授权上限（强绑定 AuthorizedPrincipalId，绝不由请求体自行构造）。
+/// AllMembersCommonSpaceIds 仅由服务端为获准接入的已启用 Agent / 受限 Service 填充未归档全员公共空间，
+/// 裁决时按“显式 Deny > 显式 Allow（含 can_read=false，绝不与公共默认取并集）> 无行按操作公共默认”短路求值。
 /// </summary>
 public sealed class MemorySpaceAuthorizationScope
 {
     public string AuthorizedPrincipalId { get; }
     public bool IsOwnerFullScope { get; }
     public FrozenDictionary<SpaceId, MemorySpacePermission> SpaceGrants { get; }
+    public FrozenSet<SpaceId> AllMembersCommonSpaceIds { get; }
 
     private MemorySpaceAuthorizationScope(
         string authorizedPrincipalId,
         bool isOwnerFullScope,
-        FrozenDictionary<SpaceId, MemorySpacePermission> spaceGrants)
+        FrozenDictionary<SpaceId, MemorySpacePermission> spaceGrants,
+        FrozenSet<SpaceId> allMembersCommonSpaceIds)
     {
         AuthorizedPrincipalId = authorizedPrincipalId;
         IsOwnerFullScope = isOwnerFullScope;
         SpaceGrants = spaceGrants;
+        AllMembersCommonSpaceIds = allMembersCommonSpaceIds;
     }
 
     public static MemorySpaceAuthorizationScope ForOwner(string ownerPrincipalId)
@@ -277,12 +345,14 @@ public sealed class MemorySpaceAuthorizationScope
         return new MemorySpaceAuthorizationScope(
             ownerPrincipalId,
             isOwnerFullScope: true,
-            FrozenDictionary<SpaceId, MemorySpacePermission>.Empty);
+            FrozenDictionary<SpaceId, MemorySpacePermission>.Empty,
+            FrozenSet<SpaceId>.Empty);
     }
 
     public static MemorySpaceAuthorizationScope ForPrincipalGrants(
         string authorizedPrincipalId,
-        IEnumerable<MemorySpacePermission> activeGrants)
+        IEnumerable<MemorySpacePermission> activeGrants,
+        IEnumerable<SpaceId>? allMembersCommonSpaceIds = null)
     {
         if (string.IsNullOrWhiteSpace(authorizedPrincipalId))
         {
@@ -308,10 +378,30 @@ public sealed class MemorySpaceAuthorizationScope
             }
         }
 
+        var commonSet = new HashSet<SpaceId>();
+        if (allMembersCommonSpaceIds is not null)
+        {
+            foreach (var commonSpace in allMembersCommonSpaceIds)
+            {
+                if (!commonSpace.IsValid)
+                {
+                    throw new ArgumentException("AllMembersCommonSpaceIds contains default or invalid SpaceId.", nameof(allMembersCommonSpaceIds));
+                }
+
+                if (!commonSet.Add(commonSpace))
+                {
+                    throw new ArgumentException(
+                        $"Duplicate SpaceId '{commonSpace}' in AllMembersCommonSpaceIds.",
+                        nameof(allMembersCommonSpaceIds));
+                }
+            }
+        }
+
         return new MemorySpaceAuthorizationScope(
             authorizedPrincipalId,
             isOwnerFullScope: false,
-            map.ToFrozenDictionary());
+            map.ToFrozenDictionary(),
+            commonSet.ToFrozenSet());
     }
 }
 
@@ -352,27 +442,72 @@ public static class MemorySpaceAuthorizationPolicy
         ArgumentNullException.ThrowIfNull(requestedScope);
         ArgumentNullException.ThrowIfNull(serverAuthorizationScope);
 
-        if (!Enum.IsDefined(operation))
+        return EvaluateSpaceRequestCore(
+            accessContext.Principal,
+            accessContext.Capabilities,
+            accessContext.Scope,
+            operation,
+            requestedScope,
+            serverAuthorizationScope);
+    }
+
+    /// <summary>
+    /// Owner 模拟预览入口：先强制校验 ownerActor 为具备 memory.review 的合法 Owner，
+    /// 再复用与真实请求 100% 同一套私有策略核对 targetBounds（身份上限或指定有效凭据）求值。
+    /// </summary>
+    public static MemorySpaceAuthorizationCheckResult EvaluatePreviewSpaceRequest(
+        AccessContext ownerActor,
+        EffectivePrincipalBoundsSnapshot targetBounds,
+        MemoryAccessOperation operation,
+        MemorySpaceRequestScope requestedScope,
+        MemorySpaceAuthorizationScope targetServerAuthorizationScope)
+    {
+        ArgumentNullException.ThrowIfNull(ownerActor);
+        ArgumentNullException.ThrowIfNull(targetBounds);
+        ArgumentNullException.ThrowIfNull(requestedScope);
+        ArgumentNullException.ThrowIfNull(targetServerAuthorizationScope);
+
+        if (!ownerActor.Scope.IsCompatibleWithPrincipalKind(ownerActor.Principal.Kind))
         {
             return Reject(MemoryRejectReason.Unauthorized);
         }
 
-        if (IsOwnerOnlyOperation(operation) && accessContext.Principal.Kind != PrincipalKind.Owner)
+        if (ownerActor.Principal.Kind != PrincipalKind.Owner)
         {
-            return Reject(MemoryRejectReason.OwnerOnlyOperationForbidden, GetRequiredCapabilities(operation)[0]);
+            return Reject(MemoryRejectReason.OwnerOnlyOperationForbidden, MemoryCapabilities.Review);
         }
 
-        foreach (var requiredCap in GetRequiredCapabilities(operation))
+        if (!ownerActor.HasCapability(MemoryCapabilities.Review))
         {
-            if (!accessContext.HasCapability(requiredCap))
-            {
-                return Reject(MemoryRejectReason.ForbiddenCapability, requiredCap);
-            }
+            return Reject(MemoryRejectReason.ForbiddenCapability, MemoryCapabilities.Review);
+        }
+
+        return EvaluateSpaceRequestCore(
+            targetBounds.Principal,
+            targetBounds.EffectiveCapabilities,
+            targetBounds.Scope,
+            operation,
+            requestedScope,
+            targetServerAuthorizationScope);
+    }
+
+    private static MemorySpaceAuthorizationCheckResult EvaluateSpaceRequestCore(
+        Principal principal,
+        FrozenSet<string> capabilities,
+        ResourceScope hostScope,
+        MemoryAccessOperation operation,
+        MemorySpaceRequestScope requestedScope,
+        MemorySpaceAuthorizationScope serverAuthorizationScope)
+    {
+        // 步骤 1｜输入与非法模式前置校验（早于任何能力判定或资源交集）
+        if (!Enum.IsDefined(operation) || !hostScope.IsCompatibleWithPrincipalKind(principal.Kind))
+        {
+            return Reject(MemoryRejectReason.Unauthorized);
         }
 
         // 强制比对 PrincipalId 一致性，严禁跨主体错配 Grant
         if (!string.Equals(
-                accessContext.Principal.PrincipalId,
+                principal.PrincipalId,
                 serverAuthorizationScope.AuthorizedPrincipalId,
                 StringComparison.Ordinal))
         {
@@ -380,25 +515,40 @@ public static class MemorySpaceAuthorizationPolicy
         }
 
         // 非 Owner 主体绝不可冒用 Owner 全空间范围
-        if (serverAuthorizationScope.IsOwnerFullScope && accessContext.Principal.Kind != PrincipalKind.Owner)
+        if (serverAuthorizationScope.IsOwnerFullScope && principal.Kind != PrincipalKind.Owner)
         {
             return Reject(MemoryRejectReason.Unauthorized);
         }
 
-        if (requestedScope.IsWildcardAuthorizedOnly)
+        // 步骤 2｜Owner 专属操作门禁
+        if (IsOwnerOnlyOperation(operation) && principal.Kind != PrincipalKind.Owner)
         {
-            // 仅只读召回/历史/导出支持省略 spaceIds 的泛搜；写与管理操作必须显式指定单一空间
-            if (operation is not (MemoryAccessOperation.Recall or MemoryAccessOperation.ReadHistory or MemoryAccessOperation.Export))
-            {
-                return Reject(MemoryRejectReason.EmptySpaceSelection);
-            }
+            return Reject(MemoryRejectReason.OwnerOnlyOperationForbidden, GetRequiredCapabilities(operation)[0]);
+        }
 
-            if (serverAuthorizationScope.IsOwnerFullScope)
+        // 步骤 3｜模块启用状态与有效能力上限门禁
+        foreach (var requiredCap in GetRequiredCapabilities(operation))
+        {
+            if (!CapabilityFormat.IsValid(requiredCap) || !capabilities.Contains(requiredCap))
             {
-                // 未收窄 Owner 泛搜明确标记 AllOwned；收窄后明确标记 ExplicitSet（无匹配空间时为空 ExplicitSet，绝不解释为全库）
-                if (!accessContext.Scope.AllowAllOwnedByPrincipal)
+                return Reject(MemoryRejectReason.ForbiddenCapability, requiredCap);
+            }
+        }
+
+        // 保留既有 Owner 专用分支：严禁将非 Owner 的 space_grants / AllMembersCommonSpaceIds 规则套用到 Owner
+        if (serverAuthorizationScope.IsOwnerFullScope && principal.Kind == PrincipalKind.Owner)
+        {
+            if (requestedScope.IsWildcardAuthorizedOnly)
+            {
+                if (operation is not (MemoryAccessOperation.Recall or MemoryAccessOperation.ReadHistory or MemoryAccessOperation.Export))
                 {
-                    var narrowedOwnerSpaces = accessContext.Scope.AllowedResourceIds
+                    return Reject(MemoryRejectReason.EmptySpaceSelection);
+                }
+
+                // 未收窄 Owner 泛搜明确标记 AllOwned；收窄后明确标记 ExplicitSet（空集恒表示 0 空间，绝不解释为全库或穿透公共默认）
+                if (hostScope.Mode == ResourceScopeMode.ExplicitSet)
+                {
+                    var narrowedOwnerSpaces = hostScope.AllowedResourceIds
                         .Select(raw => SpaceId.TryParse(raw, out var sid) ? (SpaceId?)sid : null)
                         .Where(sid => sid.HasValue)
                         .Select(sid => sid!.Value)
@@ -418,9 +568,53 @@ public static class MemorySpaceAuthorizationPolicy
                     ImmutableArray<SpaceId>.Empty);
             }
 
-            var authorizedWildcardSpaces = serverAuthorizationScope.SpaceGrants.Values
-                .Where(g => HasSpacePermission(g, operation) && accessContext.AllowsResource(g.SpaceId.Value))
-                .Select(g => g.SpaceId)
+            foreach (var targetSpace in requestedScope.RequestedSpaceIds)
+            {
+                if (!hostScope.AllowsResource(targetSpace.Value))
+                {
+                    return Reject(MemoryRejectReason.SpaceAccessDenied);
+                }
+            }
+
+            return new MemorySpaceAuthorizationCheckResult(
+                true,
+                null,
+                AuthorizedSpaceScopeMode.ExplicitSet,
+                requestedScope.RequestedSpaceIds);
+        }
+
+        // 步骤 4～6｜非 Owner 主体：Host 资源上限 ∩ Memory 空间级裁决（Deny > 显式 Allow > 无行公共默认）
+        if (requestedScope.IsWildcardAuthorizedOnly)
+        {
+            // 仅只读召回/历史/导出支持省略 spaceIds 的泛搜；写与管理操作必须显式指定单一空间
+            if (operation is not (MemoryAccessOperation.Recall or MemoryAccessOperation.ReadHistory or MemoryAccessOperation.Export))
+            {
+                return Reject(MemoryRejectReason.EmptySpaceSelection);
+            }
+
+            // 步骤 4｜Host 显式空集（DenyAll）优先返回空集
+            if (hostScope.IsExplicitEmpty)
+            {
+                return new MemorySpaceAuthorizationCheckResult(
+                    true,
+                    null,
+                    AuthorizedSpaceScopeMode.ExplicitSet,
+                    ImmutableArray<SpaceId>.Empty);
+            }
+
+            var candidateSpaces = new HashSet<SpaceId>(serverAuthorizationScope.SpaceGrants.Keys);
+            if (IsEligibleForAllMembersCommonDefault(principal.Kind, operation))
+            {
+                foreach (var commonSpace in serverAuthorizationScope.AllMembersCommonSpaceIds)
+                {
+                    candidateSpaces.Add(commonSpace);
+                }
+            }
+
+            var authorizedWildcardSpaces = candidateSpaces
+                .Where(spaceId =>
+                    HasNonOwnerSpacePermission(principal.Kind, serverAuthorizationScope, spaceId, operation)
+                    && hostScope.AllowsResource(spaceId.Value))
                 .OrderBy(sid => sid.Value, StringComparer.Ordinal)
                 .ToImmutableArray();
 
@@ -431,21 +625,15 @@ public static class MemorySpaceAuthorizationPolicy
                 authorizedWildcardSpaces);
         }
 
-        // 显式空间范围：执行全量预检，任一未授权或越界即整次拒绝（绝不部分返回、绝不区分不存在与无权）
+        // 显式空间范围：全量预检，任一空间被 Host 范围或 Memory 规则拒绝即整单 403 SpaceAccessDenied（零部分返回）
         foreach (var targetSpace in requestedScope.RequestedSpaceIds)
         {
-            if (!accessContext.AllowsResource(targetSpace.Value))
+            if (!hostScope.AllowsResource(targetSpace.Value))
             {
                 return Reject(MemoryRejectReason.SpaceAccessDenied);
             }
 
-            if (serverAuthorizationScope.IsOwnerFullScope)
-            {
-                continue;
-            }
-
-            if (!serverAuthorizationScope.SpaceGrants.TryGetValue(targetSpace, out var grant)
-                || !HasSpacePermission(grant, operation))
+            if (!HasNonOwnerSpacePermission(principal.Kind, serverAuthorizationScope, targetSpace, operation))
             {
                 return Reject(MemoryRejectReason.SpaceAccessDenied);
             }
@@ -485,6 +673,11 @@ public static class MemorySpaceAuthorizationPolicy
         }
 
         if (!sourceSpaceId.IsValid || !targetMemorySpaceId.IsValid)
+        {
+            return SourceAvailability.Restricted;
+        }
+
+        if (!accessContext.Scope.IsCompatibleWithPrincipalKind(accessContext.Principal.Kind))
         {
             return SourceAvailability.Restricted;
         }
@@ -553,6 +746,11 @@ public static class MemorySpaceAuthorizationPolicy
         ArgumentNullException.ThrowIfNull(serverAuthorizationScope);
 
         if (!Enum.IsDefined(derivationMode))
+        {
+            return false;
+        }
+
+        if (!accessContext.Scope.IsCompatibleWithPrincipalKind(accessContext.Principal.Kind))
         {
             return false;
         }
@@ -638,7 +836,39 @@ public static class MemorySpaceAuthorizationPolicy
             _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, "Unsupported memory operation.")
         };
 
-    private static bool HasSpacePermission(MemorySpacePermission grant, MemoryAccessOperation operation) =>
+    private static bool IsEligibleForAllMembersCommonDefault(PrincipalKind principalKind, MemoryAccessOperation operation) =>
+        principalKind is PrincipalKind.Agent or PrincipalKind.Service
+        && operation is MemoryAccessOperation.Recall or MemoryAccessOperation.Propose;
+
+    /// <summary>
+    /// 非 Owner 空间级裁决（严格短路优先级：5a 显式 Deny > 5b 显式 Allow [绝不与公共默认取并集] > 5c 无行按操作公共默认）。
+    /// </summary>
+    private static bool HasNonOwnerSpacePermission(
+        PrincipalKind principalKind,
+        MemorySpaceAuthorizationScope scope,
+        SpaceId spaceId,
+        MemoryAccessOperation operation)
+    {
+        if (scope.SpaceGrants.TryGetValue(spaceId, out var grant))
+        {
+            if (grant.Effect == SpaceGrantEffect.Deny)
+            {
+                return false;
+            }
+
+            if (grant.Effect != SpaceGrantEffect.Allow)
+            {
+                return false;
+            }
+
+            return HasExplicitAllowPermission(grant, operation);
+        }
+
+        return IsEligibleForAllMembersCommonDefault(principalKind, operation)
+               && scope.AllMembersCommonSpaceIds.Contains(spaceId);
+    }
+
+    private static bool HasExplicitAllowPermission(MemorySpacePermission grant, MemoryAccessOperation operation) =>
         operation switch
         {
             MemoryAccessOperation.Recall => grant.CanRead,
@@ -654,16 +884,14 @@ public static class MemorySpaceAuthorizationPolicy
         MemorySpaceAuthorizationScope scope,
         SpaceId spaceId) =>
         accessContext.AllowsResource(spaceId.Value)
-        && scope.SpaceGrants.TryGetValue(spaceId, out var grant)
-        && grant.CanRead;
+        && HasNonOwnerSpacePermission(accessContext.Principal.Kind, scope, spaceId, MemoryAccessOperation.Recall);
 
     private static bool HasSourceReadPermission(
         AccessContext accessContext,
         MemorySpaceAuthorizationScope scope,
         SpaceId spaceId) =>
         accessContext.AllowsResource(spaceId.Value)
-        && scope.SpaceGrants.TryGetValue(spaceId, out var grant)
-        && grant.CanReadSource;
+        && HasNonOwnerSpacePermission(accessContext.Principal.Kind, scope, spaceId, MemoryAccessOperation.ReadSourceExcerpt);
 }
 
 /// <summary>

@@ -69,18 +69,44 @@ public sealed class StorageInitializationException : IOException
     }
 }
 
+public sealed record HostEffectiveResourceScopeDto(
+    [property: JsonPropertyName("mode")] string Mode,
+    [property: JsonPropertyName("resourceIds")] IReadOnlyList<string> ResourceIds);
+
+public sealed record HostWideningAffectedCredentialDto(
+    [property: JsonPropertyName("credentialId")] string CredentialId,
+    [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("tokenPrefix")] string TokenPrefix,
+    [property: JsonPropertyName("expiresAtUtc")] DateTimeOffset? ExpiresAtUtc,
+    [property: JsonPropertyName("effectiveBefore")] HostEffectiveResourceScopeDto EffectiveBefore,
+    [property: JsonPropertyName("effectiveAfter")] HostEffectiveResourceScopeDto EffectiveAfter);
+
+public sealed record HostWideningConfirmationDetails(
+    long IdentityVersion,
+    string? WideningConfirmationDigest,
+    string TargetResourceRestrictionMode,
+    IReadOnlyList<string> TargetAllowedResourceIds,
+    IReadOnlyList<HostWideningAffectedCredentialDto> AffectedCredentials);
+
 public sealed class HostIdentityDomainException : InvalidOperationException
 {
     public int StatusCode { get; }
     public string ErrorCode { get; }
     public string? OffendingValue { get; }
+    public HostWideningConfirmationDetails? WideningDetails { get; }
 
-    public HostIdentityDomainException(int statusCode, string errorCode, string message, string? offendingValue = null)
+    public HostIdentityDomainException(
+        int statusCode,
+        string errorCode,
+        string message,
+        string? offendingValue = null,
+        HostWideningConfirmationDetails? wideningDetails = null)
         : base(message)
     {
         StatusCode = statusCode;
         ErrorCode = errorCode;
         OffendingValue = offendingValue;
+        WideningDetails = wideningDetails;
     }
 }
 
@@ -90,8 +116,10 @@ public sealed record HostIdentityRecord(
     string DisplayName,
     string? RoleTag,
     ImmutableArray<string> AllowedCapabilities,
+    ResourceScopeMode ResourceRestrictionMode,
     ImmutableArray<string> AllowedResourceIds,
     bool IsEnabled,
+    long IdentityVersion,
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset UpdatedAtUtc);
 
@@ -161,7 +189,8 @@ public sealed record CanonicalHostIdentityItem(
     [property: JsonPropertyName("allowedResourceIds"), JsonRequired] IReadOnlyList<string> AllowedResourceIds,
     [property: JsonPropertyName("isEnabled"), JsonRequired] bool IsEnabled,
     [property: JsonPropertyName("createdAtUtc"), JsonRequired] string CreatedAtUtc,
-    [property: JsonPropertyName("updatedAtUtc"), JsonRequired] string UpdatedAtUtc);
+    [property: JsonPropertyName("updatedAtUtc"), JsonRequired] string UpdatedAtUtc,
+    [property: JsonPropertyName("resourceRestrictionMode"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResourceRestrictionMode = null);
 
 public sealed record CanonicalHostIdentityExportDocument(
     [property: JsonPropertyName("module"), JsonRequired] string Module,
@@ -198,6 +227,30 @@ internal sealed class HostIdentityMigrationV1 : IModuleMigration
                 updated_at_utc TEXT NOT NULL
             );
             """, Array.Empty<SqlParam>(), ct).ConfigureAwait(false);
+    }
+}
+
+internal sealed class HostIdentityMigrationV2 : IModuleMigration
+{
+    public DbMigrationVersion Version => new(2);
+    public string Description => "Add explicit resource_restriction_mode (zero widening default explicit_set) and identity_version v2";
+
+    public async Task ApplyAsync(ISqlTransactionSession session, CancellationToken ct = default)
+    {
+        await session.ExecuteNonQueryAsync(
+            "ALTER TABLE identities ADD COLUMN resource_restriction_mode TEXT NOT NULL DEFAULT 'explicit_set';",
+            Array.Empty<SqlParam>(),
+            ct).ConfigureAwait(false);
+
+        await session.ExecuteNonQueryAsync(
+            "ALTER TABLE identities ADD COLUMN identity_version INTEGER NOT NULL DEFAULT 1;",
+            Array.Empty<SqlParam>(),
+            ct).ConfigureAwait(false);
+
+        await session.ExecuteNonQueryAsync(
+            "UPDATE identities SET resource_restriction_mode = 'owner_all_owned' WHERE principal_kind = 'Owner';",
+            Array.Empty<SqlParam>(),
+            ct).ConfigureAwait(false);
     }
 }
 
@@ -292,6 +345,132 @@ internal static class HostIdentitySerializationHelpers
         return Convert.ToHexStringLower(hash);
     }
 
+    public const string WireModeOwnerAllOwned = "owner_all_owned";
+    public const string WireModeUnrestrictedByHost = "unrestricted_by_host";
+    public const string WireModeExplicitSet = "explicit_set";
+
+    private static readonly FrozenSet<string> ExpectedV1IdentityColumns = new[]
+    {
+        "principal_id",
+        "principal_kind",
+        "display_name",
+        "role_tag",
+        "allowed_capabilities_json",
+        "allowed_resource_ids_json",
+        "is_enabled",
+        "created_at_utc",
+        "updated_at_utc"
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly FrozenSet<string> ExpectedV2IdentityColumns = ExpectedV1IdentityColumns
+        .Concat(new[] { "resource_restriction_mode", "identity_version" })
+        .ToFrozenSet(StringComparer.Ordinal);
+
+    public static string ToWireMode(ResourceScopeMode mode) => mode switch
+    {
+        ResourceScopeMode.OwnerAllOwned => WireModeOwnerAllOwned,
+        ResourceScopeMode.UnrestrictedByHost => WireModeUnrestrictedByHost,
+        ResourceScopeMode.ExplicitSet => WireModeExplicitSet,
+        _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unsupported ResourceScopeMode.")
+    };
+
+    public static bool TryParseStoredWireMode(string? raw, out ResourceScopeMode mode)
+    {
+        switch (raw)
+        {
+            case WireModeOwnerAllOwned:
+                mode = ResourceScopeMode.OwnerAllOwned;
+                return true;
+            case WireModeUnrestrictedByHost:
+                mode = ResourceScopeMode.UnrestrictedByHost;
+                return true;
+            case WireModeExplicitSet:
+                mode = ResourceScopeMode.ExplicitSet;
+                return true;
+            default:
+                mode = default;
+                return false;
+        }
+    }
+
+    public static bool TryParseAgentApiWireMode(string? raw, out ResourceScopeMode mode)
+    {
+        switch (raw)
+        {
+            case WireModeUnrestrictedByHost:
+                mode = ResourceScopeMode.UnrestrictedByHost;
+                return true;
+            case WireModeExplicitSet:
+                mode = ResourceScopeMode.ExplicitSet;
+                return true;
+            default:
+                mode = default;
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// 在只读快照上交叉核验 __owncore_migrations 最高版本与 PRAGMA table_info(identities) 列结构，
+    /// 仅放行真实 V1（版本 1 且精确 9 列）与 V2（版本 2 且精确 11 列）；未知或矛盾版本一律 Fail-Closed。
+    /// </summary>
+    public static async Task<int> DetectAndValidateHostIdentitySchemaVersionAsync(
+        IModuleReadOnlySnapshotReader reader,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+
+        var migTableCount = await reader.QueryAsync(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='__owncore_migrations';",
+            Array.Empty<SqlParam>(),
+            r => r.GetInt64(0),
+            ct).ConfigureAwait(false);
+
+        if (migTableCount.Count != 1 || migTableCount[0] != 1)
+        {
+            throw new InvalidOperationException(
+                "host-identity database is missing required '__owncore_migrations' version table.");
+        }
+
+        var maxVersionRows = await reader.QueryAsync(
+            "SELECT COALESCE(MAX(version), 0) FROM __owncore_migrations;",
+            Array.Empty<SqlParam>(),
+            r => r.GetInt32(0),
+            ct).ConfigureAwait(false);
+
+        var maxVersion = maxVersionRows.Count == 1 ? maxVersionRows[0] : 0;
+        if (maxVersion is not (1 or 2))
+        {
+            throw new InvalidOperationException(
+                $"Unsupported or unknown host-identity migration version '{maxVersion}' in '__owncore_migrations' (expected 1 or 2).");
+        }
+
+        var columns = await reader.QueryAsync(
+            "PRAGMA table_info(identities);",
+            Array.Empty<SqlParam>(),
+            r => r.GetString(1),
+            ct).ConfigureAwait(false);
+
+        var colSet = columns.ToHashSet(StringComparer.Ordinal);
+        if (maxVersion == 1)
+        {
+            if (columns.Count != ExpectedV1IdentityColumns.Count || !colSet.SetEquals(ExpectedV1IdentityColumns))
+            {
+                throw new InvalidOperationException(
+                    $"Contradictory host-identity V1 schema: __owncore_migrations reports version 1, but identities has {columns.Count} columns ({string.Join(", ", columns)}).");
+            }
+
+            return 1;
+        }
+
+        if (columns.Count != ExpectedV2IdentityColumns.Count || !colSet.SetEquals(ExpectedV2IdentityColumns))
+        {
+            throw new InvalidOperationException(
+                $"Contradictory host-identity V2 schema: __owncore_migrations reports version 2, but identities has {columns.Count} columns ({string.Join(", ", columns)}).");
+        }
+
+        return 2;
+    }
+
     public static bool IsStorageIoOrSqliteFailure(Exception ex) =>
         ex is UnauthorizedAccessException or IOException
         || string.Equals(ex.GetType().FullName, "Microsoft.Data.Sqlite.SqliteException", StringComparison.Ordinal);
@@ -304,7 +483,8 @@ public sealed class HostIdentityStore
 {
     public static readonly IReadOnlyList<IModuleMigration> Migrations = new IModuleMigration[]
     {
-        new HostIdentityMigrationV1()
+        new HostIdentityMigrationV1(),
+        new HostIdentityMigrationV2()
     };
 
     private readonly IModuleSqlExecutor<HostIdentityStorageMarker> _sql;
@@ -355,8 +535,10 @@ public sealed class HostIdentityStore
                     allowed_resource_ids_json,
                     is_enabled,
                     created_at_utc,
-                    updated_at_utc
-                ) VALUES (@pid, @kind, @name, @role, @caps, @res, 1, @created, @updated);
+                    updated_at_utc,
+                    resource_restriction_mode,
+                    identity_version
+                ) VALUES (@pid, @kind, @name, @role, @caps, @res, 1, @created, @updated, @mode, 1);
                 """,
                 new[]
                 {
@@ -367,7 +549,8 @@ public sealed class HostIdentityStore
                     new SqlParam("@caps", "[]"),
                     new SqlParam("@res", "[]"),
                     new SqlParam("@created", nowIso),
-                    new SqlParam("@updated", nowIso)
+                    new SqlParam("@updated", nowIso),
+                    new SqlParam("@mode", HostIdentitySerializationHelpers.WireModeOwnerAllOwned)
                 },
                 token).ConfigureAwait(false);
 
@@ -399,7 +582,8 @@ public sealed class HostIdentityStore
         _sql.QueryAsync("""
             SELECT principal_id, principal_kind, display_name, role_tag,
                    allowed_capabilities_json, allowed_resource_ids_json,
-                   is_enabled, created_at_utc, updated_at_utc
+                   is_enabled, created_at_utc, updated_at_utc,
+                   resource_restriction_mode, identity_version
             FROM identities
             ORDER BY CASE WHEN principal_kind = 'Owner' THEN 0 ELSE 1 END, created_at_utc ASC, principal_id ASC;
             """,
@@ -412,7 +596,8 @@ public sealed class HostIdentityStore
         var rows = await _sql.QueryAsync("""
             SELECT principal_id, principal_kind, display_name, role_tag,
                    allowed_capabilities_json, allowed_resource_ids_json,
-                   is_enabled, created_at_utc, updated_at_utc
+                   is_enabled, created_at_utc, updated_at_utc,
+                   resource_restriction_mode, identity_version
             FROM identities
             WHERE principal_id = @pid;
             """,
@@ -426,14 +611,28 @@ public sealed class HostIdentityStore
         string displayName,
         string? roleTag,
         IReadOnlyList<string> allowedCapabilities,
+        ResourceScopeMode resourceRestrictionMode,
         IReadOnlyList<string> allowedResourceIds,
         CancellationToken ct = default)
     {
+        if (resourceRestrictionMode is not (ResourceScopeMode.UnrestrictedByHost or ResourceScopeMode.ExplicitSet))
+        {
+            throw new ArgumentOutOfRangeException(nameof(resourceRestrictionMode), "Agent identity only allows UnrestrictedByHost or ExplicitSet.");
+        }
+
+        if (resourceRestrictionMode == ResourceScopeMode.UnrestrictedByHost && allowedResourceIds.Count > 0)
+        {
+            throw new ArgumentException("UnrestrictedByHost identity cannot carry explicit allowedResourceIds.", nameof(allowedResourceIds));
+        }
+
         var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();
         var nowIso = nowUtc.ToString("O");
         var principalId = IdentifierFormat.NewPrefixedVersion7Value(HostIdentityConstants.AgentIdPrefix);
         var sortedCaps = allowedCapabilities.OrderBy(c => c, StringComparer.Ordinal).ToArray();
-        var sortedResources = allowedResourceIds.OrderBy(r => r, StringComparer.Ordinal).ToArray();
+        var sortedResources = resourceRestrictionMode == ResourceScopeMode.UnrestrictedByHost
+            ? Array.Empty<string>()
+            : allowedResourceIds.OrderBy(r => r, StringComparer.Ordinal).ToArray();
+        var wireMode = HostIdentitySerializationHelpers.ToWireMode(resourceRestrictionMode);
 
         await _sql.ExecuteInTransactionAsync(async (session, token) =>
         {
@@ -447,8 +646,10 @@ public sealed class HostIdentityStore
                     allowed_resource_ids_json,
                     is_enabled,
                     created_at_utc,
-                    updated_at_utc
-                ) VALUES (@pid, @kind, @name, @role, @caps, @res, 1, @created, @updated);
+                    updated_at_utc,
+                    resource_restriction_mode,
+                    identity_version
+                ) VALUES (@pid, @kind, @name, @role, @caps, @res, 1, @created, @updated, @mode, 1);
                 """,
                 new[]
                 {
@@ -459,7 +660,8 @@ public sealed class HostIdentityStore
                     new SqlParam("@caps", HostIdentitySerializationHelpers.SerializeStringList(sortedCaps)),
                     new SqlParam("@res", HostIdentitySerializationHelpers.SerializeStringList(sortedResources)),
                     new SqlParam("@created", nowIso),
-                    new SqlParam("@updated", nowIso)
+                    new SqlParam("@updated", nowIso),
+                    new SqlParam("@mode", wireMode)
                 },
                 token).ConfigureAwait(false);
             return 0;
@@ -471,8 +673,10 @@ public sealed class HostIdentityStore
             displayName,
             roleTag,
             sortedCaps.ToImmutableArray(),
+            resourceRestrictionMode,
             sortedResources.ToImmutableArray(),
             IsEnabled: true,
+            IdentityVersion: 1,
             nowUtc,
             nowUtc);
     }
@@ -482,21 +686,36 @@ public sealed class HostIdentityStore
         string displayName,
         string? roleTag,
         IReadOnlyList<string> allowedCapabilities,
+        ResourceScopeMode resourceRestrictionMode,
         IReadOnlyList<string> allowedResourceIds,
         bool isEnabled,
         CancellationToken ct = default)
     {
+        if (resourceRestrictionMode is not (ResourceScopeMode.UnrestrictedByHost or ResourceScopeMode.ExplicitSet))
+        {
+            throw new ArgumentOutOfRangeException(nameof(resourceRestrictionMode), "Agent identity only allows UnrestrictedByHost or ExplicitSet.");
+        }
+
+        if (resourceRestrictionMode == ResourceScopeMode.UnrestrictedByHost && allowedResourceIds.Count > 0)
+        {
+            throw new ArgumentException("UnrestrictedByHost identity cannot carry explicit allowedResourceIds.", nameof(allowedResourceIds));
+        }
+
         var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();
         var nowIso = nowUtc.ToString("O");
         var sortedCaps = allowedCapabilities.OrderBy(c => c, StringComparer.Ordinal).ToArray();
-        var sortedResources = allowedResourceIds.OrderBy(r => r, StringComparer.Ordinal).ToArray();
+        var sortedResources = resourceRestrictionMode == ResourceScopeMode.UnrestrictedByHost
+            ? Array.Empty<string>()
+            : allowedResourceIds.OrderBy(r => r, StringComparer.Ordinal).ToArray();
+        var wireMode = HostIdentitySerializationHelpers.ToWireMode(resourceRestrictionMode);
 
         return await _sql.ExecuteInTransactionAsync(async (session, token) =>
         {
             var existingRows = await session.QueryAsync("""
                 SELECT principal_id, principal_kind, display_name, role_tag,
                        allowed_capabilities_json, allowed_resource_ids_json,
-                       is_enabled, created_at_utc, updated_at_utc
+                       is_enabled, created_at_utc, updated_at_utc,
+                       resource_restriction_mode, identity_version
                 FROM identities
                 WHERE principal_id = @pid;
                 """,
@@ -518,13 +737,16 @@ public sealed class HostIdentityStore
                     "Owner identity cannot be modified or disabled via Agent management endpoints.");
             }
 
+            var nextVersion = existing.IdentityVersion + 1;
             await session.ExecuteNonQueryAsync("""
                 UPDATE identities
                 SET display_name = @name,
                     role_tag = @role,
                     allowed_capabilities_json = @caps,
                     allowed_resource_ids_json = @res,
+                    resource_restriction_mode = @mode,
                     is_enabled = @enabled,
+                    identity_version = @ver,
                     updated_at_utc = @updated
                 WHERE principal_id = @pid;
                 """,
@@ -534,7 +756,9 @@ public sealed class HostIdentityStore
                     new SqlParam("@role", roleTag),
                     new SqlParam("@caps", HostIdentitySerializationHelpers.SerializeStringList(sortedCaps)),
                     new SqlParam("@res", HostIdentitySerializationHelpers.SerializeStringList(sortedResources)),
+                    new SqlParam("@mode", wireMode),
                     new SqlParam("@enabled", isEnabled ? 1 : 0),
+                    new SqlParam("@ver", nextVersion),
                     new SqlParam("@updated", nowIso),
                     new SqlParam("@pid", principalId)
                 },
@@ -545,8 +769,10 @@ public sealed class HostIdentityStore
                 DisplayName = displayName,
                 RoleTag = roleTag,
                 AllowedCapabilities = sortedCaps.ToImmutableArray(),
+                ResourceRestrictionMode = resourceRestrictionMode,
                 AllowedResourceIds = sortedResources.ToImmutableArray(),
                 IsEnabled = isEnabled,
+                IdentityVersion = nextVersion,
                 UpdatedAtUtc = nowUtc
             };
         }, ct).ConfigureAwait(false);
@@ -562,7 +788,8 @@ public sealed class HostIdentityStore
             var existingRows = await session.QueryAsync("""
                 SELECT principal_id, principal_kind, display_name, role_tag,
                        allowed_capabilities_json, allowed_resource_ids_json,
-                       is_enabled, created_at_utc, updated_at_utc
+                       is_enabled, created_at_utc, updated_at_utc,
+                       resource_restriction_mode, identity_version
                 FROM identities
                 WHERE principal_id = @pid;
                 """,
@@ -584,31 +811,64 @@ public sealed class HostIdentityStore
                     "Owner identity cannot be disabled.");
             }
 
+            var nextVersion = existing.IdentityVersion + 1;
             await session.ExecuteNonQueryAsync(
-                "UPDATE identities SET is_enabled = @enabled, updated_at_utc = @updated WHERE principal_id = @pid;",
+                "UPDATE identities SET is_enabled = @enabled, identity_version = @ver, updated_at_utc = @updated WHERE principal_id = @pid;",
                 new[]
                 {
                     new SqlParam("@enabled", isEnabled ? 1 : 0),
+                    new SqlParam("@ver", nextVersion),
                     new SqlParam("@updated", nowIso),
                     new SqlParam("@pid", principalId)
                 },
                 token).ConfigureAwait(false);
 
-            return existing with { IsEnabled = isEnabled, UpdatedAtUtc = nowUtc };
+            return existing with { IsEnabled = isEnabled, IdentityVersion = nextVersion, UpdatedAtUtc = nowUtc };
         }, ct).ConfigureAwait(false);
     }
 
     private static HostIdentityRecord MapIdentity(System.Data.IDataRecord r)
     {
         var kind = Enum.Parse<PrincipalKind>(r.GetString(1), ignoreCase: false);
+        var resources = HostIdentitySerializationHelpers.DeserializeStringList(r.GetString(5));
+        var rawMode = r.GetString(9);
+        if (!HostIdentitySerializationHelpers.TryParseStoredWireMode(rawMode, out var mode))
+        {
+            throw new InvalidOperationException($"Invalid stored resource_restriction_mode '{rawMode}' for principal '{r.GetString(0)}'.");
+        }
+
+        if (kind == PrincipalKind.Owner)
+        {
+            if (mode != ResourceScopeMode.OwnerAllOwned || resources.Length > 0)
+            {
+                throw new InvalidOperationException($"Invalid Owner resource restriction invariant for '{r.GetString(0)}'.");
+            }
+        }
+        else
+        {
+            if (mode == ResourceScopeMode.OwnerAllOwned
+                || (mode == ResourceScopeMode.UnrestrictedByHost && resources.Length > 0))
+            {
+                throw new InvalidOperationException($"Invalid non-Owner resource restriction invariant for '{r.GetString(0)}'.");
+            }
+        }
+
+        var version = r.GetInt64(10);
+        if (version < 1)
+        {
+            throw new InvalidOperationException($"Invalid identity_version '{version}' for principal '{r.GetString(0)}'.");
+        }
+
         return new HostIdentityRecord(
             PrincipalId: r.GetString(0),
             PrincipalKind: kind,
             DisplayName: r.GetString(2),
             RoleTag: r.IsDBNull(3) ? null : r.GetString(3),
             AllowedCapabilities: HostIdentitySerializationHelpers.DeserializeStringList(r.GetString(4)),
-            AllowedResourceIds: HostIdentitySerializationHelpers.DeserializeStringList(r.GetString(5)),
+            ResourceRestrictionMode: mode,
+            AllowedResourceIds: resources,
             IsEnabled: r.GetInt64(6) != 0,
+            IdentityVersion: version,
             CreatedAtUtc: HostIdentitySerializationHelpers.ParseUtcTimestamp(r.GetString(7)),
             UpdatedAtUtc: HostIdentitySerializationHelpers.ParseUtcTimestamp(r.GetString(8)));
     }
@@ -710,6 +970,41 @@ public sealed class HostAuthStore
             new[] { new SqlParam("@pid", principalId) },
             MapCredential,
             ct);
+
+    public async Task<AgentCredentialRecord?> GetCredentialByIdAsync(string credentialId, CancellationToken ct = default)
+    {
+        var rows = await _sql.QueryAsync("""
+            SELECT credential_id, principal_id, label, token_prefix, token_hash_sha256,
+                   capability_ceiling_json, resource_scope_ids_json,
+                   expires_at_utc, revoked_at_utc, rotated_from_credential_id,
+                   created_at_utc, last_used_at_utc
+            FROM agent_credentials
+            WHERE credential_id = @cid;
+            """,
+            new[] { new SqlParam("@cid", credentialId) },
+            MapCredential,
+            ct).ConfigureAwait(false);
+        return rows.Count > 0 ? rows[0] : null;
+    }
+
+    public async Task<AgentCredentialRecord?> GetCredentialForPrincipalAsync(
+        string principalId,
+        string credentialId,
+        CancellationToken ct = default)
+    {
+        var rows = await _sql.QueryAsync("""
+            SELECT credential_id, principal_id, label, token_prefix, token_hash_sha256,
+                   capability_ceiling_json, resource_scope_ids_json,
+                   expires_at_utc, revoked_at_utc, rotated_from_credential_id,
+                   created_at_utc, last_used_at_utc
+            FROM agent_credentials
+            WHERE credential_id = @cid AND principal_id = @pid;
+            """,
+            new[] { new SqlParam("@cid", credentialId), new SqlParam("@pid", principalId) },
+            MapCredential,
+            ct).ConfigureAwait(false);
+        return rows.Count > 0 ? rows[0] : null;
+    }
 
     public async Task<AgentCredentialRecord?> FindByRawTokenAsync(string rawToken, CancellationToken ct = default)
     {
@@ -1085,6 +1380,7 @@ public sealed class HostIdentityAndCredentialService
     private readonly IReadOnlyList<IPrincipalModuleAuthorizationSummaryProvider> _summaryProviders;
     private readonly TimeProvider _timeProvider;
     private readonly OwnCoreAuditLogger _auditLogger;
+    private readonly SemaphoreSlim _mutationLock = new(1, 1);
 
     public HostIdentityAndCredentialService(
         HostIdentityStore identityStore,
@@ -1106,6 +1402,115 @@ public sealed class HostIdentityAndCredentialService
 
     public IReadOnlyList<string> GetAvailableAgentCapabilities() =>
         _capabilityCatalog.AgentGrantableCapabilities.OrderBy(c => c, StringComparer.Ordinal).ToArray();
+
+    internal static ResourceScope ComputeIdentityResourceScope(HostIdentityRecord identity)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        if (identity.PrincipalKind == PrincipalKind.Owner)
+        {
+            return ResourceScope.AllOwned;
+        }
+
+        return identity.ResourceRestrictionMode switch
+        {
+            ResourceScopeMode.UnrestrictedByHost => ResourceScope.UnrestrictedByHost,
+            ResourceScopeMode.ExplicitSet => identity.AllowedResourceIds.IsEmpty
+                ? ResourceScope.Empty
+                : ResourceScope.Explicit(identity.AllowedResourceIds),
+            _ => throw new InvalidOperationException(
+                $"Invalid non-Owner ResourceRestrictionMode '{identity.ResourceRestrictionMode}' on identity '{identity.PrincipalId}'.")
+        };
+    }
+
+    internal static ResourceScope ComputeCredentialEffectiveScope(
+        ResourceScope identityScope,
+        ImmutableArray<string>? credentialResourceScopeIds)
+    {
+        ArgumentNullException.ThrowIfNull(identityScope);
+        if (!credentialResourceScopeIds.HasValue)
+        {
+            return identityScope;
+        }
+
+        var credScope = credentialResourceScopeIds.Value.IsEmpty
+            ? ResourceScope.Empty
+            : ResourceScope.Explicit(credentialResourceScopeIds.Value);
+        return identityScope.Intersect(credScope);
+    }
+
+    internal static bool IsEffectiveScopeWidened(ResourceScope before, ResourceScope after)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+
+        if (before.Mode == ResourceScopeMode.UnrestrictedByHost)
+        {
+            return false;
+        }
+
+        if (after.Mode == ResourceScopeMode.UnrestrictedByHost)
+        {
+            return true;
+        }
+
+        if (before.Mode == ResourceScopeMode.ExplicitSet && after.Mode == ResourceScopeMode.ExplicitSet)
+        {
+            return after.AllowedResourceIds.Any(id => !before.AllowedResourceIds.Contains(id));
+        }
+
+        throw new InvalidOperationException($"Unsupported widening comparison: {before.Mode} -> {after.Mode}.");
+    }
+
+    internal static string ComputeWideningConfirmationDigest(
+        string principalId,
+        long identityVersion,
+        ResourceScopeMode targetMode,
+        IReadOnlyList<string> sortedTargetResourceIds,
+        IReadOnlyList<HostWideningAffectedCredentialDto> sortedAffectedCredentials)
+    {
+        var canonical = new
+        {
+            schema = "owncore.host.widening_confirm.v1",
+            principalId,
+            identityVersion,
+            targetMode = HostIdentitySerializationHelpers.ToWireMode(targetMode),
+            targetResourceIds = sortedTargetResourceIds,
+            affectedCredentials = sortedAffectedCredentials
+                .OrderBy(c => c.CredentialId, StringComparer.Ordinal)
+                .Select(c => new
+                {
+                    credentialId = c.CredentialId,
+                    beforeMode = c.EffectiveBefore.Mode,
+                    beforeResourceIds = c.EffectiveBefore.ResourceIds,
+                    afterMode = c.EffectiveAfter.Mode,
+                    afterResourceIds = c.EffectiveAfter.ResourceIds
+                })
+                .ToArray()
+        };
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(canonical);
+        return Convert.ToHexStringLower(SHA256.HashData(bytes));
+    }
+
+    internal FrozenSet<string> ComputeEffectiveAgentCapabilities(
+        HostIdentityRecord identity,
+        AgentCredentialRecord? credential = null)
+    {
+        var identityCapSet = identity.AllowedCapabilities.ToHashSet(StringComparer.Ordinal);
+        if (credential is null)
+        {
+            return _capabilityCatalog.AgentGrantableCapabilities
+                .Where(identityCapSet.Contains)
+                .ToFrozenSet(StringComparer.Ordinal);
+        }
+
+        var credentialCapSet = credential.CapabilityCeiling.ToHashSet(StringComparer.Ordinal);
+        return _capabilityCatalog.AgentGrantableCapabilities
+            .Where(c => identityCapSet.Contains(c) && credentialCapSet.Contains(c))
+            .ToFrozenSet(StringComparer.Ordinal);
+    }
+
+    internal FrozenSet<string> GetOwnerEffectiveCapabilities() =>
+        _capabilityCatalog.OwnerAutoGrantedCapabilities;
 
     public async Task<AuthenticatedAgentResult?> AuthenticateAgentBearerAsync(string rawToken, CancellationToken ct = default)
     {
@@ -1134,18 +1539,11 @@ public sealed class HostIdentityAndCredentialService
 
         // 实时求交集：EnabledCatalog.AgentGrantable ∩ Identity.AllowedCapabilities ∩ Credential.CapabilityCeiling
         // 即使某业务模块在凭据签发后被禁用，其能力在鉴权当刻即刻退出有效集合，且 Owner 专属能力永不可进入。
-        var identityCapSet = identity.AllowedCapabilities.ToHashSet(StringComparer.Ordinal);
-        var credentialCapSet = credential.CapabilityCeiling.ToHashSet(StringComparer.Ordinal);
-        var effectiveCaps = _capabilityCatalog.AgentGrantableCapabilities
-            .Where(c => identityCapSet.Contains(c) && credentialCapSet.Contains(c))
-            .ToFrozenSet(StringComparer.Ordinal);
+        var effectiveCaps = ComputeEffectiveAgentCapabilities(identity, credential);
 
-        // 实时求资源授权交集：Identity.AllowedResourceIds ∩ Credential.ResourceScopeIds（严格 allowAllOwnedByPrincipal=false）
-        var identityScope = new ResourceScope(identity.AllowedResourceIds, allowAllOwnedByPrincipal: false);
-        var credentialScope = credential.ResourceScopeIds.HasValue
-            ? new ResourceScope(credential.ResourceScopeIds.Value, allowAllOwnedByPrincipal: false)
-            : identityScope;
-        var effectiveScope = identityScope.Intersect(credentialScope);
+        // 实时求三态资源授权交集：IdentityScope (UnrestrictedByHost | ExplicitSet) ∩ CredentialScope (null 继承 | ExplicitSet)
+        var identityScope = ComputeIdentityResourceScope(identity);
+        var effectiveScope = ComputeCredentialEffectiveScope(identityScope, credential.ResourceScopeIds);
 
         if (!credential.LastUsedAtUtc.HasValue || (nowUtc - credential.LastUsedAtUtc.Value) >= TimeSpan.FromSeconds(1))
         {
@@ -1228,8 +1626,10 @@ public sealed class HostIdentityAndCredentialService
                 displayName = id.DisplayName,
                 roleTag = id.RoleTag,
                 isEnabled = id.IsEnabled,
+                identityVersion = id.IdentityVersion,
                 allowedCapabilities = id.AllowedCapabilities.ToArray(),
                 effectiveCapabilities = effectiveIdentityCaps,
+                resourceRestrictionMode = HostIdentitySerializationHelpers.ToWireMode(id.ResourceRestrictionMode),
                 allowedResourceIds = id.AllowedResourceIds.ToArray(),
                 createdAtUtc = id.CreatedAtUtc,
                 updatedAtUtc = id.UpdatedAtUtc,
@@ -1252,88 +1652,243 @@ public sealed class HostIdentityAndCredentialService
     public async Task<HostIdentityRecord> CreateAgentAsync(
         string? displayName,
         string? roleTag,
+        bool hasAllowedCapabilities,
         IReadOnlyList<string>? allowedCapabilities,
+        bool hasResourceRestrictionMode,
+        string? resourceRestrictionMode,
+        bool hasAllowedResourceIds,
         IReadOnlyList<string>? allowedResourceIds,
         AccessContext actor,
         CancellationToken ct = default)
     {
         var cleanName = ValidateDisplayName(displayName);
         var cleanRole = ValidateRoleTag(roleTag);
-        var effectiveInputCaps = allowedCapabilities ?? new[] { SystemCapabilities.CapabilitiesRead };
+
+        IReadOnlyList<string> effectiveInputCaps;
+        if (hasAllowedCapabilities)
+        {
+            if (allowedCapabilities is null)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status422UnprocessableEntity,
+                    "INVALID_CAPABILITY",
+                    "allowedCapabilities cannot be null when explicitly provided.");
+            }
+
+            effectiveInputCaps = allowedCapabilities;
+        }
+        else
+        {
+            effectiveInputCaps = new[] { SystemCapabilities.CapabilitiesRead };
+        }
+
         var validatedCaps = ValidateAgentCapabilitiesOrThrow(effectiveInputCaps);
-        var validatedResources = ValidateResourceIdsOrThrow(allowedResourceIds, allowNull: true) ?? Array.Empty<string>();
+        var (parsedMode, validatedResources) = ValidateCreateResourceRestrictionOrThrow(
+            hasResourceRestrictionMode,
+            resourceRestrictionMode,
+            hasAllowedResourceIds,
+            allowedResourceIds);
 
-        var created = await _identityStore.CreateAgentIdentityAsync(
-            cleanName,
-            cleanRole,
-            validatedCaps,
-            validatedResources,
-            ct).ConfigureAwait(false);
+        await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var created = await _identityStore.CreateAgentIdentityAsync(
+                cleanName,
+                cleanRole,
+                validatedCaps,
+                parsedMode,
+                validatedResources,
+                ct).ConfigureAwait(false);
 
-        _auditLogger.Record(
-            "host.identity.create",
-            "succeeded",
-            actor.Principal.Kind.ToString(),
-            actor.ServerProvenance.AuthScheme,
-            $"principalId={created.PrincipalId}; capabilities={created.AllowedCapabilities.Length}; resources={created.AllowedResourceIds.Length}",
-            actor.ServerProvenance.CorrelationId);
+            _auditLogger.Record(
+                "host.identity.create",
+                "succeeded",
+                actor.Principal.Kind.ToString(),
+                actor.ServerProvenance.AuthScheme,
+                $"principalId={created.PrincipalId}; mode={HostIdentitySerializationHelpers.ToWireMode(created.ResourceRestrictionMode)}; capabilities={created.AllowedCapabilities.Length}; resources={created.AllowedResourceIds.Length}",
+                actor.ServerProvenance.CorrelationId);
 
-        return created;
+            return created;
+        }
+        finally
+        {
+            _mutationLock.Release();
+        }
     }
 
     public async Task<HostIdentityRecord> UpdateAgentAsync(
         string principalId,
+        bool hasDisplayName,
         string? displayName,
         bool hasRoleTag,
         string? roleTag,
+        bool hasAllowedCapabilities,
         IReadOnlyList<string>? allowedCapabilities,
+        bool hasResourceRestrictionMode,
+        string? resourceRestrictionMode,
         bool hasAllowedResourceIds,
         IReadOnlyList<string>? allowedResourceIds,
+        bool hasIsEnabled,
         bool? isEnabled,
+        bool hasWideningConfirmationDigest,
+        string? wideningConfirmationDigest,
         AccessContext actor,
         CancellationToken ct = default)
     {
         ValidatePrincipalIdTarget(principalId);
-        var existing = await _identityStore.GetIdentityByIdAsync(principalId, ct).ConfigureAwait(false)
-            ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
 
-        if (existing.PrincipalKind != PrincipalKind.Agent)
+        await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            throw new HostIdentityDomainException(
-                StatusCodes.Status409Conflict,
-                "OWNER_IDENTITY_IMMUTABLE",
-                "Owner identity cannot be modified via Agent management endpoints.");
+            var existing = await _identityStore.GetIdentityByIdAsync(principalId, ct).ConfigureAwait(false)
+                ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
+
+            if (existing.PrincipalKind != PrincipalKind.Agent)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status409Conflict,
+                    "OWNER_IDENTITY_IMMUTABLE",
+                    "Owner identity cannot be modified via Agent management endpoints.");
+            }
+
+            var nextName = hasDisplayName ? ValidateDisplayName(displayName) : existing.DisplayName;
+            var nextRole = hasRoleTag ? ValidateRoleTag(roleTag) : existing.RoleTag;
+
+            IReadOnlyList<string> nextCaps;
+            if (hasAllowedCapabilities)
+            {
+                if (allowedCapabilities is null)
+                {
+                    throw new HostIdentityDomainException(
+                        StatusCodes.Status422UnprocessableEntity,
+                        "INVALID_CAPABILITY",
+                        "allowedCapabilities cannot be null when explicitly provided.");
+                }
+
+                nextCaps = ValidateAgentCapabilitiesOrThrow(allowedCapabilities);
+            }
+            else
+            {
+                nextCaps = existing.AllowedCapabilities;
+            }
+
+            bool nextEnabled;
+            if (hasIsEnabled)
+            {
+                if (!isEnabled.HasValue)
+                {
+                    throw new HostIdentityDomainException(
+                        StatusCodes.Status422UnprocessableEntity,
+                        "INVALID_REQUEST",
+                        "isEnabled cannot be null when explicitly provided.");
+                }
+
+                nextEnabled = isEnabled.Value;
+            }
+            else
+            {
+                nextEnabled = existing.IsEnabled;
+            }
+
+            var (nextMode, nextResources) = ResolveUpdateResourceRestrictionOrThrow(
+                existing,
+                hasResourceRestrictionMode,
+                resourceRestrictionMode,
+                hasAllowedResourceIds,
+                allowedResourceIds);
+
+            var sortedNextResources = nextMode == ResourceScopeMode.UnrestrictedByHost
+                ? Array.Empty<string>()
+                : nextResources.OrderBy(r => r, StringComparer.Ordinal).ToArray();
+
+            // 串行锁内重读全部活跃凭据，逐把比较变更前后有效 Host 交集，执行放宽确认与防陈旧门禁
+            var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();
+            var allCredentials = await _authStore.ListCredentialsForPrincipalAsync(principalId, ct).ConfigureAwait(false);
+            var affected = EvaluateWidenedActiveCredentials(existing, nextMode, sortedNextResources, allCredentials, nowUtc);
+            var providedDigest = hasWideningConfirmationDigest ? wideningConfirmationDigest : null;
+            var wireTargetMode = HostIdentitySerializationHelpers.ToWireMode(nextMode);
+
+            if (affected.Count > 0)
+            {
+                var expectedDigest = ComputeWideningConfirmationDigest(
+                    principalId,
+                    existing.IdentityVersion,
+                    nextMode,
+                    sortedNextResources,
+                    affected);
+
+                if (providedDigest is null)
+                {
+                    throw new HostIdentityDomainException(
+                        StatusCodes.Status409Conflict,
+                        "WIDENING_CONFIRMATION_REQUIRED",
+                        $"Widening resource scope for '{principalId}' expands effective Host access for {affected.Count} active credential(s); review the affected credentials and confirm using wideningConfirmationDigest.",
+                        wideningDetails: new HostWideningConfirmationDetails(
+                            existing.IdentityVersion,
+                            expectedDigest,
+                            wireTargetMode,
+                            sortedNextResources,
+                            affected));
+                }
+
+                if (!string.Equals(providedDigest, expectedDigest, StringComparison.Ordinal))
+                {
+                    throw new HostIdentityDomainException(
+                        StatusCodes.Status409Conflict,
+                        "WIDENING_CONFIRMATION_STALE",
+                        $"Provided wideningConfirmationDigest for '{principalId}' is stale or mismatched with current identity version, target scope, or active affected credentials. Review the latest affected list and re-confirm.",
+                        wideningDetails: new HostWideningConfirmationDetails(
+                            existing.IdentityVersion,
+                            expectedDigest,
+                            wireTargetMode,
+                            sortedNextResources,
+                            affected));
+                }
+            }
+            else if (providedDigest is not null)
+            {
+                // 实施验收说明 #1：即使受影响清单已变空（例如最后一把钥匙刚被管理端或本人撤销），仍必须先拒绝已失效旧确认（409、零写入）
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status409Conflict,
+                    "WIDENING_CONFIRMATION_STALE",
+                    $"Provided wideningConfirmationDigest for '{principalId}' is stale because no active credentials are currently widened; retry without wideningConfirmationDigest.",
+                    wideningDetails: new HostWideningConfirmationDetails(
+                        existing.IdentityVersion,
+                        WideningConfirmationDigest: null,
+                        wireTargetMode,
+                        sortedNextResources,
+                        affected));
+            }
+
+            var updated = await _identityStore.UpdateAgentIdentityAsync(
+                principalId,
+                nextName,
+                nextRole,
+                nextCaps,
+                nextMode,
+                sortedNextResources,
+                nextEnabled,
+                ct).ConfigureAwait(false)
+                ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
+
+            var wideningAudit = affected.Count > 0
+                ? $"; wideningConfirmed=true; acknowledgedCredentialIds={string.Join(",", affected.Select(a => a.CredentialId))}"
+                : string.Empty;
+
+            _auditLogger.Record(
+                "host.identity.update",
+                "succeeded",
+                actor.Principal.Kind.ToString(),
+                actor.ServerProvenance.AuthScheme,
+                $"principalId={updated.PrincipalId}; version={updated.IdentityVersion}; isEnabled={updated.IsEnabled}; mode={HostIdentitySerializationHelpers.ToWireMode(updated.ResourceRestrictionMode)}; capabilities={updated.AllowedCapabilities.Length}; resources={updated.AllowedResourceIds.Length}{wideningAudit}",
+                actor.ServerProvenance.CorrelationId);
+
+            return updated;
         }
-
-        var nextName = displayName is not null ? ValidateDisplayName(displayName) : existing.DisplayName;
-        var nextRole = hasRoleTag ? ValidateRoleTag(roleTag) : existing.RoleTag;
-        var nextCaps = allowedCapabilities is not null
-            ? ValidateAgentCapabilitiesOrThrow(allowedCapabilities)
-            : (IReadOnlyList<string>)existing.AllowedCapabilities;
-        var nextResources = hasAllowedResourceIds
-            ? (ValidateResourceIdsOrThrow(allowedResourceIds, allowNull: true) ?? Array.Empty<string>())
-            : (IReadOnlyList<string>)existing.AllowedResourceIds;
-        var nextEnabled = isEnabled ?? existing.IsEnabled;
-
-        var updated = await _identityStore.UpdateAgentIdentityAsync(
-            principalId,
-            nextName,
-            nextRole,
-            nextCaps,
-            nextResources,
-            nextEnabled,
-            ct).ConfigureAwait(false)
-            ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
-
-        _auditLogger.Record(
-            "host.identity.update",
-            "succeeded",
-            actor.Principal.Kind.ToString(),
-            actor.ServerProvenance.AuthScheme,
-            $"principalId={updated.PrincipalId}; isEnabled={updated.IsEnabled}; capabilities={updated.AllowedCapabilities.Length}; resources={updated.AllowedResourceIds.Length}",
-            actor.ServerProvenance.CorrelationId);
-
-        return updated;
+        finally
+        {
+            _mutationLock.Release();
+        }
     }
 
     public async Task<HostIdentityRecord> SetAgentEnabledAsync(
@@ -1343,18 +1898,26 @@ public sealed class HostIdentityAndCredentialService
         CancellationToken ct = default)
     {
         ValidatePrincipalIdTarget(principalId);
-        var updated = await _identityStore.SetAgentEnabledAsync(principalId, isEnabled, ct).ConfigureAwait(false)
-            ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
+        await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var updated = await _identityStore.SetAgentEnabledAsync(principalId, isEnabled, ct).ConfigureAwait(false)
+                ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
 
-        _auditLogger.Record(
-            isEnabled ? "host.identity.enable" : "host.identity.disable",
-            "succeeded",
-            actor.Principal.Kind.ToString(),
-            actor.ServerProvenance.AuthScheme,
-            $"principalId={updated.PrincipalId}; isEnabled={updated.IsEnabled}",
-            actor.ServerProvenance.CorrelationId);
+            _auditLogger.Record(
+                isEnabled ? "host.identity.enable" : "host.identity.disable",
+                "succeeded",
+                actor.Principal.Kind.ToString(),
+                actor.ServerProvenance.AuthScheme,
+                $"principalId={updated.PrincipalId}; version={updated.IdentityVersion}; isEnabled={updated.IsEnabled}",
+                actor.ServerProvenance.CorrelationId);
 
-        return updated;
+            return updated;
+        }
+        finally
+        {
+            _mutationLock.Release();
+        }
     }
 
     public async Task<IssuedAgentCredentialResult> IssueCredentialAsync(
@@ -1367,25 +1930,6 @@ public sealed class HostIdentityAndCredentialService
         CancellationToken ct = default)
     {
         ValidatePrincipalIdTarget(principalId);
-        var identity = await _identityStore.GetIdentityByIdAsync(principalId, ct).ConfigureAwait(false)
-            ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
-
-        if (identity.PrincipalKind != PrincipalKind.Agent)
-        {
-            throw new HostIdentityDomainException(
-                StatusCodes.Status409Conflict,
-                "OWNER_IDENTITY_IMMUTABLE",
-                "Credentials can only be issued for Agent identities.");
-        }
-
-        if (!identity.IsEnabled)
-        {
-            throw new HostIdentityDomainException(
-                StatusCodes.Status409Conflict,
-                "IDENTITY_DISABLED",
-                $"Cannot issue credentials for disabled identity '{principalId}'.");
-        }
-
         var cleanLabel = ValidateCredentialLabel(label);
         if (capabilityCeiling is null)
         {
@@ -1397,33 +1941,63 @@ public sealed class HostIdentityAndCredentialService
 
         var validatedCaps = ValidateAgentCapabilitiesOrThrow(capabilityCeiling);
         var validatedResources = ValidateResourceIdsOrThrow(resourceScopeIds, allowNull: true);
-        EnsureCredentialWithinIdentityBounds(identity, validatedCaps, validatedResources);
         var validatedExpiry = ValidateExpirationOrThrow(expiresAtUtc);
 
-        var issued = await _authStore.IssueCredentialAsync(
-            principalId,
-            cleanLabel,
-            validatedCaps,
-            validatedResources,
-            validatedExpiry,
-            ct).ConfigureAwait(false);
+        await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var identity = await _identityStore.GetIdentityByIdAsync(principalId, ct).ConfigureAwait(false)
+                ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
 
-        // 审计日志仅记凭据 ID 与前缀标识，严禁记录明文 Token
-        _auditLogger.Record(
-            "host.credential.issue",
-            "succeeded",
-            actor.Principal.Kind.ToString(),
-            actor.ServerProvenance.AuthScheme,
-            $"principalId={principalId}; credentialId={issued.Credential.CredentialId}; capabilities={issued.Credential.CapabilityCeiling.Length}",
-            actor.ServerProvenance.CorrelationId);
+            if (identity.PrincipalKind != PrincipalKind.Agent)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status409Conflict,
+                    "OWNER_IDENTITY_IMMUTABLE",
+                    "Credentials can only be issued for Agent identities.");
+            }
 
-        return issued;
+            if (!identity.IsEnabled)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status409Conflict,
+                    "IDENTITY_DISABLED",
+                    $"Cannot issue credentials for disabled identity '{principalId}'.");
+            }
+
+            EnsureCredentialWithinIdentityBounds(identity, validatedCaps, validatedResources);
+
+            var issued = await _authStore.IssueCredentialAsync(
+                principalId,
+                cleanLabel,
+                validatedCaps,
+                validatedResources,
+                validatedExpiry,
+                ct).ConfigureAwait(false);
+
+            // 审计日志仅记凭据 ID 与前缀标识，严禁记录明文 Token
+            _auditLogger.Record(
+                "host.credential.issue",
+                "succeeded",
+                actor.Principal.Kind.ToString(),
+                actor.ServerProvenance.AuthScheme,
+                $"principalId={principalId}; credentialId={issued.Credential.CredentialId}; capabilities={issued.Credential.CapabilityCeiling.Length}",
+                actor.ServerProvenance.CorrelationId);
+
+            return issued;
+        }
+        finally
+        {
+            _mutationLock.Release();
+        }
     }
 
     public async Task<RotatedAgentCredentialResult> RotateCredentialAsync(
         string principalId,
         string credentialId,
+        bool hasLabelOverride,
         string? labelOverride,
+        bool hasCapabilityOverride,
         IReadOnlyList<string>? capabilityCeilingOverride,
         bool hasResourceScopeOverride,
         IReadOnlyList<string>? resourceScopeIdsOverride,
@@ -1435,57 +2009,96 @@ public sealed class HostIdentityAndCredentialService
         ValidatePrincipalIdTarget(principalId);
         ValidateCredentialIdTarget(credentialId);
 
-        var identity = await _identityStore.GetIdentityByIdAsync(principalId, ct).ConfigureAwait(false)
-            ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
-
-        if (identity.PrincipalKind != PrincipalKind.Agent)
+        var cleanLabel = hasLabelOverride ? ValidateCredentialLabel(labelOverride) : null;
+        IReadOnlyList<string>? validatedCaps = null;
+        if (hasCapabilityOverride)
         {
-            throw new HostIdentityDomainException(
-                StatusCodes.Status409Conflict,
-                "OWNER_IDENTITY_IMMUTABLE",
-                "Credentials can only be rotated for Agent identities.");
+            if (capabilityCeilingOverride is null)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status422UnprocessableEntity,
+                    "INVALID_CAPABILITY",
+                    "capabilityCeiling cannot be null when explicitly provided.");
+            }
+
+            validatedCaps = ValidateAgentCapabilitiesOrThrow(capabilityCeilingOverride);
         }
 
-        if (!identity.IsEnabled)
-        {
-            throw new HostIdentityDomainException(
-                StatusCodes.Status409Conflict,
-                "IDENTITY_DISABLED",
-                $"Cannot rotate credentials for disabled identity '{principalId}'.");
-        }
-
-        var cleanLabel = labelOverride is not null ? ValidateCredentialLabel(labelOverride) : null;
-        var validatedCaps = capabilityCeilingOverride is not null
-            ? ValidateAgentCapabilitiesOrThrow(capabilityCeilingOverride)
-            : null;
         var validatedResources = hasResourceScopeOverride
             ? ValidateResourceIdsOrThrow(resourceScopeIdsOverride, allowNull: true)
             : null;
-        EnsureCredentialWithinIdentityBounds(identity, validatedCaps, validatedResources);
         var validatedExpiry = hasExpiresOverride
             ? ValidateExpirationOrThrow(expiresAtUtcOverride)
             : null;
 
-        var rotated = await _authStore.RotateCredentialAsync(
-            principalId,
-            credentialId,
-            cleanLabel,
-            validatedCaps,
-            hasResourceScopeOverride,
-            validatedResources,
-            hasExpiresOverride,
-            validatedExpiry,
-            ct).ConfigureAwait(false);
+        await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var identity = await _identityStore.GetIdentityByIdAsync(principalId, ct).ConfigureAwait(false)
+                ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
 
-        _auditLogger.Record(
-            "host.credential.rotate",
-            "succeeded",
-            actor.Principal.Kind.ToString(),
-            actor.ServerProvenance.AuthScheme,
-            $"principalId={principalId}; oldCredentialId={rotated.RevokedCredentialId}; newCredentialId={rotated.NewCredential.CredentialId}",
-            actor.ServerProvenance.CorrelationId);
+            if (identity.PrincipalKind != PrincipalKind.Agent)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status409Conflict,
+                    "OWNER_IDENTITY_IMMUTABLE",
+                    "Credentials can only be rotated for Agent identities.");
+            }
 
-        return rotated;
+            if (!identity.IsEnabled)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status409Conflict,
+                    "IDENTITY_DISABLED",
+                    $"Cannot rotate credentials for disabled identity '{principalId}'.");
+            }
+
+            var oldCred = await _authStore.GetCredentialForPrincipalAsync(principalId, credentialId, ct).ConfigureAwait(false)
+                ?? throw new HostIdentityDomainException(
+                    StatusCodes.Status404NotFound,
+                    "CREDENTIAL_NOT_FOUND",
+                    $"Credential '{credentialId}' was not found for principal '{principalId}'.");
+
+            if (oldCred.RevokedAtUtc.HasValue)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status409Conflict,
+                    "CREDENTIAL_ALREADY_REVOKED",
+                    $"Credential '{credentialId}' is already revoked and cannot be rotated.");
+            }
+
+            // 省略 resourceScopeIds 继承旧值时，写前必须按当前身份范围重核边界（身份事后收窄导致旧显式列表越界则拒 422）
+            var effectiveCapsForBounds = validatedCaps ?? (IReadOnlyList<string>)oldCred.CapabilityCeiling;
+            var effectiveResourcesForBounds = hasResourceScopeOverride
+                ? validatedResources
+                : (oldCred.ResourceScopeIds.HasValue ? (IReadOnlyList<string>)oldCred.ResourceScopeIds.Value : null);
+            EnsureCredentialWithinIdentityBounds(identity, effectiveCapsForBounds, effectiveResourcesForBounds);
+
+            var rotated = await _authStore.RotateCredentialAsync(
+                principalId,
+                credentialId,
+                cleanLabel,
+                validatedCaps,
+                hasResourceScopeOverride,
+                validatedResources,
+                hasExpiresOverride,
+                validatedExpiry,
+                ct).ConfigureAwait(false);
+
+            _auditLogger.Record(
+                "host.credential.rotate",
+                "succeeded",
+                actor.Principal.Kind.ToString(),
+                actor.ServerProvenance.AuthScheme,
+                $"principalId={principalId}; oldCredentialId={rotated.RevokedCredentialId}; newCredentialId={rotated.NewCredential.CredentialId}",
+                actor.ServerProvenance.CorrelationId);
+
+            return rotated;
+        }
+        finally
+        {
+            _mutationLock.Release();
+        }
     }
 
     public async Task<RevokedAgentCredentialResult> RevokeCredentialAsync(
@@ -1497,53 +2110,66 @@ public sealed class HostIdentityAndCredentialService
         ValidatePrincipalIdTarget(principalId);
         ValidateCredentialIdTarget(credentialId);
 
-        var identity = await _identityStore.GetIdentityByIdAsync(principalId, ct).ConfigureAwait(false)
-            ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
-
-        if (identity.PrincipalKind != PrincipalKind.Agent)
+        await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            throw new HostIdentityDomainException(
-                StatusCodes.Status409Conflict,
-                "OWNER_IDENTITY_IMMUTABLE",
-                "Owner identity does not use Agent credentials.");
+            var identity = await _identityStore.GetIdentityByIdAsync(principalId, ct).ConfigureAwait(false)
+                ?? throw new HostIdentityDomainException(StatusCodes.Status404NotFound, "IDENTITY_NOT_FOUND", $"Identity '{principalId}' was not found.");
+
+            if (identity.PrincipalKind != PrincipalKind.Agent)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status409Conflict,
+                    "OWNER_IDENTITY_IMMUTABLE",
+                    "Owner identity does not use Agent credentials.");
+            }
+
+            var revoked = await _authStore.RevokeCredentialAsync(principalId, credentialId, ct).ConfigureAwait(false);
+
+            _auditLogger.Record(
+                "host.credential.revoke",
+                "succeeded",
+                actor.Principal.Kind.ToString(),
+                actor.ServerProvenance.AuthScheme,
+                $"principalId={principalId}; credentialId={credentialId}; alreadyRevoked={revoked.AlreadyRevoked}",
+                actor.ServerProvenance.CorrelationId);
+
+            return revoked;
         }
-
-        var revoked = await _authStore.RevokeCredentialAsync(principalId, credentialId, ct).ConfigureAwait(false);
-
-        _auditLogger.Record(
-            "host.credential.revoke",
-            "succeeded",
-            actor.Principal.Kind.ToString(),
-            actor.ServerProvenance.AuthScheme,
-            $"principalId={principalId}; credentialId={credentialId}; alreadyRevoked={revoked.AlreadyRevoked}",
-            actor.ServerProvenance.CorrelationId);
-
-        return revoked;
+        finally
+        {
+            _mutationLock.Release();
+        }
     }
 
-    public Task<RevokedAgentCredentialResult> SelfRevokeAgentCredentialAsync(
+    public async Task<RevokedAgentCredentialResult> SelfRevokeAgentCredentialAsync(
         string principalId,
         string credentialId,
-        CancellationToken ct = default) =>
-        _authStore.RevokeCredentialAsync(principalId, credentialId, ct);
+        CancellationToken ct = default)
+    {
+        await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await _authStore.RevokeCredentialAsync(principalId, credentialId, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _mutationLock.Release();
+        }
+    }
 
     public object ToCredentialView(AgentCredentialRecord c, HostIdentityRecord identity) =>
         ToCredentialDto(c, identity, _timeProvider.GetUtcNow().ToUniversalTime());
 
     private object ToCredentialDto(AgentCredentialRecord c, HostIdentityRecord identity, DateTimeOffset nowUtc)
     {
-        var identityCaps = identity.AllowedCapabilities.ToHashSet(StringComparer.Ordinal);
-        var credCaps = c.CapabilityCeiling.ToHashSet(StringComparer.Ordinal);
-        var effectiveCaps = _capabilityCatalog.AgentGrantableCapabilities
-            .Where(cap => identityCaps.Contains(cap) && credCaps.Contains(cap))
+        var effectiveCaps = ComputeEffectiveAgentCapabilities(identity, c)
             .OrderBy(cap => cap, StringComparer.Ordinal)
             .ToArray();
 
-        var identityScope = new ResourceScope(identity.AllowedResourceIds, allowAllOwnedByPrincipal: false);
-        var credScope = c.ResourceScopeIds.HasValue
-            ? new ResourceScope(c.ResourceScopeIds.Value, allowAllOwnedByPrincipal: false)
-            : identityScope;
-        var effectiveResources = identityScope.Intersect(credScope).AllowedResourceIds
+        var identityScope = ComputeIdentityResourceScope(identity);
+        var effectiveScope = ComputeCredentialEffectiveScope(identityScope, c.ResourceScopeIds);
+        var effectiveResources = effectiveScope.AllowedResourceIds
             .OrderBy(r => r, StringComparer.Ordinal)
             .ToArray();
 
@@ -1557,6 +2183,7 @@ public sealed class HostIdentityAndCredentialService
             capabilityCeiling = c.CapabilityCeiling.ToArray(),
             effectiveCapabilities = effectiveCaps,
             resourceScopeIds = c.ResourceScopeIds?.ToArray(),
+            effectiveResourceMode = HostIdentitySerializationHelpers.ToWireMode(effectiveScope.Mode),
             effectiveResourceIds = effectiveResources,
             expiresAtUtc = c.ExpiresAtUtc,
             revokedAtUtc = c.RevokedAtUtc,
@@ -1564,6 +2191,166 @@ public sealed class HostIdentityAndCredentialService
             createdAtUtc = c.CreatedAtUtc,
             lastUsedAtUtc = c.LastUsedAtUtc
         };
+    }
+
+    private static IReadOnlyList<HostWideningAffectedCredentialDto> EvaluateWidenedActiveCredentials(
+        HostIdentityRecord existing,
+        ResourceScopeMode nextMode,
+        IReadOnlyList<string> sortedNextResources,
+        IReadOnlyList<AgentCredentialRecord> allCredentials,
+        DateTimeOffset nowUtc)
+    {
+        var beforeIdentityScope = ComputeIdentityResourceScope(existing);
+        var afterIdentityScope = nextMode == ResourceScopeMode.UnrestrictedByHost
+            ? ResourceScope.UnrestrictedByHost
+            : (sortedNextResources.Count == 0 ? ResourceScope.Empty : ResourceScope.Explicit(sortedNextResources));
+
+        var affected = new List<HostWideningAffectedCredentialDto>();
+        foreach (var cred in allCredentials.OrderBy(c => c.CredentialId, StringComparer.Ordinal))
+        {
+            if (cred.RevokedAtUtc.HasValue || (cred.ExpiresAtUtc.HasValue && cred.ExpiresAtUtc.Value <= nowUtc))
+            {
+                continue;
+            }
+
+            var beforeEff = ComputeCredentialEffectiveScope(beforeIdentityScope, cred.ResourceScopeIds);
+            var afterEff = ComputeCredentialEffectiveScope(afterIdentityScope, cred.ResourceScopeIds);
+            if (!IsEffectiveScopeWidened(beforeEff, afterEff))
+            {
+                continue;
+            }
+
+            affected.Add(new HostWideningAffectedCredentialDto(
+                CredentialId: cred.CredentialId,
+                Label: cred.Label,
+                TokenPrefix: cred.TokenPrefix,
+                ExpiresAtUtc: cred.ExpiresAtUtc,
+                EffectiveBefore: new HostEffectiveResourceScopeDto(
+                    HostIdentitySerializationHelpers.ToWireMode(beforeEff.Mode),
+                    beforeEff.AllowedResourceIds.OrderBy(r => r, StringComparer.Ordinal).ToArray()),
+                EffectiveAfter: new HostEffectiveResourceScopeDto(
+                    HostIdentitySerializationHelpers.ToWireMode(afterEff.Mode),
+                    afterEff.AllowedResourceIds.OrderBy(r => r, StringComparer.Ordinal).ToArray())));
+        }
+
+        return affected;
+    }
+
+    private static (ResourceScopeMode Mode, IReadOnlyList<string> Resources) ValidateCreateResourceRestrictionOrThrow(
+        bool hasMode,
+        string? rawMode,
+        bool hasResources,
+        IReadOnlyList<string>? rawResources)
+    {
+        if (!hasMode || rawMode is null)
+        {
+            throw new HostIdentityDomainException(
+                StatusCodes.Status422UnprocessableEntity,
+                "RESOURCE_RESTRICTION_MODE_REQUIRED",
+                "resourceRestrictionMode is required when creating an Agent identity ('unrestricted_by_host' or 'explicit_set').");
+        }
+
+        if (!HostIdentitySerializationHelpers.TryParseAgentApiWireMode(rawMode, out var parsedMode))
+        {
+            throw new HostIdentityDomainException(
+                StatusCodes.Status422UnprocessableEntity,
+                "INVALID_RESOURCE_RESTRICTION_MODE",
+                $"Invalid resourceRestrictionMode '{rawMode}'. Allowed values for Agent: 'unrestricted_by_host' | 'explicit_set'.",
+                rawMode);
+        }
+
+        if (parsedMode == ResourceScopeMode.UnrestrictedByHost)
+        {
+            if (hasResources && rawResources is not null)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status422UnprocessableEntity,
+                    "CONFLICTING_RESOURCE_RESTRICTION",
+                    "allowedResourceIds must be omitted or null when resourceRestrictionMode is 'unrestricted_by_host' (use 'explicit_set' with [] to explicitly deny all resources).");
+            }
+
+            return (ResourceScopeMode.UnrestrictedByHost, Array.Empty<string>());
+        }
+
+        if (!hasResources || rawResources is null)
+        {
+            throw new HostIdentityDomainException(
+                StatusCodes.Status422UnprocessableEntity,
+                "MISSING_ALLOWED_RESOURCE_IDS",
+                "allowedResourceIds array ([] or distinct IDs) is required when resourceRestrictionMode is 'explicit_set'.");
+        }
+
+        var validated = ValidateResourceIdsOrThrow(rawResources, allowNull: false)!;
+        return (ResourceScopeMode.ExplicitSet, validated);
+    }
+
+    private static (ResourceScopeMode Mode, IReadOnlyList<string> Resources) ResolveUpdateResourceRestrictionOrThrow(
+        HostIdentityRecord existing,
+        bool hasMode,
+        string? rawMode,
+        bool hasResources,
+        IReadOnlyList<string>? rawResources)
+    {
+        // 两字段均省略（如仅改 displayName/roleTag/allowedCapabilities/isEnabled）-> 原样保留，零改动
+        if (!hasMode && !hasResources)
+        {
+            return (existing.ResourceRestrictionMode, existing.AllowedResourceIds);
+        }
+
+        // 两字段同传 -> 严格与创建相同的配对校验
+        if (hasMode && hasResources)
+        {
+            return ValidateCreateResourceRestrictionOrThrow(hasMode, rawMode, hasResources, rawResources);
+        }
+
+        // 仅传 resourceRestrictionMode（省略 allowedResourceIds）
+        if (hasMode)
+        {
+            if (rawMode is null)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status422UnprocessableEntity,
+                    "RESOURCE_RESTRICTION_MODE_REQUIRED",
+                    "resourceRestrictionMode cannot be null when explicitly provided.");
+            }
+
+            if (!HostIdentitySerializationHelpers.TryParseAgentApiWireMode(rawMode, out var parsedMode))
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status422UnprocessableEntity,
+                    "INVALID_RESOURCE_RESTRICTION_MODE",
+                    $"Invalid resourceRestrictionMode '{rawMode}'. Allowed values for Agent: 'unrestricted_by_host' | 'explicit_set'.",
+                    rawMode);
+            }
+
+            if (parsedMode == ResourceScopeMode.UnrestrictedByHost)
+            {
+                return (ResourceScopeMode.UnrestrictedByHost, Array.Empty<string>());
+            }
+
+            // explicit_set 且省略 allowedResourceIds：原态已 explicit_set 保留原列表；原态 unrestricted_by_host 拒绝 422
+            if (existing.ResourceRestrictionMode == ResourceScopeMode.ExplicitSet)
+            {
+                return (ResourceScopeMode.ExplicitSet, existing.AllowedResourceIds);
+            }
+
+            throw new HostIdentityDomainException(
+                StatusCodes.Status422UnprocessableEntity,
+                "MISSING_ALLOWED_RESOURCE_IDS",
+                "allowedResourceIds array is required when switching from 'unrestricted_by_host' to 'explicit_set'.");
+        }
+
+        // 仅传 allowedResourceIds（省略 resourceRestrictionMode）
+        if (existing.ResourceRestrictionMode == ResourceScopeMode.UnrestrictedByHost)
+        {
+            throw new HostIdentityDomainException(
+                StatusCodes.Status422UnprocessableEntity,
+                "CONFLICTING_RESOURCE_RESTRICTION",
+                "Cannot supply allowedResourceIds while identity is in 'unrestricted_by_host' mode; specify resourceRestrictionMode='explicit_set' explicitly.");
+        }
+
+        var validatedOnlyRes = ValidateResourceIdsOrThrow(rawResources, allowNull: false)!;
+        return (ResourceScopeMode.ExplicitSet, validatedOnlyRes);
     }
 
     private IReadOnlyList<string> ValidateAgentCapabilitiesOrThrow(IReadOnlyList<string> rawCapabilities)
@@ -1622,19 +2409,30 @@ public sealed class HostIdentityAndCredentialService
             }
         }
 
-        if (resourceScopeIds is not null)
+        if (resourceScopeIds is not null && resourceScopeIds.Count > 0)
         {
-            var identityResources = new HashSet<string>(identity.AllowedResourceIds, StringComparer.Ordinal);
-            foreach (var resId in resourceScopeIds)
+            // 身份为 UnrestrictedByHost 时，凭据可收窄为任意合法显式集合；身份为 ExplicitSet（含 []）时严格要求 B ⊆ A
+            if (identity.ResourceRestrictionMode == ResourceScopeMode.ExplicitSet)
             {
-                if (!identityResources.Contains(resId))
+                var identityResources = new HashSet<string>(identity.AllowedResourceIds, StringComparer.Ordinal);
+                foreach (var resId in resourceScopeIds)
                 {
-                    throw new HostIdentityDomainException(
-                        StatusCodes.Status422UnprocessableEntity,
-                        "CREDENTIAL_RESOURCE_EXCEEDS_IDENTITY",
-                        $"Credential resource '{resId}' exceeds Agent identity '{identity.PrincipalId}' allowedResourceIds.",
-                        resId);
+                    if (!identityResources.Contains(resId))
+                    {
+                        throw new HostIdentityDomainException(
+                            StatusCodes.Status422UnprocessableEntity,
+                            "CREDENTIAL_RESOURCE_EXCEEDS_IDENTITY",
+                            $"Credential resource '{resId}' exceeds Agent identity '{identity.PrincipalId}' allowedResourceIds.",
+                            resId);
+                    }
                 }
+            }
+            else if (identity.ResourceRestrictionMode != ResourceScopeMode.UnrestrictedByHost)
+            {
+                throw new HostIdentityDomainException(
+                    StatusCodes.Status422UnprocessableEntity,
+                    "CREDENTIAL_RESOURCE_EXCEEDS_IDENTITY",
+                    $"Unsupported identity resourceRestrictionMode '{identity.ResourceRestrictionMode}'.");
             }
         }
     }
@@ -1812,6 +2610,11 @@ public sealed class HostIdentityExportParticipant : IModuleExportParticipant
         ArgumentNullException.ThrowIfNull(snapshotReader);
         ArgumentNullException.ThrowIfNull(utf8JsonOutput);
 
+        // 只读快照无侵入探测：核对 __owncore_migrations 最高版本与 PRAGMA table_info(identities) 列结构，绝不修改原库
+        var schemaVersion = await HostIdentitySerializationHelpers
+            .DetectAndValidateHostIdentitySchemaVersionAsync(snapshotReader, ct)
+            .ConfigureAwait(false);
+
         var metaRows = await snapshotReader.QueryAsync(
             "SELECT meta_key, meta_value, updated_at_utc FROM instance_meta ORDER BY meta_key ASC;",
             Array.Empty<SqlParam>(),
@@ -1826,32 +2629,64 @@ public sealed class HostIdentityExportParticipant : IModuleExportParticipant
             throw new InvalidOperationException("host-identity snapshot is missing a valid source_instance_id metadata entry.");
         }
 
-        var identities = await snapshotReader.QueryAsync("""
-            SELECT principal_id, principal_kind, display_name, role_tag,
-                   allowed_capabilities_json, allowed_resource_ids_json,
-                   is_enabled, created_at_utc, updated_at_utc
-            FROM identities
-            ORDER BY principal_id ASC;
-            """,
-            Array.Empty<SqlParam>(),
-            r => new CanonicalHostIdentityItem(
-                PrincipalId: r.GetString(0),
-                PrincipalKind: r.GetString(1),
-                DisplayName: r.GetString(2),
-                RoleTag: r.IsDBNull(3) ? null : r.GetString(3),
-                AllowedCapabilities: HostIdentitySerializationHelpers.DeserializeStringList(r.GetString(4)),
-                AllowedResourceIds: HostIdentitySerializationHelpers.DeserializeStringList(r.GetString(5)),
-                IsEnabled: r.GetInt64(6) != 0,
-                CreatedAtUtc: r.GetString(7),
-                UpdatedAtUtc: r.GetString(8)),
-            ct).ConfigureAwait(false);
+        IReadOnlyList<CanonicalHostIdentityItem> identities;
+        if (schemaVersion == 1)
+        {
+            // V1 快照仅选原始 9 列并按 schemaVersion=1 导出（省略 resourceRestrictionMode，保持与原版 C1 回退恢复完全兼容）
+            identities = await snapshotReader.QueryAsync("""
+                SELECT principal_id, principal_kind, display_name, role_tag,
+                       allowed_capabilities_json, allowed_resource_ids_json,
+                       is_enabled, created_at_utc, updated_at_utc
+                FROM identities
+                ORDER BY principal_id ASC;
+                """,
+                Array.Empty<SqlParam>(),
+                r => new CanonicalHostIdentityItem(
+                    PrincipalId: r.GetString(0),
+                    PrincipalKind: r.GetString(1),
+                    DisplayName: r.GetString(2),
+                    RoleTag: r.IsDBNull(3) ? null : r.GetString(3),
+                    AllowedCapabilities: HostIdentitySerializationHelpers.DeserializeStringList(r.GetString(4)),
+                    AllowedResourceIds: HostIdentitySerializationHelpers.DeserializeStringList(r.GetString(5)),
+                    IsEnabled: r.GetInt64(6) != 0,
+                    CreatedAtUtc: r.GetString(7),
+                    UpdatedAtUtc: r.GetString(8),
+                    ResourceRestrictionMode: null),
+                ct).ConfigureAwait(false);
+        }
+        else
+        {
+            // V2 快照读取 10 个便携字段（不含本地并发计数 identity_version），校验一致性后按 schemaVersion=2 导出
+            identities = await snapshotReader.QueryAsync("""
+                SELECT principal_id, principal_kind, display_name, role_tag,
+                       allowed_capabilities_json, allowed_resource_ids_json,
+                       is_enabled, created_at_utc, updated_at_utc, resource_restriction_mode
+                FROM identities
+                ORDER BY principal_id ASC;
+                """,
+                Array.Empty<SqlParam>(),
+                r => new CanonicalHostIdentityItem(
+                    PrincipalId: r.GetString(0),
+                    PrincipalKind: r.GetString(1),
+                    DisplayName: r.GetString(2),
+                    RoleTag: r.IsDBNull(3) ? null : r.GetString(3),
+                    AllowedCapabilities: HostIdentitySerializationHelpers.DeserializeStringList(r.GetString(4)),
+                    AllowedResourceIds: HostIdentitySerializationHelpers.DeserializeStringList(r.GetString(5)),
+                    IsEnabled: r.GetInt64(6) != 0,
+                    CreatedAtUtc: r.GetString(7),
+                    UpdatedAtUtc: r.GetString(8),
+                    ResourceRestrictionMode: r.GetString(9)),
+                ct).ConfigureAwait(false);
+        }
 
         var doc = new CanonicalHostIdentityExportDocument(
             Module: HostIdentityConstants.ModuleId,
-            SchemaVersion: 1,
+            SchemaVersion: schemaVersion,
             SourceInstanceId: sourceInstanceId!,
             InstanceMeta: metaRows,
             Identities: identities);
+
+        ValidateCanonicalExportDocument(doc);
 
         await JsonSerializer.SerializeAsync(
             utf8JsonOutput,
@@ -1890,59 +2725,89 @@ public sealed class HostIdentityExportParticipant : IModuleExportParticipant
 
         ValidateCanonicalExportDocument(doc);
 
-        var gate = new WritePauseGate();
-        var executor = new SqliteModuleSqlExecutor<HostIdentityStorageMarker>(fullTargetDb, gate);
-        await SqliteMigrationRunner.ApplyMigrationsAsync(executor, HostIdentityStore.Migrations, ct).ConfigureAwait(false);
-
-        await executor.ExecuteInTransactionAsync(async (session, token) =>
+        var imported = false;
+        try
         {
-            foreach (var meta in doc.InstanceMeta)
-            {
-                await session.ExecuteNonQueryAsync(
-                    "INSERT INTO instance_meta (meta_key, meta_value, updated_at_utc) VALUES (@k, @v, @t);",
-                    new[]
-                    {
-                        new SqlParam("@k", meta.MetaKey),
-                        new SqlParam("@v", meta.MetaValue),
-                        new SqlParam("@t", meta.UpdatedAtUtc)
-                    },
-                    token).ConfigureAwait(false);
-            }
+            var gate = new WritePauseGate();
+            var executor = new SqliteModuleSqlExecutor<HostIdentityStorageMarker>(fullTargetDb, gate);
+            await SqliteMigrationRunner.ApplyMigrationsAsync(executor, HostIdentityStore.Migrations, ct).ConfigureAwait(false);
 
-            foreach (var id in doc.Identities)
+            await executor.ExecuteInTransactionAsync(async (session, token) =>
             {
-                var sortedCaps = id.AllowedCapabilities.OrderBy(c => c, StringComparer.Ordinal).ToArray();
-                var sortedRes = id.AllowedResourceIds.OrderBy(r => r, StringComparer.Ordinal).ToArray();
-                await session.ExecuteNonQueryAsync("""
-                    INSERT INTO identities (
-                        principal_id,
-                        principal_kind,
-                        display_name,
-                        role_tag,
-                        allowed_capabilities_json,
-                        allowed_resource_ids_json,
-                        is_enabled,
-                        created_at_utc,
-                        updated_at_utc
-                    ) VALUES (@pid, @kind, @name, @role, @caps, @res, @enabled, @created, @updated);
-                    """,
-                    new[]
-                    {
-                        new SqlParam("@pid", id.PrincipalId),
-                        new SqlParam("@kind", id.PrincipalKind),
-                        new SqlParam("@name", id.DisplayName),
-                        new SqlParam("@role", id.RoleTag),
-                        new SqlParam("@caps", HostIdentitySerializationHelpers.SerializeStringList(sortedCaps)),
-                        new SqlParam("@res", HostIdentitySerializationHelpers.SerializeStringList(sortedRes)),
-                        new SqlParam("@enabled", id.IsEnabled ? 1 : 0),
-                        new SqlParam("@created", id.CreatedAtUtc),
-                        new SqlParam("@updated", id.UpdatedAtUtc)
-                    },
-                    token).ConfigureAwait(false);
-            }
+                foreach (var meta in doc.InstanceMeta)
+                {
+                    await session.ExecuteNonQueryAsync(
+                        "INSERT INTO instance_meta (meta_key, meta_value, updated_at_utc) VALUES (@k, @v, @t);",
+                        new[]
+                        {
+                            new SqlParam("@k", meta.MetaKey),
+                            new SqlParam("@v", meta.MetaValue),
+                            new SqlParam("@t", meta.UpdatedAtUtc)
+                        },
+                        token).ConfigureAwait(false);
+                }
 
-            return 0;
-        }, ct).ConfigureAwait(false);
+                foreach (var id in doc.Identities)
+                {
+                    var kind = Enum.Parse<PrincipalKind>(id.PrincipalKind, ignoreCase: false);
+                    var resolvedMode = doc.SchemaVersion == 1
+                        ? (kind == PrincipalKind.Owner
+                            ? HostIdentitySerializationHelpers.WireModeOwnerAllOwned
+                            : HostIdentitySerializationHelpers.WireModeExplicitSet) // V1 导入非 Owner 强制 explicit_set，旧 [] 零扩权
+                        : id.ResourceRestrictionMode!;
+
+                    var sortedCaps = id.AllowedCapabilities.OrderBy(c => c, StringComparer.Ordinal).ToArray();
+                    var sortedRes = id.AllowedResourceIds.OrderBy(r => r, StringComparer.Ordinal).ToArray();
+                    await session.ExecuteNonQueryAsync("""
+                        INSERT INTO identities (
+                            principal_id,
+                            principal_kind,
+                            display_name,
+                            role_tag,
+                            allowed_capabilities_json,
+                            allowed_resource_ids_json,
+                            is_enabled,
+                            created_at_utc,
+                            updated_at_utc,
+                            resource_restriction_mode,
+                            identity_version
+                        ) VALUES (@pid, @kind, @name, @role, @caps, @res, @enabled, @created, @updated, @mode, 1);
+                        """,
+                        new[]
+                        {
+                            new SqlParam("@pid", id.PrincipalId),
+                            new SqlParam("@kind", id.PrincipalKind),
+                            new SqlParam("@name", id.DisplayName),
+                            new SqlParam("@role", id.RoleTag),
+                            new SqlParam("@caps", HostIdentitySerializationHelpers.SerializeStringList(sortedCaps)),
+                            new SqlParam("@res", HostIdentitySerializationHelpers.SerializeStringList(sortedRes)),
+                            new SqlParam("@enabled", id.IsEnabled ? 1 : 0),
+                            new SqlParam("@created", id.CreatedAtUtc),
+                            new SqlParam("@updated", id.UpdatedAtUtc),
+                            new SqlParam("@mode", resolvedMode)
+                        },
+                        token).ConfigureAwait(false);
+                }
+
+                return 0;
+            }, ct).ConfigureAwait(false);
+
+            imported = true;
+        }
+        finally
+        {
+            if (!imported)
+            {
+                foreach (var suffix in new[] { string.Empty, "-wal", "-shm", "-journal" })
+                {
+                    var path = fullTargetDb + suffix;
+                    if (File.Exists(path))
+                    {
+                        try { File.Delete(path); } catch { /* ignore */ }
+                    }
+                }
+            }
+        }
     }
 
     private static void ValidateCanonicalExportDocument(CanonicalHostIdentityExportDocument doc)
@@ -1952,7 +2817,7 @@ public sealed class HostIdentityExportParticipant : IModuleExportParticipant
             throw new InvalidOperationException($"Expected module '{HostIdentityConstants.ModuleId}', got '{doc.Module}'.");
         }
 
-        if (doc.SchemaVersion != 1)
+        if (doc.SchemaVersion is not (1 or 2))
         {
             throw new InvalidOperationException($"Unsupported host-identity export schemaVersion '{doc.SchemaVersion}'.");
         }
@@ -2029,9 +2894,52 @@ public sealed class HostIdentityExportParticipant : IModuleExportParticipant
             var seenRes = new HashSet<string>(StringComparer.Ordinal);
             foreach (var res in id.AllowedResourceIds)
             {
-                if (string.IsNullOrWhiteSpace(res) || !seenRes.Add(res))
+                if (string.IsNullOrWhiteSpace(res)
+                    || res.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))
+                    || !seenRes.Add(res))
                 {
                     throw new InvalidOperationException($"Invalid or duplicate resourceId '{res}' on identity '{id.PrincipalId}'.");
+                }
+            }
+
+            if (doc.SchemaVersion == 1)
+            {
+                if (id.ResourceRestrictionMode is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"host-identity export schemaVersion 1 must not specify resourceRestrictionMode on '{id.PrincipalId}'.");
+                }
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(id.ResourceRestrictionMode)
+                    || !HostIdentitySerializationHelpers.TryParseStoredWireMode(id.ResourceRestrictionMode, out var parsedMode))
+                {
+                    throw new InvalidOperationException(
+                        $"Invalid or missing resourceRestrictionMode '{id.ResourceRestrictionMode}' on '{id.PrincipalId}' in schemaVersion 2 export.");
+                }
+
+                if (kind == PrincipalKind.Owner)
+                {
+                    if (parsedMode != ResourceScopeMode.OwnerAllOwned || id.AllowedResourceIds.Count > 0)
+                    {
+                        throw new InvalidOperationException(
+                            $"Contradictory Owner restriction in schemaVersion 2 export for '{id.PrincipalId}': must be 'owner_all_owned' with empty allowedResourceIds.");
+                    }
+                }
+                else
+                {
+                    if (parsedMode == ResourceScopeMode.OwnerAllOwned)
+                    {
+                        throw new InvalidOperationException(
+                            $"Contradictory Agent restriction in schemaVersion 2 export for '{id.PrincipalId}': Agent cannot use 'owner_all_owned'.");
+                    }
+
+                    if (parsedMode == ResourceScopeMode.UnrestrictedByHost && id.AllowedResourceIds.Count > 0)
+                    {
+                        throw new InvalidOperationException(
+                            $"Contradictory Agent restriction in schemaVersion 2 export for '{id.PrincipalId}': 'unrestricted_by_host' must have empty allowedResourceIds.");
+                    }
                 }
             }
 

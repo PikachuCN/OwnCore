@@ -177,6 +177,23 @@ public static class HostIdentityLifecycleGuard
                     $"host-identity database failed SQLite quick_check ({string.Join("; ", quickChecks)}). Restore data/host-identity/host-identity.db from a verified backup into a clean directory instead of reinitializing.");
             }
 
+            try
+            {
+                _ = await HostIdentitySerializationHelpers
+                    .DetectAndValidateHostIdentitySchemaVersionAsync(reader, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (InvalidOperationException ex)
+            {
+                throw new HostIdentityStoreIntegrityException(
+                    "HOST_IDENTITY_STORE_CORRUPT",
+                    dataDirectoryForError,
+                    stateDirectoryForError,
+                    evidenceReasons,
+                    $"host-identity database has an unknown or contradictory schema/migration version: {ex.Message}. Refusing to continue or silently overwrite.",
+                    ex);
+            }
+
             var metaRows = await reader.QueryAsync(
                 "SELECT meta_value FROM instance_meta WHERE meta_key = @k;",
                 new[] { new SqlParam("@k", HostIdentityConstants.SourceInstanceIdMetaKey) },

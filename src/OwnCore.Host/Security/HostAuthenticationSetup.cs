@@ -135,7 +135,11 @@ public sealed class OwnCoreAccessContextMiddleware
                                 "host",
                                 agentAuth.EffectiveCapabilities,
                                 agentAuth.EffectiveScope,
-                                new ServerProvenance("http-api", OwnCoreAuthConstants.AgentBearerScheme, correlationId));
+                                new ServerProvenance(
+                                    "http-api",
+                                    OwnCoreAuthConstants.AgentBearerScheme,
+                                    correlationId,
+                                    agentAuth.Credential.CredentialId));
                         }
                     }
                 }

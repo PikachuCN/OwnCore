@@ -28,9 +28,9 @@ public static class ArchitectureGuardSuite
     private static readonly Regex AspNetAnyReferenceRegex =
         new(@"\bMicrosoft\.AspNetCore\b", RegexOptions.Compiled);
 
-    // Core 严禁硬编码业务能力或业务 ID 前缀（ADR-009）
+    // Core 严禁硬编码业务能力或业务 ID 前缀（ADR-009 / ADR-010）
     private static readonly Regex CoreForbiddenBusinessLiteralRegex =
-        new(@"""(?:memory\.|blog\.|mem_|prv_|blk_|tmp_|spc_|prop_|src_|gnt_|prg_)[^""]*""", RegexOptions.Compiled);
+        new(@"""(?:memory\.|blog\.|mem_|prv_|blk_|tmp_|spc_|prop_|src_|gnt_|prg_|rcl_|revt_)[^""]*""", RegexOptions.Compiled);
 
     // Memory.Contracts 严禁残留旧块/博客预览契约或前缀（ADR-009）
     private static readonly Regex MemoryContractsLegacyLeakRegex =
@@ -105,7 +105,7 @@ public static class ArchitectureGuardSuite
         var coreBusinessLeaks = coreStringFields
             .Where(f => f.Value.StartsWith("memory.", StringComparison.OrdinalIgnoreCase)
                         || f.Value.StartsWith("blog.", StringComparison.OrdinalIgnoreCase)
-                        || f.Value is "mem_" or "prv_" or "blk_" or "tmp_" or "spc_" or "prop_" or "src_" or "gnt_" or "prg_")
+                        || f.Value is "mem_" or "prv_" or "blk_" or "tmp_" or "spc_" or "prop_" or "src_" or "gnt_" or "prg_" or "rcl_" or "revt_")
             .Select(f => $"{f.Type}.{f.Name}='{f.Value}'")
             .ToArray();
         ctx.AssertTrue(
@@ -147,6 +147,15 @@ public static class ArchitectureGuardSuite
             && !contractTypeNames.Contains("ApprovedMemoryProjection")
             && !contractTypeNames.Contains("IMemoryProjectionReader"),
             "契约换代守卫：OwnCore.Memory.Contracts 彻底退役旧块、选段与 Blog 预览类型（零双轨残留）");
+
+        ctx.AssertTrue(
+            !Enum.GetNames<MemoryKind>().Contains("Inference")
+            && !Enum.GetNames<MemoryLifecycle>().Contains("Temporary")
+            && !Enum.GetNames<MemoryLifecycle>().Contains("Working")
+            && !Enum.GetNames<RevisionChangeKind>().Contains("MetadataEdit")
+            && Enum.GetNames<RevisionChangeKind>().Contains("WordingFix")
+            && typeof(IHostPrincipalPreviewBoundsResolver).Assembly == typeof(HttpContextAccessReader).Assembly,
+            "C1.5 枚举收口与只读预览边界端口守卫：退役 Inference/Temporary/Working/MetadataEdit，并确认 IHostPrincipalPreviewBoundsResolver 位于 OwnCore.Hosting");
 
         var hostRefs = typeof(OwnCoreHostFactory).Assembly.GetReferencedAssemblies().Select(a => a.Name ?? string.Empty).ToArray();
         ctx.AssertTrue(

@@ -14,15 +14,20 @@
 | `SourceRefId` | `OwnCore.Memory.Contracts` | `src_` + 32 位小写十六进制（UUIDv7） | `^src_[0-9a-f]{32}$` | 记忆来源证据引用标识 |
 | `SpaceGrantId` | `OwnCore.Memory.Contracts` | `gnt_` + 32 位小写十六进制（UUIDv7） | `^gnt_[0-9a-f]{32}$` | 空间细粒度授权记录标识 |
 | `PurgeLedgerEntryId` | `OwnCore.Memory.Contracts` | `prg_` + 32 位小写十六进制（UUIDv7） | `^prg_[0-9a-f]{32}$` | 零正文彻底删除墓碑与清除清单标识 |
+| `RecallLogId` | `OwnCore.Memory.Contracts` | `rcl_` + 32 位小写十六进制（UUIDv7） | `^rcl_[0-9a-f]{32}$` | 轻量真实召回留痕记录标识（12 项零正文规范） |
+| `ReviewTicketId` | `OwnCore.Memory.Contracts` | `revt_` + 32 位小写十六进制（UUIDv7） | `^revt_[0-9a-f]{32}$` | 服务端签发的待审快照复核票据标识 |
 
 ## 2. 核心安全与语义不变量
 
 1. **来源与审核分离、原文与结论分离**：
-   - 审批请求（`ApproveMemoryProposalRequest`）必须由主人显式提供合法的精确 `snake_case` `changeKind` 与 `derivationMode`（缺失、`null`、空对象 `{}`、PascalCase/camelCase/大写拼写或数字枚举一律 Fail-Closed 拒绝，绝不由枚举零值替主人将派生记忆升级为独立结论）；`excerptShareMode` 若省略则唯一保守回落为 `owner_only`（显式 `null` 亦拒绝）。
+   - 审批请求（`ApproveMemoryProposalRequest`）必须由主人显式提供服务端签发的 `reviewTicketId` 与合法的精确 `snake_case` `changeKind`、`derivationMode`（缺失、`null`、空对象 `{}`、PascalCase/camelCase/大写拼写或数字枚举一律 Fail-Closed 拒绝，绝不由枚举零值替主人将派生记忆升级为独立结论）；`excerptShareMode` 若省略则唯一保守回落为 `owner_only`（显式 `null` 亦拒绝）。
+   - 枚举口径校准（详见 [ADR-010](../decisions/ADR-010-host-resource-scope-calibration-and-memory-contract-alignment.md)）：`MemoryKind` 收口为 6 项（移除 `inference`，统一由 `originKind = agent_inferred` 表达推断来源）；`MemoryLifecycle` 收口为 `short_term` / `long_term` 二分（移除 `temporary` / `working`），并增补 `MemoryLifecycleStatus.inactive_expired` 与 `ShortTermInvalidationReason`；`RevisionChangeKind` 将 `metadata_edit` 替换为 `wording_fix`（搭配 `replacesWordingOfRevision`）；工作组筛选/关闭统一使用三元坐标 `WorkingGroupRefDto`，召回项拆分 `hasPendingCompetingProposal` 与 `hasConfirmedFactConflict` 双布尔冲突提示。
    - `memory_source_links.excerptShareMode` 唯一默认值为 `owner_only`；仅 Owner 可显式扩大为 `source_space_members` 或单链接 `target_space_members`。原文摘录可见性判定前置要求读者对目标记忆本身具备读权（`memory.read` + 目标空间 `can_read`），多来源记忆必须按每条链接逐一判定。
    - 召回视图中，当来源对当前主体受限（`availability: "restricted"`）或已删除/清除（`availability: "deleted"`）时，`locatorRedactedLabel` 与 `excerpt` 必须为 `null`，严禁以摘要伪造原文。
    - 区分 `owner_standalone_conclusion`（主人核准独立结论）与 `source_bound_derivation`（受源空间读权约束的派生结论）；任何未定义枚举值一律保守拒绝。
-2. **请求范围与服务端授权上限严格分离（`spaceIds` 四态契约与无歧义结果模式）**：
+2. **请求范围与服务端授权上限严格分离（`spaceIds` 四态契约、三态宿主资源边界与公共空间按操作隔离）**：
+   - 宿主 `ResourceScope` 拆分为 `OwnerAllOwned`（仅 Owner）、`UnrestrictedByHost`（仅 Agent/Service；宿主不额外收窄，仍受模块空间授权表与能力集约束，零模块授权即空集合而非全库放行）与 `ExplicitSet`（含 `ExplicitSet(∅)` 显式全拒绝，兼容升级旧 `[]`）；非法主体-模式组合在任何交集前拒绝。
+   - 共享空间支持 `SharedAudienceMode.AllMembersCommon` 默认对 `Agent` / `Service` 仅放行 `Recall` 与 `Propose`（仍前置要求 `memory.read` / `memory.propose`），绝不放行 `ReadHistory`、`ReadSourceExcerpt`、`Export`、`Review`；显式 `Deny` > 显式 `Allow`（含 `canRead=false`）> 无显式行公共默认；`Owner` 专用分支保持完整不变，`RestrictedTest` 永不享受公共默认。
    - `spaceIds: null` 或省略（泛搜）：服务端限定在当前主体活跃授权空间集 `S_auth` 内；核准结果与 `MemoryAccessDecision` 通过 `AuthorizedSpaceScopeMode` 严格区分 `AllOwned`（仅未收窄 Owner 全空间）与 `ExplicitSet`（可为空，空集合恒表示 0 条匹配/无权空间，绝不解释为全库）；
    - `spaceIds: []`（显式空数组）：拒绝 `422 EMPTY_SPACE_SELECTION`；
    - 含非法或重复 ID：统一拒绝 `422 INVALID_IDENTIFIER` / `422 DUPLICATE_IDENTIFIER`，**严禁静默去重**；

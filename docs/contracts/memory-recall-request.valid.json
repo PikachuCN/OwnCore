@@ -3,6 +3,8 @@
   "spaceIds": [
     "spc_019c000000007000800000000000a001"
   ],
+  "lifecycle": null,
+  "workingGroup": null,
   "onlyOwnerConfirmed": false,
   "includeSourceRefs": true,
   "knowledgeAsOfUtc": null,

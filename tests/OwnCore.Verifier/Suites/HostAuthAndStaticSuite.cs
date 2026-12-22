@@ -18,6 +18,7 @@ using OwnCore.Host.Security;
 using OwnCore.Hosting.Modules;
 using OwnCore.Hosting.Security;
 using OwnCore.Hosting.Storage;
+using OwnCore.Memory.Contracts;
 using OwnCore.Storage.Sqlite;
 
 namespace OwnCore.Verifier.Suites;
@@ -565,6 +566,9 @@ public static class HostAuthAndStaticSuite
 
         // 6. C1 真实宿主身份与多凭据全链路：实时能力/资源交集、双凭据独立撤销、轮换、过期、全局禁用、越权/CSRF/防回退与零模块管理
         await VerifyHostIdentityAndMultiCredentialAsync(ctx, distDir);
+
+        // 7. C1.5 宿主资源范围四操作矩阵、125 组合与真实 HTTP 扩大确认门禁（含自退出陈旧）、凭据溯源与只读预览边界端口实测
+        await VerifyC15ResourceScopeMatrixWideningAndPreviewBoundsAsync(ctx, distDir);
     }
 
     private static async Task VerifyEnabledModuleStorageLifecycleAsync(VerifierContext ctx, string distDir)
@@ -1092,7 +1096,8 @@ public static class HostAuthAndStaticSuite
                     var noCsrfCreate = await ownerClient.PostAsJsonAsync("/api/host/identities", new
                     {
                         displayName = "NoCsrfAgent",
-                        allowedCapabilities = new[] { "system.capabilities.read" }
+                        allowedCapabilities = new[] { "system.capabilities.read" },
+                        resourceRestrictionMode = "unrestricted_by_host"
                     });
                     var noCsrfCreateBody = await noCsrfCreate.Content.ReadAsStringAsync();
                     ctx.AssertTrue(
@@ -1137,19 +1142,20 @@ public static class HostAuthAndStaticSuite
                     {
                         displayName = "BadUnmapped",
                         allowedCapabilities = new[] { "system.capabilities.read" },
+                        resourceRestrictionMode = "unrestricted_by_host",
                         unexpectedField = true
                     });
                     ctx.AssertEqual(HttpStatusCode.BadRequest, unmappedRes.StatusCode, "C1 严格 JSON：未知字段返回 400 Fail-Closed");
 
                     var badPayloads = new (string Label, HttpStatusCode ExpectedStatus, object Payload)[]
                     {
-                        ("禁用模块能力", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad1", allowedCapabilities = new[] { "verifier-never-enabled.read" } }),
-                        ("未注册 memory.* 能力", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad2", allowedCapabilities = new[] { "memory.read" } }),
-                        ("Owner 专属 system.identities.manage", HttpStatusCode.Forbidden, new { displayName = "Bad3", allowedCapabilities = new[] { "system.identities.manage" } }),
-                        ("Owner 专属 verifier-notes.admin", HttpStatusCode.Forbidden, new { displayName = "Bad4", allowedCapabilities = new[] { "verifier-notes.admin" } }),
-                        ("重复能力项", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad5", allowedCapabilities = new[] { "system.capabilities.read", "system.capabilities.read" } }),
-                        ("重复资源 ID", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad6", allowedCapabilities = new[] { "system.capabilities.read" }, allowedResourceIds = new[] { "res_a", "res_a" } }),
-                        ("非法空白资源 ID", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad7", allowedCapabilities = new[] { "system.capabilities.read" }, allowedResourceIds = new[] { "bad space" } })
+                        ("禁用模块能力", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad1", allowedCapabilities = new[] { "verifier-never-enabled.read" }, resourceRestrictionMode = "unrestricted_by_host" }),
+                        ("未注册 memory.* 能力", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad2", allowedCapabilities = new[] { "memory.read" }, resourceRestrictionMode = "unrestricted_by_host" }),
+                        ("Owner 专属 system.identities.manage", HttpStatusCode.Forbidden, new { displayName = "Bad3", allowedCapabilities = new[] { "system.identities.manage" }, resourceRestrictionMode = "unrestricted_by_host" }),
+                        ("Owner 专属 verifier-notes.admin", HttpStatusCode.Forbidden, new { displayName = "Bad4", allowedCapabilities = new[] { "verifier-notes.admin" }, resourceRestrictionMode = "unrestricted_by_host" }),
+                        ("重复能力项", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad5", allowedCapabilities = new[] { "system.capabilities.read", "system.capabilities.read" }, resourceRestrictionMode = "unrestricted_by_host" }),
+                        ("重复资源 ID", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad6", allowedCapabilities = new[] { "system.capabilities.read" }, resourceRestrictionMode = "explicit_set", allowedResourceIds = new[] { "res_a", "res_a" } }),
+                        ("非法空白资源 ID", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad7", allowedCapabilities = new[] { "system.capabilities.read" }, resourceRestrictionMode = "explicit_set", allowedResourceIds = new[] { "bad space" } })
                     };
                     foreach (var (label, expectedStatus, payload) in badPayloads)
                     {
@@ -1163,6 +1169,7 @@ public static class HostAuthAndStaticSuite
                         displayName = "Verifier Agent Alpha",
                         roleTag = "automation",
                         allowedCapabilities = new[] { "system.capabilities.read", "verifier-notes.read" },
+                        resourceRestrictionMode = "explicit_set",
                         allowedResourceIds = new[] { "res_a", "res_b" }
                     });
                     ctx.AssertEqual(HttpStatusCode.Created, createAgentRes.StatusCode, "C1 创建 Agent 身份返回 201");
@@ -1284,11 +1291,19 @@ public static class HostAuthAndStaticSuite
                     ctx.AssertEqual(HttpStatusCode.OK, narrowAgentRes.StatusCode, "C1 PATCH 收窄 Agent 资源范围为 [res_b]");
                     ctx.AssertEqual(HttpStatusCode.Forbidden, (await SendWithBearerAsync(HttpMethod.Get, "/api/verifier-notes/resources/res_a", cred1Token)).StatusCode,
                         "C1 实时交集生效：Agent 移除 res_a 后，原凭据 #1 立即失去 res_a 权限 (403)");
-                    var restoreAgentRes = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{agentId}", new
+                    var restoreNeedConfirmRes = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{agentId}", new
                     {
                         allowedResourceIds = new[] { "res_a", "res_b" }
                     });
-                    ctx.AssertEqual(HttpStatusCode.OK, restoreAgentRes.StatusCode, "C1 PATCH 恢复 Agent 资源范围 [res_a, res_b]");
+                    ctx.AssertEqual(HttpStatusCode.Conflict, restoreNeedConfirmRes.StatusCode, "C1.5 扩大确认门禁：恢复 res_a 使活跃凭据有效范围扩大时先返回 409");
+                    var restoreNeedConfirmJson = await restoreNeedConfirmRes.Content.ReadFromJsonAsync<JsonElement>();
+                    var restoreDigest = restoreNeedConfirmJson.GetProperty("wideningConfirmationDigest").GetString()!;
+                    var restoreAgentRes = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{agentId}", new
+                    {
+                        allowedResourceIds = new[] { "res_a", "res_b" },
+                        wideningConfirmationDigest = restoreDigest
+                    });
+                    ctx.AssertEqual(HttpStatusCode.OK, restoreAgentRes.StatusCode, "C1 PATCH 携带确认摘要后恢复 Agent 资源范围 [res_a, res_b]");
                     ctx.AssertEqual(HttpStatusCode.OK, (await SendWithBearerAsync(HttpMethod.Get, "/api/verifier-notes/resources/res_a", cred1Token)).StatusCode,
                         "C1 实时交集恢复：恢复 res_a 后凭据 #1 立即恢复 200");
 
@@ -1460,6 +1475,525 @@ public static class HostAuthAndStaticSuite
                     await app2.StopAsync();
                 }
             }
+        }
+        finally
+        {
+            VerifierContext.SafeDeleteMarkedTempDirectory(ctx.RepoRoot, tempDir);
+        }
+    }
+
+    private static async Task VerifyC15ResourceScopeMatrixWideningAndPreviewBoundsAsync(VerifierContext ctx, string distDir)
+    {
+        // A. 125 组合数学穷举自证（V-M15-01C-R）：(S_old, S_new, C_c) ∈ {Unrestricted, ∅, {X}, {Y}, {X,Y}}^3
+        const string resX = "spc_019c000000007000800000000000a001";
+        const string resY = "spc_019c000000007000800000000000a002";
+        const string resPub = "spc_019c000000007000800000000000b001";
+        const string resFuture = "spc_019c000000007000800000000000ffff";
+        var domain = new[]
+        {
+            ResourceScope.UnrestrictedByHost,
+            ResourceScope.Empty,
+            ResourceScope.Explicit(new[] { resX }),
+            ResourceScope.Explicit(new[] { resY }),
+            ResourceScope.Explicit(new[] { resX, resY })
+        };
+        var universe = new[] { resX, resY, resFuture };
+        var widenedCount = 0;
+        var all125Match = true;
+        foreach (var sOld in domain)
+        {
+            foreach (var sNew in domain)
+            {
+                foreach (var cCap in domain)
+                {
+                    var effOld = sOld.Intersect(cCap);
+                    var effNew = sNew.Intersect(cCap);
+                    var actual = HostIdentityAndCredentialService.IsEffectiveScopeWidened(effOld, effNew);
+                    var oracle = universe.Any(r => effNew.AllowsResource(r) && !effOld.AllowsResource(r));
+                    if (actual != oracle)
+                    {
+                        all125Match = false;
+                    }
+
+                    if (actual)
+                    {
+                        widenedCount++;
+                    }
+                }
+            }
+        }
+
+        ctx.AssertTrue(
+            all125Match && widenedCount == 33,
+            $"V-M15-01C-R 125 组合真值表：IsEffectiveScopeWidened 与数学集合差预言 125/125 完全吻合（精确命中 {widenedCount}=33 组扩大）");
+
+        // B/C/D. 真实 Host HTTP 四操作矩阵、扩大确认门禁（含自退出陈旧）与 M15-03 凭据溯源/只读预览边界端口
+        var tempDir = VerifierContext.CreateMarkedTempDirectory(ctx.RepoRoot, "host-c15");
+        var dataDir = Path.Combine(tempDir, "data");
+        var stateDir = Path.Combine(tempDir, "state");
+        var logDir = Path.Combine(tempDir, "logs");
+        var backupDir = Path.Combine(tempDir, "backups");
+        const string ownerSecret = "c15-verifier-owner-secret-9911";
+        const string ownerApiToken = "c15-verifier-owner-api-token-9922";
+        var fakeClock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 22, 12, 0, 0, TimeSpan.Zero));
+        var leakedTokens = new List<string> { ownerSecret, ownerApiToken };
+
+        var opts = new OwnCoreOptions
+        {
+            InstanceName = "verifier-c15",
+            DataDirectory = dataDir,
+            StateDirectory = stateDir,
+            BackupDirectory = backupDir,
+            StaticWorkspaceDirectory = distDir,
+            Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0, AllowContainerWildcardBind = false },
+            Security = new SecurityOptions { EnableRestrictedTestTokens = false, SessionLifetimeMinutes = 30 },
+            Logging = new LoggingOptions { LogDirectory = logDir, MaxFileSizeBytes = 1024 * 1024, MaxRetainedFiles = 3 },
+            Modules = new Dictionary<string, ModuleToggleOptions>(StringComparer.Ordinal)
+            {
+                ["verifier-notes"] = new() { Enabled = true }
+            }
+        };
+
+        try
+        {
+            await using (var app = OwnCoreHostFactory.CreateApplication(
+                Array.Empty<string>(),
+                new OwnCoreHostOverrides
+                {
+                    Options = opts,
+                    Credentials = new RuntimeCredentials(ownerSecret, ownerApiToken, null, false),
+                    RegisteredModules = new IOwnCoreModuleDescriptorProvider[]
+                    {
+                        new VerifierNotesModule(new IModuleMigration[] { new VerifierNotesMigrationV1() })
+                    },
+                    TimeProvider = fakeClock
+                }))
+            {
+            await app.StartAsync();
+            try
+            {
+                var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
+                using var ownerHttp = new HttpClient { BaseAddress = baseUri };
+                ownerHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                using var plainHttp = new HttpClient { BaseAddress = baseUri };
+
+                async Task<HttpResponseMessage> OwnerJsonAsync(HttpMethod method, string path, object? body = null)
+                {
+                    using var req = new HttpRequestMessage(method, path);
+                    if (body is not null)
+                    {
+                        req.Content = JsonContent.Create(body);
+                    }
+                    return await ownerHttp.SendAsync(req);
+                }
+
+                async Task<HttpResponseMessage> BearerAsync(HttpMethod method, string path, string token, (string Name, string Value)? extraHeader = null)
+                {
+                    using var req = new HttpRequestMessage(method, path);
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                    if (extraHeader is { } h)
+                    {
+                        req.Headers.Add(h.Name, h.Value);
+                    }
+                    return await plainHttp.SendAsync(req);
+                }
+
+                // === B. V-M15-01B 四操作 API 语义矩阵 ===
+                var badCreatePayloads = new (string Label, object Payload)[]
+                {
+                    ("POST 省略 resourceRestrictionMode", new { displayName = "NoMode", allowedCapabilities = new[] { "system.capabilities.read" } }),
+                    ("POST resourceRestrictionMode=null", new { displayName = "NullMode", allowedCapabilities = new[] { "system.capabilities.read" }, resourceRestrictionMode = (string?)null }),
+                    ("POST unrestricted_by_host 夹带 []", new { displayName = "UnresEmpty", allowedCapabilities = new[] { "system.capabilities.read" }, resourceRestrictionMode = "unrestricted_by_host", allowedResourceIds = Array.Empty<string>() }),
+                    ("POST unrestricted_by_host 夹带非空列表", new { displayName = "UnresList", allowedCapabilities = new[] { "system.capabilities.read" }, resourceRestrictionMode = "unrestricted_by_host", allowedResourceIds = new[] { resX } }),
+                    ("POST explicit_set 缺失 allowedResourceIds", new { displayName = "ExpMissing", allowedCapabilities = new[] { "system.capabilities.read" }, resourceRestrictionMode = "explicit_set" }),
+                    ("POST explicit_set allowedResourceIds=null", new { displayName = "ExpNull", allowedCapabilities = new[] { "system.capabilities.read" }, resourceRestrictionMode = "explicit_set", allowedResourceIds = (string[]?)null }),
+                    ("POST Agent 非法传入 owner_all_owned", new { displayName = "OwnerMode", allowedCapabilities = new[] { "system.capabilities.read" }, resourceRestrictionMode = "owner_all_owned" })
+                };
+                foreach (var (label, payload) in badCreatePayloads)
+                {
+                    var res = await OwnerJsonAsync(HttpMethod.Post, "/api/host/identities", payload);
+                    ctx.AssertEqual(HttpStatusCode.UnprocessableEntity, res.StatusCode, $"V-M15-01B 拒绝非法创建：{label}");
+                }
+
+                // 创建 unrestricted_by_host Agent（合法默认）与显式 DenyAll Agent
+                var unresCreate = await OwnerJsonAsync(HttpMethod.Post, "/api/host/identities", new
+                {
+                    displayName = "C15 Unrestricted Agent",
+                    roleTag = "assistant",
+                    allowedCapabilities = new[] { "system.capabilities.read", "verifier-notes.read" },
+                    resourceRestrictionMode = "unrestricted_by_host"
+                });
+                ctx.AssertEqual(HttpStatusCode.Created, unresCreate.StatusCode, "V-M15-01B 创建 unrestricted_by_host Agent 返回 201");
+                var unresJson = await unresCreate.Content.ReadFromJsonAsync<JsonElement>();
+                var unresId = unresJson.GetProperty("principalId").GetString()!;
+                ctx.AssertTrue(
+                    unresJson.GetProperty("resourceRestrictionMode").GetString() == "unrestricted_by_host"
+                    && unresJson.GetProperty("identityVersion").GetInt64() == 1L
+                    && unresJson.GetProperty("allowedResourceIds").GetArrayLength() == 0,
+                    "V-M15-01B 创建返回 resourceRestrictionMode=unrestricted_by_host 与 identityVersion=1");
+
+                var denyAllCreate = await OwnerJsonAsync(HttpMethod.Post, "/api/host/identities", new
+                {
+                    displayName = "C15 Explicit DenyAll Agent",
+                    allowedCapabilities = new[] { "system.capabilities.read" },
+                    resourceRestrictionMode = "explicit_set",
+                    allowedResourceIds = Array.Empty<string>()
+                });
+                ctx.AssertEqual(HttpStatusCode.Created, denyAllCreate.StatusCode, "V-M15-01B 创建 explicit_set([]) 显式全拒绝 Agent 返回 201");
+
+                // PATCH 仅改 displayName 绝不改变 resourceRestrictionMode；illegal PATCH 组合拒 422
+                var patchNameOnly = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{unresId}", new { displayName = "C15 Unrestricted Renamed" });
+                var patchNameJson = await patchNameOnly.Content.ReadFromJsonAsync<JsonElement>();
+                ctx.AssertTrue(
+                    patchNameOnly.StatusCode == HttpStatusCode.OK
+                    && patchNameJson.GetProperty("resourceRestrictionMode").GetString() == "unrestricted_by_host"
+                    && patchNameJson.GetProperty("identityVersion").GetInt64() == 2L,
+                    "V-M15-01B PATCH 仅改 displayName 保持 unrestricted_by_host 并递增 identityVersion");
+
+                ctx.AssertEqual(HttpStatusCode.UnprocessableEntity,
+                    (await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{unresId}", new { resourceRestrictionMode = "explicit_set" })).StatusCode,
+                    "V-M15-01B PATCH 切 explicit_set 缺 allowedResourceIds 返回 422");
+                ctx.AssertEqual(HttpStatusCode.UnprocessableEntity,
+                    (await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{unresId}", new { allowedResourceIds = new[] { resX } })).StatusCode,
+                    "V-M15-01B PATCH unrestricted_by_host 态仅传 allowedResourceIds 未切模式返回 422");
+                ctx.AssertEqual(HttpStatusCode.UnprocessableEntity,
+                    (await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{unresId}", new { resourceRestrictionMode = "unrestricted_by_host", allowedResourceIds = new[] { resX } })).StatusCode,
+                    "V-M15-01B PATCH unrestricted_by_host 同传非空列表返回 422");
+
+                // Issue 与 Rotate 矩阵（含省略继承重检越界 422、显式 null 清除收窄、显式 [] 锁定 DenyAll）
+                var rotAgentRes = await OwnerJsonAsync(HttpMethod.Post, "/api/host/identities", new
+                {
+                    displayName = "C15 Rotate Matrix Agent",
+                    allowedCapabilities = new[] { "system.capabilities.read" },
+                    resourceRestrictionMode = "explicit_set",
+                    allowedResourceIds = new[] { resX, resY }
+                });
+                var rotAgentId = (await rotAgentRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("principalId").GetString()!;
+                var rotCred1Res = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{rotAgentId}/credentials", new
+                {
+                    label = "rot-x",
+                    capabilityCeiling = new[] { "system.capabilities.read" },
+                    resourceScopeIds = new[] { resX }
+                });
+                var rotCred1Json = await rotCred1Res.Content.ReadFromJsonAsync<JsonElement>();
+                var rotCred1Id = rotCred1Json.GetProperty("credentialId").GetString()!;
+                leakedTokens.Add(rotCred1Json.GetProperty("plainTextTokenOnce").GetString()!);
+
+                // 收窄身份至 [resY]（使 rotCred1 的 [resX] 越出当前身份边界）
+                ctx.AssertEqual(HttpStatusCode.OK,
+                    (await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{rotAgentId}", new { allowedResourceIds = new[] { resY } })).StatusCode,
+                    "V-M15-01B 收窄身份至 [resY] 返回 200");
+
+                // Rotate 省略 resourceScopeIds -> 继承原 [resX] -> 越界新身份 [resY] -> 422
+                ctx.AssertEqual(HttpStatusCode.UnprocessableEntity,
+                    (await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{rotAgentId}/credentials/{rotCred1Id}/rotate", new { label = "rot-inherit-fail" })).StatusCode,
+                    "V-M15-01B Rotate 省略 resourceScopeIds 继承原值并重检边界，越界时拒绝 422");
+
+                // Rotate 显式 resourceScopeIds: null -> 清除凭据收窄，继承身份当前 [resY]
+                var rotClearRes = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{rotAgentId}/credentials/{rotCred1Id}/rotate", new
+                {
+                    label = "rot-clear-null",
+                    resourceScopeIds = (string[]?)null
+                });
+                ctx.AssertEqual(HttpStatusCode.Created, rotClearRes.StatusCode, "V-M15-01B Rotate 显式 null 清除原凭据收窄成功返回 201");
+                var rotClearJson = await rotClearRes.Content.ReadFromJsonAsync<JsonElement>();
+                var rotCred2Id = rotClearJson.GetProperty("credentialId").GetString()!;
+                var rotClearTok = rotClearJson.GetProperty("plainTextTokenOnce").GetString()!;
+                leakedTokens.Add(rotClearTok);
+                var rotClearCaps = await (await BearerAsync(HttpMethod.Get, "/api/system/capabilities", rotClearTok)).Content.ReadFromJsonAsync<JsonElement>();
+                ctx.AssertTrue(
+                    rotClearJson.GetProperty("resourceScopeIds").ValueKind == JsonValueKind.Null
+                    && rotClearCaps.GetProperty("resourceScopeMode").GetString() == "explicit_set"
+                    && rotClearCaps.GetProperty("allowedResourceIds").EnumerateArray().Select(e => e.GetString()).SequenceEqual(new[] { resY }),
+                    "V-M15-01B Rotate 显式 null 后 resourceScopeIds=null 且实时鉴权有效范围继承身份 [resY]");
+
+                // Rotate 显式 resourceScopeIds: [] -> 锁定 DenyAll
+                var rotEmptyRes = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{rotAgentId}/credentials/{rotCred2Id}/rotate", new
+                {
+                    label = "rot-deny-all",
+                    resourceScopeIds = Array.Empty<string>()
+                });
+                var rotEmptyJson = await rotEmptyRes.Content.ReadFromJsonAsync<JsonElement>();
+                var rotEmptyTok = rotEmptyJson.GetProperty("plainTextTokenOnce").GetString()!;
+                leakedTokens.Add(rotEmptyTok);
+                var rotEmptyCaps = await (await BearerAsync(HttpMethod.Get, "/api/system/capabilities", rotEmptyTok)).Content.ReadFromJsonAsync<JsonElement>();
+                ctx.AssertTrue(
+                    rotEmptyRes.StatusCode == HttpStatusCode.Created
+                    && rotEmptyJson.GetProperty("resourceScopeIds").ValueKind == JsonValueKind.Array
+                    && rotEmptyJson.GetProperty("resourceScopeIds").GetArrayLength() == 0
+                    && rotEmptyCaps.GetProperty("resourceScopeMode").GetString() == "explicit_set"
+                    && rotEmptyCaps.GetProperty("allowedResourceIds").GetArrayLength() == 0,
+                    "V-M15-01B Rotate 显式 [] 锁定凭据为 DenyAll 且实时鉴权生效为 explicit_set([])");
+
+                // === C. V-M15-01C-R + preflight-03 #1 真实 HTTP 扩大确认门禁 ===
+                var wAgentRes = await OwnerJsonAsync(HttpMethod.Post, "/api/host/identities", new
+                {
+                    displayName = "C15 Widening Gate Agent",
+                    allowedCapabilities = new[] { "system.capabilities.read" },
+                    resourceRestrictionMode = "explicit_set",
+                    allowedResourceIds = new[] { resX, resY }
+                });
+                var wAgentId = (await wAgentRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("principalId").GetString()!;
+
+                async Task<(string Id, string Token)> IssueAsync(string label, string[]? scopeIds, DateTimeOffset? expiresAt = null)
+                {
+                    var r = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{wAgentId}/credentials", new
+                    {
+                        label,
+                        capabilityCeiling = new[] { "system.capabilities.read" },
+                        resourceScopeIds = scopeIds,
+                        expiresAtUtc = expiresAt
+                    });
+                    ctx.AssertEqual(HttpStatusCode.Created, r.StatusCode, $"V-M15-01C-R 签发凭据 {label} 返回 201");
+                    var j = await r.Content.ReadFromJsonAsync<JsonElement>();
+                    var tok = j.GetProperty("plainTextTokenOnce").GetString()!;
+                    leakedTokens.Add(tok);
+                    return (j.GetProperty("credentialId").GetString()!, tok);
+                }
+
+                var (credInhId, _) = await IssueAsync("cred-inh", null);
+                var (credXId, credXTok) = await IssueAsync("cred-x", new[] { resX });
+                var (credYId, _) = await IssueAsync("cred-y", new[] { resY });
+                var (credZeroId, _) = await IssueAsync("cred-zero", Array.Empty<string>());
+                var (credRevId, _) = await IssueAsync("cred-revoked", null);
+                var (credExpId, _) = await IssueAsync("cred-expired", null, fakeClock.GetUtcNow().AddMinutes(2));
+
+                ctx.AssertEqual(HttpStatusCode.OK,
+                    (await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{wAgentId}/credentials/{credRevId}/revoke")).StatusCode,
+                    "V-M15-01C-R 预先撤销 cred-revoked");
+                fakeClock.Advance(TimeSpan.FromMinutes(3));
+
+                // 先收窄至 explicit_set([])，不扩大应直接 200
+                var narrowZeroRes = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{wAgentId}", new
+                {
+                    resourceRestrictionMode = "explicit_set",
+                    allowedResourceIds = Array.Empty<string>()
+                });
+                ctx.AssertEqual(HttpStatusCode.OK, narrowZeroRes.StatusCode, "V-M15-01C-R 收窄至 explicit_set([]) 不触发确认门禁");
+                var versionBeforeWiden = (await narrowZeroRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("identityVersion").GetInt64();
+
+                // 无摘要扩大 [] -> [resX] -> 409 WIDENING_CONFIRMATION_REQUIRED；仅列出 cred-inh 与 cred-x；零明文、库零写入
+                var req1Res = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{wAgentId}", new
+                {
+                    resourceRestrictionMode = "explicit_set",
+                    allowedResourceIds = new[] { resX }
+                });
+                var req1Raw = await req1Res.Content.ReadAsStringAsync();
+                using var req1Doc = JsonDocument.Parse(req1Raw);
+                var req1Json = req1Doc.RootElement;
+                var req1AffectedIds = req1Json.GetProperty("affectedCredentials").EnumerateArray()
+                    .Select(c => c.GetProperty("credentialId").GetString()!).OrderBy(x => x).ToArray();
+                var digest1 = req1Json.GetProperty("wideningConfirmationDigest").GetString()!;
+                ctx.AssertTrue(
+                    req1Res.StatusCode == HttpStatusCode.Conflict
+                    && req1Json.GetProperty("errorCode").GetString() == "WIDENING_CONFIRMATION_REQUIRED"
+                    && req1AffectedIds.SequenceEqual(new[] { credInhId, credXId }.OrderBy(x => x))
+                    && !req1AffectedIds.Contains(credZeroId)
+                    && !req1AffectedIds.Contains(credYId)
+                    && !req1AffectedIds.Contains(credRevId)
+                    && !req1AffectedIds.Contains(credExpId)
+                    && leakedTokens.All(t => !req1Raw.Contains(t, StringComparison.Ordinal)),
+                    "V-M15-01C-R 首次扩大返 409 WIDENING_CONFIRMATION_REQUIRED，精确仅列 cred-inh/cred-x（排除 []、不交集、已撤销、已过期）且零明文");
+
+                var listCheckUnchanged = await ownerHttp.GetFromJsonAsync<JsonElement>("/api/host/identities");
+                var wEntryBefore = listCheckUnchanged.GetProperty("identities").EnumerateArray().First(i => i.GetProperty("principalId").GetString() == wAgentId);
+                ctx.AssertTrue(
+                    wEntryBefore.GetProperty("identityVersion").GetInt64() == versionBeforeWiden
+                    && wEntryBefore.GetProperty("allowedResourceIds").GetArrayLength() == 0,
+                    "V-M15-01C-R 409 拦截期间身份表零写入");
+
+                // 无关凭据变更（撤销 cred-zero / cred-y，并新签发 [] 凭据）绝不导致 digest1 误判陈旧
+                ctx.AssertEqual(HttpStatusCode.OK, (await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{wAgentId}/credentials/{credZeroId}/revoke")).StatusCode, "撤销无关 [] 凭据");
+                ctx.AssertEqual(HttpStatusCode.OK, (await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{wAgentId}/credentials/{credYId}/revoke")).StatusCode, "撤销无关 [resY] 凭据");
+                _ = await IssueAsync("cred-zero-new", Array.Empty<string>());
+
+                var confirmOkRes = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{wAgentId}", new
+                {
+                    resourceRestrictionMode = "explicit_set",
+                    allowedResourceIds = new[] { resX },
+                    wideningConfirmationDigest = digest1
+                });
+                ctx.AssertEqual(HttpStatusCode.OK, confirmOkRes.StatusCode, "V-M15-01C-R 无关凭据变更不误判陈旧，携带原 digest1 确认扩大成功 200");
+                var confirmOkJson = await confirmOkRes.Content.ReadFromJsonAsync<JsonElement>();
+                ctx.AssertTrue(
+                    confirmOkJson.GetProperty("identityVersion").GetInt64() == versionBeforeWiden + 1
+                    && confirmOkJson.GetProperty("allowedResourceIds").EnumerateArray().Select(e => e.GetString()).SequenceEqual(new[] { resX }),
+                    "V-M15-01C-R 确认扩大后持久化 [resX] 且 identityVersion 原子递增");
+
+                // 再次收窄至 []，验证目标篡改陈旧、管理员撤销陈旧、以及 preflight-03 #1 最后一把受影响凭据自退出后仍返 409 STALE
+                ctx.AssertEqual(HttpStatusCode.OK,
+                    (await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{wAgentId}", new { resourceRestrictionMode = "explicit_set", allowedResourceIds = Array.Empty<string>() })).StatusCode,
+                    "V-M15-01C-R 二次收窄至 []");
+                var req2Res = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{wAgentId}", new { resourceRestrictionMode = "explicit_set", allowedResourceIds = new[] { resX } });
+                var digest2 = (await req2Res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("wideningConfirmationDigest").GetString()!;
+
+                // 目标改为 unrestricted_by_host 复用 digest2 -> 409 WIDENING_CONFIRMATION_STALE
+                var staleTargetRes = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{wAgentId}", new
+                {
+                    resourceRestrictionMode = "unrestricted_by_host",
+                    wideningConfirmationDigest = digest2
+                });
+                var staleTargetJson = await staleTargetRes.Content.ReadFromJsonAsync<JsonElement>();
+                ctx.AssertTrue(
+                    staleTargetRes.StatusCode == HttpStatusCode.Conflict
+                    && staleTargetJson.GetProperty("errorCode").GetString() == "WIDENING_CONFIRMATION_STALE",
+                    "V-M15-01C-R 目标变更复用旧 digest2 返回 409 WIDENING_CONFIRMATION_STALE（零写入）");
+
+                // 管理员撤销 cred-inh -> 复用 digest2 返回 409 WIDENING_CONFIRMATION_STALE 并刷新为 digest3（仅剩 cred-x）
+                ctx.AssertEqual(HttpStatusCode.OK, (await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{wAgentId}/credentials/{credInhId}/revoke")).StatusCode, "管理员撤销 cred-inh");
+                var staleRevokeRes = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{wAgentId}", new
+                {
+                    resourceRestrictionMode = "explicit_set",
+                    allowedResourceIds = new[] { resX },
+                    wideningConfirmationDigest = digest2
+                });
+                var staleRevokeJson = await staleRevokeRes.Content.ReadFromJsonAsync<JsonElement>();
+                var digest3 = staleRevokeJson.GetProperty("wideningConfirmationDigest").GetString()!;
+                ctx.AssertTrue(
+                    staleRevokeRes.StatusCode == HttpStatusCode.Conflict
+                    && staleRevokeJson.GetProperty("errorCode").GetString() == "WIDENING_CONFIRMATION_STALE"
+                    && staleRevokeJson.GetProperty("affectedCredentials").EnumerateArray().Select(c => c.GetProperty("credentialId").GetString()).SequenceEqual(new[] { credXId }),
+                    "V-M15-01C-R 确认期间撤销受影响凭据返回 409 WIDENING_CONFIRMATION_STALE 并给出刷新后的 digest3");
+
+                // preflight-03 #1：Agent 自退出（POST /api/auth/logout）撤销最后一把受影响凭据 cred-x -> 受影响集变空 -> 带旧 digest3 仍必须返 409 STALE！
+                var selfLogoutRes = await BearerAsync(HttpMethod.Post, "/api/auth/logout", credXTok);
+                ctx.AssertEqual(HttpStatusCode.OK, selfLogoutRes.StatusCode, "preflight-03 #1：Agent 凭据 cred-x 通过 POST /api/auth/logout 自退出成功");
+
+                var staleAfterEmptyRes = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{wAgentId}", new
+                {
+                    resourceRestrictionMode = "explicit_set",
+                    allowedResourceIds = new[] { resX },
+                    wideningConfirmationDigest = digest3
+                });
+                var staleAfterEmptyJson = await staleAfterEmptyRes.Content.ReadFromJsonAsync<JsonElement>();
+                ctx.AssertTrue(
+                    staleAfterEmptyRes.StatusCode == HttpStatusCode.Conflict
+                    && staleAfterEmptyJson.GetProperty("errorCode").GetString() == "WIDENING_CONFIRMATION_STALE"
+                    && staleAfterEmptyJson.GetProperty("affectedCredentials").GetArrayLength() == 0
+                    && staleAfterEmptyJson.GetProperty("wideningConfirmationDigest").ValueKind == JsonValueKind.Null,
+                    "preflight-03 #1：最后一把受影响凭据自退出使受影响列表变空后，携旧 digest3 提交仍返 409 WIDENING_CONFIRMATION_STALE 且零写入");
+
+                // 随后不带旧摘要重新提交 -> 无受影响活跃凭据直接 200 成功
+                var retryCleanRes = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{wAgentId}", new
+                {
+                    resourceRestrictionMode = "explicit_set",
+                    allowedResourceIds = new[] { resX }
+                });
+                ctx.AssertEqual(HttpStatusCode.OK, retryCleanRes.StatusCode, "preflight-03 #1：确认受影响列表已空后去掉旧摘要重新提交成功 200");
+
+                // === D. M15-03 真实 Host 凭据溯源（ServerProvenance.CredentialId）与只读预览边界端口 ===
+                var phoneCredRes = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{unresId}/credentials", new
+                {
+                    label = "phone-narrow",
+                    capabilityCeiling = new[] { "system.capabilities.read", "verifier-notes.read" },
+                    resourceScopeIds = new[] { resPub }
+                });
+                var phoneCredJson = await phoneCredRes.Content.ReadFromJsonAsync<JsonElement>();
+                var phoneCredId = phoneCredJson.GetProperty("credentialId").GetString()!;
+                var phoneCredToken = phoneCredJson.GetProperty("plainTextTokenOnce").GetString()!;
+                leakedTokens.Add(phoneCredToken);
+
+                var laptopCredRes = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{unresId}/credentials", new
+                {
+                    label = "laptop-unrestricted",
+                    capabilityCeiling = new[] { "system.capabilities.read", "verifier-notes.read" }
+                });
+                var laptopCredJson = await laptopCredRes.Content.ReadFromJsonAsync<JsonElement>();
+                var laptopCredId = laptopCredJson.GetProperty("credentialId").GetString()!;
+                var laptopCredToken = laptopCredJson.GetProperty("plainTextTokenOnce").GetString()!;
+                leakedTokens.Add(laptopCredToken);
+
+                // 验证真实 HTTP 鉴权后 /api/system/capabilities 精确输出服务端 credentialId（忽略伪造请求头）与 resourceScopeMode
+                var phoneCapsJson = await (await BearerAsync(HttpMethod.Get, "/api/system/capabilities", phoneCredToken, ("X-Credential-Id", "cred_spoofed"))).Content.ReadFromJsonAsync<JsonElement>();
+                var laptopCapsJson = await (await BearerAsync(HttpMethod.Get, "/api/system/capabilities", laptopCredToken)).Content.ReadFromJsonAsync<JsonElement>();
+                var ownerCapsJson = await ownerHttp.GetFromJsonAsync<JsonElement>("/api/system/capabilities");
+                ctx.AssertTrue(
+                    phoneCapsJson.GetProperty("credentialId").GetString() == phoneCredId
+                    && phoneCapsJson.GetProperty("resourceScopeMode").GetString() == "explicit_set"
+                    && laptopCapsJson.GetProperty("credentialId").GetString() == laptopCredId
+                    && laptopCapsJson.GetProperty("resourceScopeMode").GetString() == "unrestricted_by_host"
+                    && ownerCapsJson.GetProperty("credentialId").ValueKind == JsonValueKind.Null
+                    && ownerCapsJson.GetProperty("resourceScopeMode").GetString() == "owner_all_owned",
+                    "M15-03 服务端凭据溯源：真实 Host 鉴权按认证凭据签发 ServerProvenance.CredentialId（忽略伪造头）并区分三态 ResourceScopeMode");
+
+                // 验证 DI 注册的 IHostPrincipalPreviewBoundsResolver 与真实交集同源且 Fail-Closed
+                var resolver = app.Services.GetRequiredService<IHostPrincipalPreviewBoundsResolver>();
+                var nowPreview = fakeClock.GetUtcNow();
+                var resolvedPhone = await resolver.ResolvePreviewBoundsAsync(unresId, phoneCredId, nowPreview);
+                var resolvedLaptop = await resolver.ResolvePreviewBoundsAsync(unresId, laptopCredId, nowPreview);
+                var resolvedCeiling = await resolver.ResolvePreviewBoundsAsync(unresId, null, nowPreview);
+                ctx.AssertTrue(
+                    resolvedPhone.IsResolved && resolvedPhone.Snapshot is not null
+                    && resolvedPhone.Snapshot.Scope.Mode == ResourceScopeMode.ExplicitSet
+                    && resolvedPhone.Snapshot.Scope.AllowedResourceIds.SetEquals(new[] { resPub })
+                    && resolvedPhone.Snapshot.CredentialId == phoneCredId
+                    && resolvedPhone.Snapshot.CredentialLabel == "phone-narrow"
+                    && resolvedLaptop.IsResolved && resolvedLaptop.Snapshot is not null
+                    && resolvedLaptop.Snapshot.Scope.Mode == ResourceScopeMode.UnrestrictedByHost
+                    && resolvedLaptop.Snapshot.CredentialId == laptopCredId
+                    && resolvedCeiling.IsResolved && resolvedCeiling.Snapshot is not null
+                    && resolvedCeiling.Snapshot.Scope.Mode == ResourceScopeMode.UnrestrictedByHost
+                    && resolvedCeiling.Snapshot.CredentialId is null,
+                    "M15-03 只读预览边界端口：同一 Agent 的手机凭据、笔记本凭据与身份上限均与真实 Host 实时交集完全一致");
+
+                // 预览端口全负向 Fail-Closed（含严禁接受明文 oc_agt_ 且绝不回显）
+                var rNotFound = await resolver.ResolvePreviewBoundsAsync("agt_00000000000000000000000000000000", null, nowPreview);
+                var rCredMissing = await resolver.ResolvePreviewBoundsAsync(unresId, "cred_00000000000000000000000000000000", nowPreview);
+                var rMismatch = await resolver.ResolvePreviewBoundsAsync(unresId, credInhId, nowPreview);
+                var rTokenReject = await resolver.ResolvePreviewBoundsAsync(unresId, phoneCredToken, nowPreview);
+                var rRevoked = await resolver.ResolvePreviewBoundsAsync(wAgentId, credRevId, nowPreview);
+                var rExpired = await resolver.ResolvePreviewBoundsAsync(wAgentId, credExpId, nowPreview);
+                ctx.AssertTrue(
+                    rNotFound.Status == PrincipalPreviewBoundsStatus.TargetPrincipalNotFound
+                    && rCredMissing.Status == PrincipalPreviewBoundsStatus.TargetCredentialNotFound
+                    && rMismatch.Status == PrincipalPreviewBoundsStatus.CredentialPrincipalMismatch
+                    && rTokenReject.Status == PrincipalPreviewBoundsStatus.InvalidIdentifier
+                    && !(rTokenReject.ErrorMessage?.Contains(phoneCredToken, StringComparison.Ordinal) ?? false)
+                    && rRevoked.Status == PrincipalPreviewBoundsStatus.TargetCredentialRevoked
+                    && rExpired.Status == PrincipalPreviewBoundsStatus.TargetCredentialExpired,
+                    "M15-03 只读预览边界端口负向：精确拒绝不存在主体/凭据、跨主体错配、明文 oc_agt_（零回显）、已撤销与已过期凭据");
+
+                // 禁用主体后预览返回 TargetPrincipalDisabled
+                ctx.AssertEqual(HttpStatusCode.OK, (await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{unresId}/disable")).StatusCode, "禁用 Agent 供预览端口测试");
+                var rDisabled = await resolver.ResolvePreviewBoundsAsync(unresId, phoneCredId, nowPreview);
+                ctx.AssertEqual(PrincipalPreviewBoundsStatus.TargetPrincipalDisabled, rDisabled.Status, "M15-03 只读预览边界端口：已禁用主体返回 TargetPrincipalDisabled");
+
+                // 与 MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest 联合实测（双凭据同源一致性）
+                var spcXId = new SpaceId(resX);
+                var spcPubId = new SpaceId(resPub);
+                MemorySpaceRequestScope.TryCreate(null, out var wildReq, out _, out _);
+                var previewOwnerCtx = HostAccessContextBridge.CreateAuthenticated(
+                    new Principal("owner:primary", PrincipalKind.Owner), "memory",
+                    MemoryCapabilities.AllDeclarations.Select(d => d.Name), ResourceScope.AllOwned,
+                    new ServerProvenance("http-web", "OwnCoreCookie", "corr_m15_preview"));
+                var previewPhoneMemBounds = new EffectivePrincipalBoundsSnapshot(
+                    resolvedPhone.Snapshot!.Principal, new[] { MemoryCapabilities.Read }, resolvedPhone.Snapshot.Scope, resolvedPhone.Snapshot.CredentialId);
+                var previewLaptopMemBounds = new EffectivePrincipalBoundsSnapshot(
+                    resolvedLaptop.Snapshot!.Principal, new[] { MemoryCapabilities.Read }, resolvedLaptop.Snapshot.Scope, resolvedLaptop.Snapshot.CredentialId);
+                var targetGrant = MemorySpaceAuthorizationScope.ForPrincipalGrants(
+                    unresId,
+                    new[] { new MemorySpacePermission(spcXId, true, false, false, false, false) },
+                    allMembersCommonSpaceIds: new[] { spcPubId });
+                var evalPhonePreview = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(previewOwnerCtx, previewPhoneMemBounds, MemoryAccessOperation.Recall, wildReq!, targetGrant);
+                var evalLaptopPreview = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(previewOwnerCtx, previewLaptopMemBounds, MemoryAccessOperation.Recall, wildReq!, targetGrant);
+                ctx.AssertTrue(
+                    evalPhonePreview.IsAuthorized && evalPhonePreview.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcPubId })
+                    && evalLaptopPreview.IsAuthorized && evalLaptopPreview.EffectiveAuthorizedSpaceIds.OrderBy(s => s.Value).SequenceEqual(new[] { spcXId, spcPubId }.OrderBy(s => s.Value)),
+                    "M15-03 端到端边界联动：真实 Host 预览边界端口输出经 EvaluatePreviewSpaceRequest 准确区分手机凭据仅见 spcPub 与笔记本凭据见 [spcX, spcPub]");
+            }
+            finally
+            {
+                await app.StopAsync();
+            }
+            }
+
+            // 审计日志脱敏核验：确认 wideningConfirmed=true 与 acknowledgedCredentialIds 审计存在且全程零明文 Token 泄漏
+            var c15Logs = string.Concat(Directory.GetFiles(logDir, "*.jsonl").Select(File.ReadAllText));
+            ctx.AssertTrue(
+                leakedTokens.All(secret => !c15Logs.Contains(secret, StringComparison.Ordinal))
+                && c15Logs.Contains("wideningConfirmed=true", StringComparison.Ordinal)
+                && c15Logs.Contains("acknowledgedCredentialIds=", StringComparison.Ordinal),
+                "V-M15-01C-R 审计与脱敏：audit.jsonl 记录 wideningConfirmed=true 与受影响凭据 ID 列表，且全程零明文 Token 泄漏");
         }
         finally
         {

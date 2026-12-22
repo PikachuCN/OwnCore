@@ -344,7 +344,7 @@ test "${AUTH_DIAG_CODE}" = "200"
 # 0) C1 宿主身份与多凭据实测：Cookie 态防 CSRF、创建 Agent、签发双凭据、单独撤销其一、/app/state 独立落盘
 NO_CSRF_ID_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -b "${COOKIE_JAR}" \
   -H "Content-Type: application/json" \
-  -d '{"displayName":"Compose Agent A","roleTag":"assistant","allowedCapabilities":["system.capabilities.read"]}' \
+  -d '{"displayName":"Compose Agent A","roleTag":"assistant","allowedCapabilities":["system.capabilities.read"],"resourceRestrictionMode":"unrestricted_by_host"}' \
   "http://${BOUND_PORT}/api/host/identities")"
 test "${NO_CSRF_ID_CODE}" = "403"
 
@@ -354,7 +354,7 @@ test -n "${CSRF_AUTH_TOKEN}"
 
 AGENT_CREATE_RESP="$(curl -fsS -X POST -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
   -H "Content-Type: application/json" -H "X-CSRF-TOKEN: ${CSRF_AUTH_TOKEN}" \
-  -d '{"displayName":"Compose Agent A","roleTag":"assistant","allowedCapabilities":["system.capabilities.read"],"allowedResourceIds":["res_compose_1"]}' \
+  -d '{"displayName":"Compose Agent A","roleTag":"assistant","allowedCapabilities":["system.capabilities.read"],"resourceRestrictionMode":"explicit_set","allowedResourceIds":["res_compose_1"]}' \
   "http://${BOUND_PORT}/api/host/identities")"
 AGENT_ID="$(printf '%s' "${AGENT_CREATE_RESP}" | sed -n 's/.*"principalId":"\([^"]*\)".*/\1/p')"
 test -n "${AGENT_ID}"

@@ -1987,6 +1987,7 @@ async function main() {
             displayName: 'Ops CLI Migrated Agent',
             roleTag: 'ops-cli',
             allowedCapabilities: ['system.capabilities.read'],
+            resourceRestrictionMode: 'explicit_set',
             allowedResourceIds: ['res_ops_1'],
           },
         });
@@ -2319,6 +2320,7 @@ async function main() {
               displayName: `R8 Agent ${layout.label}`,
               roleTag: 'r8-cli',
               allowedCapabilities: ['system.capabilities.read'],
+              resourceRestrictionMode: 'explicit_set',
               allowedResourceIds: ['res_r8_cli'],
             },
           });

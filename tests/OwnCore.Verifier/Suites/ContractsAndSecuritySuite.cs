@@ -6,6 +6,7 @@ using OwnCore.Core.Modules;
 using OwnCore.Core.Primitives;
 using OwnCore.Core.Security;
 using OwnCore.Host.Security;
+using OwnCore.Hosting.Modules;
 using OwnCore.Memory.Contracts;
 
 namespace OwnCore.Verifier.Suites;
@@ -52,6 +53,11 @@ public static class ContractsAndSecuritySuite
         ctx.AssertEqual(ProposalKind.Create, propReq.ProposalKind, "合成样例：提议类型为 create");
         ctx.AssertEqual(FactCardinality.Single, propReq.FactCardinality, "合成样例：factCardinality 解析为 single");
         ctx.AssertTrue(
+            propReq.SubjectKind == MemorySubjectKind.Project
+            && propReq.SubjectKey == "apollo"
+            && propReq.PromotedFromRefs.Count == 0,
+            "合成样例：C1.5 提议请求包含 subjectKind/subjectKey 与 promotedFromRefs 字段");
+        ctx.AssertTrue(
             propReq.Sources.Count == 1
             && SpaceId.TryParse(propReq.Sources[0].SourceSpaceId, out _)
             && propReq.Sources[0].ExcerptShareMode == ExcerptShareMode.OwnerOnly,
@@ -59,21 +65,25 @@ public static class ContractsAndSecuritySuite
 
         var propRes = Deserialize<CreateMemoryProposalResponse>(contractsDir, "memory-proposal-create-response.valid.json", jsonOpts);
         ctx.AssertTrue(
-            ProposalId.TryParse(propRes.ProposalId, out _) && SpaceId.TryParse(propRes.SpaceId, out _),
-            "合成样例：提议响应 proposalId (prop_) 与 spaceId (spc_) 符合正式格式");
+            ProposalId.TryParse(propRes.ProposalId, out _)
+            && SpaceId.TryParse(propRes.SpaceId, out _)
+            && ReviewTicketId.TryParse(propRes.CardReviewTicketId, out _),
+            "合成样例：提议响应 proposalId (prop_)、spaceId (spc_) 与 cardReviewTicketId (revt_) 符合正式格式");
         ctx.AssertTrue(
             propRes.Status == ProposalStatus.Pending
             && propRes.RiskLevel == ProposalRiskLevel.Normal
-            && propRes.ResultingMemoryId is null,
+            && propRes.ResultingMemoryId is null
+            && !propRes.RequiresExpandedReview,
             "合成样例：共享空间默认提议进入 pending 且未直接生成生效记忆");
 
-        // 2. Owner 审核确认请求/响应（来源与审核分离）
+        // 2. Owner 审核确认请求/响应（来源与审核分离 + 必选 reviewTicketId）
         var approveReq = Deserialize<ApproveMemoryProposalRequest>(contractsDir, "memory-proposal-approve-request.valid.json", jsonOpts);
         ctx.AssertTrue(
-            approveReq.ChangeKind == RevisionChangeKind.Initial
+            ReviewTicketId.TryParse(approveReq.ReviewTicketId, out _)
+            && approveReq.ChangeKind == RevisionChangeKind.Initial
             && approveReq.DerivationMode == DerivationMode.OwnerStandaloneConclusion
             && approveReq.ExcerptShareMode == ExcerptShareMode.OwnerOnly,
-            "合成样例：Owner 审批显式区分结论独立性与原文 owner_only 分享策略");
+            "合成样例：Owner 审批携带合法 reviewTicketId 并显式区分结论独立性与原文 owner_only 分享策略");
 
         var approveRes = Deserialize<ApproveMemoryProposalResponse>(contractsDir, "memory-proposal-approve-response.valid.json", jsonOpts);
         ctx.AssertTrue(
@@ -81,25 +91,33 @@ public static class ContractsAndSecuritySuite
             && MemoryId.TryParse(approveRes.MemoryId, out _)
             && SpaceId.TryParse(approveRes.SpaceId, out _)
             && approveRes.Revision == 1L
-            && approveRes.VerificationState == VerificationState.OwnerConfirmed,
-            "合成样例：审批通过响应签发权威 mem_、revision=1 与 owner_confirmed 验证态");
+            && approveRes.VerificationState == VerificationState.OwnerConfirmed
+            && approveRes.ReplacesWordingOfRevision is null,
+            "合成样例：审批通过响应签发权威 mem_、revision=1、owner_confirmed 与 replacesWordingOfRevision 字段");
 
         // 3. 受限召回请求与受限来源脱敏响应
         var recallReq = Deserialize<MemoryRecallRequest>(contractsDir, "memory-recall-request.valid.json", jsonOpts);
         ctx.AssertTrue(
-            recallReq.SpaceIds is { Count: 1 } && SpaceId.TryParse(recallReq.SpaceIds[0], out _),
-            "合成样例：显式召回请求 spaceIds 含合法 spc_<32hex>");
+            recallReq.SpaceIds is { Count: 1 } && SpaceId.TryParse(recallReq.SpaceIds[0], out _)
+            && recallReq.Lifecycle is null
+            && recallReq.WorkingGroup is null,
+            "合成样例：显式召回请求 spaceIds 含合法 spc_<32hex> 且支持可选 lifecycle/workingGroup");
 
         var recallRes = Deserialize<MemoryRecallResponse>(contractsDir, "memory-recall-response.restricted-source.valid.json", jsonOpts);
         ctx.AssertEqual(1, recallRes.TotalCount, "合成样例：受限召回返回 1 条有效结论");
+        ctx.AssertEqual(RecallRecordKind.ActualRecallDelivery, recallRes.RecordKind, "合成样例：受限召回 recordKind 标明 actual_recall_delivery");
         var recallItem = recallRes.Items[0];
         ctx.AssertTrue(
             MemoryId.TryParse(recallItem.MemoryId, out _)
             && SpaceId.TryParse(recallItem.SpaceId, out _)
             && recallItem.Revision == 1L
+            && recallItem.SubjectKind == MemorySubjectKind.Project
+            && recallItem.SubjectKey == "apollo"
             && recallItem.HasScheduledUpdate
+            && !recallItem.HasPendingCompetingProposal
+            && !recallItem.HasConfirmedFactConflict
             && recallItem.VerificationState == VerificationState.OwnerConfirmed,
-            "合成样例：召回条目含合法 mem_/spc_、V1 生效与未来计划标记 hasScheduledUpdate=true");
+            "合成样例：召回条目含合法 mem_/spc_、主体标注、V1 生效、双布尔冲突标记与未来计划标记");
         ctx.AssertTrue(
             recallItem.Sources.Count == 1
             && SourceRefId.TryParse(recallItem.Sources[0].SourceId, out _)
@@ -161,36 +179,123 @@ public static class ContractsAndSecuritySuite
             sourceDenied.ErrorCode == "SOURCE_ACCESS_DENIED" && sourceDenied.RequiredCapability == MemoryCapabilities.SourceRead,
             "合成样例：403 SOURCE_ACCESS_DENIED 明确拦截无权跨空间或受限原文引用");
 
-        // 7. R7-01 审批正反用例、合法可省略字段与严格 snake_case 反序列化守卫
-        // 7a. 审批两种合法派生方式 + 缺省 excerptShareMode 仅允许保守回落 owner_only
+        // 7. R7-01 与 C1.5 审批正反用例、合法可省略字段与严格 snake_case 反序列化守卫
+        // 7a. 审批两种合法派生方式 + wording_fix + 缺省 excerptShareMode 仅允许保守回落 owner_only
         var approveSourceBound = JsonSerializer.Deserialize<ApproveMemoryProposalRequest>(
-            """{"changeKind":"fact_change","derivationMode":"source_bound_derivation","excerptShareMode":"owner_only","reviewNote":"受源权限约束"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"fact_change","derivationMode":"source_bound_derivation","excerptShareMode":"owner_only","reviewNote":"受源权限约束"}""",
             jsonOpts);
         ctx.AssertTrue(
             approveSourceBound is not null
+            && approveSourceBound.ReviewTicketId == "revt_019c0000000070008000000000000701"
             && approveSourceBound.ChangeKind == RevisionChangeKind.FactChange
             && approveSourceBound.DerivationMode == DerivationMode.SourceBoundDerivation
             && approveSourceBound.ExcerptShareMode == ExcerptShareMode.OwnerOnly,
-            "R7-01 正向：审批显式传入 source_bound_derivation 正确解析");
+            "R7-01 正向：审批显式传入 reviewTicketId 与 source_bound_derivation 正确解析");
 
         var approveDefaultShare = JsonSerializer.Deserialize<ApproveMemoryProposalRequest>(
-            """{"changeKind":"initial","derivationMode":"owner_standalone_conclusion"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000702","changeKind":"wording_fix","derivationMode":"owner_standalone_conclusion"}""",
             jsonOpts);
         ctx.AssertTrue(
             approveDefaultShare is not null
-            && approveDefaultShare.ChangeKind == RevisionChangeKind.Initial
+            && approveDefaultShare.ChangeKind == RevisionChangeKind.WordingFix
             && approveDefaultShare.DerivationMode == DerivationMode.OwnerStandaloneConclusion
             && approveDefaultShare.ExcerptShareMode == ExcerptShareMode.OwnerOnly
             && approveDefaultShare.EditedStatement is null,
-            "R7-01 正向：审批提供必选 changeKind/derivationMode 并省略 excerptShareMode 时唯一保守回落为 owner_only");
+            "R7-01 / C1.5 正向：审批提供必选 reviewTicketId/wording_fix/derivationMode 并省略 excerptShareMode 时唯一保守回落为 owner_only");
 
-        // 7b. 合法可省略字段（特别是泛搜省略 spaceIds 与来源省略 excerptShareMode）
+        // 7b. 合法可省略字段（特别是泛搜省略 spaceIds、工作组三元坐标省略 ownerPrincipalId 与来源省略 excerptShareMode）
         var panRecallMinimal = JsonSerializer.Deserialize<MemoryRecallRequest>("""{"query":"周二"}""", jsonOpts);
         var panRecallEmptyObj = JsonSerializer.Deserialize<MemoryRecallRequest>("""{}""", jsonOpts);
+        var wgRecall = JsonSerializer.Deserialize<MemoryRecallRequest>(
+            """{"lifecycle":"short_term","workingGroup":{"spaceId":"spc_019c000000007000800000000000a001","workingGroupKey":"sprint-12"}}""",
+            jsonOpts);
         ctx.AssertTrue(
             panRecallMinimal is { Query: "周二", SpaceIds: null, OnlyOwnerConfirmed: false, IncludeSourceRefs: false, Limit: 20 }
-            && panRecallEmptyObj is { Query: null, SpaceIds: null, Limit: 20 },
-            "R7-01 兼容性正向：MemoryRecallRequest 合法支持省略 spaceIds 发起泛搜");
+            && panRecallEmptyObj is { Query: null, SpaceIds: null, Limit: 20 }
+            && wgRecall is { Lifecycle: MemoryLifecycle.ShortTerm, WorkingGroup.SpaceId: "spc_019c000000007000800000000000a001", WorkingGroup.OwnerPrincipalId: null, WorkingGroup.WorkingGroupKey: "sprint-12" },
+            "R7-01 / C1.5 兼容性正向：MemoryRecallRequest 合法支持泛搜省略 spaceIds 与 WorkingGroupRefDto 坐标筛选");
+
+        // C1.5 新增契约（批量审批、预览、轻量召回留痕 12 项、关闭工作组、ServerProvenance.CredentialId）严格 JSON 往返核验
+        var previewReq = JsonSerializer.Deserialize<MemoryPreviewAsPrincipalRequest>(
+            """{"targetPrincipalId":"agt_019c0000000070008000000000000002","targetCredentialId":"cred_abc123","workingGroup":{"spaceId":"spc_019c000000007000800000000000a001","ownerPrincipalId":"agt_019c0000000070008000000000000002","workingGroupKey":"wg-1"},"includeSourceRefs":true}""",
+            jsonOpts);
+        var previewRespJson = JsonSerializer.Serialize(new MemoryPreviewAsPrincipalResponse(
+            RecallRecordKind.SimulatedPreview,
+            "agt_019c0000000070008000000000000002",
+            PreviewScopeKind.SpecificCredential,
+            "cred_abc123",
+            "phone-key",
+            CredentialExpiresBeforeFactAsOf: false,
+            CredentialExpiresAtUtc: null,
+            TotalCount: 0,
+            Items: Array.Empty<MemoryRecallItemDto>(),
+            UncertainStartItems: Array.Empty<MemoryRecallItemDto>()), jsonOpts);
+        var previewRespBack = JsonSerializer.Deserialize<MemoryPreviewAsPrincipalResponse>(previewRespJson, jsonOpts);
+        ctx.AssertTrue(
+            previewReq is { TargetCredentialId: "cred_abc123", WorkingGroup.OwnerPrincipalId: "agt_019c0000000070008000000000000002" }
+            && previewRespBack is { RecordKind: RecallRecordKind.SimulatedPreview, PreviewScopeKind: PreviewScopeKind.SpecificCredential, ResolvedCredentialId: "cred_abc123" },
+            "C1.5 契约正向：MemoryPreviewAsPrincipalRequest/Response 与 simulated_preview/specific_credential 严格 JSON 往返通过");
+
+        var recallLogDto = new MemoryRecallLogItemDto(
+            RecallLogId.NewId().Value,
+            "corr_c15_trace_1",
+            DateTimeOffset.Parse("2026-12-22T12:00:00Z"),
+            "agt_019c0000000070008000000000000002",
+            "Agent",
+            "cred_phone_1",
+            "spc_019c000000007000800000000000a001",
+            "mem_019c0000000070008000000000000301",
+            1,
+            RecallProjectionKind.ConclusionOnly,
+            RecallDeliveryOutcome.ServerWriteCompleted,
+            RecallTraceabilityLevel.ExactRevisionPointer);
+        var recallLogJson = JsonSerializer.Serialize(recallLogDto, jsonOpts);
+        using (var recallLogDoc = JsonDocument.Parse(recallLogJson))
+        {
+            var propNames = recallLogDoc.RootElement.EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+            ctx.AssertTrue(
+                propNames.Count == 12
+                && propNames.Contains("logId")
+                && propNames.Contains("correlationId")
+                && propNames.Contains("calledAtUtc")
+                && propNames.Contains("principalId")
+                && propNames.Contains("principalKind")
+                && propNames.Contains("credentialId")
+                && propNames.Contains("spaceId")
+                && propNames.Contains("memoryId")
+                && propNames.Contains("revision")
+                && propNames.Contains("projectionKind")
+                && propNames.Contains("deliveryOutcome")
+                && propNames.Contains("traceabilityLevel")
+                && !propNames.Contains("statement")
+                && !propNames.Contains("excerpt")
+                && !propNames.Contains("query"),
+                "C1.5 契约正向：MemoryRecallLogItemDto 严格满足 12 项零正文召回留痕字段定义");
+        }
+
+        var batchReq = JsonSerializer.Deserialize<BatchApproveProposalsRequest>(
+            """{"items":[{"proposalId":"prop_019c0000000070008000000000000201","approval":{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"initial","derivationMode":"owner_standalone_conclusion"}}]}""",
+            jsonOpts);
+        var closeWgReq = JsonSerializer.Deserialize<CloseWorkingGroupRequest>("""{"closeReason":"closed_by_actor"}""", jsonOpts);
+        ctx.AssertTrue(
+            batchReq is { Items.Count: 1 }
+            && closeWgReq is { CloseReason: ShortTermInvalidationReason.ClosedByActor, OwnerPrincipalId: null },
+            "C1.5 契约正向：BatchApproveProposalsRequest 与 CloseWorkingGroupRequest 严格反序列化通过");
+
+        // ServerProvenance.CredentialId 正反向核验（Cookie 省略向后兼容；Bearer 携带 credentialId；非法空白拒绝）
+        var provWithoutCred = new ServerProvenance("http-web", "OwnCoreCookie", "corr_1");
+        var provWithCred = new ServerProvenance("http-api", "AgentBearer", "corr_2", "cred_019c0000000070008000000000000001");
+        var provNoCredJson = JsonSerializer.Serialize(provWithoutCred, jsonOpts);
+        var provWithCredJson = JsonSerializer.Serialize(provWithCred, jsonOpts);
+        var provBadCredRejected = false;
+        try { _ = new ServerProvenance("http-api", "AgentBearer", "corr_3", "  "); } catch (ArgumentException) { provBadCredRejected = true; }
+        ctx.AssertTrue(
+            !provNoCredJson.Contains("credentialId", StringComparison.Ordinal)
+            && provWithCredJson.Contains("\"credentialId\":\"cred_019c0000000070008000000000000001\"", StringComparison.Ordinal)
+            && JsonSerializer.Deserialize<ServerProvenance>(provNoCredJson, jsonOpts)?.CredentialId is null
+            && JsonSerializer.Deserialize<ServerProvenance>(provWithCredJson, jsonOpts)?.CredentialId == "cred_019c0000000070008000000000000001"
+            && provBadCredRejected,
+            "C1.5 契约正反：ServerProvenance.CredentialId 在 Cookie 态省略兼容旧样例、Bearer 态精确往返、非法空白构造拒绝");
 
         var sourceDefaultShare = JsonSerializer.Deserialize<ProposalSourceInputDto>(
             """{"sourceSpaceId":"spc_019c000000007000800000000000a001","sourceKind":"synthetic_message"}""",
@@ -199,14 +304,26 @@ public static class ContractsAndSecuritySuite
             sourceDefaultShare is not null && sourceDefaultShare.ExcerptShareMode == ExcerptShareMode.OwnerOnly,
             "R7-01 兼容性正向：ProposalSourceInputDto 省略 excerptShareMode 时唯一保守回落为 owner_only");
 
-        // 7c. R7-01 审批负向：缺必选字段、空对象、null、非契约拼写（PascalCase/camelCase/大写/短横线）、数字枚举、未知字段全部拒绝
+        // 7c. R7-01 与 C1.5 审批负向：缺必选字段（含 reviewTicketId）、空对象、null、非契约拼写、已退役枚举、数字枚举、未知字段全部拒绝
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"expectedLatestRevision":null,"changeKind":"initial","editedStatement":"修改正文","excerptShareMode":"owner_only","reviewNote":"缺 derivationMode"}""",
+            """{"expectedLatestRevision":null,"changeKind":"initial","derivationMode":"owner_standalone_conclusion","excerptShareMode":"owner_only"}""",
+            jsonOpts,
+            "C1.5 负向：审批缺失必选 reviewTicketId 被拒绝");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"reviewTicketId":null,"changeKind":"initial","derivationMode":"owner_standalone_conclusion","excerptShareMode":"owner_only"}""",
+            jsonOpts,
+            "C1.5 负向：审批 reviewTicketId=null 被拒绝");
+
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","expectedLatestRevision":null,"changeKind":"initial","editedStatement":"修改正文","excerptShareMode":"owner_only","reviewNote":"缺 derivationMode"}""",
             jsonOpts,
             "R7-01 负向：审批缺失 derivationMode 被拒绝（绝不以枚举零值代替主人决定）");
 
-        // 直接从正式样例 JSON 节点删除 derivationMode 复现复审场景（确保 JsonNode.Deserialize 同口径 Fail-Closed）
+        // 直接从正式样例 JSON 节点删除 derivationMode 与 reviewTicketId 复现复审场景（确保 JsonNode.Deserialize 同口径 Fail-Closed）
         var approveFixtureNode = JsonNode.Parse(File.ReadAllText(Path.Combine(contractsDir, "memory-proposal-approve-request.valid.json")))!.AsObject();
         approveFixtureNode.Remove("derivationMode");
         var fixtureNodeRejected = false;
@@ -220,6 +337,37 @@ public static class ContractsAndSecuritySuite
         }
         ctx.AssertTrue(fixtureNodeRejected, "R7-01 负向复现：从正式审批样例 JsonObject 删除 derivationMode 后 Deserialize 拒绝");
 
+        var approveFixtureNoTicket = JsonNode.Parse(File.ReadAllText(Path.Combine(contractsDir, "memory-proposal-approve-request.valid.json")))!.AsObject();
+        approveFixtureNoTicket.Remove("reviewTicketId");
+        var fixtureTicketRejected = false;
+        try { _ = approveFixtureNoTicket.Deserialize<ApproveMemoryProposalRequest>(jsonOpts); } catch (JsonException) { fixtureTicketRejected = true; }
+        ctx.AssertTrue(fixtureTicketRejected, "C1.5 负向复现：从正式审批样例 JsonObject 删除 reviewTicketId 后 Deserialize 拒绝");
+
+        // C1.5 退役枚举字符串拒绝
+        AssertJsonRejected<ApproveMemoryProposalRequest>(
+            ctx,
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"metadata_edit","derivationMode":"owner_standalone_conclusion"}""",
+            jsonOpts,
+            "C1.5 负向：已由 wording_fix 替代的旧枚举 metadata_edit 被严格拒绝");
+
+        AssertJsonRejected<MemoryRecallRequest>(
+            ctx,
+            """{"lifecycle":"temporary"}""",
+            jsonOpts,
+            "C1.5 负向：已退役生命周期枚举 temporary 被严格拒绝");
+
+        AssertJsonRejected<MemoryRecallRequest>(
+            ctx,
+            """{"lifecycle":"working"}""",
+            jsonOpts,
+            "C1.5 负向：已退役生命周期枚举 working 被严格拒绝");
+
+        AssertJsonRejected<CreateMemoryProposalRequest>(
+            ctx,
+            """{"spaceId":"spc_019c000000007000800000000000a001","proposalKind":"create","memoryKind":"inference","lifecycle":"long_term","statement":"x","originKind":"agent_inferred"}""",
+            jsonOpts,
+            "C1.5 负向：已退役记忆类型枚举 inference 被严格拒绝");
+
         AssertJsonRejected<CreateMemoryProposalRequest>(
             ctx,
             """{}""",
@@ -228,7 +376,7 @@ public static class ContractsAndSecuritySuite
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"derivationMode":"source_bound_derivation","excerptShareMode":"owner_only"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","derivationMode":"source_bound_derivation","excerptShareMode":"owner_only"}""",
             jsonOpts,
             "R7-01 负向：审批缺失 changeKind 被拒绝");
 
@@ -240,67 +388,67 @@ public static class ContractsAndSecuritySuite
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"changeKind":"initial","derivationMode":null,"excerptShareMode":"owner_only"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"initial","derivationMode":null,"excerptShareMode":"owner_only"}""",
             jsonOpts,
             "R7-01 负向：审批 derivationMode=null 被拒绝");
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"changeKind":null,"derivationMode":"source_bound_derivation","excerptShareMode":"owner_only"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":null,"derivationMode":"source_bound_derivation","excerptShareMode":"owner_only"}""",
             jsonOpts,
             "R7-01 负向：审批 changeKind=null 被拒绝");
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"changeKind":"initial","derivationMode":"source_bound_derivation","excerptShareMode":null}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"initial","derivationMode":"source_bound_derivation","excerptShareMode":null}""",
             jsonOpts,
             "R7-01 负向：审批 excerptShareMode=null 被拒绝");
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"changeKind":"initial","derivationMode":"OwnerStandaloneConclusion","excerptShareMode":"owner_only"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"initial","derivationMode":"OwnerStandaloneConclusion","excerptShareMode":"owner_only"}""",
             jsonOpts,
             "R7-01 负向：精确 snake_case 策略拒绝 PascalCase 枚举值 'OwnerStandaloneConclusion'");
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"changeKind":"Initial","derivationMode":"source_bound_derivation","excerptShareMode":"owner_only"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"Initial","derivationMode":"source_bound_derivation","excerptShareMode":"owner_only"}""",
             jsonOpts,
             "R7-01 负向：精确 snake_case 策略拒绝 PascalCase 枚举值 'Initial'");
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"changeKind":"initial","derivationMode":"sourceBoundDerivation","excerptShareMode":"owner_only"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"initial","derivationMode":"sourceBoundDerivation","excerptShareMode":"owner_only"}""",
             jsonOpts,
             "R7-01 负向：精确 snake_case 策略拒绝 camelCase 枚举值 'sourceBoundDerivation'");
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"changeKind":"initial","derivationMode":"OWNER_STANDALONE_CONCLUSION","excerptShareMode":"owner_only"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"initial","derivationMode":"OWNER_STANDALONE_CONCLUSION","excerptShareMode":"owner_only"}""",
             jsonOpts,
             "R7-01 负向：精确 snake_case 策略拒绝全大写枚举值 'OWNER_STANDALONE_CONCLUSION'");
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"changeKind":"initial","derivationMode":"source-bound-derivation","excerptShareMode":"owner_only"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"initial","derivationMode":"source-bound-derivation","excerptShareMode":"owner_only"}""",
             jsonOpts,
             "R7-01 负向：精确 snake_case 策略拒绝 kebab-case 枚举值 'source-bound-derivation'");
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"changeKind":"initial","derivationMode":"owner_standalone_conclusion","excerptShareMode":"OwnerOnly"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"initial","derivationMode":"owner_standalone_conclusion","excerptShareMode":"OwnerOnly"}""",
             jsonOpts,
             "R7-01 负向：精确 snake_case 策略拒绝 PascalCase 分享模式 'OwnerOnly'");
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"changeKind":"initial","derivationMode":2,"excerptShareMode":"owner_only"}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"initial","derivationMode":2,"excerptShareMode":"owner_only"}""",
             jsonOpts,
             "R7-01 负向：审批拒绝数字枚举 derivationMode=2");
 
         AssertJsonRejected<ApproveMemoryProposalRequest>(
             ctx,
-            """{"changeKind":"initial","derivationMode":"source_bound_derivation","unknownField":true}""",
+            """{"reviewTicketId":"revt_019c0000000070008000000000000701","changeKind":"initial","derivationMode":"source_bound_derivation","unknownField":true}""",
             jsonOpts,
             "R7-01 负向：审批拒绝未知多余字段 unknownField");
 
@@ -315,6 +463,7 @@ public static class ContractsAndSecuritySuite
         {
             _ = JsonSerializer.Serialize(new ApproveMemoryProposalRequest
             {
+                ReviewTicketId = "revt_019c0000000070008000000000000701",
                 ChangeKind = RevisionChangeKind.Initial,
                 DerivationMode = default
             }, jsonOpts);
@@ -371,21 +520,29 @@ public static class ContractsAndSecuritySuite
         var src = SourceRefId.NewId();
         var gnt = SpaceGrantId.NewId();
         var prg = PurgeLedgerEntryId.NewId();
+        var rcl = RecallLogId.NewId();
+        var revt = ReviewTicketId.NewId();
 
         ctx.AssertTrue(
-            mem.IsValid && spc.IsValid && prop.IsValid && src.IsValid && gnt.IsValid && prg.IsValid
+            mem.IsValid && spc.IsValid && prop.IsValid && src.IsValid && gnt.IsValid && prg.IsValid && rcl.IsValid && revt.IsValid
             && MemoryId.TryParse(mem.Value, out _)
             && SpaceId.TryParse(spc.Value, out _)
             && ProposalId.TryParse(prop.Value, out _)
             && SourceRefId.TryParse(src.Value, out _)
             && SpaceGrantId.TryParse(gnt.Value, out _)
-            && PurgeLedgerEntryId.TryParse(prg.Value, out _),
-            "强类型 ID 正向：mem_/spc_/prop_/src_/gnt_/prg_ 生成与解析全部通过 32 位小写十六进制校验");
+            && PurgeLedgerEntryId.TryParse(prg.Value, out _)
+            && RecallLogId.TryParse(rcl.Value, out _)
+            && ReviewTicketId.TryParse(revt.Value, out _),
+            "强类型 ID 正向：mem_/spc_/prop_/src_/gnt_/prg_/rcl_/revt_ 生成与解析全部通过 32 位小写十六进制校验");
 
         // 负向：错前缀、大写、短串、已退役前缀、default 结构体全部拒绝
         ctx.AssertTrue(
             !MemoryId.TryParse(spc.Value, out _)
             && !SpaceId.TryParse(mem.Value, out _)
+            && !RecallLogId.TryParse(revt.Value, out _)
+            && !ReviewTicketId.TryParse(rcl.Value, out _)
+            && !RecallLogId.TryParse("rcl_" + new string('A', 32), out _)
+            && !ReviewTicketId.TryParse("revt_short", out _)
             && !MemoryId.TryParse("mem_" + new string('A', 32), out _)
             && !MemoryId.TryParse("mem_short", out _)
             && !SpaceId.TryParse("prv_22222222333344448555666666666661", out _)
@@ -395,8 +552,50 @@ public static class ContractsAndSecuritySuite
             && !default(ProposalId).IsValid
             && !default(SourceRefId).IsValid
             && !default(SpaceGrantId).IsValid
-            && !default(PurgeLedgerEntryId).IsValid,
+            && !default(PurgeLedgerEntryId).IsValid
+            && !default(RecallLogId).IsValid
+            && !default(ReviewTicketId).IsValid,
             "强类型 ID 负向：错前缀、大写十六进制、短串、已退役 prv_/blk_ 及 default 结构体均被严格拒绝");
+
+        var mem2 = MemoryId.NewId();
+        var promotedOk = IdentifierListValidator.TryValidateDistinctPromotedFromRefs(
+            new[]
+            {
+                new MemoryRevisionRefDto { MemoryId = mem.Value, Revision = 1 },
+                new MemoryRevisionRefDto { MemoryId = mem2.Value, Revision = 2 }
+            },
+            out var promotedList,
+            out _,
+            out _);
+        var promotedDup = IdentifierListValidator.TryValidateDistinctPromotedFromRefs(
+            new[]
+            {
+                new MemoryRevisionRefDto { MemoryId = mem.Value, Revision = 1 },
+                new MemoryRevisionRefDto { MemoryId = mem.Value, Revision = 1 }
+            },
+            out _,
+            out var promotedDupReason,
+            out _);
+        var promotedSameMemDiffRev = IdentifierListValidator.TryValidateDistinctPromotedFromRefs(
+            new[]
+            {
+                new MemoryRevisionRefDto { MemoryId = mem.Value, Revision = 1 },
+                new MemoryRevisionRefDto { MemoryId = mem.Value, Revision = 2 }
+            },
+            out _,
+            out var promotedSameMemReason,
+            out _);
+        var promotedBadRev = IdentifierListValidator.TryValidateDistinctPromotedFromRefs(
+            new[] { new MemoryRevisionRefDto { MemoryId = mem.Value, Revision = 0 } },
+            out _,
+            out var promotedBadRevReason,
+            out _);
+        ctx.AssertTrue(
+            promotedOk && promotedList.Length == 2
+            && !promotedDup && promotedDupReason == MemoryRejectReason.DuplicateIdentifier
+            && !promotedSameMemDiffRev && promotedSameMemReason == MemoryRejectReason.DuplicateIdentifier
+            && !promotedBadRev && promotedBadRevReason == MemoryRejectReason.InvalidRevision,
+            "C1.5 promotedFromRefs 校验器：放行不同记忆修订引用、拒绝重复 MemoryId 与非法 revision<=0 (InvalidRevision)");
 
         var revZeroRejected = false;
         try { _ = new ContentRevision(0); } catch (ArgumentOutOfRangeException) { revZeroRejected = true; }
@@ -414,9 +613,10 @@ public static class ContractsAndSecuritySuite
             && !default(RevisionChangeKind).IsContentBearing()
             && !((RevisionChangeKind)99).IsContentBearing()
             && RevisionChangeKind.Initial.IsContentBearing()
+            && RevisionChangeKind.WordingFix.IsContentBearing()
             && RevisionChangeKind.Correction.IsContentBearing()
             && RevisionChangeKind.Rollback.IsContentBearing(),
-            "修订语义守卫：区分纯控制事件 cancel_scheduled、未定义枚举值与内容承载修订");
+            "修订语义守卫：区分纯控制事件 cancel_scheduled、未定义枚举值与内容承载修订（含 wording_fix）");
     }
 
     private static void VerifyCapabilityCatalogAndAccessContext(VerifierContext ctx)
@@ -585,7 +785,7 @@ public static class ContractsAndSecuritySuite
             ownerCtx,
             "memory",
             new[] { MemoryCapabilities.Read, MemoryCapabilities.Purge },
-            new ResourceScope(new[] { spcA.Value }, allowAllOwnedByPrincipal: false));
+            ResourceScope.Explicit(new[] { spcA.Value }));
 
         ctx.AssertEqual(PrincipalKind.Owner, narrowed.Principal.Kind, "单调收窄保留原始 Principal");
         ctx.AssertTrue(narrowed.HasCapability(MemoryCapabilities.Read), "单调收窄保留交集能力");
@@ -600,6 +800,77 @@ public static class ContractsAndSecuritySuite
             new[] { MemoryCapabilities.Read },
             ResourceScope.AllOwned);
         ctx.AssertTrue(!reExpanded.AllowsResource(spcB.Value), "二次收窄绝不可重新扩大资源范围");
+
+        // 7. V-M15-01A：三态 ResourceScope 构造不变量、9 组合交集真值表与“非法主体-模式在 Intersect 之前拒绝”
+        var modeZeroRejected = false;
+        try { _ = new ResourceScope((ResourceScopeMode)0, Array.Empty<string>()); } catch (ArgumentOutOfRangeException) { modeZeroRejected = true; }
+        var ownerWithIdsRejected = false;
+        try { _ = new ResourceScope(ResourceScopeMode.OwnerAllOwned, new[] { spcA.Value }); } catch (ArgumentException) { ownerWithIdsRejected = true; }
+        var unresWithIdsRejected = false;
+        try { _ = new ResourceScope(ResourceScopeMode.UnrestrictedByHost, new[] { spcA.Value }); } catch (ArgumentException) { unresWithIdsRejected = true; }
+        ctx.AssertTrue(
+            modeZeroRejected && ownerWithIdsRejected && unresWithIdsRejected
+            && ResourceScope.Empty.Mode == ResourceScopeMode.ExplicitSet
+            && ResourceScope.Empty.IsExplicitEmpty
+            && !ResourceScope.Empty.AllowsResource(spcA.Value)
+            && ResourceScope.UnrestrictedByHost.Mode == ResourceScopeMode.UnrestrictedByHost
+            && !ResourceScope.UnrestrictedByHost.AllowAllOwnedByPrincipal
+            && ResourceScope.UnrestrictedByHost.AllowsResource(spcA.Value),
+            "V-M15-01A 构造不变量：拒绝非法 Mode=0 与非 ExplicitSet 夹带 ID，区分 Empty(ExplicitSet ∅) 与 UnrestrictedByHost");
+
+        // 9 组合交集真值表（合法 7 组合 + 跨族 OwnerAllOwned × UnrestrictedByHost 双向抛异常）
+        var expA = ResourceScope.Explicit(new[] { spcA.Value });
+        var expAB = ResourceScope.Explicit(new[] { spcA.Value, spcB.Value });
+        var crossFamily1 = false;
+        try { _ = ResourceScope.AllOwned.Intersect(ResourceScope.UnrestrictedByHost); } catch (InvalidOperationException) { crossFamily1 = true; }
+        var crossFamily2 = false;
+        try { _ = ResourceScope.UnrestrictedByHost.Intersect(ResourceScope.AllOwned); } catch (InvalidOperationException) { crossFamily2 = true; }
+        ctx.AssertTrue(
+            ResourceScope.AllOwned.Intersect(ResourceScope.AllOwned).Mode == ResourceScopeMode.OwnerAllOwned
+            && ResourceScope.AllOwned.Intersect(expA).AllowedResourceIds.SetEquals(new[] { spcA.Value })
+            && expA.Intersect(ResourceScope.AllOwned).AllowedResourceIds.SetEquals(new[] { spcA.Value })
+            && ResourceScope.UnrestrictedByHost.Intersect(ResourceScope.UnrestrictedByHost).Mode == ResourceScopeMode.UnrestrictedByHost
+            && ResourceScope.UnrestrictedByHost.Intersect(expA).AllowedResourceIds.SetEquals(new[] { spcA.Value })
+            && expA.Intersect(ResourceScope.UnrestrictedByHost).AllowedResourceIds.SetEquals(new[] { spcA.Value })
+            && expAB.Intersect(expA).AllowedResourceIds.SetEquals(new[] { spcA.Value })
+            && expA.Intersect(ResourceScope.Empty).IsExplicitEmpty
+            && crossFamily1 && crossFamily2,
+            "V-M15-01A 交集真值表：7 组同族交集结果精确且跨族 OwnerAllOwned × UnrestrictedByHost 双向拒绝");
+
+        // 非法主体-模式组合必须在任何 Intersect 之前拦截（含已收窄的 Owner 仍禁传入 UnrestrictedByHost）
+        var illegalPairs = new (string Label, Action Attempt)[]
+        {
+            ("Owner + UnrestrictedByHost (Create)", () => HostAccessContextBridge.CreateAuthenticated(
+                new Principal("owner:primary", PrincipalKind.Owner), "memory", new[] { MemoryCapabilities.Read },
+                ResourceScope.UnrestrictedByHost, new ServerProvenance("http-web", "OwnCoreCookie", "c1"))),
+            ("Agent + OwnerAllOwned (Create)", () => HostAccessContextBridge.CreateAuthenticated(
+                new Principal("agt_019c0000000070008000000000000002", PrincipalKind.Agent), "memory", new[] { MemoryCapabilities.Read },
+                ResourceScope.AllOwned, new ServerProvenance("http-api", "AgentBearer", "c2"))),
+            ("Service + OwnerAllOwned (Create)", () => HostAccessContextBridge.CreateAuthenticated(
+                new Principal("svc:memory", PrincipalKind.Service), "memory", new[] { MemoryCapabilities.Read },
+                ResourceScope.AllOwned, new ServerProvenance("internal", "HostService", "c3"))),
+            ("RestrictedTest + OwnerAllOwned (Create)", () => HostAccessContextBridge.CreateAuthenticated(
+                new Principal("test:restricted", PrincipalKind.RestrictedTest), "memory", new[] { MemoryCapabilities.Read },
+                ResourceScope.AllOwned, new ServerProvenance("http-api", "RestrictedTestBearer", "c4"))),
+            ("RestrictedTest + UnrestrictedByHost (Create)", () => HostAccessContextBridge.CreateAuthenticated(
+                new Principal("test:restricted", PrincipalKind.RestrictedTest), "memory", new[] { MemoryCapabilities.Read },
+                ResourceScope.UnrestrictedByHost, new ServerProvenance("http-api", "RestrictedTestBearer", "c5"))),
+            ("Owner(已收窄 ExplicitSet) + UnrestrictedByHost (Narrow 前置拒绝)", () => HostAccessContextBridge.NarrowForDownstream(
+                narrowed, "memory", new[] { MemoryCapabilities.Read }, ResourceScope.UnrestrictedByHost)),
+            ("Agent + OwnerAllOwned (Narrow 前置拒绝)", () =>
+            {
+                var agt = HostAccessContextBridge.CreateAuthenticated(
+                    new Principal("agt_019c0000000070008000000000000002", PrincipalKind.Agent), "memory", new[] { MemoryCapabilities.Read },
+                    ResourceScope.Explicit(new[] { spcA.Value }), new ServerProvenance("http-api", "AgentBearer", "c6"));
+                _ = HostAccessContextBridge.NarrowForDownstream(agt, "memory", new[] { MemoryCapabilities.Read }, ResourceScope.AllOwned);
+            })
+        };
+        foreach (var (label, attempt) in illegalPairs)
+        {
+            var rejected = false;
+            try { attempt(); } catch (ArgumentException) { rejected = true; }
+            ctx.AssertTrue(rejected, $"V-M15-01A 非法主体-模式前置拒绝：{label}");
+        }
     }
 
     private static void VerifySpaceAndSourceAuthorizationPolicy(VerifierContext ctx)
@@ -667,13 +938,13 @@ public static class ContractsAndSecuritySuite
         const string agentAId = "agt_019c0000000070008000000000000002";
         const string agentBId = "agt_019c0000000070008000000000000003";
 
-        // Agent A 凭据仅含 memory.read + memory.propose（不含 memory.history.read 与 memory.source.read）
+        // Agent A 凭据仅含 memory.read + memory.propose（不含 memory.history.read 与 memory.source.read），宿主态为 UnrestrictedByHost
         var agentACtx = HostAccessContextBridge.CreateAuthenticated(
             new Principal(agentAId, PrincipalKind.Agent),
             "memory",
             new[] { MemoryCapabilities.Read, MemoryCapabilities.Propose },
-            ResourceScope.AllOwned,
-            new ServerProvenance("http-api", "AgentBearer", "corr_agent_a"));
+            ResourceScope.UnrestrictedByHost,
+            new ServerProvenance("http-api", "AgentBearer", "corr_agent_a", "cred_agent_a_1"));
 
         var agentAGrant = MemorySpaceAuthorizationScope.ForPrincipalGrants(
             agentAId,
@@ -687,8 +958,8 @@ public static class ContractsAndSecuritySuite
             new Principal(agentBId, PrincipalKind.Agent),
             "memory",
             new[] { MemoryCapabilities.Read, MemoryCapabilities.SourceRead },
-            ResourceScope.AllOwned,
-            new ServerProvenance("http-api", "AgentBearer", "corr_agent_b"));
+            ResourceScope.UnrestrictedByHost,
+            new ServerProvenance("http-api", "AgentBearer", "corr_agent_b", "cred_agent_b_1"));
 
         var agentBGrant = MemorySpaceAuthorizationScope.ForPrincipalGrants(
             agentBId,
@@ -737,7 +1008,7 @@ public static class ContractsAndSecuritySuite
             ownerCtx,
             "memory",
             new[] { MemoryCapabilities.Read },
-            new ResourceScope(new[] { mem1.Value }, allowAllOwnedByPrincipal: false));
+            ResourceScope.Explicit(new[] { mem1.Value }));
         var narrowedNonSpaceOwnerWildcard = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(narrowedNonSpaceOwnerCtx, MemoryAccessOperation.Recall, wildcardScope!, ownerScope);
         ctx.AssertTrue(
             narrowedNonSpaceOwnerWildcard.IsAuthorized
@@ -750,7 +1021,7 @@ public static class ContractsAndSecuritySuite
             ownerCtx,
             "memory",
             new[] { MemoryCapabilities.Read },
-            new ResourceScope(new[] { spcX.Value }, allowAllOwnedByPrincipal: false));
+            ResourceScope.Explicit(new[] { spcX.Value }));
         var narrowedOwnerWildcard = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(narrowedOwnerCtx, MemoryAccessOperation.Recall, wildcardScope!, ownerScope);
         ctx.AssertTrue(
             narrowedOwnerWildcard.IsAuthorized
@@ -767,22 +1038,25 @@ public static class ContractsAndSecuritySuite
             && narrowedOwnerDenyY.HasNoAuthorizedSpaces,
             "空间授权策略：经 AccessContext.Scope 单调收窄后即使 Owner 也无法越界读取 spcY");
 
-        // R7-02 组 3：空授权 Agent 泛搜 -> 明确标记 ExplicitSet([]) 且 HasNoAuthorizedSpaces=true
+        // R7-02 组 3 + V-M15-01A：UnrestrictedByHost 且零模块授权的 Agent -> 绝不等于全库，泛搜返 ExplicitSet([]) 且显式返 SpaceAccessDenied
         const string agentZeroId = "agt_019c0000000070008000000000000009";
         var agentZeroCtx = HostAccessContextBridge.CreateAuthenticated(
             new Principal(agentZeroId, PrincipalKind.Agent),
             "memory",
             new[] { MemoryCapabilities.Read },
-            ResourceScope.AllOwned,
-            new ServerProvenance("http-api", "AgentBearer", "corr_agent_zero"));
+            ResourceScope.UnrestrictedByHost,
+            new ServerProvenance("http-api", "AgentBearer", "corr_agent_zero", "cred_agent_zero"));
         var agentZeroGrant = MemorySpaceAuthorizationScope.ForPrincipalGrants(agentZeroId, Array.Empty<MemorySpacePermission>());
         var agentZeroWildcard = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentZeroCtx, MemoryAccessOperation.Recall, wildcardScope!, agentZeroGrant);
+        var agentZeroExplicit = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentZeroCtx, MemoryAccessOperation.Recall, reqX!, agentZeroGrant);
         ctx.AssertTrue(
             agentZeroWildcard.IsAuthorized
             && agentZeroWildcard.SpaceScopeMode == AuthorizedSpaceScopeMode.ExplicitSet
             && agentZeroWildcard.EffectiveAuthorizedSpaceIds.IsEmpty
-            && agentZeroWildcard.HasNoAuthorizedSpaces,
-            "R7-02 组 3a（零授权 Agent 泛搜）：明确标记 ExplicitSet([]) 且 HasNoAuthorizedSpaces=true，绝不与 AllOwned 混淆");
+            && agentZeroWildcard.HasNoAuthorizedSpaces
+            && !agentZeroExplicit.IsAuthorized
+            && agentZeroExplicit.RejectReason == MemoryRejectReason.SpaceAccessDenied,
+            "R7-02 组 3a / V-M15-01A（UnrestrictedByHost + 零模块授权 Agent）：泛搜返 ExplicitSet([]) 且显式返 SpaceAccessDenied，绝不放行全库");
 
         var agentProposeOnlyGrant = MemorySpaceAuthorizationScope.ForPrincipalGrants(
             agentZeroId,
@@ -840,8 +1114,8 @@ public static class ContractsAndSecuritySuite
             new Principal(agentBId, PrincipalKind.Agent),
             "memory",
             new[] { MemoryCapabilities.Read, MemoryCapabilities.Propose },
-            ResourceScope.AllOwned,
-            new ServerProvenance("http-api", "AgentBearer", "corr_agent_b2"));
+            ResourceScope.UnrestrictedByHost,
+            new ServerProvenance("http-api", "AgentBearer", "corr_agent_b2", "cred_agent_b_2"));
         var agentBNoSpacePropose = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentBWithProposeCapCtx, MemoryAccessOperation.Propose, reqX!, agentBGrant);
         ctx.AssertTrue(
             !agentBNoSpacePropose.IsAuthorized && agentBNoSpacePropose.RejectReason == MemoryRejectReason.SpaceAccessDenied,
@@ -930,20 +1204,234 @@ public static class ContractsAndSecuritySuite
             new Principal(agentNoReadId, PrincipalKind.Agent),
             "memory",
             new[] { MemoryCapabilities.Read, MemoryCapabilities.SourceRead },
-            ResourceScope.AllOwned,
-            new ServerProvenance("http-api", "AgentBearer", "corr_agent_noread"));
+            ResourceScope.UnrestrictedByHost,
+            new ServerProvenance("http-api", "AgentBearer", "corr_agent_noread", "cred_noread"));
         var agentSourceCapOnlyCtx = HostAccessContextBridge.CreateAuthenticated(
             new Principal(agentBId, PrincipalKind.Agent),
             "memory",
             new[] { MemoryCapabilities.SourceRead },
-            ResourceScope.AllOwned,
-            new ServerProvenance("http-api", "AgentBearer", "corr_agent_srconly"));
+            ResourceScope.UnrestrictedByHost,
+            new ServerProvenance("http-api", "AgentBearer", "corr_agent_srconly", "cred_srconly"));
 
         ctx.AssertTrue(
             MemorySpaceAuthorizationPolicy.EvaluateSourceExcerptVisibility(agentWithReadAndSourceCtx, spcX, spcX, ExcerptShareMode.SourceSpaceMembers, SourceStatus.Active, agentSourceOnlyGrant) == SourceAvailability.Restricted
             && MemorySpaceAuthorizationPolicy.EvaluateSourceExcerptVisibility(agentWithReadAndSourceCtx, spcX, spcX, ExcerptShareMode.TargetSpaceMembers, SourceStatus.Active, agentSourceOnlyGrant) == SourceAvailability.Restricted
             && MemorySpaceAuthorizationPolicy.EvaluateSourceExcerptVisibility(agentSourceCapOnlyCtx, spcX, spcX, ExcerptShareMode.SourceSpaceMembers, SourceStatus.Active, agentBGrant) == SourceAvailability.Restricted,
             "摘录前置守卫：目标空间缺 can_read 或上下文缺 memory.read 时即使具备读源权限也返回 Restricted");
+
+        // 5. V-M15-02A / B / C / D：公共空间按操作隔离、Deny/显式行/宿主空集优先级、Service 最小实测链与 Owner 专用分支保护
+        var spcPub = new SpaceId("spc_019c000000007000800000000000b001");
+        MemorySpaceRequestScope.TryCreate(new[] { spcPub.Value }, out var reqPub, out _, out _);
+
+        // 5a. V-M15-02A：公共空间按操作严格隔离（Agent 仅持 memory.read 只能 Recall；即使持 history/source/export 能力仍拒 ReadHistory/ReadSourceExcerpt/Export）
+        var agentAllReadCapsCtx = HostAccessContextBridge.CreateAuthenticated(
+            new Principal(agentZeroId, PrincipalKind.Agent),
+            "memory",
+            new[] { MemoryCapabilities.Read, MemoryCapabilities.HistoryRead, MemoryCapabilities.SourceRead, MemoryCapabilities.Export },
+            ResourceScope.UnrestrictedByHost,
+            new ServerProvenance("http-api", "AgentBearer", "corr_pub_read", "cred_pub_1"));
+        var commonOnlyScope = MemorySpaceAuthorizationScope.ForPrincipalGrants(
+            agentZeroId,
+            Array.Empty<MemorySpacePermission>(),
+            allMembersCommonSpaceIds: new[] { spcPub });
+
+        var pubRecallOk = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentAllReadCapsCtx, MemoryAccessOperation.Recall, reqPub!, commonOnlyScope);
+        var pubWildcardOk = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentAllReadCapsCtx, MemoryAccessOperation.Recall, wildcardScope!, commonOnlyScope);
+        var pubProposeNoCap = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentAllReadCapsCtx, MemoryAccessOperation.Propose, reqPub!, commonOnlyScope);
+        var pubHistoryDeny = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentAllReadCapsCtx, MemoryAccessOperation.ReadHistory, reqPub!, commonOnlyScope);
+        var pubSourceDeny = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentAllReadCapsCtx, MemoryAccessOperation.ReadSourceExcerpt, reqPub!, commonOnlyScope);
+        var pubExportDeny = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentAllReadCapsCtx, MemoryAccessOperation.Export, reqPub!, commonOnlyScope);
+        var pubReviewDeny = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentAllReadCapsCtx, MemoryAccessOperation.Review, reqPub!, commonOnlyScope);
+        ctx.AssertTrue(
+            pubRecallOk.IsAuthorized && pubRecallOk.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcPub })
+            && pubWildcardOk.IsAuthorized && pubWildcardOk.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcPub })
+            && !pubProposeNoCap.IsAuthorized && pubProposeNoCap.RejectReason == MemoryRejectReason.ForbiddenCapability
+            && !pubHistoryDeny.IsAuthorized && pubHistoryDeny.RejectReason == MemoryRejectReason.SpaceAccessDenied
+            && !pubSourceDeny.IsAuthorized && pubSourceDeny.RejectReason == MemoryRejectReason.SpaceAccessDenied
+            && !pubExportDeny.IsAuthorized && pubExportDeny.RejectReason == MemoryRejectReason.SpaceAccessDenied
+            && !pubReviewDeny.IsAuthorized && pubReviewDeny.RejectReason == MemoryRejectReason.OwnerOnlyOperationForbidden,
+            "V-M15-02A：公共空间无显式行仅放行 Recall（缺 memory.propose 拒 ForbiddenCapability），绝不放行 ReadHistory/ReadSourceExcerpt/Export/Review");
+
+        var agentWithProposeAndCommon = HostAccessContextBridge.CreateAuthenticated(
+            new Principal(agentZeroId, PrincipalKind.Agent),
+            "memory",
+            new[] { MemoryCapabilities.Read, MemoryCapabilities.Propose },
+            ResourceScope.UnrestrictedByHost,
+            new ServerProvenance("http-api", "AgentBearer", "corr_pub_prop", "cred_pub_2"));
+        var pubProposeOk = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentWithProposeAndCommon, MemoryAccessOperation.Propose, reqPub!, commonOnlyScope);
+        ctx.AssertTrue(
+            pubProposeOk.IsAuthorized && pubProposeOk.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcPub }),
+            "V-M15-02A：Agent 具备 memory.propose 时公共空间无显式行放行 Propose");
+
+        // 5b. V-M15-02B：优先级（Host ExplicitSet(∅) / 非包含 > Explicit Deny > Explicit Allow[含 canRead=false] > 无显式行公共默认）
+        var badDenyWithTrueRejected = false;
+        try { _ = new MemorySpacePermission(spcPub, canRead: true, canPropose: false, canReadHistory: false, canReadSource: false, canExport: false, effect: SpaceGrantEffect.Deny); }
+        catch (ArgumentException) { badDenyWithTrueRejected = true; }
+        ctx.AssertTrue(badDenyWithTrueRejected, "V-M15-02B 构造不变量：Effect=Deny 时不允许任何 Can*=true");
+
+        var hostDenyAllAgentCtx = HostAccessContextBridge.CreateAuthenticated(
+            new Principal(agentZeroId, PrincipalKind.Agent),
+            "memory",
+            new[] { MemoryCapabilities.Read, MemoryCapabilities.Propose },
+            ResourceScope.Empty,
+            new ServerProvenance("http-api", "AgentBearer", "corr_pub_empty", "cred_pub_empty"));
+        var hostDenyAllWildcard = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(hostDenyAllAgentCtx, MemoryAccessOperation.Recall, wildcardScope!, commonOnlyScope);
+        var hostDenyAllExplicit = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(hostDenyAllAgentCtx, MemoryAccessOperation.Recall, reqPub!, commonOnlyScope);
+        ctx.AssertTrue(
+            hostDenyAllWildcard.IsAuthorized && hostDenyAllWildcard.HasNoAuthorizedSpaces
+            && !hostDenyAllExplicit.IsAuthorized && hostDenyAllExplicit.RejectReason == MemoryRejectReason.SpaceAccessDenied,
+            "V-M15-02B：Host ExplicitSet(∅) 全拒绝优先于公共空间默认可见");
+
+        var hostOnlyXAgentCtx = HostAccessContextBridge.CreateAuthenticated(
+            new Principal(agentZeroId, PrincipalKind.Agent),
+            "memory",
+            new[] { MemoryCapabilities.Read },
+            ResourceScope.Explicit(new[] { spcX.Value }),
+            new ServerProvenance("http-api", "AgentBearer", "corr_pub_onlyx", "cred_pub_x"));
+        ctx.AssertTrue(
+            !MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(hostOnlyXAgentCtx, MemoryAccessOperation.Recall, reqPub!, commonOnlyScope).IsAuthorized,
+            "V-M15-02B：Host ExplicitSet([spcX]) 收窄优先于公共空间 spcPub");
+
+        var explicitAllowNoReadScope = MemorySpaceAuthorizationScope.ForPrincipalGrants(
+            agentZeroId,
+            new[] { new MemorySpacePermission(spcPub, canRead: false, canPropose: true, canReadHistory: false, canReadSource: false, canExport: false, effect: SpaceGrantEffect.Allow) },
+            allMembersCommonSpaceIds: new[] { spcPub });
+        ctx.AssertTrue(
+            !MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentWithProposeAndCommon, MemoryAccessOperation.Recall, reqPub!, explicitAllowNoReadScope).IsAuthorized
+            && MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentWithProposeAndCommon, MemoryAccessOperation.Recall, wildcardScope!, explicitAllowNoReadScope).HasNoAuthorizedSpaces
+            && MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentWithProposeAndCommon, MemoryAccessOperation.Propose, reqPub!, explicitAllowNoReadScope).IsAuthorized,
+            "V-M15-02B：显式 Allow(canRead=false, canPropose=true) 覆盖公共默认（Recall 拒绝、Propose 放行）");
+
+        var explicitDenyScope = MemorySpaceAuthorizationScope.ForPrincipalGrants(
+            agentZeroId,
+            new[] { MemorySpacePermission.Deny(spcPub) },
+            allMembersCommonSpaceIds: new[] { spcPub });
+        ctx.AssertTrue(
+            !MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentWithProposeAndCommon, MemoryAccessOperation.Recall, reqPub!, explicitDenyScope).IsAuthorized
+            && !MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentWithProposeAndCommon, MemoryAccessOperation.Propose, reqPub!, explicitDenyScope).IsAuthorized
+            && MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentWithProposeAndCommon, MemoryAccessOperation.Recall, wildcardScope!, explicitDenyScope).HasNoAuthorizedSpaces
+            && MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(agentWithProposeAndCommon, MemoryAccessOperation.Recall, reqPub!, commonOnlyScope).IsAuthorized,
+            "V-M15-02B：显式 Deny 行拒绝公共空间 Recall/Propose，移除 Deny 后恢复无显式行公共默认");
+
+        // 5c. V-M15-02C：TrustedServiceContextIssuer 最小实测链 + RestrictedTest 绝不享受公共默认
+        var svcMemDescriptor = new ModuleDescriptor(
+            MemoryCapabilities.ModuleId, "0.2.0", "2.0",
+            declaredCapabilities: MemoryCapabilities.AllDeclarations);
+        var svcDisabledDescriptor = new ModuleDescriptor(
+            "disabled-mod", "0.1.0", "1.0",
+            declaredCapabilities: new[] { new CapabilityDeclaration("disabled-mod.read", true, true) });
+        var svcPlan = ModuleBootstrapper.BuildPlan(
+            new IOwnCoreModuleDescriptorProvider[]
+            {
+                new StubModuleDescriptorProvider(svcMemDescriptor),
+                new StubModuleDescriptorProvider(svcDisabledDescriptor)
+            },
+            new Dictionary<string, bool> { [MemoryCapabilities.ModuleId] = true, ["disabled-mod"] = false });
+        var svcCatalog = TrustedCapabilityCatalog.BuildFromEnabledDescriptors(new[] { svcMemDescriptor });
+        var svcIssuer = new TrustedServiceContextIssuer(svcPlan, svcCatalog);
+
+        var svcCtx = svcIssuer.IssueForEnabledModule(
+            MemoryCapabilities.ModuleId,
+            new[] { MemoryCapabilities.Read, MemoryCapabilities.HistoryRead },
+            ResourceScope.UnrestrictedByHost,
+            "corr_svc_1");
+        var svcCommonScope = MemorySpaceAuthorizationScope.ForPrincipalGrants(
+            svcCtx.Principal.PrincipalId, Array.Empty<MemorySpacePermission>(), allMembersCommonSpaceIds: new[] { spcPub });
+        var svcDenyScope = MemorySpaceAuthorizationScope.ForPrincipalGrants(
+            svcCtx.Principal.PrincipalId, new[] { MemorySpacePermission.Deny(spcPub) }, allMembersCommonSpaceIds: new[] { spcPub });
+        ctx.AssertTrue(
+            svcCtx.Principal.PrincipalId == "svc:memory"
+            && svcCtx.Principal.Kind == PrincipalKind.Service
+            && svcCtx.CallerModule == "memory"
+            && MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(svcCtx, MemoryAccessOperation.Recall, reqPub!, svcCommonScope).IsAuthorized
+            && !MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(svcCtx, MemoryAccessOperation.ReadHistory, reqPub!, svcCommonScope).IsAuthorized
+            && !MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(svcCtx, MemoryAccessOperation.Recall, reqPub!, svcDenyScope).IsAuthorized,
+            "V-M15-02C：TrustedServiceContextIssuer 签发的已启用模块 Service 上下文在公共空间仅获 Recall 默认且受 Deny 覆盖、拒 ReadHistory");
+
+        var svcOwnerCapDenied = false;
+        try { _ = svcIssuer.IssueForEnabledModule(MemoryCapabilities.ModuleId, new[] { MemoryCapabilities.Review }, ResourceScope.UnrestrictedByHost, "c"); }
+        catch (InvalidOperationException) { svcOwnerCapDenied = true; }
+        var svcDisabledDenied = false;
+        try { _ = svcIssuer.IssueForEnabledModule("disabled-mod", new[] { SystemCapabilities.CapabilitiesRead }, ResourceScope.UnrestrictedByHost, "c"); }
+        catch (InvalidOperationException) { svcDisabledDenied = true; }
+        var svcSpoofCallerDenied = false;
+        try { _ = svcIssuer.IssueForEnabledModule(MemoryCapabilities.ModuleId, new[] { MemoryCapabilities.Read }, ResourceScope.UnrestrictedByHost, "c", callerModuleOverride: "other-mod"); }
+        catch (InvalidOperationException) { svcSpoofCallerDenied = true; }
+        var svcOwnerScopeDenied = false;
+        try { _ = svcIssuer.IssueForEnabledModule(MemoryCapabilities.ModuleId, new[] { MemoryCapabilities.Read }, ResourceScope.AllOwned, "c"); }
+        catch (ArgumentException) { svcOwnerScopeDenied = true; }
+        ctx.AssertTrue(
+            svcOwnerCapDenied && svcDisabledDenied && svcSpoofCallerDenied && svcOwnerScopeDenied,
+            "V-M15-02C 负向：Service 签发器拒绝 Owner 专属能力、未启用模块、冒充 CallerModule 与 OwnerAllOwned 范围");
+
+        var restrictedTestCtx = HostAccessContextBridge.CreateAuthenticated(
+            new Principal("test:restricted", PrincipalKind.RestrictedTest),
+            "memory",
+            new[] { MemoryCapabilities.Read },
+            ResourceScope.Explicit(new[] { spcPub.Value }),
+            new ServerProvenance("http-api", "RestrictedTestBearer", "corr_rtest"));
+        var restrictedTestCommonScope = MemorySpaceAuthorizationScope.ForPrincipalGrants(
+            "test:restricted", Array.Empty<MemorySpacePermission>(), allMembersCommonSpaceIds: new[] { spcPub });
+        ctx.AssertTrue(
+            !MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(restrictedTestCtx, MemoryAccessOperation.Recall, reqPub!, restrictedTestCommonScope).IsAuthorized
+            && MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(restrictedTestCtx, MemoryAccessOperation.Recall, wildcardScope!, restrictedTestCommonScope).HasNoAuthorizedSpaces,
+            "V-M15-02C 负向：RestrictedTest 主体在无显式授权行时绝不享受公共空间默认可见");
+
+        // 5d. V-M15-02D：Owner 专用分支完整保留（含公共空间存在时，已收窄 Owner 绝不被公共空间反向放大）
+        var ownerDedicatedScope = MemorySpaceAuthorizationScope.ForOwner("owner:primary");
+        var ownerNonFullWithCommon = MemorySpaceAuthorizationScope.ForPrincipalGrants(
+            "owner:primary",
+            new[] { new MemorySpacePermission(spcX, true, false, false, false, false) },
+            allMembersCommonSpaceIds: new[] { spcPub });
+        var ownerFullWithCommon = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(ownerCtx, MemoryAccessOperation.Recall, wildcardScope!, ownerDedicatedScope);
+        var ownerNarrowXWithCommonPub = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(narrowedOwnerCtx, MemoryAccessOperation.Recall, reqPub!, ownerDedicatedScope);
+        var ownerNarrowXWithCommonWild = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(narrowedOwnerCtx, MemoryAccessOperation.Recall, wildcardScope!, ownerDedicatedScope);
+        var ownerEmptyWithCommonWild = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(narrowedEmptyOwnerCtx, MemoryAccessOperation.Recall, wildcardScope!, ownerDedicatedScope);
+        var ownerEmptyWithCommonPub = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(narrowedEmptyOwnerCtx, MemoryAccessOperation.Recall, reqPub!, ownerDedicatedScope);
+        var ownerGrantNoCommonWiden = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(narrowedOwnerCtx, MemoryAccessOperation.Recall, reqPub!, ownerNonFullWithCommon);
+        ctx.AssertTrue(
+            ownerDedicatedScope.AllMembersCommonSpaceIds.Count == 0
+            && ownerFullWithCommon.IsAuthorized && ownerFullWithCommon.SpaceScopeMode == AuthorizedSpaceScopeMode.AllOwned && !ownerFullWithCommon.HasNoAuthorizedSpaces
+            && !ownerNarrowXWithCommonPub.IsAuthorized && ownerNarrowXWithCommonPub.RejectReason == MemoryRejectReason.SpaceAccessDenied
+            && ownerNarrowXWithCommonWild.IsAuthorized && ownerNarrowXWithCommonWild.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcX })
+            && ownerEmptyWithCommonWild.IsAuthorized && ownerEmptyWithCommonWild.HasNoAuthorizedSpaces
+            && !ownerEmptyWithCommonPub.IsAuthorized && ownerEmptyWithCommonPub.RejectReason == MemoryRejectReason.SpaceAccessDenied
+            && !ownerGrantNoCommonWiden.IsAuthorized && ownerGrantNoCommonWiden.RejectReason == MemoryRejectReason.SpaceAccessDenied,
+            "V-M15-02D：Owner 专用分支完整保留，ExplicitSet([spcX]) 与 ExplicitSet([]) 均不被公共空间 spcPub 反向放大");
+
+        // 5e. M15-03 契约与预览策略同源性核验（EvaluatePreviewSpaceRequest 仅 Owner+memory.review 可调，与真实 Agent 凭据判定严格一致）
+        var phoneBounds = new EffectivePrincipalBoundsSnapshot(
+            new Principal(agentZeroId, PrincipalKind.Agent),
+            new[] { MemoryCapabilities.Read },
+            ResourceScope.Explicit(new[] { spcPub.Value }),
+            "cred_phone");
+        var laptopBounds = new EffectivePrincipalBoundsSnapshot(
+            new Principal(agentZeroId, PrincipalKind.Agent),
+            new[] { MemoryCapabilities.Read },
+            ResourceScope.UnrestrictedByHost,
+            "cred_laptop");
+        var dualKeyGrant = MemorySpaceAuthorizationScope.ForPrincipalGrants(
+            agentZeroId,
+            new[] { new MemorySpacePermission(spcX, canRead: true, canPropose: false, canReadHistory: false, canReadSource: false, canExport: false) },
+            allMembersCommonSpaceIds: new[] { spcPub });
+
+        var previewNonOwner = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(agentACtx, phoneBounds, MemoryAccessOperation.Recall, wildcardScope!, dualKeyGrant);
+        var ownerNoReviewCtx = HostAccessContextBridge.NarrowForDownstream(ownerCtx, "memory", new[] { MemoryCapabilities.Read }, ResourceScope.AllOwned);
+        var previewNoReviewCap = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerNoReviewCtx, phoneBounds, MemoryAccessOperation.Recall, wildcardScope!, dualKeyGrant);
+        var previewPhone = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerCtx, phoneBounds, MemoryAccessOperation.Recall, wildcardScope!, dualKeyGrant);
+        var previewLaptop = MemorySpaceAuthorizationPolicy.EvaluatePreviewSpaceRequest(ownerCtx, laptopBounds, MemoryAccessOperation.Recall, wildcardScope!, dualKeyGrant);
+        var realPhoneCtx = HostAccessContextBridge.CreateAuthenticated(phoneBounds.Principal, "memory", phoneBounds.EffectiveCapabilities, phoneBounds.Scope, new ServerProvenance("http-api", "AgentBearer", "c_ph", "cred_phone"));
+        var realLaptopCtx = HostAccessContextBridge.CreateAuthenticated(laptopBounds.Principal, "memory", laptopBounds.EffectiveCapabilities, laptopBounds.Scope, new ServerProvenance("http-api", "AgentBearer", "c_lp", "cred_laptop"));
+        var realPhoneEval = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(realPhoneCtx, MemoryAccessOperation.Recall, wildcardScope!, dualKeyGrant);
+        var realLaptopEval = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(realLaptopCtx, MemoryAccessOperation.Recall, wildcardScope!, dualKeyGrant);
+        ctx.AssertTrue(
+            !previewNonOwner.IsAuthorized && previewNonOwner.RejectReason == MemoryRejectReason.OwnerOnlyOperationForbidden
+            && !previewNoReviewCap.IsAuthorized && previewNoReviewCap.RejectReason == MemoryRejectReason.ForbiddenCapability
+            && previewPhone.IsAuthorized && previewPhone.EffectiveAuthorizedSpaceIds.SequenceEqual(realPhoneEval.EffectiveAuthorizedSpaceIds)
+            && previewPhone.EffectiveAuthorizedSpaceIds.SequenceEqual(new[] { spcPub })
+            && previewLaptop.IsAuthorized && previewLaptop.EffectiveAuthorizedSpaceIds.SequenceEqual(realLaptopEval.EffectiveAuthorizedSpaceIds)
+            && previewLaptop.EffectiveAuthorizedSpaceIds.OrderBy(s => s.Value).SequenceEqual(new[] { spcX, spcPub }.OrderBy(s => s.Value)),
+            "M15-03 契约与预览策略：EvaluatePreviewSpaceRequest 仅 Owner+memory.review 可调，且同 Agent 双凭据预览结果与真实鉴权判定逐项一致");
     }
 
     private static void VerifyModuleDependencyGraph(VerifierContext ctx)
@@ -1141,5 +1629,10 @@ public static class ContractsAndSecuritySuite
         }
 
         ctx.AssertTrue(thrown, description);
+    }
+
+    private sealed class StubModuleDescriptorProvider(ModuleDescriptor descriptor) : IOwnCoreModuleDescriptorProvider
+    {
+        public ModuleDescriptor Descriptor { get; } = descriptor;
     }
 }

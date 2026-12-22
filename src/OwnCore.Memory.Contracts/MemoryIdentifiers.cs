@@ -247,3 +247,83 @@ public readonly record struct PurgeLedgerEntryId
 
     public override string ToString() => Value ?? string.Empty;
 }
+
+/// <summary>
+/// 轻量真实召回留痕稳定标识（rcl_ + 32 位小写十六进制）。零正文定位符。
+/// </summary>
+public readonly record struct RecallLogId
+{
+    public const string Prefix = "rcl_";
+
+    public string Value { get; }
+
+    public bool IsValid => IdentifierFormat.IsValidPrefixedHex(Value, Prefix);
+
+    public RecallLogId(string value)
+    {
+        if (!IdentifierFormat.IsValidPrefixedHex(value, Prefix))
+        {
+            throw new ArgumentException(
+                $"RecallLogId must match '^{Prefix}[0-9a-f]{{32}}$'. Invalid value: '{value}'.",
+                nameof(value));
+        }
+
+        Value = value;
+    }
+
+    public static bool TryParse(string? value, out RecallLogId logId)
+    {
+        if (IdentifierFormat.IsValidPrefixedHex(value, Prefix))
+        {
+            logId = new RecallLogId(value!);
+            return true;
+        }
+
+        logId = default;
+        return false;
+    }
+
+    public static RecallLogId NewId() => new(IdentifierFormat.NewPrefixedVersion7Value(Prefix));
+
+    public override string ToString() => Value ?? string.Empty;
+}
+
+/// <summary>
+/// 服务端签发的不可伪造审阅确认票据标识（revt_ + 32 位小写十六进制）。仅为短期审阅绑定凭据，不进入业务 Canonical JSON 导出。
+/// </summary>
+public readonly record struct ReviewTicketId
+{
+    public const string Prefix = "revt_";
+
+    public string Value { get; }
+
+    public bool IsValid => IdentifierFormat.IsValidPrefixedHex(Value, Prefix);
+
+    public ReviewTicketId(string value)
+    {
+        if (!IdentifierFormat.IsValidPrefixedHex(value, Prefix))
+        {
+            throw new ArgumentException(
+                $"ReviewTicketId must match '^{Prefix}[0-9a-f]{{32}}$'. Invalid value: '{value}'.",
+                nameof(value));
+        }
+
+        Value = value;
+    }
+
+    public static bool TryParse(string? value, out ReviewTicketId ticketId)
+    {
+        if (IdentifierFormat.IsValidPrefixedHex(value, Prefix))
+        {
+            ticketId = new ReviewTicketId(value!);
+            return true;
+        }
+
+        ticketId = default;
+        return false;
+    }
+
+    public static ReviewTicketId NewId() => new(IdentifierFormat.NewPrefixedVersion7Value(Prefix));
+
+    public override string ToString() => Value ?? string.Empty;
+}

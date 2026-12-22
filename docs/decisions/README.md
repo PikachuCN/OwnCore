@@ -11,3 +11,4 @@
 | [ADR-007](ADR-007-workspace-modular-spa.md) | 个人工作台模块化静态 SPA 与同源托管边界 | 已批准（[ADR-009](ADR-009-multi-agent-memory-contracts-and-core-isolation.md) 更新导航意图） |
 | [ADR-008](ADR-008-sdk-s1-docker-noble-and-verification-discipline.md) | SDK 方案 S1、Ubuntu Noble 运行镜像与四态可重复验收 | 已批准 |
 | [ADR-009](ADR-009-multi-agent-memory-contracts-and-core-isolation.md) | 多 Agent 记忆契约换代、Core 去业务化与宿主集中能力目录 | 已批准 |
+| [ADR-010](ADR-010-host-resource-scope-calibration-and-memory-contract-alignment.md) | 宿主三态资源范围校准、扩大确认门禁、V1→V2 零扩大迁移与记忆契约预对齐 | 已批准 |

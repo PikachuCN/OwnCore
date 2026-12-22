@@ -4,6 +4,12 @@
   "spaceId": "spc_019c000000007000800000000000a001",
   "memoryKind": "decision",
   "lifecycle": "long_term",
+  "subjectKind": "project",
+  "subjectKey": "apollo",
+  "workingGroupKey": null,
+  "workingGroupOwnerPrincipalId": null,
+  "expiresAtUtc": null,
+  "invalidationReason": null,
   "factKey": "apollo.release.default_day",
   "factCardinality": "single",
   "recallEnabled": true,
@@ -40,7 +46,8 @@
       "clientOrigin": {
         "originChannel": "workspace-web",
         "entryPoint": "memory-pending-review"
-      }
+      },
+      "replacesWordingOfRevision": null
     },
     {
       "revision": 2,
@@ -71,7 +78,8 @@
       "clientOrigin": {
         "originChannel": "workspace-web",
         "entryPoint": "memory-pending-review"
-      }
+      },
+      "replacesWordingOfRevision": null
     },
     {
       "revision": 3,
@@ -102,7 +110,8 @@
       "clientOrigin": {
         "originChannel": "workspace-web",
         "entryPoint": "memory-detail-correct"
-      }
+      },
+      "replacesWordingOfRevision": null
     }
   ]
 }

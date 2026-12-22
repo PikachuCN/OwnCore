@@ -8,5 +8,9 @@
   "resultingMemoryId": null,
   "resultingRevision": null,
   "submittedByPrincipalId": "agt_019c0000000070008000000000000002",
-  "submittedAtUtc": "2026-12-21T13:55:00Z"
+  "submittedAtUtc": "2026-12-21T13:55:00Z",
+  "requiresExpandedReview": false,
+  "mandatoryExpandReasons": [],
+  "conflictGroupKey": null,
+  "cardReviewTicketId": "revt_019c0000000070008000000000000701"
 }

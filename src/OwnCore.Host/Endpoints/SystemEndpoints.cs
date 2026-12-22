@@ -29,7 +29,7 @@ public static class SystemEndpoints
         endpoints.MapGet("/api/system/health", () => Results.Ok(new
         {
             status = "ok",
-            stage = "C1-host-identity"
+            stage = "C1.5-host-identity-calibrated"
         }));
 
         endpoints.MapGet("/api/auth/antiforgery", (HttpContext httpContext, IAntiforgery antiforgery) =>
@@ -147,9 +147,15 @@ public static class SystemEndpoints
             }
             else if (string.Equals(scheme, OwnCoreAuthConstants.AgentBearerScheme, StringComparison.Ordinal))
             {
-                if (httpContext.Items.TryGetValue(OwnCoreAuthConstants.HttpContextAgentCredentialIdKey, out var cidObj)
-                    && cidObj is string credentialId
-                    && !string.IsNullOrEmpty(credentialId))
+                var credentialId = accessContext.ServerProvenance.CredentialId;
+                if (string.IsNullOrEmpty(credentialId)
+                    && httpContext.Items.TryGetValue(OwnCoreAuthConstants.HttpContextAgentCredentialIdKey, out var cidObj)
+                    && cidObj is string fallbackCid)
+                {
+                    credentialId = fallbackCid;
+                }
+
+                if (!string.IsNullOrEmpty(credentialId))
                 {
                     await identityService
                         .SelfRevokeAgentCredentialAsync(accessContext.Principal.PrincipalId, credentialId, httpContext.RequestAborted)
@@ -205,6 +211,8 @@ public static class SystemEndpoints
             {
                 principalId = accessContext.Principal.PrincipalId,
                 principalKind = accessContext.Principal.Kind.ToString(),
+                credentialId = accessContext.ServerProvenance.CredentialId,
+                resourceScopeMode = HostIdentitySerializationHelpers.ToWireMode(accessContext.Scope.Mode),
                 allowAllOwnedResources = accessContext.Scope.AllowAllOwnedByPrincipal,
                 allowedResourceIds = accessContext.Scope.AllowedResourceIds.OrderBy(r => r, StringComparer.Ordinal).ToArray(),
                 enabledModules = plan.EnabledModulesInOrder.Select(m => m.Descriptor.ModuleId).ToArray(),
