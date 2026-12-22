@@ -226,6 +226,11 @@ public sealed class HostMigrationPackageService
                     var snap = await SqliteSingleDbBackupService
                         .BackupDisabledDatabaseMaintenanceAsync(moduleId, srcPath, dstPath, ct)
                         .ConfigureAwait(false);
+                    if (!snap.DatabaseFileExisted && !sourceOptions.Modules.ContainsKey(moduleId))
+                    {
+                        continue;
+                    }
+
                     snapshotResults.Add((disabled, false, snap));
                 }
 
@@ -574,6 +579,11 @@ public sealed class HostMigrationPackageService
                     var snap = await SqliteSingleDbBackupService
                         .BackupDisabledDatabaseMaintenanceAsync(moduleId, srcPath, dstPath, ct)
                         .ConfigureAwait(false);
+                    if (!snap.DatabaseFileExisted && !sourceOptions.Modules.ContainsKey(moduleId))
+                    {
+                        continue;
+                    }
+
                     snapshotResults.Add((disabled, false, snap));
                 }
 
@@ -1242,7 +1252,14 @@ public sealed class HostMigrationPackageService
 
         foreach (var disabled in modulePlan.DisabledModules)
         {
-            modulesMap[disabled.Descriptor.ModuleId] = new
+            var modId = disabled.Descriptor.ModuleId;
+            if (!sourceOptions.Modules.ContainsKey(modId)
+                && !File.Exists(HostBackupOrchestrator.ResolveModuleDatabasePath(Path.GetFullPath(sourceOptions.DataDirectory), modId)))
+            {
+                continue;
+            }
+
+            modulesMap[modId] = new
             {
                 enabled = false,
                 moduleVersion = disabled.Descriptor.Version,
