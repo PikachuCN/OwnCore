@@ -47,12 +47,16 @@ public sealed class MemoryModule
         services.AddSingleton<IMemorySpaceGrantResolver>(sp => sp.GetRequiredService<SqliteMemorySpaceGrantResolver>());
         services.AddSingleton<IPrincipalModuleAuthorizationSummaryProvider>(sp => sp.GetRequiredService<SqliteMemorySpaceGrantResolver>());
         services.AddSingleton<MemorySpaceService>();
+        services.AddSingleton<MemoryProposalService>();
+        services.AddSingleton<MemoryRecallService>();
         services.AddHostedService<MemoryBootstrapHostedService>();
     }
 
     public void MapEndpoints(IEndpointRouteBuilder endpoints)
     {
         endpoints.MapMemorySpaceEndpoints();
+        endpoints.MapMemoryProposalEndpoints();
+        endpoints.MapMemoryRecallEndpoints();
     }
 
     public IModuleExportParticipant CreateMaintenanceExporter() => new MemoryExportParticipant();

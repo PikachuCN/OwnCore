@@ -34,6 +34,7 @@ public static class MemoryC2Suite
         Console.WriteLine("=== Suite: memory-c2 (TASK-0009 Memory 模块、授权、审阅、双时间、工作组、召回、预览留痕与双路恢复) ===");
 
         await RunStep1ModuleStorageBackupLifecycleAsync(ctx).ConfigureAwait(false);
+        await MemoryC2Step2Tests.RunAsync(ctx).ConfigureAwait(false);
     }
 
     /// <summary>

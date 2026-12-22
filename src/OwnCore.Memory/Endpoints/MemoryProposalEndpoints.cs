@@ -1,0 +1,179 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using OwnCore.Memory.Contracts;
+using OwnCore.Memory.Domain;
+using OwnCore.Memory.Services;
+
+namespace OwnCore.Memory.Endpoints;
+
+internal static class MemoryProposalEndpoints
+{
+    public static void MapMemoryProposalEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        endpoints.MapPost("/api/memory/items", async (
+            HttpContext httpContext,
+            MemoryProposalService proposalService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            var (ok, req, _, parseErr) = await MemoryEndpointHelpers
+                .TryReadStrictJsonAsync<OwnerCreateMemoryItemRequest>(httpContext, httpContext.RequestAborted)
+                .ConfigureAwait(false);
+            if (!ok)
+            {
+                return parseErr!;
+            }
+
+            try
+            {
+                var created = await proposalService.OwnerCreateItemAsync(actor, req!, httpContext.RequestAborted).ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(created, StatusCodes.Status201Created);
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
+        endpoints.MapPost("/api/memory/items/{memoryId}/revisions", async (
+            string memoryId,
+            HttpContext httpContext,
+            MemoryProposalService proposalService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            var (ok, req, _, parseErr) = await MemoryEndpointHelpers
+                .TryReadStrictJsonAsync<OwnerAppendRevisionRequest>(httpContext, httpContext.RequestAborted)
+                .ConfigureAwait(false);
+            if (!ok)
+            {
+                return parseErr!;
+            }
+
+            try
+            {
+                var updated = await proposalService.OwnerAppendRevisionAsync(actor, memoryId, req!, httpContext.RequestAborted).ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(updated, StatusCodes.Status201Created);
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
+        endpoints.MapPost("/api/memory/items/{memoryId}/verify", async (
+            string memoryId,
+            HttpContext httpContext,
+            MemoryProposalService proposalService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            try
+            {
+                var verified = await proposalService.OwnerVerifyAutoAcceptedItemAsync(actor, memoryId, httpContext.RequestAborted).ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(verified);
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
+        endpoints.MapPost("/api/memory/items/{memoryId}/close", async (
+            string memoryId,
+            HttpContext httpContext,
+            MemoryProposalService proposalService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            var (ok, req, _, parseErr) = await MemoryEndpointHelpers
+                .TryReadStrictJsonAsync<CloseShortTermMemoryRequest>(httpContext, httpContext.RequestAborted)
+                .ConfigureAwait(false);
+            if (!ok)
+            {
+                return parseErr!;
+            }
+
+            try
+            {
+                await proposalService.CloseShortTermItemAsync(actor, memoryId, req!, httpContext.RequestAborted).ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(new { memoryId, closed = true, reason = req!.Reason });
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
+        endpoints.MapPost("/api/memory/items/{memoryId}/purge", async (
+            string memoryId,
+            HttpContext httpContext,
+            MemoryProposalService proposalService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            try
+            {
+                await proposalService.OwnerPurgeMemoryItemAsync(actor, memoryId, httpContext.RequestAborted).ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(new { memoryId, purged = true });
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
+        endpoints.MapPost("/api/memory/proposals", async (
+            HttpContext httpContext,
+            MemoryProposalService proposalService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            var (ok, req, rawBody, parseErr) = await MemoryEndpointHelpers
+                .TryReadStrictJsonAsync<CreateMemoryProposalRequest>(httpContext, httpContext.RequestAborted)
+                .ConfigureAwait(false);
+            if (!ok)
+            {
+                return parseErr!;
+            }
+
+            var idempotencyKey = httpContext.Request.Headers.TryGetValue("Idempotency-Key", out var idemVals)
+                ? idemVals.ToString()
+                : null;
+
+            try
+            {
+                var (statusCode, response) = await proposalService.SubmitProposalAsync(
+                    actor,
+                    req!,
+                    idempotencyKey,
+                    rawBody ?? string.Empty,
+                    httpContext.RequestAborted).ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(response, statusCode);
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+    }
+}
