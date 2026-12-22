@@ -2091,6 +2091,351 @@ async function main() {
     }
   });
 
+  await test('11. R8-01/R8-02 真实 CLI 成对回归（原生自定义布局 + 正式 Compose 映射）：已初始化实例移走 host-identity 时双模式冷备/升级演练/真实升级/重启全 Fail-Closed 且不改 lastBackupDir，移回后双路恢复读回同一 sourceInstanceId 与 AgentId', async () => {
+    const tempDir = createMarkedTempDir(testTempBase, 'ops-r8-missing-id');
+    const runningChildren = [];
+
+    function getFreePort() {
+      return new Promise((resolve, reject) => {
+        const srv = http.createServer();
+        srv.listen(0, '127.0.0.1', () => {
+          const { port } = srv.address();
+          srv.close(() => resolve(port));
+        });
+        srv.on('error', reject);
+      });
+    }
+
+    async function startRealHost(instDir, { ownerSecret, ownerToken, dataDirOverride = null, stateDirOverride = null, attDirOverride = null, bkpDirOverride = null }) {
+      const port = await getFreePort();
+      const args = [
+        hostDllPath,
+        `--OwnCore:Network:BindAddress=127.0.0.1`,
+        `--OwnCore:Network:Port=${port}`,
+        `--OwnCore:Network:AllowContainerWildcardBind=false`,
+        `--OwnCore:Logging:EnableFileLogging=false`,
+      ];
+      if (dataDirOverride) args.push(`--OwnCore:DataDirectory=${dataDirOverride}`);
+      if (stateDirOverride) args.push(`--OwnCore:StateDirectory=${stateDirOverride}`);
+      if (attDirOverride) args.push(`--OwnCore:AttachmentsDirectory=${attDirOverride}`);
+      if (bkpDirOverride) args.push(`--OwnCore:BackupDirectory=${bkpDirOverride}`);
+
+      const child = spawn('dotnet', args, {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+          DOTNET_NOLOGO: '1',
+          OWNCORE_CONFIG_PATH: path.join(instDir, 'owncore.json'),
+          OWNCORE_OWNER_CREDENTIAL: ownerSecret,
+          OWNCORE_OWNER_API_TOKEN: ownerToken,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      runningChildren.push(child);
+      let stderr = '';
+      child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+      const baseUrl = `http://127.0.0.1:${port}`;
+      let ready = false;
+      for (let i = 0; i < 80; i++) {
+        if (child.exitCode !== null) {
+          throw new Error(`OwnCore.Host exited early (${child.exitCode}): ${stderr}`);
+        }
+        try {
+          const h = await httpRequest(`${baseUrl}/api/system/health`);
+          if (h.statusCode === 200) {
+            ready = true;
+            break;
+          }
+        } catch {
+          // still starting
+        }
+        await new Promise((r) => setTimeout(r, 125));
+      }
+      assert.ok(ready, `Timed out waiting for OwnCore.Host on ${baseUrl}. stderr=${stderr}`);
+      return {
+        url: baseUrl,
+        async stop() {
+          if (child.exitCode !== null) return;
+          child.kill();
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, 4000);
+            child.once('exit', () => { clearTimeout(t); resolve(); });
+          });
+        },
+      };
+    }
+
+    function runRealHostExpectExit74(instDir, { ownerSecret, dataDirOverride = null, stateDirOverride = null, attDirOverride = null, bkpDirOverride = null }) {
+      const args = [
+        hostDllPath,
+        '--OwnCore:Network:BindAddress=127.0.0.1',
+        '--OwnCore:Network:Port=0',
+        '--OwnCore:Network:AllowContainerWildcardBind=false',
+        '--OwnCore:Logging:EnableFileLogging=false',
+      ];
+      if (dataDirOverride) args.push(`--OwnCore:DataDirectory=${dataDirOverride}`);
+      if (stateDirOverride) args.push(`--OwnCore:StateDirectory=${stateDirOverride}`);
+      if (attDirOverride) args.push(`--OwnCore:AttachmentsDirectory=${attDirOverride}`);
+      if (bkpDirOverride) args.push(`--OwnCore:BackupDirectory=${bkpDirOverride}`);
+      return runCommand('dotnet', args, {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+          DOTNET_NOLOGO: '1',
+          OWNCORE_CONFIG_PATH: path.join(instDir, 'owncore.json'),
+          OWNCORE_OWNER_CREDENTIAL: ownerSecret,
+        },
+        allowFailure: true,
+      });
+    }
+
+    try {
+      const ownerSecret = 'r8-cli-owner-secret-2026';
+      const ownerToken = 'r8-cli-owner-api-token-2026';
+      const imgV1 = 'ghcr.io/pikachucn/owncore:v0.1.0';
+      const imgV2 = 'ghcr.io/pikachucn/owncore:v0.2.0';
+
+      const layouts = [
+        { label: 'native-custom', isCompose: false, dataSub: 'mydata', stateSub: 'mystate', attSub: 'myfiles' },
+        { label: 'compose-standard', isCompose: true, dataSub: 'data', stateSub: 'state', attSub: 'attachments' },
+      ];
+
+      for (const layout of layouts) {
+        const instDir = path.join(tempDir, `r8-${layout.label}`);
+        const dataDir = path.join(instDir, layout.dataSub);
+        const stateDir = path.join(instDir, layout.stateSub);
+        const attDir = path.join(instDir, layout.attSub);
+        const bkpDir = path.join(instDir, 'backups');
+        fs.mkdirSync(dataDir, { recursive: true });
+        fs.mkdirSync(stateDir, { recursive: true });
+        fs.mkdirSync(attDir, { recursive: true });
+        fs.mkdirSync(bkpDir, { recursive: true });
+        fs.writeFileSync(path.join(attDir, 'proof.txt'), `R8_PROOF_${layout.label}`, 'utf8');
+
+        if (layout.isCompose) {
+          fs.copyFileSync(path.join(repoRoot, 'deploy', 'owncore.docker.sample.json'), path.join(instDir, 'owncore.json'));
+        } else {
+          fs.writeFileSync(
+            path.join(instDir, 'owncore.json'),
+            `${JSON.stringify(
+              {
+                OwnCore: {
+                  InstanceName: 'demo',
+                  DataDirectory: dataDir,
+                  StateDirectory: stateDir,
+                  AttachmentsDirectory: attDir,
+                  BackupDirectory: bkpDir,
+                  TempDirectory: path.join(instDir, 'tmp'),
+                  Network: { BindAddress: '127.0.0.1', Port: 0, AllowContainerWildcardBind: false },
+                  Security: { SessionLifetimeMinutes: 60, EnableRestrictedTestTokens: false },
+                  Logging: { EnableFileLogging: false, LogDirectory: path.join(instDir, 'logs') },
+                  Modules: {},
+                },
+              },
+              null,
+              2
+            )}\n`,
+            'utf8'
+          );
+        }
+
+        writeInstanceState(instDir, {
+          schemaVersion: 2,
+          instanceName: 'demo',
+          composeProjectName: 'owncore-demo',
+          instanceDir: instDir,
+          verified: { image: imgV1, schemaVersion: 1, instanceDir: instDir, verifiedAtUtc: '2026-12-22T00:00:00Z' },
+          previousVerified: null,
+          pendingOperation: null,
+          lastFailedOperation: null,
+          lastBackupDir: null,
+          history: [],
+        });
+
+        const hostOverrides = layout.isCompose
+          ? { dataDirOverride: dataDir, stateDirOverride: stateDir, attDirOverride: attDir, bkpDirOverride: bkpDir }
+          : {};
+
+        // 1) 启动真实 Host -> 创建合成 Agent + 签发凭据 -> 停机
+        const initHost = await startRealHost(instDir, { ownerSecret, ownerToken, ...hostOverrides });
+        let sourceInstanceId;
+        let agentId;
+        let agentToken;
+        try {
+          const listResp = await httpRequest(`${initHost.url}/api/host/identities`, {
+            headers: { Authorization: `Bearer ${ownerToken}` },
+          });
+          assert.equal(listResp.statusCode, 200);
+          sourceInstanceId = JSON.parse(listResp.body).sourceInstanceId;
+
+          const createResp = await httpRequest(`${initHost.url}/api/host/identities`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${ownerToken}` },
+            body: {
+              displayName: `R8 Agent ${layout.label}`,
+              roleTag: 'r8-cli',
+              allowedCapabilities: ['system.capabilities.read'],
+              allowedResourceIds: ['res_r8_cli'],
+            },
+          });
+          assert.equal(createResp.statusCode, 201, createResp.body);
+          agentId = JSON.parse(createResp.body).principalId;
+
+          const credResp = await httpRequest(`${initHost.url}/api/host/identities/${agentId}/credentials`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${ownerToken}` },
+            body: { label: 'r8-cli-cred', capabilityCeiling: ['system.capabilities.read'] },
+          });
+          assert.equal(credResp.statusCode, 201, credResp.body);
+          agentToken = JSON.parse(credResp.body).plainTextTokenOnce;
+          assert.equal(
+            (await httpRequest(`${initHost.url}/api/system/capabilities`, { headers: { Authorization: `Bearer ${agentToken}` } })).statusCode,
+            200
+          );
+        } finally {
+          await initHost.stop();
+        }
+
+        // 2) 原位基线冷备（full-consistent 与 snapshot-only）均成功并包含 host-identity
+        const baseFull = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', instDir, '--backup-source', 'cold-stopped', '--backup-mode', 'full-consistent']);
+        assert.equal(baseFull.status, 0, `[${layout.label}] baseline full-consistent failed: ${baseFull.stderr} ${baseFull.stdout}`);
+        const baseSnap = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', instDir, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+        assert.equal(baseSnap.status, 0, `[${layout.label}] baseline snapshot-only failed: ${baseSnap.stderr} ${baseSnap.stdout}`);
+
+        const stBeforeMove = readInstanceState(instDir);
+        assert.ok(stBeforeMove.lastBackupDir, `[${layout.label}] baseline backup must set lastBackupDir`);
+        assert.equal(stBeforeMove.hostIdentityInitialized, true, `[${layout.label}] baseline backup must persist hostIdentityInitialized=true`);
+        const rawStateBeforeMove = fs.readFileSync(path.join(instDir, 'instance-state.json'), 'utf8');
+        const bkpDirsBeforeMove = fs.readdirSync(bkpDir).sort();
+
+        // 3) 将 host-identity 整目录移至实例外（保留 data 根、state/host-auth.db、附件与既有备份）
+        const hostIdDir = path.join(dataDir, 'host-identity');
+        const movedOutDir = path.join(tempDir, `moved-out-${layout.label}`);
+        fs.renameSync(hostIdDir, movedOutDir);
+
+        // 3a) R8-01：两种冷备均必须非零失败、零新备份包、instance-state.json（含 lastBackupDir）字节级不变！
+        const missFull = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', instDir, '--backup-source', 'cold-stopped', '--backup-mode', 'full-consistent']);
+        assert.notEqual(missFull.status, 0, `[${layout.label}] missing host-identity MUST fail full-consistent`);
+        assert.deepEqual(fs.readdirSync(bkpDir).sort(), bkpDirsBeforeMove, `[${layout.label}] failed full-consistent MUST NOT create new package`);
+        assert.equal(fs.readFileSync(path.join(instDir, 'instance-state.json'), 'utf8'), rawStateBeforeMove, `[${layout.label}] failed full-consistent MUST NOT mutate instance-state.json or lastBackupDir`);
+
+        const missSnap = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', instDir, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+        assert.notEqual(missSnap.status, 0, `[${layout.label}] missing host-identity MUST fail snapshot-only`);
+        assert.deepEqual(fs.readdirSync(bkpDir).sort(), bkpDirsBeforeMove, `[${layout.label}] failed snapshot-only MUST NOT create new package`);
+        assert.equal(fs.readFileSync(path.join(instDir, 'instance-state.json'), 'utf8'), rawStateBeforeMove, `[${layout.label}] failed snapshot-only MUST NOT mutate instance-state.json or lastBackupDir`);
+
+        // 3b) R8-01 升级阻断：--state-only CLI 演练与真实 runUpgrade（全量及快照模式）均必非零阻断、零演练成功记录、零 applyCompose 调用！
+        const missUpgDrill = runOpsCli([
+          'upgrade', '--instance', 'demo', '--instance-dir', instDir, '--image', imgV2,
+          '--backup-source', 'cold-stopped', '--backup-mode', 'full-consistent',
+          '--state-only', '--non-interactive', '--confirm-upgrade', `demo:${imgV2}`,
+        ]);
+        assert.notEqual(missUpgDrill.status, 0, `[${layout.label}] upgrade --state-only MUST fail closed when host-identity is missing`);
+        assert.equal(fs.readFileSync(path.join(instDir, 'instance-state.json'), 'utf8'), rawStateBeforeMove);
+        assert.equal(fs.existsSync(path.join(instDir, 'offline-drill-records.jsonl')), false, `[${layout.label}] blocked upgrade drill MUST NOT write offline-drill-records.jsonl`);
+
+        for (const upgMode of [BACKUP_MODES.FULL_CONSISTENT, BACKUP_MODES.SNAPSHOT_ONLY]) {
+          let applyCalls = 0;
+          const blockedUpg = await runUpgrade({
+            repoRoot,
+            instanceName: 'demo',
+            instanceDir: instDir,
+            newImageRef: imgV2,
+            targetSchemaVersion: 1,
+            backupMode: upgMode,
+            backupSource: BACKUP_SOURCES.COLD_STOPPED,
+            nonInteractive: true,
+            confirmValue: `demo:${imgV2}`,
+            runtimeHooks: { applyCompose: async () => { applyCalls++; }, verifyHealth: async () => {} },
+            log: () => {},
+            logError: () => {},
+          });
+          assert.equal(blockedUpg.exitCode, EXIT_CODES.FAIL, `[${layout.label}] runUpgrade(${upgMode}) MUST fail`);
+          assert.equal(blockedUpg.backupFailed, true);
+          assert.equal(applyCalls, 0, `[${layout.label}] runUpgrade(${upgMode}) MUST NOT invoke applyCompose`);
+          assert.equal(fs.readFileSync(path.join(instDir, 'instance-state.json'), 'utf8'), rawStateBeforeMove);
+        }
+
+        // 3c) R8-02：同一缺库状态下重启真实 Host -> 必须精确退出 74，输出受控诊断且绝不重新生成 host-identity 目录！
+        const restartFail = runRealHostExpectExit74(instDir, { ownerSecret, ...hostOverrides });
+        assert.equal(restartFail.status, 74, `[${layout.label}] Host startup MUST exit 74 on missing host-identity, got ${restartFail.status}: ${restartFail.stderr}`);
+        assert.ok((restartFail.stderr + restartFail.stdout).includes('[OWNCORE_FATAL][IDENTITY_STORE_MISSING_OR_CORRUPT]'));
+        assert.equal(fs.existsSync(hostIdDir), false, `[${layout.label}] Failed startup MUST NOT silently create replacement host-identity directory`);
+
+        // 4) 将原 host-identity 目录移回原位 -> 1 → FAIL → 1 恢复验证（双模式冷备、双路径空目录恢复与原位重启）
+        fs.renameSync(movedOutDir, hostIdDir);
+
+        const recFull = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', instDir, '--backup-source', 'cold-stopped', '--backup-mode', 'full-consistent']);
+        assert.equal(recFull.status, 0, `[${layout.label}] post-recovery full-consistent failed: ${recFull.stderr} ${recFull.stdout}`);
+        const recSnap = runOpsCli(['backup', '--instance', 'demo', '--instance-dir', instDir, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+        assert.equal(recSnap.status, 0, `[${layout.label}] post-recovery snapshot-only failed: ${recSnap.stderr} ${recSnap.stdout}`);
+
+        const newFullDirs = fs.readdirSync(bkpDir).filter((d) => d.startsWith('mig_') && !bkpDirsBeforeMove.includes(d));
+        assert.equal(newFullDirs.length, 1);
+        const recPkgDir = path.join(bkpDir, newFullDirs[0]);
+        const recMan = JSON.parse(fs.readFileSync(path.join(recPkgDir, 'migration-manifest.json'), 'utf8'));
+        assert.ok(recMan.modules.some((m) => m.moduleId === 'host-identity' && m.databaseExisted === true));
+
+        // 4a) 从移回后备份执行双空目录恢复（快照 + 物理删 db/ 纯 JSON），双双读回完全相同的 sourceInstanceId 与 AgentId！
+        const targetSnap = path.join(tempDir, `rec-snap-${layout.label}`);
+        const resSnap = runOpsCli([
+          'restore', '--backup-dir', recPkgDir, '--target-instance', 'rec-snap', '--target-dir', targetSnap,
+          '--mode', 'snapshot', '--non-interactive', '--confirm-restore', `${recMan.packageId}:rec-snap`,
+        ]);
+        assert.equal(resSnap.status, 0, resSnap.stderr + resSnap.stdout);
+
+        const pkgNoDb = path.join(tempDir, `rec-nodb-${layout.label}`);
+        fs.cpSync(recPkgDir, pkgNoDb, { recursive: true });
+        fs.rmSync(path.join(pkgNoDb, 'db'), { recursive: true, force: true });
+        const targetJson = path.join(tempDir, `rec-json-${layout.label}`);
+        const resJson = runOpsCli([
+          'restore', '--backup-dir', pkgNoDb, '--target-instance', 'rec-json', '--target-dir', targetJson,
+          '--mode', 'json-export', '--non-interactive', '--confirm-restore', `${recMan.packageId}:rec-json`,
+        ]);
+        assert.equal(resJson.status, 0, resJson.stderr + resJson.stdout);
+
+        for (const [rLabel, rDir] of [[`${layout.label}:snapshot`, targetSnap], [`${layout.label}:json-export`, targetJson]]) {
+          assert.equal(fs.readdirSync(path.join(rDir, 'state')).length, 0, `[${rLabel}] restored state/ must stay empty before boot`);
+          const rh = await startRealHost(rDir, { ownerSecret, ownerToken });
+          try {
+            assert.equal(
+              (await httpRequest(`${rh.url}/api/system/capabilities`, { headers: { Authorization: `Bearer ${agentToken}` } })).statusCode,
+              401,
+              `[${rLabel}] old source Agent token MUST be 401 on restored instance`
+            );
+            const rList = JSON.parse((await httpRequest(`${rh.url}/api/host/identities`, { headers: { Authorization: `Bearer ${ownerToken}` } })).body);
+            assert.equal(rList.sourceInstanceId, sourceInstanceId, `[${rLabel}] restored sourceInstanceId MUST match original`);
+            assert.ok(rList.identities.some((i) => i.principalId === agentId), `[${rLabel}] restored AgentId MUST match original`);
+          } finally {
+            await rh.stop();
+          }
+        }
+
+        // 4b) 原位重启 Host：原 sourceInstanceId、AgentId 与 state/host-auth.db 旧有效凭据立即恢复可用 (200)
+        const origRecoveredHost = await startRealHost(instDir, { ownerSecret, ownerToken, ...hostOverrides });
+        try {
+          assert.equal(
+            (await httpRequest(`${origRecoveredHost.url}/api/system/capabilities`, { headers: { Authorization: `Bearer ${agentToken}` } })).statusCode,
+            200,
+            `[${layout.label}] original Agent token MUST return 200 after moving host-identity back`
+          );
+          const oList = JSON.parse((await httpRequest(`${origRecoveredHost.url}/api/host/identities`, { headers: { Authorization: `Bearer ${ownerToken}` } })).body);
+          assert.equal(oList.sourceInstanceId, sourceInstanceId);
+          assert.ok(oList.identities.some((i) => i.principalId === agentId));
+        } finally {
+          await origRecoveredHost.stop();
+        }
+      }
+    } finally {
+      for (const c of runningChildren) {
+        try { if (c.exitCode === null) c.kill(); } catch { /* ignore */ }
+      }
+      safeRemoveMarkedTempDir(testTempBase, tempDir);
+    }
+  });
+
   console.log(`\nSummary [ops-self-test]: executed=${executed}, failures=${failures.length}`);
   if (failures.length > 0) {
     console.error('Verdict [ops-self-test]: FAIL');

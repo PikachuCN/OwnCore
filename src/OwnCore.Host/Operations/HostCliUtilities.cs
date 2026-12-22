@@ -499,6 +499,7 @@ public static class HostMaintenanceCli
                 appVersion: appVersion,
                 commitSha: pinnedImage ?? "cold-snapshot",
                 preferOfflineMaintenanceSnapshots: true,
+                instanceRootDirectory: fullInst,
                 ct: ct).ConfigureAwait(false);
 
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -510,6 +511,7 @@ public static class HostMaintenanceCli
                 jsonRestoreCapable = manifest.JsonRestoreCapable,
                 manifestFile = HostMigrationPackageService.SnapshotOnlyManifestFileName,
                 moduleCount = manifest.Modules.Count,
+                hostIdentityIncluded = manifest.Modules.Any(m => string.Equals(m.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal) && m.DatabaseExisted),
                 attachmentCount = manifest.Attachments.Count,
                 layoutKind = layout.LayoutKind,
                 resolvedDataDirectory = layout.DataDirectory,
@@ -530,6 +532,7 @@ public static class HostMaintenanceCli
             appVersion: appVersion,
             commitSha: pinnedImage ?? "cold-full",
             preferOfflineMaintenanceSnapshots: true,
+            instanceRootDirectory: fullInst,
             ct: ct).ConfigureAwait(false);
 
         Console.WriteLine(JsonSerializer.Serialize(new
@@ -541,6 +544,7 @@ public static class HostMaintenanceCli
             jsonRestoreCapable = fullManifest.JsonRestoreCapable,
             manifestFile = HostMigrationPackageService.ManifestFileName,
             moduleCount = fullManifest.Modules.Count,
+            hostIdentityIncluded = fullManifest.Modules.Any(m => string.Equals(m.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal) && m.DatabaseExisted),
             attachmentCount = fullManifest.Attachments.Count,
             layoutKind = layout.LayoutKind,
             resolvedDataDirectory = layout.DataDirectory,

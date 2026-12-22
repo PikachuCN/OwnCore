@@ -593,6 +593,55 @@ if ! grep -Fq '[OWNCORE_FATAL][STATE_STORAGE_UNWRITABLE]' "${RO_STATE_DIAG_FILE}
 fi
 echo "[PASS] 只读 /app/state 负例按预期返回受控退出码 73 并输出脱敏 [OWNCORE_FATAL][STATE_STORAGE_UNWRITABLE] 诊断"
 
+# 7d. R8-02 已初始化实例缺失 /app/data/host-identity 负例：移走 host-identity 保留 /app/state，校验退出码=74、零替代库生成，移回后恢复就绪
+CURRENT_STAGE="part-a7d-missing-identity-negative"
+MOVED_ID_DIR="${TEMP_ROOT}/tmp/moved-host-identity"
+mv "${TEMP_ROOT}/data/host-identity" "${MOVED_ID_DIR}"
+MISS_ID_DIAG_FILE="${TEMP_ROOT}/tmp/missing-id-neg.diag"
+set +e
+timeout 20 docker run --rm \
+  --init --network none --read-only --user 1654:1654 \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --tmpfs /app/tmp:rw,noexec,nosuid,size=128m \
+  --env-file "${TEMP_ROOT}/secrets.env" \
+  -e OWNCORE_CONFIG_PATH=/app/config/owncore.json \
+  -v "${TEMP_ROOT}/owncore.json:/app/config/owncore.json:ro" \
+  -v "${TEMP_ROOT}/data:/app/data:rw" \
+  -v "${TEMP_ROOT}/state:/app/state:rw" \
+  -v "${TEMP_ROOT}/attachments:/app/attachments:rw" \
+  -v "${TEMP_ROOT}/backups:/app/backups:rw" \
+  -v "${TEMP_ROOT}/logs:/app/logs:rw" \
+  "${IMAGE_REF}" >"${MISS_ID_DIAG_FILE}" 2>&1
+MISS_ID_EXIT=$?
+set -e
+
+echo "--- A-7d 缺失 /app/data/host-identity 负例脱敏诊断（exit=${MISS_ID_EXIT}）---"
+cat "${MISS_ID_DIAG_FILE}" | redact_diag
+echo "--- 诊断结束 ---"
+
+if grep -Eq "${OWNER_SECRET}|${OWNER_API_TOKEN}" "${MISS_ID_DIAG_FILE}"; then
+  mv "${MOVED_ID_DIR}" "${TEMP_ROOT}/data/host-identity" || true
+  echo "[FAIL] A-7d 缺失身份库负例诊断输出泄漏了明文凭据！" >&2
+  exit 1
+fi
+if [ "${MISS_ID_EXIT}" -ne 74 ]; then
+  mv "${MOVED_ID_DIR}" "${TEMP_ROOT}/data/host-identity" || true
+  echo "[FAIL] 缺失 /app/data/host-identity 负例预期受控退出码 74（EX_IOERR），实际为 ${MISS_ID_EXIT}！" >&2
+  exit 1
+fi
+if ! grep -Fq '[OWNCORE_FATAL][IDENTITY_STORE_MISSING_OR_CORRUPT]' "${MISS_ID_DIAG_FILE}"; then
+  mv "${MOVED_ID_DIR}" "${TEMP_ROOT}/data/host-identity" || true
+  echo "[FAIL] 缺失身份库负例缺少受控标识 [OWNCORE_FATAL][IDENTITY_STORE_MISSING_OR_CORRUPT]！" >&2
+  exit 1
+fi
+if [ -e "${TEMP_ROOT}/data/host-identity" ]; then
+  echo "[FAIL] 缺失身份库负例意外静默生成了替代 /app/data/host-identity！" >&2
+  exit 1
+fi
+mv "${MOVED_ID_DIR}" "${TEMP_ROOT}/data/host-identity"
+echo "[PASS] 缺失 /app/data/host-identity 负例按预期返回受控退出码 74、输出脱敏恢复提示且零替代库生成"
+
 CURRENT_STAGE="part-b-container-verifier"
 echo "=== Part B. 同 SHA Release Verifier 容器内断网实测（保留全部镜像 OwnCore__* 环境变量，零 unset）==="
 docker run --rm --network none \

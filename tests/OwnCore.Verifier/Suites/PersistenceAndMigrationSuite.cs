@@ -246,6 +246,7 @@ public static class PersistenceAndMigrationSuite
             await VerifySchemaUpgradeFailureAndRollbackAsync(ctx, tempDir).ConfigureAwait(false);
             await VerifyColdBackupLayoutResolutionAsync(ctx, tempDir).ConfigureAwait(false);
             await VerifyStateDirectoryIsolationAndOverlapFailuresAsync(ctx, tempDir).ConfigureAwait(false);
+            await VerifyIdentityLifecycleAndMissingIdentityFailClosedAsync(ctx, tempDir).ConfigureAwait(false);
         }
         finally
         {
@@ -2139,6 +2140,487 @@ public static class PersistenceAndMigrationSuite
             "cold-backup", "--instance-dir", rogueDataInst, "--mode", "snapshot-only"
         }).ConfigureAwait(false);
         ctx.AssertTrue(rogueColdExit != 0, "C1 源目录防污染守卫：data/ 下出现 host-auth.db-wal 时冷备 Fail-Closed 拒绝");
+    }
+
+    private static async Task VerifyIdentityLifecycleAndMissingIdentityFailClosedAsync(VerifierContext ctx, string tempDir)
+    {
+        var r8Root = Path.Combine(tempDir, "r8-identity-lifecycle");
+        Directory.CreateDirectory(r8Root);
+
+        var hostDll = new[]
+        {
+            "/app/OwnCore.Host.dll",
+            Path.Combine(ctx.RepoRoot, "src", "OwnCore.Host", "bin", "Release", "net10.0", "OwnCore.Host.dll")
+        }.FirstOrDefault(File.Exists);
+
+        const string ownerSecret = "r8-verifier-owner-secret-2026";
+        const string ownerApiToken = "r8-verifier-owner-api-token-2026";
+
+        // 1. 明确的 C0 旧版实例首次升级（仅存在业务模块 demo.db，零 C1 证据）：升级前冷备允许，首次 C1 启动平滑初始化并保留原业务库
+        var c0Inst = Path.Combine(r8Root, "c0-legacy-upgrade");
+        var c0Data = Path.Combine(c0Inst, "data");
+        var c0State = Path.Combine(c0Inst, "state");
+        var c0Att = Path.Combine(c0Inst, "attachments");
+        var c0Bkp = Path.Combine(c0Inst, "backups");
+        Directory.CreateDirectory(c0Data);
+        Directory.CreateDirectory(c0Att);
+        Directory.CreateDirectory(c0Bkp);
+        var c0DemoDb = HostBackupOrchestrator.ResolveModuleDatabasePath(c0Data, "demo");
+        var c0DemoExec = new SqliteModuleSqlExecutor<FixtureBetaMarker>(c0DemoDb, new WritePauseGate());
+        await c0DemoExec.ExecuteInTransactionAsync(async (s, ct) =>
+        {
+            await s.ExecuteNonQueryAsync("CREATE TABLE legacy_t (id INTEGER PRIMARY KEY); INSERT INTO legacy_t VALUES (77);", Array.Empty<SqlParam>(), ct).ConfigureAwait(false);
+            return 0;
+        }).ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(c0Inst, "owncore.json"), JsonSerializer.Serialize(new
+        {
+            OwnCore = new
+            {
+                InstanceName = "c0-legacy",
+                DataDirectory = c0Data,
+                StateDirectory = c0State,
+                AttachmentsDirectory = c0Att,
+                BackupDirectory = c0Bkp
+            }
+        })).ConfigureAwait(false);
+
+        var c0PreUpgradeSnap = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", c0Inst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertEqual(0, c0PreUpgradeSnap, "R8 兼容明确 C0 旧版：未初始化过 C1 的旧版实例冷备 snapshot-only 正常放行");
+
+        await using (var c0UpgradeApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+        {
+            Options = new OwnCoreOptions
+            {
+                InstanceName = "c0-legacy",
+                DataDirectory = c0Data,
+                StateDirectory = c0State,
+                AttachmentsDirectory = c0Att,
+                BackupDirectory = c0Bkp,
+                Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0 },
+                Logging = new LoggingOptions { EnableFileLogging = false }
+            },
+            Credentials = new RuntimeCredentials(ownerSecret, ownerApiToken, null, false)
+        }))
+        {
+            await c0UpgradeApp.StartAsync().ConfigureAwait(false);
+            await c0UpgradeApp.StopAsync().ConfigureAwait(false);
+        }
+
+        ctx.AssertTrue(
+            File.Exists(Path.Combine(c0Data, "host-identity", "host-identity.db"))
+            && File.Exists(Path.Combine(c0Data, HostIdentityLifecycleGuard.DataIdentityMarkerFileName))
+            && File.Exists(Path.Combine(c0State, HostIdentityConstants.AuthDatabaseFileName))
+            && File.Exists(Path.Combine(c0State, HostIdentityLifecycleGuard.StateAnchorFileName))
+            && File.Exists(c0DemoDb),
+            "R8 C0→C1 首次升级：平滑初始化 host-identity.db、state/host-auth.db 与独立持久化标记，且保留原 C0 业务库");
+
+        // 2. 合法全新 C1 实例初始化 + 创建 Agent + 签发有效凭据 + 写入非空附件 + 基线双模式冷备
+        var inst = Path.Combine(r8Root, "c1-initialized-inst");
+        var dataDir = Path.Combine(inst, "data");
+        var stateDir = Path.Combine(inst, "state");
+        var attDir = Path.Combine(inst, "attachments");
+        var bkpDir = Path.Combine(inst, "backups");
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(stateDir);
+        Directory.CreateDirectory(attDir);
+        Directory.CreateDirectory(bkpDir);
+        await File.WriteAllTextAsync(Path.Combine(attDir, "keep.txt"), "R8_ATTACHMENT_KEEP").ConfigureAwait(false);
+
+        var instCfgPath = Path.Combine(inst, "owncore.json");
+        await File.WriteAllTextAsync(instCfgPath, JsonSerializer.Serialize(new
+        {
+            OwnCore = new
+            {
+                InstanceName = "r8-inst",
+                DataDirectory = dataDir,
+                StateDirectory = stateDir,
+                AttachmentsDirectory = attDir,
+                BackupDirectory = bkpDir,
+                Network = new { BindAddress = "127.0.0.1", Port = 0, AllowContainerWildcardBind = false },
+                Logging = new { EnableFileLogging = false }
+            }
+        })).ConfigureAwait(false);
+
+        string origSourceInstanceId;
+        string origAgentId;
+        string origAgentToken;
+
+        await using (var initApp = OwnCoreHostFactory.CreateApplication(
+            new[] { "--OwnCore:Network:Port=0" },
+            new OwnCoreHostOverrides
+            {
+                ConfigFilePath = instCfgPath,
+                IsolateFromProcessEnvironment = true,
+                Credentials = new RuntimeCredentials(ownerSecret, ownerApiToken, null, false)
+            }))
+        {
+            await initApp.StartAsync().ConfigureAwait(false);
+            try
+            {
+                var addr = initApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+                using var http = new HttpClient { BaseAddress = new Uri(addr) };
+                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+
+                var idList = await http.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+                origSourceInstanceId = idList.GetProperty("sourceInstanceId").GetString()!;
+
+                var createRes = await http.PostAsJsonAsync("/api/host/identities", new
+                {
+                    displayName = "R8 Guarded Agent",
+                    roleTag = "audit",
+                    allowedCapabilities = new[] { "system.capabilities.read" },
+                    allowedResourceIds = new[] { "res_r8_1" }
+                }).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Created, createRes.StatusCode, "R8 基线：合法全新 C1 实例初始化并创建合成 Agent");
+                origAgentId = (await createRes.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("principalId").GetString()!;
+
+                var credRes = await http.PostAsJsonAsync($"/api/host/identities/{origAgentId}/credentials", new
+                {
+                    label = "r8-active-cred",
+                    capabilityCeiling = new[] { "system.capabilities.read" }
+                }).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Created, credRes.StatusCode, "R8 基线：为 Agent 签发本机凭据");
+                origAgentToken = (await credRes.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("plainTextTokenOnce").GetString()!;
+            }
+            finally
+            {
+                await initApp.StopAsync().ConfigureAwait(false);
+            }
+        }
+
+        // 2a. 原位双模式冷备均成功且包含 host-identity
+        var baseFullExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", inst, "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        var baseSnapExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", inst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(baseFullExit == 0 && baseSnapExit == 0, "R8 原位基线：full-consistent 与 snapshot-only 冷备均返回 0");
+        var bkpCountBeforeMissing = Directory.GetDirectories(bkpDir).Length;
+        ctx.AssertEqual(2, bkpCountBeforeMissing, "R8 原位基线：产出 2 份含 host-identity 的有效备份包");
+
+        // 3. 将 data/host-identity 整目录暂移到实例外（保留 data 根、state/host-auth.db、attachments），复现 R8-01 与 R8-02！
+        var hostIdDir = Path.Combine(dataDir, HostIdentityConstants.ModuleId);
+        var movedHostIdDir = Path.Combine(r8Root, "moved-away-host-identity");
+        Directory.Move(hostIdDir, movedHostIdDir);
+        ctx.AssertTrue(!Directory.Exists(hostIdDir) && File.Exists(Path.Combine(stateDir, HostIdentityConstants.AuthDatabaseFileName)),
+            "R8 故障注入：已将 data/host-identity 移至实例外，保留 state/host-auth.db 与附件");
+
+        // 3a. R8-01：两种冷备均必须非零 Fail-Closed，且零新备份包/清单产生
+        var missFullExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", inst, "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        var missSnapExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", inst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(
+            missFullExit != 0
+            && missSnapExit != 0
+            && Directory.GetDirectories(bkpDir).Length == bkpCountBeforeMissing,
+            "R8-01 冷备 Fail-Closed：已初始化 C1 实例缺失 host-identity 时 full-consistent 与 snapshot-only 均非零拒绝且不产出新清单");
+
+        // 3b. R8-01 活机备份边界：活备模式同样在缺失 host-identity.db 时 Fail-Closed（绝不视为可选模块）
+        var liveCheckSvc = new HostMigrationPackageService(new WritePauseGate(), TimeProvider.System);
+        var emptyPlan = ModuleBootstrapper.BuildPlan(Array.Empty<IOwnCoreModuleDescriptorProvider>(), new Dictionary<string, bool>());
+        var liveMissOpts = new OwnCoreOptions
+        {
+            InstanceName = "r8-inst",
+            DataDirectory = dataDir,
+            StateDirectory = stateDir,
+            AttachmentsDirectory = attDir,
+            BackupDirectory = bkpDir
+        };
+        var liveFullRejected = false;
+        var liveSnapRejected = false;
+        try
+        {
+            await liveCheckSvc.CreateMigrationPackageAsync(
+                liveMissOpts,
+                emptyPlan,
+                new Dictionary<string, IModuleExportParticipant>(),
+                bkpDir,
+                TimeSpan.FromSeconds(5),
+                preferOfflineMaintenanceSnapshots: false).ConfigureAwait(false);
+        }
+        catch (HostIdentityStoreIntegrityException)
+        {
+            liveFullRejected = true;
+        }
+        try
+        {
+            await liveCheckSvc.CreateSnapshotOnlyPackageAsync(
+                liveMissOpts,
+                emptyPlan,
+                bkpDir,
+                TimeSpan.FromSeconds(5),
+                preferOfflineMaintenanceSnapshots: false).ConfigureAwait(false);
+        }
+        catch (HostIdentityStoreIntegrityException)
+        {
+            liveSnapRejected = true;
+        }
+        ctx.AssertTrue(liveFullRejected && liveSnapRejected && Directory.GetDirectories(bkpDir).Length == bkpCountBeforeMissing,
+            "R8-01 活备 Fail-Closed：缺失 host-identity.db 时活机 full-consistent 与 snapshot-only 均抛出 HostIdentityStoreIntegrityException 且不产清单");
+
+        // 3c. R8-02：同一故障副本启动真实 Host 子进程 -> 返回精确受控退出码 74、绝不生成替代 host-identity 目录或新库！
+        if (hostDll is not null)
+        {
+            async Task<(int ExitCode, string Diag)> RunHostExpectFailAsync(string cfgFile)
+            {
+                var psi = new ProcessStartInfo("dotnet")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false
+                };
+                psi.ArgumentList.Add(hostDll);
+                psi.ArgumentList.Add("--OwnCore:Network:BindAddress=127.0.0.1");
+                psi.ArgumentList.Add($"--OwnCore:Network:Port={GetFreeLoopbackPort()}");
+                psi.ArgumentList.Add("--OwnCore:Logging:EnableFileLogging=false");
+                psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+                psi.Environment["DOTNET_NOLOGO"] = "1";
+                psi.Environment["OWNCORE_CONFIG_PATH"] = cfgFile;
+                psi.Environment["OWNCORE_OWNER_CREDENTIAL"] = ownerSecret;
+                using var p = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start Host subprocess.");
+                var errTask = p.StandardError.ReadToEndAsync();
+                var outTask = p.StandardOutput.ReadToEndAsync();
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await p.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+                var diag = (await errTask.ConfigureAwait(false)) + "\n" + (await outTask.ConfigureAwait(false));
+                return (p.ExitCode, diag);
+            }
+
+            var (missCode, missDiag) = await RunHostExpectFailAsync(instCfgPath).ConfigureAwait(false);
+            ctx.AssertEqual(74, missCode, "R8-02 重启拒建新身份：已初始化实例缺 host-identity 时 Host 返回受控退出码 74");
+            ctx.AssertTrue(
+                missDiag.Contains("[OWNCORE_FATAL][IDENTITY_STORE_MISSING_OR_CORRUPT]", StringComparison.Ordinal)
+                && !missDiag.Contains(ownerSecret, StringComparison.Ordinal)
+                && !Directory.Exists(hostIdDir),
+                "R8-02 零静默建库：输出脱敏恢复提示且绝不重新创建 data/host-identity 目录或替代库");
+
+            // 3d. 无新标记文件的旧版 C1 实例对照（移除 marker 与 anchor，仅留 state/host-auth.db）-> 同样拒启 (74) 且冷备拒！
+            var legacyC1Copy = Path.Combine(r8Root, "legacy-c1-state-only-evidence");
+            CopyDirectoryRecursive(inst, legacyC1Copy);
+            File.Delete(Path.Combine(legacyC1Copy, "data", HostIdentityLifecycleGuard.DataIdentityMarkerFileName));
+            File.Delete(Path.Combine(legacyC1Copy, "state", HostIdentityLifecycleGuard.StateAnchorFileName));
+            foreach (var d in Directory.GetDirectories(Path.Combine(legacyC1Copy, "backups")))
+            {
+                Directory.Delete(d, recursive: true);
+            }
+            var legacyC1Cfg = Path.Combine(legacyC1Copy, "owncore.json");
+            await File.WriteAllTextAsync(legacyC1Cfg, JsonSerializer.Serialize(new
+            {
+                OwnCore = new
+                {
+                    InstanceName = "r8-legacy-c1",
+                    DataDirectory = Path.Combine(legacyC1Copy, "data"),
+                    StateDirectory = Path.Combine(legacyC1Copy, "state"),
+                    AttachmentsDirectory = Path.Combine(legacyC1Copy, "attachments"),
+                    BackupDirectory = Path.Combine(legacyC1Copy, "backups"),
+                    Network = new { BindAddress = "127.0.0.1", Port = 0, AllowContainerWildcardBind = false },
+                    Logging = new { EnableFileLogging = false }
+                }
+            })).ConfigureAwait(false);
+
+            var (legCode, _) = await RunHostExpectFailAsync(legacyC1Cfg).ConfigureAwait(false);
+            var legColdExit = await HostMaintenanceCli.RunAsync(new[]
+            {
+                "cold-backup", "--instance-dir", legacyC1Copy, "--mode", "full-consistent"
+            }).ConfigureAwait(false);
+            ctx.AssertTrue(
+                legCode == 74
+                && legColdExit != 0
+                && !Directory.Exists(Path.Combine(legacyC1Copy, "data", HostIdentityConstants.ModuleId)),
+                "R8 兼容既有 C1 实例（仅凭 state/host-auth.db）：无额外标记文件时重启(74)与冷备同样 Fail-Closed 且零建库");
+
+            // 3e. 损坏/截断的 host-identity.db + 错配实例 ID（不同 sourceInstanceId）均须启动与冷备 Fail-Closed
+            var corruptCopy = Path.Combine(r8Root, "corrupt-identity-db");
+            CopyDirectoryRecursive(inst, corruptCopy);
+            var corruptDbDir = Path.Combine(corruptCopy, "data", HostIdentityConstants.ModuleId);
+            Directory.CreateDirectory(corruptDbDir);
+            await File.WriteAllTextAsync(Path.Combine(corruptDbDir, $"{HostIdentityConstants.ModuleId}.db"), "NOT_A_VALID_SQLITE_FILE").ConfigureAwait(false);
+            var corruptCfg = Path.Combine(corruptCopy, "owncore.json");
+            await File.WriteAllTextAsync(corruptCfg, JsonSerializer.Serialize(new
+            {
+                OwnCore = new
+                {
+                    InstanceName = "r8-corrupt",
+                    DataDirectory = Path.Combine(corruptCopy, "data"),
+                    StateDirectory = Path.Combine(corruptCopy, "state"),
+                    AttachmentsDirectory = Path.Combine(corruptCopy, "attachments"),
+                    BackupDirectory = Path.Combine(corruptCopy, "backups"),
+                    Network = new { BindAddress = "127.0.0.1", Port = 0, AllowContainerWildcardBind = false },
+                    Logging = new { EnableFileLogging = false }
+                }
+            })).ConfigureAwait(false);
+            var (corruptCode, _) = await RunHostExpectFailAsync(corruptCfg).ConfigureAwait(false);
+            var corruptColdExit = await HostMaintenanceCli.RunAsync(new[]
+            {
+                "cold-backup", "--instance-dir", corruptCopy, "--mode", "snapshot-only"
+            }).ConfigureAwait(false);
+            ctx.AssertTrue(corruptCode == 74 && corruptColdExit != 0, "R8 损坏身份库守卫：非 SQLite/截断 host-identity.db 导致启动(74)与冷备双双 Fail-Closed");
+
+            // 错配 sourceInstanceId（将另一全新实例生成的 host-identity.db 塞入原实例）-> 启动与冷备双双 Fail-Closed
+            var foreignInst = Path.Combine(r8Root, "foreign-inst");
+            await using (var foreignApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+            {
+                Options = new OwnCoreOptions
+                {
+                    InstanceName = "foreign",
+                    DataDirectory = Path.Combine(foreignInst, "data"),
+                    StateDirectory = Path.Combine(foreignInst, "state"),
+                    BackupDirectory = Path.Combine(foreignInst, "backups"),
+                    Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0 },
+                    Logging = new LoggingOptions { EnableFileLogging = false }
+                },
+                Credentials = new RuntimeCredentials(ownerSecret, null, null, false)
+            }))
+            {
+                await foreignApp.StartAsync().ConfigureAwait(false);
+                await foreignApp.StopAsync().ConfigureAwait(false);
+            }
+            var mismatchCopy = Path.Combine(r8Root, "mismatch-identity-db");
+            CopyDirectoryRecursive(inst, mismatchCopy);
+            CopyDirectoryRecursive(
+                Path.Combine(foreignInst, "data", HostIdentityConstants.ModuleId),
+                Path.Combine(mismatchCopy, "data", HostIdentityConstants.ModuleId));
+            var mismatchCfg = Path.Combine(mismatchCopy, "owncore.json");
+            await File.WriteAllTextAsync(mismatchCfg, JsonSerializer.Serialize(new
+            {
+                OwnCore = new
+                {
+                    InstanceName = "r8-mismatch",
+                    DataDirectory = Path.Combine(mismatchCopy, "data"),
+                    StateDirectory = Path.Combine(mismatchCopy, "state"),
+                    AttachmentsDirectory = Path.Combine(mismatchCopy, "attachments"),
+                    BackupDirectory = Path.Combine(mismatchCopy, "backups"),
+                    Network = new { BindAddress = "127.0.0.1", Port = 0, AllowContainerWildcardBind = false },
+                    Logging = new { EnableFileLogging = false }
+                }
+            })).ConfigureAwait(false);
+            var (misCode, misDiag) = await RunHostExpectFailAsync(mismatchCfg).ConfigureAwait(false);
+            var misColdExit = await HostMaintenanceCli.RunAsync(new[]
+            {
+                "cold-backup", "--instance-dir", mismatchCopy, "--mode", "full-consistent"
+            }).ConfigureAwait(false);
+            ctx.AssertTrue(
+                misCode == 74
+                && misDiag.Contains("HOST_IDENTITY_INSTANCE_MISMATCH", StringComparison.Ordinal)
+                && misColdExit != 0,
+                "R8 实例标识冲突守卫：跨实例错配 host-identity.db 时启动(74/HOST_IDENTITY_INSTANCE_MISMATCH)与冷备均 Fail-Closed");
+
+            // 3f. 干净恢复实例（state 为空但 data/.owncore-host-identity-initialized.json 存在）若移走 host-identity -> 同样拒启与拒备！
+            var restoredPreBootMissing = Path.Combine(r8Root, "restored-empty-state-missing-id");
+            var firstFullPkg = Directory.GetDirectories(bkpDir, "mig_*").Single();
+            await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(firstFullPkg, restoredPreBootMissing, "r8-restored-miss").ConfigureAwait(false);
+            Directory.Delete(Path.Combine(restoredPreBootMissing, "data", HostIdentityConstants.ModuleId), recursive: true);
+            var (restMissCode, _) = await RunHostExpectFailAsync(Path.Combine(restoredPreBootMissing, "owncore.json")).ConfigureAwait(false);
+            var restMissCold = await HostMaintenanceCli.RunAsync(new[]
+            {
+                "cold-backup", "--instance-dir", restoredPreBootMissing, "--mode", "full-consistent"
+            }).ConfigureAwait(false);
+            ctx.AssertTrue(restMissCode == 74 && restMissCold != 0,
+                "R8 恢复后首启前缺库守卫：即便新 state 为空，移除恢复出的 host-identity 后启动(74)与冷备仍 Fail-Closed");
+        }
+
+        // 4. 移回原 data/host-identity：Host 正常启动、原 sourceInstanceId/Agent/旧本机凭据全部恢复可用，双模式冷备 1→FAIL→1 并双路恢复读回一致！
+        Directory.Move(movedHostIdDir, hostIdDir);
+
+        await using (var recoveredApp = OwnCoreHostFactory.CreateApplication(
+            new[] { "--OwnCore:Network:Port=0" },
+            new OwnCoreHostOverrides
+            {
+                ConfigFilePath = instCfgPath,
+                IsolateFromProcessEnvironment = true,
+                Credentials = new RuntimeCredentials(ownerSecret, ownerApiToken, null, false)
+            }))
+        {
+            await recoveredApp.StartAsync().ConfigureAwait(false);
+            try
+            {
+                var addr = recoveredApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+                using var http = new HttpClient { BaseAddress = new Uri(addr) };
+
+                using (var agentReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities"))
+                {
+                    agentReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", origAgentToken);
+                    var agentResp = await http.SendAsync(agentReq).ConfigureAwait(false);
+                    ctx.AssertEqual(HttpStatusCode.OK, agentResp.StatusCode, "R8 移回恢复：原 state/host-auth.db 中的有效 Agent 凭据立即可用 (200)");
+                }
+
+                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                var recList = await http.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+                ctx.AssertTrue(
+                    recList.GetProperty("sourceInstanceId").GetString() == origSourceInstanceId
+                    && recList.GetProperty("identities").EnumerateArray().Any(i => i.GetProperty("principalId").GetString() == origAgentId),
+                    "R8 移回恢复：原 sourceInstanceId 与 AgentId 完整一致，未发生身份切换");
+            }
+            finally
+            {
+                await recoveredApp.StopAsync().ConfigureAwait(false);
+            }
+        }
+
+        var postRecFullExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", inst, "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        var postRecSnapExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", inst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(postRecFullExit == 0 && postRecSnapExit == 0, "R8 移回后冷备恢复：full-consistent 与 snapshot-only 恢复返回 0（1→FAIL→1）");
+
+        var latestFullPkg = Directory.GetDirectories(bkpDir, "mig_*").OrderBy(d => d, StringComparer.Ordinal).Last();
+        var latestNoDbPkg = Path.Combine(r8Root, "latest-pkg-no-db");
+        CopyDirectoryRecursive(latestFullPkg, latestNoDbPkg);
+        Directory.Delete(Path.Combine(latestNoDbPkg, "db"), recursive: true);
+
+        var recTargetSnap = Path.Combine(r8Root, "rec-restore-snap");
+        var recTargetJson = Path.Combine(r8Root, "rec-restore-json");
+        await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(latestFullPkg, recTargetSnap, "rec-snap").ConfigureAwait(false);
+        await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(latestNoDbPkg, recTargetJson, "rec-json").ConfigureAwait(false);
+
+        foreach (var (lbl, targetDir) in new[] { ("R8 移回后快照恢复", recTargetSnap), ("R8 移回后纯JSON恢复", recTargetJson) })
+        {
+            await using var verApp = OwnCoreHostFactory.CreateApplication(
+                new[] { "--OwnCore:Network:Port=0" },
+                new OwnCoreHostOverrides
+                {
+                    ConfigFilePath = Path.Combine(targetDir, "owncore.json"),
+                    IsolateFromProcessEnvironment = true,
+                    Credentials = new RuntimeCredentials(ownerSecret, ownerApiToken, null, false)
+                });
+            await verApp.StartAsync().ConfigureAwait(false);
+            try
+            {
+                var addr = verApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+                using var http = new HttpClient { BaseAddress = new Uri(addr) };
+                using (var oldAgentReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities"))
+                {
+                    oldAgentReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", origAgentToken);
+                    ctx.AssertEqual(HttpStatusCode.Unauthorized, (await http.SendAsync(oldAgentReq).ConfigureAwait(false)).StatusCode,
+                        $"{lbl}：干净新 state 为空，源实例旧凭据返回 401");
+                }
+                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                var verList = await http.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+                ctx.AssertTrue(
+                    verList.GetProperty("sourceInstanceId").GetString() == origSourceInstanceId
+                    && verList.GetProperty("identities").EnumerateArray().Any(i => i.GetProperty("principalId").GetString() == origAgentId),
+                    $"{lbl}：读回完全相同的 sourceInstanceId 与 AgentId");
+            }
+            finally
+            {
+                await verApp.StopAsync().ConfigureAwait(false);
+            }
+        }
     }
 
     private static bool TryCreateDirectoryAlias(string linkPath, string targetPath)

@@ -121,6 +121,7 @@ public sealed class HostMigrationPackageService
         string commitSha = "local",
         IReadOnlyList<ExternalStorageReferenceRecord>? externalStorageReferences = null,
         bool preferOfflineMaintenanceSnapshots = false,
+        string? instanceRootDirectory = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(sourceOptions);
@@ -154,6 +155,15 @@ public sealed class HostMigrationPackageService
         var sourceAttachmentsDir = sourceOptions.ResolveAttachmentsDirectory();
         ValidatePortableBackupSourceIsolation(sourceDataDir, sourceStateDir, sourceAttachmentsDir, Path.GetFullPath(outputRootDirectory));
 
+        // R8-01 生命周期守卫：活机备份或已初始化 C1 实例冷备均将 host-identity.db 视为必备数据，缺失/损坏/不可读在建包前即 Fail-Closed
+        var identityLifecycle = await HostIdentityLifecycleGuard
+            .EnsureSafeForBackupAsync(
+                sourceOptions,
+                isLiveHostBackup: !preferOfflineMaintenanceSnapshots,
+                instanceRootDirectory: instanceRootDirectory,
+                ct: ct)
+            .ConfigureAwait(false);
+
         var snapshotResults = new List<(IOwnCoreModuleDescriptorProvider Module, bool Enabled, SingleDbBackupResult Snap)>();
         var attachmentEntries = new List<MigrationAttachmentEntry>();
         var filesSha256 = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -173,15 +183,25 @@ public sealed class HostMigrationPackageService
                 Directory.CreateDirectory(attachmentsDestDir);
                 Directory.CreateDirectory(configDir);
 
-                // 0. Host 内置便携身份库（data/host-identity/host-identity.db）优先纳入同一停写切面；state/host-auth.db 严禁扫描或纳入
-                var hostIdentitySrcPath = HostBackupOrchestrator.ResolveModuleDatabasePath(sourceDataDir, HostIdentityConstants.ModuleId);
-                if (File.Exists(hostIdentitySrcPath))
+                // 0. Host 内置便携身份库（data/host-identity/host-identity.db）按生命周期判定强制纳入同一停写切面；state/host-auth.db 严禁扫描或纳入
+                if (identityLifecycle.RequireHostIdentityDatabase)
                 {
                     ct.ThrowIfCancellationRequested();
+                    var hostIdentitySrcPath = identityLifecycle.HostIdentityDatabasePath;
                     var hostIdentityDstPath = Path.Combine(dbDir, $"{HostIdentityConstants.ModuleId}.db");
                     var idSnap = preferOfflineMaintenanceSnapshots
                         ? await SqliteSingleDbBackupService.BackupDisabledDatabaseMaintenanceAsync(HostIdentityConstants.ModuleId, hostIdentitySrcPath, hostIdentityDstPath, ct).ConfigureAwait(false)
                         : await SqliteSingleDbBackupService.BackupEnabledDatabaseAsync(HostIdentityConstants.ModuleId, hostIdentitySrcPath, hostIdentityDstPath, ct).ConfigureAwait(false);
+                    if (!idSnap.DatabaseFileExisted || string.IsNullOrWhiteSpace(idSnap.SnapshotFilePath))
+                    {
+                        throw new HostIdentityStoreIntegrityException(
+                            "HOST_IDENTITY_STORE_MISSING",
+                            sourceDataDir,
+                            sourceStateDir,
+                            identityLifecycle.C1EvidenceReasons,
+                            $"Required host-identity database '{hostIdentitySrcPath}' was missing during backup snapshot.");
+                    }
+
                     snapshotResults.Add((BuiltinHostIdentityDescriptorProvider.Instance, true, idSnap));
                 }
 
@@ -242,7 +262,33 @@ public sealed class HostMigrationPackageService
                 }
             }
 
-            // 步骤 2：停写已释放；计算附件校验和、产出脱敏配置模板，并执行全部模块 Canonical JSON 导出与流式完整性校验
+            // 步骤 2：停写已释放；先复核已快照的 host-identity 完整性与 sourceInstanceId 一致性，再计算附件校验和与 Canonical JSON 导出
+            if (identityLifecycle.RequireHostIdentityDatabase)
+            {
+                var snappedIdentity = snapshotResults.FirstOrDefault(
+                    x => string.Equals(x.Module.Descriptor.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal));
+                if (snappedIdentity.Snap is null || string.IsNullOrWhiteSpace(snappedIdentity.Snap.SnapshotFilePath))
+                {
+                    throw new HostIdentityStoreIntegrityException(
+                        "HOST_IDENTITY_STORE_MISSING",
+                        sourceDataDir,
+                        sourceStateDir,
+                        identityLifecycle.C1EvidenceReasons,
+                        "Required host-identity snapshot is absent from staged backup package.");
+                }
+
+                _ = await HostIdentityLifecycleGuard
+                    .ValidateHostIdentityDatabaseFileAsync(
+                        snappedIdentity.Snap.SnapshotFilePath,
+                        identityLifecycle.ExpectedSourceInstanceId,
+                        sourceDataDir,
+                        sourceStateDir,
+                        identityLifecycle.C1EvidenceReasons,
+                        allowWalStagingCopy: false,
+                        ct: ct)
+                    .ConfigureAwait(false);
+            }
+
             if (Directory.Exists(attachmentsDestDir))
             {
                 foreach (var copiedFile in Directory.GetFiles(attachmentsDestDir, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal))
@@ -416,6 +462,11 @@ public sealed class HostMigrationPackageService
                 {
                     try { File.Delete(finalManifestPath); } catch { /* ignore */ }
                 }
+
+                if (Directory.Exists(packageDir))
+                {
+                    try { Directory.Delete(packageDir, recursive: true); } catch { /* ignore */ }
+                }
             }
         }
     }
@@ -435,6 +486,7 @@ public sealed class HostMigrationPackageService
         string commitSha = "local",
         IReadOnlyList<ExternalStorageReferenceRecord>? externalStorageReferences = null,
         bool preferOfflineMaintenanceSnapshots = false,
+        string? instanceRootDirectory = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(sourceOptions);
@@ -454,6 +506,15 @@ public sealed class HostMigrationPackageService
         var sourceStateDir = sourceOptions.ResolveStateDirectory();
         var sourceAttachmentsDir = sourceOptions.ResolveAttachmentsDirectory();
         ValidatePortableBackupSourceIsolation(sourceDataDir, sourceStateDir, sourceAttachmentsDir, Path.GetFullPath(outputRootDirectory));
+
+        // R8-01 生命周期守卫：snapshot-only 同样对活机或已初始化 C1 实例强制要求 host-identity.db，绝不放行漏备身份库的仅快照包
+        var identityLifecycle = await HostIdentityLifecycleGuard
+            .EnsureSafeForBackupAsync(
+                sourceOptions,
+                isLiveHostBackup: !preferOfflineMaintenanceSnapshots,
+                instanceRootDirectory: instanceRootDirectory,
+                ct: ct)
+            .ConfigureAwait(false);
         var snapshotResults = new List<(IOwnCoreModuleDescriptorProvider Module, bool Enabled, SingleDbBackupResult Snap)>();
         var attachmentEntries = new List<MigrationAttachmentEntry>();
         var filesSha256 = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -470,15 +531,25 @@ public sealed class HostMigrationPackageService
                 Directory.CreateDirectory(attachmentsDestDir);
                 Directory.CreateDirectory(configDir);
 
-                // 0. Host 内置便携身份库（data/host-identity/host-identity.db）优先纳入同一停写切面；state/host-auth.db 严禁扫描或纳入
-                var hostIdentitySrcPath = HostBackupOrchestrator.ResolveModuleDatabasePath(sourceDataDir, HostIdentityConstants.ModuleId);
-                if (File.Exists(hostIdentitySrcPath))
+                // 0. Host 内置便携身份库（data/host-identity/host-identity.db）按生命周期判定强制纳入同一停写切面；state/host-auth.db 严禁扫描或纳入
+                if (identityLifecycle.RequireHostIdentityDatabase)
                 {
                     ct.ThrowIfCancellationRequested();
+                    var hostIdentitySrcPath = identityLifecycle.HostIdentityDatabasePath;
                     var hostIdentityDstPath = Path.Combine(dbDir, $"{HostIdentityConstants.ModuleId}.db");
                     var idSnap = preferOfflineMaintenanceSnapshots
                         ? await SqliteSingleDbBackupService.BackupDisabledDatabaseMaintenanceAsync(HostIdentityConstants.ModuleId, hostIdentitySrcPath, hostIdentityDstPath, ct).ConfigureAwait(false)
                         : await SqliteSingleDbBackupService.BackupEnabledDatabaseAsync(HostIdentityConstants.ModuleId, hostIdentitySrcPath, hostIdentityDstPath, ct).ConfigureAwait(false);
+                    if (!idSnap.DatabaseFileExisted || string.IsNullOrWhiteSpace(idSnap.SnapshotFilePath))
+                    {
+                        throw new HostIdentityStoreIntegrityException(
+                            "HOST_IDENTITY_STORE_MISSING",
+                            sourceDataDir,
+                            sourceStateDir,
+                            identityLifecycle.C1EvidenceReasons,
+                            $"Required host-identity database '{hostIdentitySrcPath}' was missing during snapshot-only backup.");
+                    }
+
                     snapshotResults.Add((BuiltinHostIdentityDescriptorProvider.Instance, true, idSnap));
                 }
 
@@ -531,6 +602,32 @@ public sealed class HostMigrationPackageService
                         File.Copy(srcFile, dstFile, overwrite: false);
                     }
                 }
+            }
+
+            if (identityLifecycle.RequireHostIdentityDatabase)
+            {
+                var snappedIdentity = snapshotResults.FirstOrDefault(
+                    x => string.Equals(x.Module.Descriptor.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal));
+                if (snappedIdentity.Snap is null || string.IsNullOrWhiteSpace(snappedIdentity.Snap.SnapshotFilePath))
+                {
+                    throw new HostIdentityStoreIntegrityException(
+                        "HOST_IDENTITY_STORE_MISSING",
+                        sourceDataDir,
+                        sourceStateDir,
+                        identityLifecycle.C1EvidenceReasons,
+                        "Required host-identity snapshot is absent from staged snapshot-only package.");
+                }
+
+                _ = await HostIdentityLifecycleGuard
+                    .ValidateHostIdentityDatabaseFileAsync(
+                        snappedIdentity.Snap.SnapshotFilePath,
+                        identityLifecycle.ExpectedSourceInstanceId,
+                        sourceDataDir,
+                        sourceStateDir,
+                        identityLifecycle.C1EvidenceReasons,
+                        allowWalStagingCopy: false,
+                        ct: ct)
+                    .ConfigureAwait(false);
             }
 
             if (Directory.Exists(attachmentsDestDir))
@@ -625,6 +722,11 @@ public sealed class HostMigrationPackageService
                 if (File.Exists(finalManifestPath))
                 {
                     try { File.Delete(finalManifestPath); } catch { /* ignore */ }
+                }
+
+                if (Directory.Exists(packageDir))
+                {
+                    try { Directory.Delete(packageDir, recursive: true); } catch { /* ignore */ }
                 }
             }
         }
@@ -834,6 +936,25 @@ public sealed class HostMigrationPackageService
                 }
             }
 
+            if (string.Equals(mod.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal))
+            {
+                var restoredSourceInstanceId = await HostIdentityLifecycleGuard
+                    .ValidateHostIdentityDatabaseFileAsync(
+                        dstDb,
+                        expectedSourceInstanceId: null,
+                        dataDir,
+                        stateDir,
+                        Array.Empty<string>(),
+                        allowWalStagingCopy: false,
+                        ct: ct)
+                    .ConfigureAwait(false);
+                HostIdentityLifecycleGuard.WriteDataIdentityMarkerAtomic(
+                    dataDir,
+                    restoredSourceInstanceId,
+                    "snapshot-restore",
+                    DateTimeOffset.UtcNow);
+            }
+
             restoredModules++;
             if (!mod.Enabled)
             {
@@ -931,6 +1052,25 @@ public sealed class HostMigrationPackageService
                 await using (var jsonStream = File.OpenRead(exportFull))
                 {
                     await importer.ImportIntoCleanStoreAsync(jsonStream, ct).ConfigureAwait(false);
+                }
+
+                if (string.Equals(mod.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal))
+                {
+                    var restoredSourceInstanceId = await HostIdentityLifecycleGuard
+                        .ValidateHostIdentityDatabaseFileAsync(
+                            targetDbPath,
+                            expectedSourceInstanceId: null,
+                            dataDir,
+                            stateDir,
+                            Array.Empty<string>(),
+                            allowWalStagingCopy: false,
+                            ct: ct)
+                        .ConfigureAwait(false);
+                    HostIdentityLifecycleGuard.WriteDataIdentityMarkerAtomic(
+                        dataDir,
+                        restoredSourceInstanceId,
+                        "json-restore",
+                        DateTimeOffset.UtcNow);
                 }
 
                 restoredModules++;

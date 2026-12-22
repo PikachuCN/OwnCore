@@ -798,6 +798,8 @@ export async function runBackup({
   let backupDir;
   let manifestFile;
   let jsonRestoreCapable;
+  let resolvedDataDirFromCold = null;
+  let resolvedStateDirFromCold = null;
 
   if (resolvedSource === BACKUP_SOURCES.LIVE_HOST) {
     if (!hostUrl) {
@@ -934,7 +936,16 @@ export async function runBackup({
     backupDir = path.resolve(coldJson.backupDir);
     manifestFile = coldJson.manifestFile;
     jsonRestoreCapable = Boolean(coldJson.jsonRestoreCapable);
+    resolvedDataDirFromCold = coldJson.resolvedDataDirectory || null;
+    resolvedStateDirFromCold = coldJson.resolvedStateDirectory || null;
   }
+
+  const requireHostIdentityForBackup =
+    resolvedSource === BACKUP_SOURCES.LIVE_HOST ||
+    hasInitializedC1HostIdentityEvidence(targetDir, state, {
+      resolvedDataDir: resolvedDataDirFromCold,
+      resolvedStateDir: resolvedStateDirFromCold,
+    });
 
   // 记录配套运维元数据（不篡改 Host 签发的 migration-manifest.json / snapshot-only-manifest.json）
   writeOpsMeta(backupDir, {
@@ -949,18 +960,31 @@ export async function runBackup({
     recordedAtUtc: new Date().toISOString(),
   });
 
-  // 备份完成后立即全量校验清单、SHA-256 及（全量模式）结构化 JSON 完整性
+  // 备份完成后立即全量校验清单、SHA-256、已初始化 C1 身份库必备性及（全量模式）结构化 JSON 完整性
   const verify = await verifyBackupPackage(backupDir, {
     requireDataFiles: true,
     requireJsonExports: backupMode === BACKUP_MODES.FULL_CONSISTENT,
+    requireHostIdentity: requireHostIdentityForBackup,
   });
   if (!verify.ok) {
     for (const e of verify.errors) logError(`[FAIL] 备份后校验失败：${e}`);
     return { exitCode: EXIT_CODES.FAIL, errors: verify.errors };
   }
 
+  const backupHasHostIdentity = Boolean(
+    Array.isArray(verify.manifest?.modules) &&
+      verify.manifest.modules.some((m) => m.moduleId === 'host-identity' && m.databaseExisted === true)
+  );
+  const backupSourceInstanceId = readSourceInstanceIdFromBackupExport(backupDir);
+
   if (state && !skipStateUpdate) {
     state.lastBackupDir = backupDir;
+    if (backupHasHostIdentity) {
+      state.hostIdentityInitialized = true;
+      if (backupSourceInstanceId) {
+        state.sourceInstanceId = backupSourceInstanceId;
+      }
+    }
     state.history = state.history || [];
     state.history.push({
       action: 'backup',
@@ -968,6 +992,7 @@ export async function runBackup({
       backupMode,
       backupSource: resolvedSource,
       jsonRestoreCapable,
+      hostIdentityIncluded: backupHasHostIdentity,
       schemaVersion: resolvedSchemaVer,
       atUtc: new Date().toISOString(),
     });
@@ -1020,7 +1045,55 @@ function listRelativeFilesRecursive(rootDir, prefix = '') {
   return results;
 }
 
-export async function verifyBackupPackage(backupDir, { requireDataFiles = true, requireJsonExports = false } = {}) {
+function readSourceInstanceIdFromBackupExport(backupDir) {
+  const exportPath = path.join(path.resolve(backupDir), 'export', 'host-identity.export.json');
+  if (!fs.existsSync(exportPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(exportPath, 'utf8'));
+    return typeof parsed?.sourceInstanceId === 'string' && parsed.sourceInstanceId.startsWith('inst_')
+      ? parsed.sourceInstanceId
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function manifestIncludesHostIdentity(packageDir) {
+  for (const name of ['migration-manifest.json', 'snapshot-only-manifest.json']) {
+    const mp = path.join(packageDir, name);
+    if (!fs.existsSync(mp)) continue;
+    try {
+      const m = JSON.parse(fs.readFileSync(mp, 'utf8'));
+      if (Array.isArray(m?.modules) && m.modules.some((mod) => mod.moduleId === 'host-identity' && mod.databaseExisted === true)) {
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
+function hasInitializedC1HostIdentityEvidence(instanceDir, state, { resolvedDataDir = null, resolvedStateDir = null } = {}) {
+  if (state?.hostIdentityInitialized === true) return true;
+  if (typeof state?.sourceInstanceId === 'string' && state.sourceInstanceId.startsWith('inst_')) return true;
+  if (typeof state?.lastBackupDir === 'string' && fs.existsSync(state.lastBackupDir) && manifestIncludesHostIdentity(state.lastBackupDir)) {
+    return true;
+  }
+
+  const candidateDataDir = resolvedDataDir || path.join(instanceDir, 'data');
+  const candidateStateDir = resolvedStateDir || path.join(instanceDir, 'state');
+
+  if (fs.existsSync(path.join(candidateDataDir, '.owncore-host-identity-initialized.json'))) return true;
+  if (fs.existsSync(path.join(candidateDataDir, 'host-identity'))) return true;
+  for (const f of ['host-auth.db', 'host-auth.db-wal', 'host-auth.db-shm', 'host-auth.db-journal', '.owncore-host-state-anchor.json']) {
+    if (fs.existsSync(path.join(candidateStateDir, f))) return true;
+  }
+
+  return false;
+}
+
+export async function verifyBackupPackage(backupDir, { requireDataFiles = true, requireJsonExports = false, requireHostIdentity = false } = {}) {
   const fullDir = path.resolve(backupDir);
   const fullManifestPath = path.join(fullDir, 'migration-manifest.json');
   const snapOnlyManifestPath = path.join(fullDir, 'snapshot-only-manifest.json');
@@ -1121,6 +1194,20 @@ export async function verifyBackupPackage(backupDir, { requireDataFiles = true, 
 
   // 逐模块核验清单一致性
   const modules = Array.isArray(manifest.modules) ? manifest.modules : null;
+  if (requireHostIdentity) {
+    const hostIdEntry = modules ? modules.find((m) => m.moduleId === 'host-identity' && m.databaseExisted === true) : null;
+    if (!hostIdEntry) {
+      errors.push('已初始化的 C1 实例备份缺少必备宿主身份库 host-identity（R8-01 Fail-Closed：拒绝漏备身份库）。');
+    } else {
+      if (requireDataFiles && (!hostIdEntry.snapshotRelativePath || !filesMap[hostIdEntry.snapshotRelativePath])) {
+        errors.push('备份缺少必备宿主身份库快照 db/host-identity.db。');
+      }
+      if (requireJsonExports && (hostIdEntry.exportStatus !== 'exported' || !hostIdEntry.exportRelativePath || !filesMap[hostIdEntry.exportRelativePath])) {
+        errors.push('全量备份缺少必备宿主身份库结构化 JSON 导出 export/host-identity.export.json。');
+      }
+    }
+  }
+
   if (requireJsonExports) {
     if (!modules) {
       errors.push('全量迁移清单缺少 modules 元数据列表，无法核验每个库的导出完整性。');
@@ -1402,6 +1489,25 @@ export async function runRestore({
 
       const attAndCfgCount = restoreConfigAndAttachmentsFromManifest(fullBackupDir, fullTargetDir, targetInstanceName, check.manifest);
       restoredFiles += attAndCfgCount;
+
+      if (modulesWithDb.some((m) => m.moduleId === 'host-identity')) {
+        const markerPath = path.join(fullTargetDir, 'data', '.owncore-host-identity-initialized.json');
+        const restoredSourceId = readSourceInstanceIdFromBackupExport(fullBackupDir);
+        fs.writeFileSync(
+          markerPath,
+          `${JSON.stringify(
+            {
+              schemaVersion: 1,
+              sourceInstanceId: restoredSourceId,
+              initializedAtUtc: new Date().toISOString(),
+              origin: 'snapshot-restore',
+            },
+            null,
+            2
+          )}\n`,
+          'utf8'
+        );
+      }
     }
 
     // 若提供了新实例启动读回验证器（如测试夹具 CLI），必须启动新实例读回核验通过后才能写可用标记！
@@ -1451,11 +1557,15 @@ export async function runRestore({
   }
 
   const nowUtc = new Date().toISOString();
+  const restoredHasHostIdentity = modulesWithDb.some((m) => m.moduleId === 'host-identity');
+  const restoredSourceInstanceId = restoredHasHostIdentity ? readSourceInstanceIdFromBackupExport(fullBackupDir) : null;
   writeInstanceState(fullTargetDir, {
     schemaVersion: 2,
     instanceName: targetInstanceName,
     composeProjectName: `owncore-${targetInstanceName}`,
     instanceDir: fullTargetDir,
+    ...(restoredHasHostIdentity ? { hostIdentityInitialized: true } : {}),
+    ...(restoredSourceInstanceId ? { sourceInstanceId: restoredSourceInstanceId } : {}),
     verified: {
       image: resolvedPinnedImage,
       schemaVersion: resolvedSchemaVer,

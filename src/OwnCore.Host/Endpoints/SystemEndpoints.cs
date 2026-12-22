@@ -436,6 +436,22 @@ public static class SystemEndpoints
                     attachmentCount = fullManifest.Attachments.Count
                 });
             }
+            catch (HostIdentityStoreIntegrityException ex)
+            {
+                auditLogger.Record(
+                    "system.maintenance.migration_backup",
+                    "failed_identity_integrity",
+                    accessContext.Principal.Kind.ToString(),
+                    accessContext.ServerProvenance.AuthScheme,
+                    $"code={ex.ErrorCode}",
+                    accessContext.ServerProvenance.CorrelationId);
+
+                return Results.Json(new
+                {
+                    errorCode = ex.ErrorCode,
+                    message = "Consistent backup failed closed because the required host-identity database is missing, unreadable, or corrupt."
+                }, statusCode: StatusCodes.Status409Conflict);
+            }
             catch (BackupIncompleteException ex)
             {
                 auditLogger.Record(

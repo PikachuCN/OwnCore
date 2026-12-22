@@ -72,6 +72,15 @@ catch (Exception ex)
         return 73;
     }
 
+    if (FindException<HostIdentityStoreIntegrityException>(ex) is { } integrityEx)
+    {
+        // 受控宿主身份库缺失/损坏/冲突退出码（POSIX EX_IOERR = 74），绝不静默生成替代身份库或开放服务
+        var safeMsg = redactor.Redact(integrityEx.Message);
+        Console.Error.WriteLine(
+            $"[OWNCORE_FATAL][IDENTITY_STORE_MISSING_OR_CORRUPT] code={integrityEx.ErrorCode} dataDir={integrityEx.DataDirectory} stateDir={integrityEx.StateDirectory} detail={safeMsg}");
+        return 74;
+    }
+
     if (FindException<StorageInitializationException>(ex) is { } storageEx)
     {
         // 受控状态库或身份库不可写退出码（POSIX EX_CANTCREAT = 73），绝不静默回退到其他路径或错误初始化

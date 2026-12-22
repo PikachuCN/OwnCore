@@ -232,6 +232,21 @@ internal sealed class HostAuthMigrationV1 : IModuleMigration
     }
 }
 
+internal sealed class HostAuthMigrationV2 : IModuleMigration
+{
+    public DbMigrationVersion Version => new(2);
+    public string Description => "Create host-auth state_meta table for bound instance identity verification v2";
+
+    public Task ApplyAsync(ISqlTransactionSession session, CancellationToken ct = default) =>
+        session.ExecuteNonQueryAsync("""
+            CREATE TABLE state_meta (
+                meta_key TEXT PRIMARY KEY,
+                meta_value TEXT NOT NULL,
+                updated_at_utc TEXT NOT NULL
+            );
+            """, Array.Empty<SqlParam>(), ct);
+}
+
 internal static class HostIdentitySerializationHelpers
 {
     public static readonly JsonSerializerOptions StrictCanonicalJsonOptions = new()
@@ -607,7 +622,8 @@ public sealed class HostAuthStore
 {
     public static readonly IReadOnlyList<IModuleMigration> Migrations = new IModuleMigration[]
     {
-        new HostAuthMigrationV1()
+        new HostAuthMigrationV1(),
+        new HostAuthMigrationV2()
     };
 
     private readonly IModuleSqlExecutor<HostAuthStorageMarker> _sql;
@@ -621,6 +637,52 @@ public sealed class HostAuthStore
 
     public Task InitializeAsync(CancellationToken ct = default) =>
         SqliteMigrationRunner.ApplyMigrationsAsync(_sql, Migrations, ct);
+
+    /// <summary>
+    /// 将本机凭据库与宿主便携身份库的 source_instance_id 绑定：首次绑定时写入，后续启动核对一致，发现错配即 Fail-Closed。
+    /// </summary>
+    public async Task BindSourceInstanceIdAsync(
+        string sourceInstanceId,
+        string dataDirectoryForError,
+        string stateDirectoryForError,
+        CancellationToken ct = default)
+    {
+        var nowIso = _timeProvider.GetUtcNow().ToUniversalTime().ToString("O");
+        await _sql.ExecuteInTransactionAsync(async (session, token) =>
+        {
+            var existing = await session.QueryAsync(
+                "SELECT meta_value FROM state_meta WHERE meta_key = @k;",
+                new[] { new SqlParam("@k", HostIdentityLifecycleGuard.AuthStateBoundInstanceMetaKey) },
+                r => r.GetString(0),
+                token).ConfigureAwait(false);
+
+            if (existing.Count == 0)
+            {
+                await session.ExecuteNonQueryAsync(
+                    "INSERT INTO state_meta (meta_key, meta_value, updated_at_utc) VALUES (@k, @v, @t);",
+                    new[]
+                    {
+                        new SqlParam("@k", HostIdentityLifecycleGuard.AuthStateBoundInstanceMetaKey),
+                        new SqlParam("@v", sourceInstanceId),
+                        new SqlParam("@t", nowIso)
+                    },
+                    token).ConfigureAwait(false);
+                return 0;
+            }
+
+            if (!string.Equals(existing[0], sourceInstanceId, StringComparison.Ordinal))
+            {
+                throw new HostIdentityStoreIntegrityException(
+                    "HOST_IDENTITY_INSTANCE_MISMATCH",
+                    dataDirectoryForError,
+                    stateDirectoryForError,
+                    new[] { "state:host-auth.db(state_meta)" },
+                    $"host-auth state database is bound to instance '{existing[0]}', which conflicts with host-identity database '{sourceInstanceId}'. Check data/ and state/ mounts.");
+            }
+
+            return 0;
+        }, ct).ConfigureAwait(false);
+    }
 
     public Task<IReadOnlyList<AgentCredentialRecord>> ListAllCredentialsAsync(CancellationToken ct = default) =>
         _sql.QueryAsync("""
@@ -2004,18 +2066,31 @@ internal sealed class HostIdentityAndAuthHostedService : IHostedLifecycleService
     {
         InstancePathValidator.ValidateRuntimeOptionsLayout(_options);
 
+        var dataDir = Path.GetFullPath(_options.DataDirectory);
         var identityDir = Path.GetDirectoryName(
             HostBackupOrchestrator.ResolveModuleDatabasePath(_options.DataDirectory, HostIdentityConstants.ModuleId))!;
-        var stateDir = _options.ResolveStateDirectory();
+        var stateDir = Path.GetFullPath(_options.ResolveStateDirectory());
+
+        // R8-02 生命周期门禁：在创建任何身份目录、执行迁移或生成新 source_instance_id 之前只读判定实例生命周期；
+        // 已初始化 C1 实例若异常缺失/损坏/不可读/错配身份库，立即 Fail-Closed，绝不静默生成替代库！
+        var lifecycle = await HostIdentityLifecycleGuard
+            .EnsureSafeForStartupAsync(_options, ct: cancellationToken)
+            .ConfigureAwait(false);
 
         // 在创建任何数据库前先对 state 与 identity 目录执行可写性预检，避免 /app/state:ro 时先半途初始化出 host-identity.db
         ProbeDirectoryWritable("state", stateDir);
         ProbeDirectoryWritable("identity", identityDir);
 
+        string sourceInstanceId;
         try
         {
             var identityStore = _serviceProvider.GetRequiredService<HostIdentityStore>();
             await identityStore.InitializeAsync(cancellationToken).ConfigureAwait(false);
+            sourceInstanceId = await identityStore.GetSourceInstanceIdAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (HostIdentityStoreIntegrityException)
+        {
+            throw;
         }
         catch (Exception ex) when (HostIdentitySerializationHelpers.IsStorageIoOrSqliteFailure(ex))
         {
@@ -2030,6 +2105,11 @@ internal sealed class HostIdentityAndAuthHostedService : IHostedLifecycleService
         {
             var authStore = _serviceProvider.GetRequiredService<HostAuthStore>();
             await authStore.InitializeAsync(cancellationToken).ConfigureAwait(false);
+            await authStore.BindSourceInstanceIdAsync(sourceInstanceId, dataDir, stateDir, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HostIdentityStoreIntegrityException)
+        {
+            throw;
         }
         catch (Exception ex) when (HostIdentitySerializationHelpers.IsStorageIoOrSqliteFailure(ex))
         {
@@ -2037,6 +2117,40 @@ internal sealed class HostIdentityAndAuthHostedService : IHostedLifecycleService
                 "state",
                 stateDir,
                 $"Unable to initialize writable host-auth state storage in '{stateDir}': {ex.Message}",
+                ex);
+        }
+
+        // 原子持久化独立初始化标记（仅含非密 sourceInstanceId 与时间戳，供后续重启与冷/活备份识别已初始化 C1 实例）
+        var nowUtc = (_serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
+        var origin = lifecycle.Kind switch
+        {
+            HostIdentityLifecycleKind.InitializedPresent => "host-existing",
+            HostIdentityLifecycleKind.LegacyPreC1UpgradeEligible => "c0-upgrade",
+            _ => "host-bootstrap"
+        };
+        try
+        {
+            HostIdentityLifecycleGuard.WriteDataIdentityMarkerAtomic(dataDir, sourceInstanceId, origin, nowUtc);
+        }
+        catch (Exception ex) when (HostIdentitySerializationHelpers.IsStorageIoOrSqliteFailure(ex))
+        {
+            throw new StorageInitializationException(
+                "identity",
+                dataDir,
+                $"Unable to persist host-identity initialization marker in '{dataDir}': {ex.Message}",
+                ex);
+        }
+
+        try
+        {
+            HostIdentityLifecycleGuard.WriteStateAnchorAtomic(stateDir, sourceInstanceId, nowUtc);
+        }
+        catch (Exception ex) when (HostIdentitySerializationHelpers.IsStorageIoOrSqliteFailure(ex))
+        {
+            throw new StorageInitializationException(
+                "state",
+                stateDir,
+                $"Unable to persist host-state anchor in '{stateDir}': {ex.Message}",
                 ex);
         }
     }

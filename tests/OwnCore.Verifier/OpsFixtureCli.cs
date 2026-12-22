@@ -781,6 +781,7 @@ public static class OpsFixtureCli
                 appVersion: "0.1.0",
                 commitSha: pinnedImage ?? "fixture-cold-snapshot",
                 preferOfflineMaintenanceSnapshots: true,
+                instanceRootDirectory: instDir,
                 ct: ct).ConfigureAwait(false);
 
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -795,6 +796,7 @@ public static class OpsFixtureCli
                 attachmentCount = snapManifest.Attachments.Count,
                 layoutKind = layout.LayoutKind,
                 resolvedDataDirectory = layout.DataDirectory,
+                resolvedStateDirectory = layout.StateDirectory,
                 resolvedAttachmentsDirectory = layout.AttachmentsDirectory,
                 lockFilePath = exclusiveLock.LockFilePath
             }, JsonOptions));
@@ -819,6 +821,7 @@ public static class OpsFixtureCli
             appVersion: "0.1.0",
             commitSha: pinnedImage ?? "fixture-cold-full",
             preferOfflineMaintenanceSnapshots: true,
+            instanceRootDirectory: instDir,
             ct: ct).ConfigureAwait(false);
 
         Console.WriteLine(JsonSerializer.Serialize(new
@@ -833,6 +836,7 @@ public static class OpsFixtureCli
             attachmentCount = fullManifest.Attachments.Count,
             layoutKind = layout.LayoutKind,
             resolvedDataDirectory = layout.DataDirectory,
+            resolvedStateDirectory = layout.StateDirectory,
             resolvedAttachmentsDirectory = layout.AttachmentsDirectory,
             lockFilePath = exclusiveLock.LockFilePath
         }, JsonOptions));
