@@ -37,6 +37,96 @@ export interface PendingWideningDisplaySummary {
   readonly allowedCapabilities?: readonly string[];
 }
 
+export interface ProfileSubmissionToken {
+  readonly requestId: number;
+  readonly principalId: string;
+  readonly draftVersion: number;
+}
+
+export function isProfileMutationLocked(busyAction: string | null): boolean {
+  return busyAction === 'save-profile' || busyAction === 'confirm-widening';
+}
+
+export function resolveProfileMutationCleanup(
+  tokenRequestId: number,
+  activeRequestId: number | null,
+): {
+  readonly nextActiveRequestId: number | null;
+  readonly shouldClearBusyAction: boolean;
+} {
+  if (activeRequestId === tokenRequestId || activeRequestId === null) {
+    return {
+      nextActiveRequestId: null,
+      shouldClearBusyAction: true,
+    };
+  }
+  return {
+    nextActiveRequestId: activeRequestId,
+    shouldClearBusyAction: false,
+  };
+}
+
+export function createSubmissionToken(
+  requestId: number,
+  principalId: string,
+  draftVersion: number,
+): ProfileSubmissionToken {
+  return { requestId, principalId, draftVersion };
+}
+
+export function isSubmissionResultCurrent(
+  token: ProfileSubmissionToken,
+  currentPrincipalId: string | null,
+  currentDraftVersion: number,
+  activeRequestId: number | null,
+): boolean {
+  return (
+    activeRequestId === token.requestId &&
+    currentPrincipalId === token.principalId &&
+    currentDraftVersion === token.draftVersion
+  );
+}
+
+/**
+ * 按主体、请求序号与草稿版本守卫迟到的 409 确认响应（R11-01b）：
+ * 若请求等待期间发生过草稿改动、切换主体、取消或强制刷新，则直接丢弃过期 409，绝不重建旧确认面板。
+ */
+export function resolveSubmissionWideningResponse(
+  token: ProfileSubmissionToken,
+  current: {
+    readonly selectedPrincipalId: string | null;
+    readonly draftVersion: number;
+    readonly activeRequestId: number | null;
+    readonly pendingWidening: PendingWideningConfirmation | null;
+  },
+  nextPending: PendingWideningConfirmation,
+): {
+  readonly applied: boolean;
+  readonly pendingWidening: PendingWideningConfirmation | null;
+  readonly staleResponseIgnored: boolean;
+} {
+  if (
+    !isSubmissionResultCurrent(
+      token,
+      current.selectedPrincipalId,
+      current.draftVersion,
+      current.activeRequestId,
+    )
+  ) {
+    return {
+      applied: false,
+      pendingWidening: current.pendingWidening,
+      staleResponseIgnored: true,
+    };
+  }
+
+  return {
+    applied: true,
+    pendingWidening: nextPending,
+    staleResponseIgnored: false,
+  };
+}
+
 export function parseResourceListInput(raw: string): string[] {
   return raw
     .split(/[\r\n,]+/)

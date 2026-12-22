@@ -14,10 +14,16 @@ import {
   buildPendingWideningSummary,
   createDraftFromIdentity,
   createEmptyEditDraft,
+  createSubmissionToken,
+  isProfileMutationLocked,
+  isSubmissionResultCurrent,
   parseResourceListInput,
+  resolveProfileMutationCleanup,
   resolveReloadState,
+  resolveSubmissionWideningResponse,
   type IdentityEditDraft,
   type PendingWideningConfirmation,
+  type ProfileSubmissionToken,
   type UiResourceMode,
 } from './wideningDraft';
 
@@ -79,13 +85,20 @@ export default function IdentitiesPage(): React.JSX.Element {
   // 编辑选中 Agent 表单草稿（统一通过 wideningDraft 状态机变更，任一字段编辑即作废旧确认）
   const [editDraft, setEditDraft] = useState<IdentityEditDraft>(() => createEmptyEditDraft());
 
-  // 供异步重载读取最新态，避免旧闭包覆盖同页撤钥期间的一致草稿
+  // 供异步重载与在途请求防竞态读取最新态（按主体、请求序号与草稿版本丢弃过期响应）
+  const tRef = useRef(t);
+  tRef.current = t;
   const selectedPrincipalIdRef = useRef<string | null>(null);
   selectedPrincipalIdRef.current = selectedPrincipalId;
   const editDraftRef = useRef<IdentityEditDraft>(editDraft);
   editDraftRef.current = editDraft;
   const pendingWideningRef = useRef<PendingWideningConfirmation | null>(pendingWidening);
   pendingWideningRef.current = pendingWidening;
+  const draftVersionRef = useRef(0);
+  const nextRequestIdRef = useRef(0);
+  const activeProfileRequestIdRef = useRef<number | null>(null);
+
+  const profileEditLocked = isProfileMutationLocked(busyAction);
 
   // 签发新凭据表单状态
   const [credLabel, setCredLabel] = useState('');
@@ -96,8 +109,21 @@ export default function IdentitiesPage(): React.JSX.Element {
   const [credCustomExpiry, setCredCustomExpiry] = useState('');
 
   const loadIdentities = useCallback(
-    async (options?: { forceResetDraft?: boolean; selectPrincipalId?: string }) => {
+    async (options?: {
+      forceResetDraft?: boolean;
+      selectPrincipalId?: string;
+      owningProfileRequestId?: number;
+    }) => {
       const forceReset = options?.forceResetDraft ?? true;
+      const ownedByCurrentProfileMutation =
+        options?.owningProfileRequestId !== undefined &&
+        activeProfileRequestIdRef.current === options.owningProfileRequestId;
+      if (forceReset) {
+        draftVersionRef.current += 1;
+        if (!ownedByCurrentProfileMutation) {
+          activeProfileRequestIdRef.current = null;
+        }
+      }
       setLoading(true);
       setErrorBanner(null);
       try {
@@ -135,6 +161,13 @@ export default function IdentitiesPage(): React.JSX.Element {
             : null;
         const principalChanged = nextSelectedId !== selectedPrincipalIdRef.current;
 
+        if (principalChanged) {
+          draftVersionRef.current += 1;
+          if (!ownedByCurrentProfileMutation) {
+            activeProfileRequestIdRef.current = null;
+          }
+        }
+
         setSelectedPrincipalId(nextSelectedId);
         const resolved = resolveReloadState(
           nextSelected,
@@ -145,12 +178,12 @@ export default function IdentitiesPage(): React.JSX.Element {
         setEditDraft(resolved.draft);
         setPendingWidening(resolved.pendingWidening);
       } catch (err) {
-        setErrorBanner(t('identities.loadFailed', { detail: formatErrorDetail(err) }));
+        setErrorBanner(tRef.current('identities.loadFailed', { detail: formatErrorDetail(err) }));
       } finally {
         setLoading(false);
       }
     },
-    [t],
+    [],
   );
 
   useEffect(() => {
@@ -168,6 +201,10 @@ export default function IdentitiesPage(): React.JSX.Element {
   }, [data, selectedPrincipalId]);
 
   function updateEditDraft(patch: Partial<IdentityEditDraft>): void {
+    if (profileEditLocked) {
+      return;
+    }
+    draftVersionRef.current += 1;
     const next = applyDraftChange(editDraft, pendingWidening, patch);
     setEditDraft(next.draft);
     setPendingWidening(next.pendingWidening);
@@ -208,7 +245,12 @@ export default function IdentitiesPage(): React.JSX.Element {
   }
 
   function handleSelectPrincipal(principalId: string): void {
+    if (profileEditLocked) {
+      return;
+    }
     if (principalId !== selectedPrincipalId) {
+      draftVersionRef.current += 1;
+      activeProfileRequestIdRef.current = null;
       setOneTimeReveal(null);
       setCopiedToken(false);
       setPendingWidening(null);
@@ -265,18 +307,18 @@ export default function IdentitiesPage(): React.JSX.Element {
   }
 
   function captureWideningError(
-    principalId: string,
+    token: ProfileSubmissionToken,
     basePayload: UpdateAgentIdentityRequestDto,
     err: unknown,
-  ): boolean {
+  ): 'handled' | 'ignored_stale' | 'other' {
     if (
       err instanceof OwnCoreApiError &&
       err.status === 409 &&
       (err.errorCode === 'WIDENING_CONFIRMATION_REQUIRED' || err.errorCode === 'WIDENING_CONFIRMATION_STALE') &&
       err.payload
     ) {
-      setPendingWidening({
-        principalId,
+      const candidate: PendingWideningConfirmation = {
+        principalId: token.principalId,
         basePayload,
         errorCode: err.errorCode,
         identityVersion: err.payload.identityVersion ?? selectedIdentity?.identityVersion ?? 1,
@@ -284,15 +326,29 @@ export default function IdentitiesPage(): React.JSX.Element {
         targetResourceRestrictionMode: err.payload.targetResourceRestrictionMode ?? 'explicit_set',
         targetAllowedResourceIds: err.payload.targetAllowedResourceIds ?? [],
         affectedCredentials: err.payload.affectedCredentials ?? [],
-      });
-      return true;
+      };
+      const guarded = resolveSubmissionWideningResponse(
+        token,
+        {
+          selectedPrincipalId: selectedPrincipalIdRef.current,
+          draftVersion: draftVersionRef.current,
+          activeRequestId: activeProfileRequestIdRef.current,
+          pendingWidening: pendingWideningRef.current,
+        },
+        candidate,
+      );
+      if (guarded.staleResponseIgnored) {
+        return 'ignored_stale';
+      }
+      setPendingWidening(guarded.pendingWidening);
+      return 'handled';
     }
-    return false;
+    return 'other';
   }
 
   async function handleSaveProfile(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!selectedIdentity || selectedIdentity.principalKind !== 'Agent') {
+    if (!selectedIdentity || selectedIdentity.principalKind !== 'Agent' || profileEditLocked) {
       return;
     }
 
@@ -312,51 +368,115 @@ export default function IdentitiesPage(): React.JSX.Element {
       return;
     }
 
+    const token = createSubmissionToken(
+      ++nextRequestIdRef.current,
+      selectedIdentity.principalId,
+      draftVersionRef.current,
+    );
+    activeProfileRequestIdRef.current = token.requestId;
     setBusyAction('save-profile');
     try {
       await apiClient.updateAgentIdentity(selectedIdentity.principalId, patchBody);
+      if (
+        !isSubmissionResultCurrent(
+          token,
+          selectedPrincipalIdRef.current,
+          draftVersionRef.current,
+          activeProfileRequestIdRef.current,
+        )
+      ) {
+        return;
+      }
       setPendingWidening(null);
-      await loadIdentities({ forceResetDraft: true });
-      setStatusBanner(t('identities.savedSuccess'));
+      await loadIdentities({ forceResetDraft: true, owningProfileRequestId: token.requestId });
+      setStatusBanner(tRef.current('identities.savedSuccess'));
     } catch (err) {
-      if (!captureWideningError(selectedIdentity.principalId, patchBody, err)) {
-        setErrorBanner(t('identities.actionFailed', { detail: formatErrorDetail(err) }));
+      const outcome = captureWideningError(token, patchBody, err);
+      if (
+        outcome === 'other' &&
+        isSubmissionResultCurrent(
+          token,
+          selectedPrincipalIdRef.current,
+          draftVersionRef.current,
+          activeProfileRequestIdRef.current,
+        )
+      ) {
+        setErrorBanner(tRef.current('identities.actionFailed', { detail: formatErrorDetail(err) }));
       }
     } finally {
-      setBusyAction(null);
+      const cleanup = resolveProfileMutationCleanup(token.requestId, activeProfileRequestIdRef.current);
+      activeProfileRequestIdRef.current = cleanup.nextActiveRequestId;
+      if (cleanup.shouldClearBusyAction) {
+        setBusyAction((prev) => (prev === 'save-profile' ? null : prev));
+      }
     }
   }
 
   async function handleConfirmWidening(): Promise<void> {
-    if (!pendingWidening) {
+    if (!pendingWidening || profileEditLocked) {
       return;
     }
 
+    const currentPending = pendingWidening;
+    const token = createSubmissionToken(
+      ++nextRequestIdRef.current,
+      currentPending.principalId,
+      draftVersionRef.current,
+    );
+    activeProfileRequestIdRef.current = token.requestId;
     setBusyAction('confirm-widening');
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      const payloadToSend: UpdateAgentIdentityRequestDto = pendingWidening.wideningConfirmationDigest
+      const payloadToSend: UpdateAgentIdentityRequestDto = currentPending.wideningConfirmationDigest
         ? {
-            ...pendingWidening.basePayload,
-            wideningConfirmationDigest: pendingWidening.wideningConfirmationDigest,
+            ...currentPending.basePayload,
+            wideningConfirmationDigest: currentPending.wideningConfirmationDigest,
           }
-        : pendingWidening.basePayload;
+        : currentPending.basePayload;
 
-      await apiClient.updateAgentIdentity(pendingWidening.principalId, payloadToSend);
+      await apiClient.updateAgentIdentity(currentPending.principalId, payloadToSend);
+      if (
+        !isSubmissionResultCurrent(
+          token,
+          selectedPrincipalIdRef.current,
+          draftVersionRef.current,
+          activeProfileRequestIdRef.current,
+        )
+      ) {
+        return;
+      }
       setPendingWidening(null);
-      await loadIdentities({ forceResetDraft: true });
-      setStatusBanner(t('identities.savedSuccess'));
+      await loadIdentities({ forceResetDraft: true, owningProfileRequestId: token.requestId });
+      setStatusBanner(tRef.current('identities.savedSuccess'));
     } catch (err) {
-      if (!captureWideningError(pendingWidening.principalId, pendingWidening.basePayload, err)) {
-        setErrorBanner(t('identities.actionFailed', { detail: formatErrorDetail(err) }));
+      const outcome = captureWideningError(token, currentPending.basePayload, err);
+      if (
+        outcome === 'other' &&
+        isSubmissionResultCurrent(
+          token,
+          selectedPrincipalIdRef.current,
+          draftVersionRef.current,
+          activeProfileRequestIdRef.current,
+        )
+      ) {
+        setErrorBanner(tRef.current('identities.actionFailed', { detail: formatErrorDetail(err) }));
       }
     } finally {
-      setBusyAction(null);
+      const cleanup = resolveProfileMutationCleanup(token.requestId, activeProfileRequestIdRef.current);
+      activeProfileRequestIdRef.current = cleanup.nextActiveRequestId;
+      if (cleanup.shouldClearBusyAction) {
+        setBusyAction((prev) => (prev === 'confirm-widening' ? null : prev));
+      }
     }
   }
 
   function handleCancelWidening(): void {
+    if (profileEditLocked) {
+      return;
+    }
+    draftVersionRef.current += 1;
+    activeProfileRequestIdRef.current = null;
     setPendingWidening(null);
     if (selectedIdentity) {
       setEditDraft(createDraftFromIdentity(selectedIdentity));
@@ -516,7 +636,7 @@ export default function IdentitiesPage(): React.JSX.Element {
             type="button"
             className="oc-btn"
             data-testid="refresh-identities-btn"
-            disabled={loading}
+            disabled={loading || profileEditLocked}
             onClick={() => void loadIdentities({ forceResetDraft: true })}
           >
             {t('identities.refresh')}
@@ -602,6 +722,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                       key={item.principalId}
                       type="button"
                       className={isSelected ? 'oc-identity-row oc-identity-row-active' : 'oc-identity-row'}
+                      disabled={profileEditLocked}
                       onClick={() => handleSelectPrincipal(item.principalId)}
                     >
                       <div className="oc-identity-row-top">
@@ -882,6 +1003,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                             className="oc-input"
                             data-testid="edit-agent-name"
                             value={editDraft.displayName}
+                            disabled={profileEditLocked}
                             onChange={(e) => updateEditDraft({ displayName: e.target.value })}
                             required
                             maxLength={120}
@@ -894,6 +1016,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                             className="oc-input"
                             data-testid="edit-agent-role"
                             value={editDraft.roleTag}
+                            disabled={profileEditLocked}
                             onChange={(e) => updateEditDraft({ roleTag: e.target.value })}
                             maxLength={64}
                           />
@@ -909,6 +1032,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                                 type="checkbox"
                                 data-testid={`edit-cap-${cap}`}
                                 checked={editDraft.allowedCapabilities.includes(cap)}
+                                disabled={profileEditLocked}
                                 onChange={() =>
                                   updateEditDraft({
                                     allowedCapabilities: toggleSelection(editDraft.allowedCapabilities, cap),
@@ -930,6 +1054,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                               name="editResourceMode"
                               value="unrestricted_by_host"
                               checked={editDraft.resourceMode === 'unrestricted_by_host'}
+                              disabled={profileEditLocked}
                               onChange={() => updateEditDraft({ resourceMode: 'unrestricted_by_host' })}
                             />
                             <span>{t('identities.resourceModeUnrestricted')}</span>
@@ -940,6 +1065,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                               name="editResourceMode"
                               value="explicit_list"
                               checked={editDraft.resourceMode === 'explicit_list'}
+                              disabled={profileEditLocked}
                               onChange={() => updateEditDraft({ resourceMode: 'explicit_list' })}
                             />
                             <span>{t('identities.resourceModeExplicitList')}</span>
@@ -950,6 +1076,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                               name="editResourceMode"
                               value="explicit_deny_all"
                               checked={editDraft.resourceMode === 'explicit_deny_all'}
+                              disabled={profileEditLocked}
                               onChange={() => updateEditDraft({ resourceMode: 'explicit_deny_all' })}
                             />
                             <span>{t('identities.resourceModeDenyAll')}</span>
@@ -964,6 +1091,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                             data-testid="edit-agent-resources"
                             rows={2}
                             value={editDraft.resourcesText}
+                            disabled={profileEditLocked}
                             onChange={(e) => updateEditDraft({ resourcesText: e.target.value })}
                             placeholder={t('identities.allowedResourcesPlaceholder')}
                           />
