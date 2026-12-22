@@ -61,8 +61,21 @@ internal static class MemoryRecallEndpoints
 
             try
             {
-                await httpContext.Response.Body.WriteAsync(bytes, httpContext.RequestAborted).ConfigureAwait(false);
-                await httpContext.Response.Body.FlushAsync(httpContext.RequestAborted).ConfigureAwait(false);
+                const int chunkSize = 16 * 1024;
+                if (bytes.Length <= chunkSize)
+                {
+                    await httpContext.Response.Body.WriteAsync(bytes, httpContext.RequestAborted).ConfigureAwait(false);
+                    await httpContext.Response.Body.FlushAsync(httpContext.RequestAborted).ConfigureAwait(false);
+                }
+                else
+                {
+                    for (var offset = 0; offset < bytes.Length; offset += chunkSize)
+                    {
+                        var len = Math.Min(chunkSize, bytes.Length - offset);
+                        await httpContext.Response.Body.WriteAsync(bytes.AsMemory(offset, len), httpContext.RequestAborted).ConfigureAwait(false);
+                        await httpContext.Response.Body.FlushAsync(httpContext.RequestAborted).ConfigureAwait(false);
+                    }
+                }
 
                 if (loggedCount > 0)
                 {
