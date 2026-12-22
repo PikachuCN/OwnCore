@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "owncore.core": {
+        "type": "Project"
+      },
+      "owncore.hosting": {
+        "type": "Project",
+        "dependencies": {
+          "OwnCore.Core": "[1.0.0, )"
+        }
+      },
+      "owncore.memory.contracts": {
+        "type": "Project",
+        "dependencies": {
+          "OwnCore.Core": "[1.0.0, )"
+        }
+      }
+    }
+  }
+}

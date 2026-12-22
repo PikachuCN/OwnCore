@@ -8,6 +8,7 @@ using OwnCore.Core.Security;
 using OwnCore.Host;
 using OwnCore.Hosting.Security;
 using OwnCore.Hosting.Storage;
+using OwnCore.Memory;
 using OwnCore.Memory.Contracts;
 using OwnCore.Storage.Sqlite;
 
@@ -161,7 +162,66 @@ public static class ArchitectureGuardSuite
         ctx.AssertTrue(
             !hostRefs.Any(n => string.Equals(n, "OwnCore.DemoLauncher", StringComparison.OrdinalIgnoreCase)
                                || string.Equals(n, "OwnCore.Memory.Contracts", StringComparison.OrdinalIgnoreCase)),
-            "IL 守卫：OwnCore.Host 零依赖 OwnCore.DemoLauncher 且 C1 阶段无冗余业务契约编译依赖");
+            "IL 守卫：OwnCore.Host 零依赖 OwnCore.DemoLauncher 且无直接 OwnCore.Memory.Contracts 编译依赖");
+
+        // 2b. C2 新工程 OwnCore.Memory IL 与领域层纯净度守卫（不再 NOT RUN）
+        var memoryAssembly = typeof(MemoryModule).Assembly;
+        var memoryRefs = memoryAssembly.GetReferencedAssemblies().Select(a => a.Name ?? string.Empty).ToArray();
+        ctx.AssertTrue(
+            !memoryRefs.Any(n => string.Equals(n, "OwnCore.Storage.Sqlite", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(n, "Microsoft.Data.Sqlite", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(n, "OwnCore.Host", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(n, "OwnCore.Blog", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(n, "OwnCore.DemoLauncher", StringComparison.OrdinalIgnoreCase)),
+            "IL 守卫：OwnCore.Memory 零依赖 OwnCore.Storage.Sqlite、Microsoft.Data.Sqlite、OwnCore.Host、OwnCore.Blog 与 OwnCore.DemoLauncher");
+
+        var memoryDomainAndServiceTypes = memoryAssembly.GetTypes()
+            .Where(t => (t.Namespace?.StartsWith("OwnCore.Memory.Domain", StringComparison.Ordinal) == true
+                         || t.Namespace?.StartsWith("OwnCore.Memory.Services", StringComparison.Ordinal) == true)
+                        && !t.IsNestedPrivate)
+            .ToArray();
+        var domainForbiddenTypes = new[]
+        {
+            typeof(Microsoft.AspNetCore.Http.HttpContext),
+            typeof(ISqlTransactionSession),
+            typeof(DbConnection)
+        };
+        var memoryDomainLeaks = new List<string>();
+        foreach (var t in memoryDomainAndServiceTypes)
+        {
+            foreach (var bad in domainForbiddenTypes)
+            {
+                foreach (var f in t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+                {
+                    if (ContainsForbiddenType(f.FieldType, bad))
+                    {
+                        memoryDomainLeaks.Add($"{t.Name}.{f.Name}->{bad.Name}");
+                    }
+                }
+
+                foreach (var c in t.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+                {
+                    if (c.GetParameters().Any(p => ContainsForbiddenType(p.ParameterType, bad)))
+                    {
+                        memoryDomainLeaks.Add($"{t.Name}.ctor->{bad.Name}");
+                    }
+                }
+
+                foreach (var m in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+                {
+                    if (ContainsForbiddenType(m.ReturnType, bad) || m.GetParameters().Any(p => ContainsForbiddenType(p.ParameterType, bad)))
+                    {
+                        memoryDomainLeaks.Add($"{t.Name}.{m.Name}->{bad.Name}");
+                    }
+                }
+            }
+        }
+
+        ctx.AssertTrue(
+            memoryDomainAndServiceTypes.Length > 0 && memoryDomainLeaks.Count == 0,
+            memoryDomainLeaks.Count == 0
+                ? $"领域层纯净度守卫：OwnCore.Memory Domain/Services（{memoryDomainAndServiceTypes.Length} 个类型）零依赖 HttpContext、ISqlTransactionSession 与 DbConnection"
+                : "OwnCore.Memory Domain/Services 存在非法基础设施依赖: " + string.Join(", ", memoryDomainLeaks));
 
         // 3. P0-1 守卫：OwnCore.Hosting 不得向业务模块公开任何构造/修改/返回 AccessContext 的工厂入口（仅允许只读 TryGetAccessContext）
         var hostingPublicAccessContextLeak = typeof(HttpContextAccessReader).Assembly

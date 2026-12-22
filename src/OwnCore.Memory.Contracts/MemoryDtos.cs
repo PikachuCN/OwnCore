@@ -364,6 +364,9 @@ public sealed record MemoryRecallRequest
 
     [JsonPropertyName("limit")]
     public int Limit { get; init; } = 20;
+
+    [JsonPropertyName("offset")]
+    public int Offset { get; init; } = 0;
 }
 
 public sealed record MemoryRecallItemDto(
@@ -442,6 +445,9 @@ public sealed record MemoryPreviewAsPrincipalRequest
 
     [JsonPropertyName("limit")]
     public int Limit { get; init; } = 20;
+
+    [JsonPropertyName("offset")]
+    public int Offset { get; init; } = 0;
 }
 
 public sealed record MemoryPreviewAsPrincipalResponse(

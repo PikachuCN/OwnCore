@@ -29,7 +29,7 @@ public static class SystemEndpoints
         endpoints.MapGet("/api/system/health", () => Results.Ok(new
         {
             status = "ok",
-            stage = "C1.5-host-identity-calibrated"
+            stage = "C2-memory-core"
         }));
 
         endpoints.MapGet("/api/auth/antiforgery", (HttpContext httpContext, IAntiforgery antiforgery) =>

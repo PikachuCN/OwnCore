@@ -3,6 +3,7 @@
     <ProjectReference Include="..\OwnCore.Core\OwnCore.Core.csproj" />
     <ProjectReference Include="..\OwnCore.Hosting\OwnCore.Hosting.csproj" />
     <ProjectReference Include="..\OwnCore.Storage.Sqlite\OwnCore.Storage.Sqlite.csproj" />
+    <ProjectReference Include="..\OwnCore.Memory\OwnCore.Memory.csproj" />
     <!-- 仅向 Verifier 开放内部测试桥接，业务模块绝不引用 OwnCore.Host -->
     <InternalsVisibleTo Include="OwnCore.Verifier" />
   </ItemGroup>

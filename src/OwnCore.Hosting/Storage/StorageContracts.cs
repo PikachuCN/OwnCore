@@ -112,6 +112,27 @@ public interface IModuleExportParticipant
         CancellationToken ct = default);
 }
 
+/// <summary>
+/// 可选只读跨库主体引用核对接口：由模块导出器实现，在 host-identity → 业务模块恢复完成后，
+/// 由宿主只读核对模块库引用的非 Owner 全局主体是否均存在于已恢复的 host-identity.db，零硬编码业务 SQL。
+/// </summary>
+public interface IModulePrincipalReferenceReader
+{
+    string ModuleId { get; }
+
+    Task<IReadOnlySet<string>> ReadReferencedPrincipalIdsAsync(
+        IModuleReadOnlySnapshotReader snapshotReader,
+        CancellationToken ct = default);
+}
+
+/// <summary>
+/// 宿主只读实例日历时区端口（默认 UTC，供模块低精度日期边界换算使用，零跨库访问 host-identity.db）。
+/// </summary>
+public interface IHostCalendarTimezoneProvider
+{
+    Task<string> GetCalendarTimezoneAsync(CancellationToken ct = default);
+}
+
 public enum ModuleBackupLifecycleMode
 {
     EnabledLiveSnapshot,

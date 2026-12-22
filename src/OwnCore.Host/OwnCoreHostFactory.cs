@@ -13,6 +13,7 @@ using OwnCore.Host.Security;
 using OwnCore.Hosting.Modules;
 using OwnCore.Hosting.Security;
 using OwnCore.Hosting.Storage;
+using OwnCore.Memory;
 using OwnCore.Storage.Sqlite;
 
 namespace OwnCore.Host;
@@ -43,6 +44,12 @@ public sealed class OwnCoreHostOverrides
 /// </summary>
 public static class OwnCoreHostFactory
 {
+    public static IReadOnlyList<IOwnCoreModuleDescriptorProvider> CreateDefaultModules() =>
+        new IOwnCoreModuleDescriptorProvider[]
+        {
+            new MemoryModule()
+        };
+
     public static WebApplication CreateApplication(string[] args, OwnCoreHostOverrides? overrides = null)
     {
         var builder = WebApplication.CreateBuilder(args);
@@ -80,7 +87,7 @@ public static class OwnCoreHostFactory
         });
 
         // 1. 模块元数据无副作用前置校验与按已启用模块冻结宿主集中能力目录（禁用模块能力绝不进入运行目录）
-        var registeredModules = overrides?.RegisteredModules ?? Array.Empty<IOwnCoreModuleDescriptorProvider>();
+        var registeredModules = overrides?.RegisteredModules ?? CreateDefaultModules();
         var enabledFlags = options.Modules.ToDictionary(
             kv => kv.Key,
             kv => kv.Value.Enabled,
@@ -147,6 +154,7 @@ public static class OwnCoreHostFactory
                 Path.Combine(options.ResolveStateDirectory(), HostIdentityConstants.AuthDatabaseFileName),
                 new WritePauseGate()));
         builder.Services.AddSingleton<HostIdentityStore>();
+        builder.Services.AddSingleton<IHostCalendarTimezoneProvider>(sp => sp.GetRequiredService<HostIdentityStore>());
         builder.Services.AddSingleton<HostAuthStore>();
         builder.Services.AddSingleton<HostIdentityAndCredentialService>();
         builder.Services.AddSingleton<IHostPrincipalPreviewBoundsResolver, HostPrincipalPreviewBoundsResolver>();
@@ -158,6 +166,14 @@ public static class OwnCoreHostFactory
         {
             [HostIdentityConstants.ModuleId] = new HostIdentityExportParticipant()
         };
+        foreach (var module in registeredModules)
+        {
+            if (module is IMaintenanceExportModule maintenanceExport)
+            {
+                var participant = maintenanceExport.CreateMaintenanceExporter();
+                mergedExporters[module.Descriptor.ModuleId] = participant;
+            }
+        }
         if (overrides?.ExportParticipants is not null)
         {
             foreach (var kv in overrides.ExportParticipants)

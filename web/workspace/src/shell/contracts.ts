@@ -197,6 +197,7 @@ export interface MemoryRecallRequest {
   readonly factAsOfUtc?: string | null;
   readonly includeUnknownStart?: boolean;
   readonly limit?: number;
+  readonly offset?: number;
 }
 
 export interface MemoryRecallItemDto {
@@ -247,6 +248,7 @@ export interface MemoryPreviewAsPrincipalRequest {
   readonly factAsOfUtc?: string | null;
   readonly includeUnknownStart?: boolean;
   readonly limit?: number;
+  readonly offset?: number;
 }
 
 export interface MemoryPreviewAsPrincipalResponse {

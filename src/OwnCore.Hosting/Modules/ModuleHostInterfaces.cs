@@ -70,6 +70,28 @@ public interface IMaintenanceExportModule : IOwnCoreModuleDescriptorProvider
 }
 
 /// <summary>
+/// 受控维护态干净导入与快照恢复净化接口（由 Host 组合根注入目标库专属执行器，业务模块零 Storage.Sqlite / 磁盘路径依赖）。
+/// </summary>
+public interface ICleanStoreImportModule : IOwnCoreModuleDescriptorProvider
+{
+    Type CleanStoreMarkerType { get; }
+}
+
+public interface ICleanStoreImportModule<TModuleMarker> : ICleanStoreImportModule
+    where TModuleMarker : IModuleStorageMarker
+{
+    Type ICleanStoreImportModule.CleanStoreMarkerType => typeof(TModuleMarker);
+
+    IModuleExportParticipant CreateCleanStoreImporter(IModuleSqlExecutor<TModuleMarker> cleanStoreExecutor);
+
+    /// <summary>
+    /// 路径 A（纯快照恢复）校验 SHA-256 与 PRAGMA integrity_check 之后，清理瞬态运行表（如短期审批票据与幂等记录），
+    /// 确保恢复副本不继承旧审批效力且与路径 B 纯 JSON 恢复语义一致。
+    /// </summary>
+    Task SanitizeRestoredSnapshotAsync(IModuleSqlExecutor<TModuleMarker> restoredExecutor, CancellationToken ct = default);
+}
+
+/// <summary>
 /// 业务模块向宿主“身份与凭据”页提供的只读脱敏授权概览（严禁含私密正文或跨库 SQL）。
 /// </summary>
 public sealed record PrincipalModuleAuthorizationSummary(

@@ -55,6 +55,7 @@
         "dependencies": {
           "OwnCore.Core": "[1.0.0, )",
           "OwnCore.Hosting": "[1.0.0, )",
+          "OwnCore.Memory": "[1.0.0, )",
           "OwnCore.Storage.Sqlite": "[1.0.0, )"
         }
       },
@@ -62,6 +63,14 @@
         "type": "Project",
         "dependencies": {
           "OwnCore.Core": "[1.0.0, )"
+        }
+      },
+      "owncore.memory": {
+        "type": "Project",
+        "dependencies": {
+          "OwnCore.Core": "[1.0.0, )",
+          "OwnCore.Hosting": "[1.0.0, )",
+          "OwnCore.Memory.Contracts": "[1.0.0, )"
         }
       },
       "owncore.memory.contracts": {

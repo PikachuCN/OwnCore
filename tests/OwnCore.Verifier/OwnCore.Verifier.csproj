@@ -8,6 +8,7 @@
     <ProjectReference Include="..\..\src\OwnCore.Hosting\OwnCore.Hosting.csproj" />
     <ProjectReference Include="..\..\src\OwnCore.Storage.Sqlite\OwnCore.Storage.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\OwnCore.Memory.Contracts\OwnCore.Memory.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\OwnCore.Memory\OwnCore.Memory.csproj" />
     <ProjectReference Include="..\..\src\OwnCore.Host\OwnCore.Host.csproj" />
   </ItemGroup>
 </Project>

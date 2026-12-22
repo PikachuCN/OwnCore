@@ -1,0 +1,101 @@
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using OwnCore.Core.Modules;
+using OwnCore.Hosting.Modules;
+using OwnCore.Hosting.Storage;
+using OwnCore.Memory.Contracts;
+using OwnCore.Memory.Domain;
+using OwnCore.Memory.Endpoints;
+using OwnCore.Memory.Migrations;
+using OwnCore.Memory.Services;
+using OwnCore.Memory.Storage;
+
+namespace OwnCore.Memory;
+
+/// <summary>
+/// OwnCore.Memory 独立业务模块入口（纯元数据 Descriptor 零副作用；业务生命周期与禁用维护态严格分离）。
+/// </summary>
+public sealed class MemoryModule
+    : IModuleStorageDeclaration<MemoryStorageMarker>,
+      IStorageMigrationModule,
+      IServiceRegistrarModule,
+      IHttpEndpointModule,
+      IMaintenanceExportModule,
+      ICleanStoreImportModule<MemoryStorageMarker>
+{
+    private static readonly IReadOnlyList<IModuleMigration> Migrations = new IModuleMigration[]
+    {
+        new MemoryMigrationV1()
+    };
+
+    public ModuleDescriptor Descriptor { get; } = new(
+        moduleId: MemoryCapabilities.ModuleId,
+        version: "0.2.0",
+        contractVersion: "1.0",
+        dependencies: Array.Empty<ModuleDependency>(),
+        declaredFeatures: new[] { "memory.core" },
+        declaredCapabilities: MemoryCapabilities.AllDeclarations);
+
+    public IReadOnlyList<IModuleMigration> GetMigrations() => Migrations;
+
+    public void RegisterServices(IServiceCollection services, IConfiguration moduleConfig)
+    {
+        services.AddSingleton<IMemoryRepository, SqliteMemoryRepository>();
+        services.AddSingleton<SqliteMemorySpaceGrantResolver>();
+        services.AddSingleton<IMemorySpaceGrantResolver>(sp => sp.GetRequiredService<SqliteMemorySpaceGrantResolver>());
+        services.AddSingleton<IPrincipalModuleAuthorizationSummaryProvider>(sp => sp.GetRequiredService<SqliteMemorySpaceGrantResolver>());
+        services.AddSingleton<MemorySpaceService>();
+        services.AddHostedService<MemoryBootstrapHostedService>();
+    }
+
+    public void MapEndpoints(IEndpointRouteBuilder endpoints)
+    {
+        endpoints.MapMemorySpaceEndpoints();
+    }
+
+    public IModuleExportParticipant CreateMaintenanceExporter() => new MemoryExportParticipant();
+
+    public IModuleExportParticipant CreateCleanStoreImporter(IModuleSqlExecutor<MemoryStorageMarker> cleanStoreExecutor)
+    {
+        ArgumentNullException.ThrowIfNull(cleanStoreExecutor);
+        return new MemoryExportParticipant(cleanStoreExecutor);
+    }
+
+    /// <summary>
+    /// 路径 A（纯快照恢复）校验完整性后清除瞬态运行表，防止旧审批票据或幂等记录在恢复副本中复活。
+    /// </summary>
+    public async Task SanitizeRestoredSnapshotAsync(
+        IModuleSqlExecutor<MemoryStorageMarker> restoredExecutor,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(restoredExecutor);
+        await restoredExecutor.ExecuteInTransactionAsync(async (session, token) =>
+        {
+            await session.ExecuteNonQueryAsync("DELETE FROM review_confirm_tickets;", Array.Empty<SqlParam>(), token).ConfigureAwait(false);
+            await session.ExecuteNonQueryAsync("DELETE FROM idempotency_records;", Array.Empty<SqlParam>(), token).ConfigureAwait(false);
+            return 0;
+        }, ct).ConfigureAwait(false);
+
+        var repo = new SqliteMemoryRepository(restoredExecutor);
+        await repo.RebuildAllEffectiveTimelinesAsync(ct).ConfigureAwait(false);
+    }
+}
+
+/// <summary>
+/// 仅在 Memory 模块启用时由 DI 启动：在 ModuleStorageMigrationHostedService 执行 V1 迁移之后，幂等确保系统默认全员公共空间存在。
+/// </summary>
+internal sealed class MemoryBootstrapHostedService(
+    IMemoryRepository repository,
+    TimeProvider timeProvider) : IHostedLifecycleService
+{
+    public Task StartingAsync(CancellationToken cancellationToken) =>
+        repository.EnsureDefaultCommonSpaceAsync(timeProvider.GetUtcNow(), cancellationToken);
+
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}

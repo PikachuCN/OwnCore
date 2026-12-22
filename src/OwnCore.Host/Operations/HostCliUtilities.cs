@@ -522,11 +522,12 @@ public static class HostMaintenanceCli
             return 0;
         }
 
-        // full-consistent 模式下内置 host-identity 自动具备导出器；其余无导出器的物理库必然 Fail-Closed 抛出 BackupIncompleteException
+        // full-consistent 模式下内置 host-identity 与内置业务模块（如 memory）自动具备导出器；其余无导出器的物理库必然 Fail-Closed 抛出 BackupIncompleteException
+        var builtinExporters = BuiltinModuleMaintenanceRegistry.CreateBuiltinExporters();
         var (fullManifest, fullPkgDir) = await svc.CreateMigrationPackageAsync(
             options,
             modulePlan,
-            new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal),
+            builtinExporters,
             outputRoot,
             TimeSpan.FromSeconds(5),
             appVersion: appVersion,

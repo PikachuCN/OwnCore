@@ -899,80 +899,105 @@ public sealed class HostMigrationPackageService
         var restoredModules = 0;
         var restoredDisabled = 0;
         var copiedAnyDb = false;
-
-        // 先恢复 host-identity 便携身份库，再恢复各业务模块库；绝不复制任何 host-auth.db（新实例 state/ 保持空白）
-        foreach (var mod in OrderModulesHostIdentityFirst(manifest.Modules))
+        var restoredCompleted = false;
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            if (!mod.DatabaseExisted || string.IsNullOrWhiteSpace(mod.SnapshotRelativePath))
+            // 先恢复 host-identity 便携身份库，再恢复各业务模块库；绝不复制任何 host-auth.db（新实例 state/ 保持空白）
+            foreach (var mod in OrderModulesHostIdentityFirst(manifest.Modules))
             {
-                continue;
-            }
-
-            var srcSnap = ResolveContainmentPath(fullPkgDir, mod.SnapshotRelativePath);
-            var dstDb = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDir, mod.ModuleId);
-            Directory.CreateDirectory(Path.GetDirectoryName(dstDb)!);
-            File.Copy(srcSnap, dstDb, overwrite: false);
-            copiedAnyDb = true;
-
-            // 校验复制后目标库 SHA-256 与 SQLite 只读完整性
-            var copiedHash = await SqliteSingleDbBackupService.ComputeSha256HexAsync(dstDb, ct).ConfigureAwait(false);
-            if (!string.Equals(copiedHash, mod.SnapshotSha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException($"Restored snapshot SHA-256 mismatch for '{mod.ModuleId}'.");
-            }
-
-            await using (var ro = SqliteSingleDbBackupService.OpenReadOnlySnapshot(mod.ModuleId, dstDb))
-            {
-                var checks = await ro.QueryAsync(
-                    "PRAGMA integrity_check;",
-                    Array.Empty<SqlParam>(),
-                    r => r.GetString(0),
-                    ct).ConfigureAwait(false);
-                if (checks.Count != 1 || !string.Equals(checks[0], "ok", StringComparison.OrdinalIgnoreCase))
+                ct.ThrowIfCancellationRequested();
+                if (!mod.DatabaseExisted || string.IsNullOrWhiteSpace(mod.SnapshotRelativePath))
                 {
-                    throw new InvalidOperationException(
-                        $"SQLite PRAGMA integrity_check failed on restored snapshot '{mod.ModuleId}': {string.Join("; ", checks)}");
+                    continue;
+                }
+
+                var srcSnap = ResolveContainmentPath(fullPkgDir, mod.SnapshotRelativePath);
+                var dstDb = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDir, mod.ModuleId);
+                Directory.CreateDirectory(Path.GetDirectoryName(dstDb)!);
+                File.Copy(srcSnap, dstDb, overwrite: false);
+                copiedAnyDb = true;
+
+                // 校验复制后目标库 SHA-256 与 SQLite 只读完整性
+                var copiedHash = await SqliteSingleDbBackupService.ComputeSha256HexAsync(dstDb, ct).ConfigureAwait(false);
+                if (!string.Equals(copiedHash, mod.SnapshotSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException($"Restored snapshot SHA-256 mismatch for '{mod.ModuleId}'.");
+                }
+
+                await using (var ro = SqliteSingleDbBackupService.OpenReadOnlySnapshot(mod.ModuleId, dstDb))
+                {
+                    var checks = await ro.QueryAsync(
+                        "PRAGMA integrity_check;",
+                        Array.Empty<SqlParam>(),
+                        r => r.GetString(0),
+                        ct).ConfigureAwait(false);
+                    if (checks.Count != 1 || !string.Equals(checks[0], "ok", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(
+                            $"SQLite PRAGMA integrity_check failed on restored snapshot '{mod.ModuleId}': {string.Join("; ", checks)}");
+                    }
+                }
+
+                if (string.Equals(mod.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal))
+                {
+                    var restoredSourceInstanceId = await HostIdentityLifecycleGuard
+                        .ValidateHostIdentityDatabaseFileAsync(
+                            dstDb,
+                            expectedSourceInstanceId: null,
+                            dataDir,
+                            stateDir,
+                            Array.Empty<string>(),
+                            allowWalStagingCopy: false,
+                            ct: ct)
+                        .ConfigureAwait(false);
+                    HostIdentityLifecycleGuard.WriteDataIdentityMarkerAtomic(
+                        dataDir,
+                        restoredSourceInstanceId,
+                        "snapshot-restore",
+                        DateTimeOffset.UtcNow);
+                }
+                else
+                {
+                    // 校验完原样快照后清理瞬态运行表（如短期审批票据与幂等表），确保旧审批票据绝不复活
+                    await BuiltinModuleMaintenanceRegistry
+                        .SanitizeBuiltinRestoredSnapshotIfSupportedAsync(mod.ModuleId, dstDb, ct)
+                        .ConfigureAwait(false);
+                }
+
+                restoredModules++;
+                if (!mod.Enabled)
+                {
+                    restoredDisabled++;
                 }
             }
 
-            if (string.Equals(mod.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal))
-            {
-                var restoredSourceInstanceId = await HostIdentityLifecycleGuard
-                    .ValidateHostIdentityDatabaseFileAsync(
-                        dstDb,
-                        expectedSourceInstanceId: null,
-                        dataDir,
-                        stateDir,
-                        Array.Empty<string>(),
-                        allowWalStagingCopy: false,
-                        ct: ct)
-                    .ConfigureAwait(false);
-                HostIdentityLifecycleGuard.WriteDataIdentityMarkerAtomic(
-                    dataDir,
-                    restoredSourceInstanceId,
-                    "snapshot-restore",
-                    DateTimeOffset.UtcNow);
-            }
+            // 跨库主体引用核对（host-identity -> 业务模块）：缺主体或引用错配 Fail-Closed 拒绝
+            await ValidateCrossDbPrincipalReferencesAsync(dataDir, manifest.Modules, ct).ConfigureAwait(false);
 
-            restoredModules++;
-            if (!mod.Enabled)
+            var restoredAttachments = await RestoreAttachmentsAsync(fullPkgDir, attachmentsDir, manifest.Attachments, ct).ConfigureAwait(false);
+            await WriteRestoredInstanceConfigAsync(fullPkgDir, targetRoot, targetInstanceName, manifest, ct).ConfigureAwait(false);
+            restoredCompleted = true;
+
+            return new MigrationRestoreResult(
+                RestoreMode: "snapshot-only",
+                PackageId: manifest.PackageId,
+                TargetInstanceRoot: targetRoot,
+                RestoredModuleCount: restoredModules,
+                RestoredDisabledModuleCount: restoredDisabled,
+                RestoredAttachmentCount: restoredAttachments,
+                CopiedAnySqliteDatabaseFile: copiedAnyDb);
+        }
+        finally
+        {
+            if (!restoredCompleted)
             {
-                restoredDisabled++;
+                var partialConfig = Path.Combine(targetRoot, "owncore.json");
+                if (File.Exists(partialConfig))
+                {
+                    try { File.Delete(partialConfig); } catch { /* ignore */ }
+                }
             }
         }
-
-        var restoredAttachments = await RestoreAttachmentsAsync(fullPkgDir, attachmentsDir, manifest.Attachments, ct).ConfigureAwait(false);
-        await WriteRestoredInstanceConfigAsync(fullPkgDir, targetRoot, targetInstanceName, manifest, ct).ConfigureAwait(false);
-
-        return new MigrationRestoreResult(
-            RestoreMode: "snapshot-only",
-            PackageId: manifest.PackageId,
-            TargetInstanceRoot: targetRoot,
-            RestoredModuleCount: restoredModules,
-            RestoredDisabledModuleCount: restoredDisabled,
-            RestoredAttachmentCount: restoredAttachments,
-            CopiedAnySqliteDatabaseFile: copiedAnyDb);
     }
 
     /// <summary>
@@ -1035,12 +1060,8 @@ public sealed class HostMigrationPackageService
                 }
                 else
                 {
-                    if (createCleanStoreImporterForModule is null)
-                    {
-                        throw new InvalidOperationException($"No JSON importer provided for module '{mod.ModuleId}'.");
-                    }
-
-                    importer = createCleanStoreImporterForModule(mod.ModuleId, targetDbPath)
+                    importer = createCleanStoreImporterForModule?.Invoke(mod.ModuleId, targetDbPath)
+                        ?? BuiltinModuleMaintenanceRegistry.TryCreateBuiltinCleanStoreImporter(mod.ModuleId, targetDbPath)
                         ?? throw new InvalidOperationException($"No JSON importer provided for module '{mod.ModuleId}'.");
                 }
 
@@ -1079,6 +1100,9 @@ public sealed class HostMigrationPackageService
                     restoredDisabled++;
                 }
             }
+
+            // 跨库主体引用核对（host-identity -> 业务模块）：缺主体或引用错配 Fail-Closed 拒绝
+            await ValidateCrossDbPrincipalReferencesAsync(dataDir, manifest.Modules, ct).ConfigureAwait(false);
 
             var restoredAttachments = await RestoreAttachmentsAsync(fullPkgDir, attachmentsDir, manifest.Attachments, ct).ConfigureAwait(false);
             await WriteRestoredInstanceConfigAsync(fullPkgDir, targetRoot, targetInstanceName, manifest, ct).ConfigureAwait(false);
@@ -1355,6 +1379,61 @@ public sealed class HostMigrationPackageService
 
     private static IEnumerable<MigrationModuleEntry> OrderModulesHostIdentityFirst(IReadOnlyList<MigrationModuleEntry> modules) =>
         modules.OrderBy(m => string.Equals(m.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal) ? 0 : 1);
+
+    private static async Task ValidateCrossDbPrincipalReferencesAsync(
+        string restoredDataDir,
+        IReadOnlyList<MigrationModuleEntry> modules,
+        CancellationToken ct)
+    {
+        var identityDbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(restoredDataDir, HostIdentityConstants.ModuleId);
+        if (!File.Exists(identityDbPath))
+        {
+            return;
+        }
+
+        HashSet<string> knownPrincipals;
+        await using (var idReader = SqliteSingleDbBackupService.OpenReadOnlySnapshot(HostIdentityConstants.ModuleId, identityDbPath))
+        {
+            var ids = await idReader.QueryAsync(
+                "SELECT principal_id FROM identities;",
+                Array.Empty<SqlParam>(),
+                r => r.GetString(0),
+                ct).ConfigureAwait(false);
+            knownPrincipals = new HashSet<string>(ids, StringComparer.Ordinal);
+        }
+
+        foreach (var mod in modules)
+        {
+            if (!mod.DatabaseExisted || string.Equals(mod.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var refReader = BuiltinModuleMaintenanceRegistry.TryCreatePrincipalReferenceReader(mod.ModuleId);
+            if (refReader is null)
+            {
+                continue;
+            }
+
+            var modDbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(restoredDataDir, mod.ModuleId);
+            if (!File.Exists(modDbPath))
+            {
+                continue;
+            }
+
+            await using var modReader = SqliteSingleDbBackupService.OpenReadOnlySnapshot(mod.ModuleId, modDbPath);
+            var referenced = await refReader.ReadReferencedPrincipalIdsAsync(modReader, ct).ConfigureAwait(false);
+            var missing = referenced
+                .Where(pid => !knownPrincipals.Contains(pid))
+                .OrderBy(pid => pid, StringComparer.Ordinal)
+                .ToArray();
+            if (missing.Length > 0)
+            {
+                throw new InvalidOperationException(
+                    $"Cross-database principal reference mismatch during restore: module '{mod.ModuleId}' references principal(s) not present in restored host-identity.db: {string.Join(", ", missing)}.");
+            }
+        }
+    }
 
     private static void ValidatePortableBackupSourceIsolation(
         string sourceDataDir,

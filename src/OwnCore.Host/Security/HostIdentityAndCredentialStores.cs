@@ -479,7 +479,7 @@ internal static class HostIdentitySerializationHelpers
 /// <summary>
 /// Host 内置便携身份持久化存储（复用 OwnCore.Storage.Sqlite 强类型执行器，共享停写栅栏）。
 /// </summary>
-public sealed class HostIdentityStore
+public sealed class HostIdentityStore : IHostCalendarTimezoneProvider
 {
     public static readonly IReadOnlyList<IModuleMigration> Migrations = new IModuleMigration[]
     {
@@ -576,6 +576,31 @@ public sealed class HostIdentityStore
         return string.IsNullOrWhiteSpace(Convert.ToString(value))
             ? HostIdentityConstants.DefaultCalendarTimezone
             : Convert.ToString(value)!;
+    }
+
+    public Task SetCalendarTimezoneAsync(string timezoneId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(timezoneId))
+        {
+            throw new ArgumentException("Calendar timezone cannot be empty.", nameof(timezoneId));
+        }
+
+        var nowIso = _timeProvider.GetUtcNow().ToUniversalTime().ToString("O");
+        return _sql.ExecuteInTransactionAsync(async (session, token) =>
+        {
+            await session.ExecuteNonQueryAsync("""
+                INSERT INTO instance_meta (meta_key, meta_value, updated_at_utc) VALUES (@k, @v, @t)
+                ON CONFLICT(meta_key) DO UPDATE SET meta_value = excluded.meta_value, updated_at_utc = excluded.updated_at_utc;
+                """,
+                new[]
+                {
+                    new SqlParam("@k", HostIdentityConstants.CalendarTimezoneMetaKey),
+                    new SqlParam("@v", timezoneId.Trim()),
+                    new SqlParam("@t", nowIso)
+                },
+                token).ConfigureAwait(false);
+            return 0;
+        }, ct);
     }
 
     public Task<IReadOnlyList<HostIdentityRecord>> ListIdentitiesAsync(CancellationToken ct = default) =>
