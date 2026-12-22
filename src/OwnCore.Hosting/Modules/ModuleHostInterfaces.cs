@@ -68,3 +68,24 @@ public interface IMaintenanceExportModule : IOwnCoreModuleDescriptorProvider
 {
     IModuleExportParticipant CreateMaintenanceExporter();
 }
+
+/// <summary>
+/// 业务模块向宿主“身份与凭据”页提供的只读脱敏授权概览（严禁含私密正文或跨库 SQL）。
+/// </summary>
+public sealed record PrincipalModuleAuthorizationSummary(
+    string ModuleId,
+    int ActiveGrantCount,
+    string? SummaryLabel = null);
+
+/// <summary>
+/// 可选 ISP 只读授权概览端口：由已启用业务模块在自身 DI 中注册，供宿主在零跨库前提下聚合主体授权计数。
+/// 模块禁用时不注册该端口，宿主直接按禁用状态展示。
+/// </summary>
+public interface IPrincipalModuleAuthorizationSummaryProvider
+{
+    string ModuleId { get; }
+
+    Task<IReadOnlyDictionary<string, PrincipalModuleAuthorizationSummary>> GetSummariesByPrincipalAsync(
+        IReadOnlyCollection<string> principalIds,
+        CancellationToken ct = default);
+}

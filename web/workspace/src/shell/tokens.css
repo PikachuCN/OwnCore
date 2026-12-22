@@ -16,6 +16,8 @@
 
   --oc-danger: #a63d3d;
   --oc-danger-soft: #f9e8e8;
+  --oc-warn: #8c5a14;
+  --oc-warn-soft: #fbf0db;
   --oc-success: #3f6f52;
   --oc-success-soft: #e7f2eb;
 
@@ -37,7 +39,12 @@
   --oc-shadow-sm: 0 1px 2px rgba(43, 38, 34, 0.05);
   --oc-shadow-md: 0 8px 24px rgba(43, 38, 34, 0.06);
 
-  --oc-max-width: 960px;
+  /* 语义宽屏响应 Token（表单 / 普通内容 / 双栏工作区 / 并排对比） */
+  --oc-width-form: 560px;
+  --oc-width-content: 960px;
+  --oc-width-workspace: 1180px;
+  --oc-width-diff: 1280px;
+  --oc-max-width: var(--oc-width-content);
 }
 
 *,

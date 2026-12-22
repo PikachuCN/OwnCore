@@ -116,6 +116,25 @@ public static class HostAuthAndStaticSuite
                 ct);
     }
 
+    private sealed class VerifierNotesSummaryProvider : IPrincipalModuleAuthorizationSummaryProvider
+    {
+        public string ModuleId => "verifier-notes";
+
+        public Task<IReadOnlyDictionary<string, PrincipalModuleAuthorizationSummary>> GetSummariesByPrincipalAsync(
+            IReadOnlyCollection<string> principalIds,
+            CancellationToken ct = default)
+        {
+            IReadOnlyDictionary<string, PrincipalModuleAuthorizationSummary> map = principalIds.ToDictionary(
+                id => id,
+                id => new PrincipalModuleAuthorizationSummary(
+                    ModuleId,
+                    ActiveGrantCount: id == OwnCoreAuthConstants.OwnerPrincipalId ? 2 : 1,
+                    SummaryLabel: "verifier-notes-active"),
+                StringComparer.Ordinal);
+            return Task.FromResult(map);
+        }
+    }
+
     private sealed class VerifierNotesModule(IReadOnlyList<IModuleMigration> migrations)
         : IModuleStorageDeclaration<VerifierNotesStorageMarker>,
           IStorageMigrationModule,
@@ -143,6 +162,7 @@ public static class HostAuthAndStaticSuite
         {
             RegisterServicesCalls++;
             services.AddSingleton<VerifierNotesRepository>();
+            services.AddSingleton<IPrincipalModuleAuthorizationSummaryProvider, VerifierNotesSummaryProvider>();
         }
 
         public IReadOnlyList<IModuleMigration> GetMigrations()
@@ -184,6 +204,27 @@ public static class HostAuthAndStaticSuite
 
                 var items = await repo.ListAsync(ct).ConfigureAwait(false);
                 return Results.Ok(new { items });
+            });
+
+            endpoints.MapGet("/api/verifier-notes/resources/{resourceId}", (string resourceId, HttpContext httpContext) =>
+            {
+                EndpointInvocationCount++;
+                if (!HttpContextAccessReader.TryGetAccessContext(httpContext, out var access) || access is null)
+                {
+                    return Results.Json(new { errorCode = "UNAUTHENTICATED" }, statusCode: StatusCodes.Status401Unauthorized);
+                }
+
+                if (!access.HasCapability("verifier-notes.read"))
+                {
+                    return Results.Json(new { errorCode = "FORBIDDEN_CAPABILITY" }, statusCode: StatusCodes.Status403Forbidden);
+                }
+
+                if (!access.AllowsResource(resourceId))
+                {
+                    return Results.Json(new { errorCode = "FORBIDDEN_RESOURCE" }, statusCode: StatusCodes.Status403Forbidden);
+                }
+
+                return Results.Ok(new { resourceId, principalId = access.Principal.PrincipalId });
             });
         }
     }
@@ -521,6 +562,9 @@ public static class HostAuthAndStaticSuite
 
         // 5. 真实 Host 启用模块强类型存储绑定、建库迁移、重启幂等、迁移失败阻断业务与禁用重启保库
         await VerifyEnabledModuleStorageLifecycleAsync(ctx, distDir);
+
+        // 6. C1 真实宿主身份与多凭据全链路：实时能力/资源交集、双凭据独立撤销、轮换、过期、全局禁用、越权/CSRF/防回退与零模块管理
+        await VerifyHostIdentityAndMultiCredentialAsync(ctx, distDir);
     }
 
     private static async Task VerifyEnabledModuleStorageLifecycleAsync(VerifierContext ctx, string distDir)
@@ -952,6 +996,473 @@ public static class HostAuthAndStaticSuite
         {
             Environment.SetEnvironmentVariable("OwnCore__Network__BindAddress", savedEnv);
             Environment.SetEnvironmentVariable("OwnCore__Network__AllowContainerWildcardBind", savedAllowEnv);
+            VerifierContext.SafeDeleteMarkedTempDirectory(ctx.RepoRoot, tempDir);
+        }
+    }
+
+    private static async Task VerifyHostIdentityAndMultiCredentialAsync(VerifierContext ctx, string distDir)
+    {
+        var tempDir = VerifierContext.CreateMarkedTempDirectory(ctx.RepoRoot, "host-c1-id");
+        const string ownerSecret = "c1-verifier-owner-unlock-secret-778899";
+        var dataDir = Path.Combine(tempDir, "data");
+        var stateDir = Path.Combine(tempDir, "state");
+        var backupDir = Path.Combine(tempDir, "backups");
+        var logDir = Path.Combine(tempDir, "logs");
+
+        var fakeClock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 22, 10, 0, 0, TimeSpan.Zero));
+        var leakedTokenWatchList = new List<string> { ownerSecret };
+        string cred1Token;
+        string cred2Token;
+        string cred3Token;
+        string cred3RotToken;
+        string cred4Token;
+        string agentId;
+
+        OwnCoreOptions BuildC1Options(bool notesEnabled) => new()
+        {
+            InstanceName = "c1-identity-verifier",
+            DataDirectory = dataDir,
+            StateDirectory = stateDir,
+            BackupDirectory = backupDir,
+            StaticWorkspaceDirectory = distDir,
+            Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0, AllowContainerWildcardBind = false },
+            Security = new SecurityOptions { EnableRestrictedTestTokens = false, SessionLifetimeMinutes = 120 },
+            Logging = new LoggingOptions { EnableFileLogging = true, LogDirectory = logDir, MinimumLevel = "Information" },
+            Modules = new Dictionary<string, ModuleToggleOptions>(StringComparer.Ordinal)
+            {
+                ["verifier-notes"] = new() { Enabled = notesEnabled },
+                ["verifier-never-enabled"] = new() { Enabled = false }
+            }
+        };
+
+        var creds = new RuntimeCredentials(ownerSecret, null, null, restrictedTestTokensEnabled: false);
+
+        try
+        {
+            // Host #1：启用 verifier-notes + 禁用 verifier-never-enabled
+            await using (var app1 = OwnCoreHostFactory.CreateApplication(
+                Array.Empty<string>(),
+                new OwnCoreHostOverrides
+                {
+                    Options = BuildC1Options(notesEnabled: true),
+                    Credentials = creds,
+                    RegisteredModules = new IOwnCoreModuleDescriptorProvider[]
+                    {
+                        new VerifierNotesModule(new IModuleMigration[] { new VerifierNotesMigrationV1() }),
+                        new VerifierNeverEnabledModule()
+                    },
+                    TimeProvider = fakeClock
+                }))
+            {
+                await app1.StartAsync();
+                try
+                {
+                    ctx.AssertTrue(
+                        File.Exists(Path.Combine(dataDir, "host-identity", "host-identity.db"))
+                        && File.Exists(Path.Combine(stateDir, "host-auth.db")),
+                        "C1 存储分离：启动期在 data/host-identity/host-identity.db 与 state/host-auth.db 分别落盘建库");
+
+                    var baseUri = new Uri(app1.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
+                    using var plainClient = new HttpClient { BaseAddress = baseUri };
+
+                    var cookieJar = new CookieContainer();
+                    using var ownerHandler = new HttpClientHandler { CookieContainer = cookieJar, UseCookies = true };
+                    using var ownerClient = new HttpClient(ownerHandler) { BaseAddress = baseUri };
+
+                    // 1. 匿名访问 /api/host/identities -> 401
+                    var anonIdRes = await plainClient.GetAsync("/api/host/identities");
+                    ctx.AssertEqual(HttpStatusCode.Unauthorized, anonIdRes.StatusCode, "C1 匿名访问 /api/host/identities 返回 401");
+
+                    // 2. Owner 登录并验证 CSRF 防护 + 目录仅含真实启用能力
+                    var csrfInit = (await ownerClient.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery")).GetProperty("requestToken").GetString()!;
+                    using (var unlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock")
+                    {
+                        Content = JsonContent.Create(new { credential = ownerSecret })
+                    })
+                    {
+                        unlockReq.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrfInit);
+                        var unlockRes = await ownerClient.SendAsync(unlockReq);
+                        ctx.AssertEqual(HttpStatusCode.OK, unlockRes.StatusCode, "C1 Owner 解锁成功");
+                    }
+
+                    var ownerCookieHeader = cookieJar.GetCookieHeader(baseUri);
+                    var csrfToken = (await ownerClient.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery")).GetProperty("requestToken").GetString()!;
+
+                    // 缺少 CSRF 创建 Agent -> 403 ANTIFORGERY_FAILED
+                    var noCsrfCreate = await ownerClient.PostAsJsonAsync("/api/host/identities", new
+                    {
+                        displayName = "NoCsrfAgent",
+                        allowedCapabilities = new[] { "system.capabilities.read" }
+                    });
+                    var noCsrfCreateBody = await noCsrfCreate.Content.ReadAsStringAsync();
+                    ctx.AssertTrue(
+                        noCsrfCreate.StatusCode == HttpStatusCode.Forbidden
+                        && noCsrfCreateBody.Contains("ANTIFORGERY_FAILED", StringComparison.Ordinal),
+                        "C1 CSRF 防护：Owner Cookie 写 /api/host/identities 缺 X-CSRF-TOKEN 返回 403 ANTIFORGERY_FAILED");
+
+                    // 初始列表：含 owner:primary、sourceInstanceId、仅含真实已启用 Agent 可授能力（零 memory.* / 禁用模块 / Owner 专属）
+                    var initListRes = await ownerClient.GetAsync("/api/host/identities");
+                    ctx.AssertEqual(HttpStatusCode.OK, initListRes.StatusCode, "C1 Owner 查询 /api/host/identities 返回 200");
+                    ctx.AssertTrue(
+                        initListRes.Headers.CacheControl?.NoStore == true,
+                        "C1 安全响应头：/api/host/identities 返回 Cache-Control: no-store");
+                    var initListJson = await initListRes.Content.ReadFromJsonAsync<JsonElement>();
+                    var sourceInstanceId = initListJson.GetProperty("sourceInstanceId").GetString()!;
+                    var availCaps = initListJson.GetProperty("availableAgentCapabilities").EnumerateArray().Select(e => e.GetString()!).ToArray();
+                    ctx.AssertTrue(
+                        sourceInstanceId.StartsWith("inst_", StringComparison.Ordinal)
+                        && initListJson.GetProperty("calendarTimezone").GetString() == "UTC"
+                        && availCaps.Contains("system.capabilities.read")
+                        && availCaps.Contains("verifier-notes.read")
+                        && !availCaps.Contains("system.identities.manage")
+                        && !availCaps.Contains("system.backup.execute")
+                        && !availCaps.Contains("verifier-notes.admin")
+                        && !availCaps.Contains("verifier-never-enabled.read")
+                        && !availCaps.Any(c => c.StartsWith("memory.", StringComparison.Ordinal)),
+                        "C1 真实能力目录：仅开放已启用 Agent 可授能力，严禁硬编码 memory.*、禁用模块或 Owner 专属能力");
+
+                    // 3. 负向校验：未映射字段(400)、禁用模块能力/未知能力/Owner专属能力/重复能力/重复资源(422) 全部 Fail-Closed
+                    async Task<HttpResponseMessage> OwnerJsonAsync(HttpMethod method, string path, object? body)
+                    {
+                        using var req = new HttpRequestMessage(method, path);
+                        req.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrfToken);
+                        if (body is not null)
+                        {
+                            req.Content = JsonContent.Create(body);
+                        }
+                        return await ownerClient.SendAsync(req);
+                    }
+
+                    var unmappedRes = await OwnerJsonAsync(HttpMethod.Post, "/api/host/identities", new
+                    {
+                        displayName = "BadUnmapped",
+                        allowedCapabilities = new[] { "system.capabilities.read" },
+                        unexpectedField = true
+                    });
+                    ctx.AssertEqual(HttpStatusCode.BadRequest, unmappedRes.StatusCode, "C1 严格 JSON：未知字段返回 400 Fail-Closed");
+
+                    var badPayloads = new (string Label, HttpStatusCode ExpectedStatus, object Payload)[]
+                    {
+                        ("禁用模块能力", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad1", allowedCapabilities = new[] { "verifier-never-enabled.read" } }),
+                        ("未注册 memory.* 能力", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad2", allowedCapabilities = new[] { "memory.read" } }),
+                        ("Owner 专属 system.identities.manage", HttpStatusCode.Forbidden, new { displayName = "Bad3", allowedCapabilities = new[] { "system.identities.manage" } }),
+                        ("Owner 专属 verifier-notes.admin", HttpStatusCode.Forbidden, new { displayName = "Bad4", allowedCapabilities = new[] { "verifier-notes.admin" } }),
+                        ("重复能力项", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad5", allowedCapabilities = new[] { "system.capabilities.read", "system.capabilities.read" } }),
+                        ("重复资源 ID", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad6", allowedCapabilities = new[] { "system.capabilities.read" }, allowedResourceIds = new[] { "res_a", "res_a" } }),
+                        ("非法空白资源 ID", HttpStatusCode.UnprocessableEntity, new { displayName = "Bad7", allowedCapabilities = new[] { "system.capabilities.read" }, allowedResourceIds = new[] { "bad space" } })
+                    };
+                    foreach (var (label, expectedStatus, payload) in badPayloads)
+                    {
+                        var badRes = await OwnerJsonAsync(HttpMethod.Post, "/api/host/identities", payload);
+                        ctx.AssertEqual(expectedStatus, badRes.StatusCode, $"C1 能力/资源校验 Fail-Closed 拒绝：{label}");
+                    }
+
+                    // 4. 创建 Agent + 验证 ISP 模块授权概览聚合
+                    var createAgentRes = await OwnerJsonAsync(HttpMethod.Post, "/api/host/identities", new
+                    {
+                        displayName = "Verifier Agent Alpha",
+                        roleTag = "automation",
+                        allowedCapabilities = new[] { "system.capabilities.read", "verifier-notes.read" },
+                        allowedResourceIds = new[] { "res_a", "res_b" }
+                    });
+                    ctx.AssertEqual(HttpStatusCode.Created, createAgentRes.StatusCode, "C1 创建 Agent 身份返回 201");
+                    var createdAgentJson = await createAgentRes.Content.ReadFromJsonAsync<JsonElement>();
+                    agentId = createdAgentJson.GetProperty("principalId").GetString()!;
+                    ctx.AssertTrue(agentId.StartsWith("agt_", StringComparison.Ordinal), "C1 Agent ID 符合 agt_<hex> 规范");
+
+                    var listAfterCreate = await ownerClient.GetFromJsonAsync<JsonElement>("/api/host/identities");
+                    var agentEntry = listAfterCreate.GetProperty("identities").EnumerateArray()
+                        .First(i => i.GetProperty("principalId").GetString() == agentId);
+                    var modSummaries = agentEntry.GetProperty("moduleAuthorizationSummaries").EnumerateArray().ToArray();
+                    ctx.AssertTrue(
+                        modSummaries.Any(m => m.GetProperty("moduleId").GetString() == "verifier-notes"
+                                              && m.GetProperty("enabled").GetBoolean()
+                                              && m.GetProperty("activeGrantCount").GetInt32() == 1)
+                        && modSummaries.Any(m => m.GetProperty("moduleId").GetString() == "verifier-never-enabled"
+                                                 && !m.GetProperty("enabled").GetBoolean()),
+                        "C1 ISP 模块授权概览：已启用模块聚合只读计数，禁用模块明确标为 disabled");
+
+                    // 5. 为同一 Agent 签发两把独立凭据（cred1 收窄资源 [res_a]；cred2 收窄能力 [system.capabilities.read] 且带 10 分钟过期）
+                    // 先验负例：凭据能力超出 Agent 范围或资源超出 Agent 范围被拒
+                    var widenCapRes = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{agentId}/credentials", new
+                    {
+                        label = "bad-widen-cap",
+                        capabilityCeiling = new[] { "system.identities.manage" }
+                    });
+                    ctx.AssertEqual(HttpStatusCode.Forbidden, widenCapRes.StatusCode, "C1 凭据上限守卫：拒绝 Owner 专属能力 (403)");
+
+                    var widenResRes = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{agentId}/credentials", new
+                    {
+                        label = "bad-widen-res",
+                        capabilityCeiling = new[] { "system.capabilities.read" },
+                        resourceScopeIds = new[] { "res_c_outside" }
+                    });
+                    ctx.AssertEqual(HttpStatusCode.UnprocessableEntity, widenResRes.StatusCode, "C1 凭据资源守卫：拒绝超出 Agent 资源范围的 resourceScopeIds");
+
+                    var cred1Res = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{agentId}/credentials", new
+                    {
+                        label = "cli-primary",
+                        capabilityCeiling = new[] { "system.capabilities.read", "verifier-notes.read" },
+                        resourceScopeIds = new[] { "res_a" }
+                    });
+                    ctx.AssertEqual(HttpStatusCode.Created, cred1Res.StatusCode, "C1 签发凭据 #1 返回 201");
+                    var cred1Json = await cred1Res.Content.ReadFromJsonAsync<JsonElement>();
+                    cred1Token = cred1Json.GetProperty("plainTextTokenOnce").GetString()!;
+                    leakedTokenWatchList.Add(cred1Token);
+                    ctx.AssertTrue(
+                        cred1Token.StartsWith("oc_agt_", StringComparison.Ordinal) && cred1Token.Length == 71,
+                        "C1 凭据格式：签发返回 256-bit 随机 oc_agt_<64hex> 明文 Token");
+
+                    var cred2Expires = fakeClock.GetUtcNow().AddMinutes(10);
+                    var cred2Res = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{agentId}/credentials", new
+                    {
+                        label = "ci-short",
+                        capabilityCeiling = new[] { "system.capabilities.read" },
+                        expiresAtUtc = cred2Expires
+                    });
+                    ctx.AssertEqual(HttpStatusCode.Created, cred2Res.StatusCode, "C1 签发凭据 #2（带过期）返回 201");
+                    var cred2Json = await cred2Res.Content.ReadFromJsonAsync<JsonElement>();
+                    cred2Token = cred2Json.GetProperty("plainTextTokenOnce").GetString()!;
+                    leakedTokenWatchList.Add(cred2Token);
+
+                    // 确认 GET /api/host/identities 绝不再返回任何明文 Token
+                    var listRawAfterIssue = await (await ownerClient.GetAsync("/api/host/identities")).Content.ReadAsStringAsync();
+                    ctx.AssertTrue(
+                        !listRawAfterIssue.Contains(cred1Token, StringComparison.Ordinal)
+                        && !listRawAfterIssue.Contains(cred2Token, StringComparison.Ordinal),
+                        "C1 一次性明文守卫：GET /api/host/identities 响应体绝不再出现任何明文 Token");
+
+                    // 6. 实时能力与资源范围交集 + 越权 403 验证
+                    async Task<HttpResponseMessage> SendWithBearerAsync(HttpMethod method, string path, string token, string? cookieHeader = null)
+                    {
+                        using var req = new HttpRequestMessage(method, path);
+                        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                        if (!string.IsNullOrEmpty(cookieHeader))
+                        {
+                            req.Headers.Add("Cookie", cookieHeader);
+                        }
+                        return await plainClient.SendAsync(req);
+                    }
+
+                    var c1CapsRes = await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred1Token);
+                    var c1CapsJson = await c1CapsRes.Content.ReadFromJsonAsync<JsonElement>();
+                    var c1Granted = c1CapsJson.GetProperty("grantedCapabilities").EnumerateArray().Select(e => e.GetString()!).ToArray();
+                    var c1ResIds = c1CapsJson.GetProperty("allowedResourceIds").EnumerateArray().Select(e => e.GetString()!).ToArray();
+                    ctx.AssertTrue(
+                        c1CapsRes.StatusCode == HttpStatusCode.OK
+                        && c1CapsJson.GetProperty("principalKind").GetString() == "Agent"
+                        && c1CapsJson.GetProperty("principalId").GetString() == agentId
+                        && c1CapsJson.GetProperty("allowAllOwnedResources").GetBoolean() == false
+                        && c1Granted.SequenceEqual(new[] { "system.capabilities.read", "verifier-notes.read" })
+                        && c1ResIds.SequenceEqual(new[] { "res_a" }),
+                        "C1 凭据 #1 实时交集：能力与资源范围精确收窄为 [res_a]");
+
+                    ctx.AssertEqual(HttpStatusCode.OK, (await SendWithBearerAsync(HttpMethod.Get, "/api/verifier-notes/resources/res_a", cred1Token)).StatusCode,
+                        "C1 凭据 #1 访问授权内资源 res_a 返回 200");
+                    ctx.AssertEqual(HttpStatusCode.Forbidden, (await SendWithBearerAsync(HttpMethod.Get, "/api/verifier-notes/resources/res_b", cred1Token)).StatusCode,
+                        "C1 凭据 #1 访问被凭据收窄排除的资源 res_b 返回 403");
+                    ctx.AssertEqual(HttpStatusCode.Forbidden, (await SendWithBearerAsync(HttpMethod.Get, "/api/host/identities", cred1Token)).StatusCode,
+                        "C1 越权阻断：Agent 凭据 #1 访问 /api/host/identities 返回 403");
+                    ctx.AssertEqual(HttpStatusCode.Forbidden, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/diagnostics", cred1Token)).StatusCode,
+                        "C1 越权阻断：Agent 凭据 #1 访问 /api/system/diagnostics 返回 403");
+
+                    var c2CapsRes = await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred2Token);
+                    var c2CapsJson = await c2CapsRes.Content.ReadFromJsonAsync<JsonElement>();
+                    ctx.AssertTrue(
+                        c2CapsRes.StatusCode == HttpStatusCode.OK
+                        && c2CapsJson.GetProperty("grantedCapabilities").EnumerateArray().Select(e => e.GetString()!).SequenceEqual(new[] { "system.capabilities.read" })
+                        && c2CapsJson.GetProperty("allowedResourceIds").EnumerateArray().Select(e => e.GetString()!).SequenceEqual(new[] { "res_a", "res_b" }),
+                        "C1 凭据 #2 实时交集：能力收窄为仅 system.capabilities.read，资源继承身份范围 [res_a, res_b]");
+                    ctx.AssertEqual(HttpStatusCode.Forbidden, (await SendWithBearerAsync(HttpMethod.Get, "/api/verifier-notes/resources/res_a", cred2Token)).StatusCode,
+                        "C1 凭据 #2 能力越权阻断：缺少 verifier-notes.read 返回 403");
+
+                    // 7. 实时收窄 Agent 身份资源范围 -> 无需重新签发，立即作用于已签发凭据 #1
+                    var narrowAgentRes = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{agentId}", new
+                    {
+                        allowedResourceIds = new[] { "res_b" }
+                    });
+                    ctx.AssertEqual(HttpStatusCode.OK, narrowAgentRes.StatusCode, "C1 PATCH 收窄 Agent 资源范围为 [res_b]");
+                    ctx.AssertEqual(HttpStatusCode.Forbidden, (await SendWithBearerAsync(HttpMethod.Get, "/api/verifier-notes/resources/res_a", cred1Token)).StatusCode,
+                        "C1 实时交集生效：Agent 移除 res_a 后，原凭据 #1 立即失去 res_a 权限 (403)");
+                    var restoreAgentRes = await OwnerJsonAsync(HttpMethod.Patch, $"/api/host/identities/{agentId}", new
+                    {
+                        allowedResourceIds = new[] { "res_a", "res_b" }
+                    });
+                    ctx.AssertEqual(HttpStatusCode.OK, restoreAgentRes.StatusCode, "C1 PATCH 恢复 Agent 资源范围 [res_a, res_b]");
+                    ctx.AssertEqual(HttpStatusCode.OK, (await SendWithBearerAsync(HttpMethod.Get, "/api/verifier-notes/resources/res_a", cred1Token)).StatusCode,
+                        "C1 实时交集恢复：恢复 res_a 后凭据 #1 立即恢复 200");
+
+                    // 8. 过期实测（推进时钟 11 分钟 > cred2 10 分钟有效期）+ 无效/过期 Bearer 附带 Owner Cookie 绝不回退
+                    fakeClock.Advance(TimeSpan.FromMinutes(11));
+                    ctx.AssertEqual(HttpStatusCode.Unauthorized, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred2Token, ownerCookieHeader)).StatusCode,
+                        "C1 凭据过期 + 禁回退 Cookie：过期凭据 #2 即使附带有效 Owner Cookie 仍返回 401");
+                    ctx.AssertEqual(HttpStatusCode.OK, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred1Token)).StatusCode,
+                        "C1 未过期凭据不受影响：凭据 #1 保持 200");
+
+                    // 9. 原子轮换（cred3 -> cred3Rot）+ 独立撤销（撤销 cred3Rot 不影响 cred1）
+                    var cred3Res = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{agentId}/credentials", new
+                    {
+                        label = "worker-rotatable",
+                        capabilityCeiling = new[] { "system.capabilities.read" }
+                    });
+                    ctx.AssertEqual(HttpStatusCode.Created, cred3Res.StatusCode, "C1 签发凭据 #3 返回 201");
+                    var cred3Json = await cred3Res.Content.ReadFromJsonAsync<JsonElement>();
+                    var cred3Id = cred3Json.GetProperty("credentialId").GetString()!;
+                    cred3Token = cred3Json.GetProperty("plainTextTokenOnce").GetString()!;
+                    leakedTokenWatchList.Add(cred3Token);
+                    ctx.AssertEqual(HttpStatusCode.OK, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred3Token)).StatusCode,
+                        "C1 凭据 #3 轮换前有效 (200)");
+
+                    var rotRes = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{agentId}/credentials/{cred3Id}/rotate", new
+                    {
+                        label = "worker-rotated-v2"
+                    });
+                    ctx.AssertEqual(HttpStatusCode.Created, rotRes.StatusCode, "C1 原子轮换凭据 #3 返回 201");
+                    var rotJson = await rotRes.Content.ReadFromJsonAsync<JsonElement>();
+                    var cred3RotId = rotJson.GetProperty("credentialId").GetString()!;
+                    cred3RotToken = rotJson.GetProperty("plainTextTokenOnce").GetString()!;
+                    leakedTokenWatchList.Add(cred3RotToken);
+                    ctx.AssertTrue(
+                        rotJson.GetProperty("revokedCredentialId").GetString() == cred3Id
+                        && rotJson.GetProperty("rotatedFromCredentialId").GetString() == cred3Id,
+                        "C1 轮换审计链路：精确记录 revokedCredentialId 与 rotatedFromCredentialId");
+
+                    ctx.AssertEqual(HttpStatusCode.Unauthorized, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred3Token, ownerCookieHeader)).StatusCode,
+                        "C1 轮换失效 + 禁回退 Cookie：旧凭据 #3 立即返回 401（附带 Owner Cookie 绝不回退）");
+                    ctx.AssertEqual(HttpStatusCode.OK, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred3RotToken)).StatusCode,
+                        "C1 轮换新凭据生效：新凭据 #3-v2 返回 200");
+
+                    var revokeRotRes = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{agentId}/credentials/{cred3RotId}/revoke", body: null);
+                    ctx.AssertEqual(HttpStatusCode.OK, revokeRotRes.StatusCode, "C1 独立撤销凭据 #3-v2 返回 200");
+                    ctx.AssertEqual(HttpStatusCode.Unauthorized, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred3RotToken, ownerCookieHeader)).StatusCode,
+                        "C1 独立撤销生效 + 禁回退 Cookie：已撤销凭据 #3-v2 附带 Owner Cookie 仍返回 401");
+                    ctx.AssertEqual(HttpStatusCode.OK, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred1Token)).StatusCode,
+                        "C1 双凭据独立撤销隔离：撤销 #3-v2 后同一 Agent 的凭据 #1 保持 200");
+
+                    // 10. Agent 自退出隔离（POST /api/auth/logout 仅撤销该 Agent 凭据，不撤销 Owner Cookie 或其他凭据）
+                    var cred4Res = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{agentId}/credentials", new
+                    {
+                        label = "self-logout-probe",
+                        capabilityCeiling = new[] { "system.capabilities.read" }
+                    });
+                    cred4Token = (await cred4Res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("plainTextTokenOnce").GetString()!;
+                    leakedTokenWatchList.Add(cred4Token);
+
+                    var agentSelfLogout = await SendWithBearerAsync(HttpMethod.Post, "/api/auth/logout", cred4Token, ownerCookieHeader);
+                    ctx.AssertEqual(HttpStatusCode.OK, agentSelfLogout.StatusCode, "C1 Agent 自退出返回 200");
+                    ctx.AssertEqual(HttpStatusCode.Unauthorized, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred4Token)).StatusCode,
+                        "C1 Agent 自退出后凭据 #4 立即撤销 (401)");
+                    ctx.AssertEqual(HttpStatusCode.OK, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred1Token)).StatusCode,
+                        "C1 Agent 自退出不影响同一 Agent 凭据 #1 (200)");
+                    ctx.AssertEqual(HttpStatusCode.OK, (await ownerClient.GetAsync("/api/host/identities")).StatusCode,
+                        "C1 Agent 自退出绝不误撤销附带的 Owner Cookie (200)");
+
+                    // 11. 全局禁用与重新启用
+                    ctx.AssertEqual(HttpStatusCode.OK, (await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{agentId}/disable", body: null)).StatusCode,
+                        "C1 全局禁用 Agent 返回 200");
+                    ctx.AssertEqual(HttpStatusCode.Unauthorized, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred1Token, ownerCookieHeader)).StatusCode,
+                        "C1 全局禁用生效 + 禁回退 Cookie：禁用 Agent 后未撤销凭据 #1 立即 401（附带 Owner Cookie 绝不回退）");
+                    var issueWhileDisabled = await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{agentId}/credentials", new
+                    {
+                        label = "blocked-when-disabled",
+                        capabilityCeiling = new[] { "system.capabilities.read" }
+                    });
+                    ctx.AssertEqual(HttpStatusCode.Conflict, issueWhileDisabled.StatusCode, "C1 禁用态禁止签发新凭据 (409)");
+
+                    ctx.AssertEqual(HttpStatusCode.OK, (await OwnerJsonAsync(HttpMethod.Post, $"/api/host/identities/{agentId}/enable", body: null)).StatusCode,
+                        "C1 重新启用 Agent 返回 200");
+                    ctx.AssertEqual(HttpStatusCode.OK, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred1Token)).StatusCode,
+                        "C1 重新启用后原有效凭据 #1 恢复 200");
+                    ctx.AssertEqual(HttpStatusCode.Unauthorized, (await SendWithBearerAsync(HttpMethod.Get, "/api/system/capabilities", cred3RotToken)).StatusCode,
+                        "C1 重新启用绝不复活已独立撤销凭据 #3-v2 (401)");
+                }
+                finally
+                {
+                    await app1.StopAsync();
+                }
+            }
+
+            // 12. 落盘日志零明文泄漏核验（runtime.jsonl + audit.jsonl 均不含任何明文 Token 或 Owner 口令）
+            var allLogs = string.Concat(Directory.GetFiles(logDir, "*.jsonl").Select(File.ReadAllText));
+            ctx.AssertTrue(
+                leakedTokenWatchList.All(secret => !allLogs.Contains(secret, StringComparison.Ordinal)),
+                "C1 日志脱敏实证：runtime.jsonl 与 audit.jsonl 全程零 Owner 口令与 Agent 明文凭据泄漏");
+            ctx.AssertTrue(
+                allLogs.Contains("\"action\":\"host.identity.create\"", StringComparison.Ordinal)
+                && allLogs.Contains("\"action\":\"host.credential.issue\"", StringComparison.Ordinal)
+                && allLogs.Contains("\"action\":\"host.credential.rotate\"", StringComparison.Ordinal)
+                && allLogs.Contains("\"action\":\"host.credential.revoke\"", StringComparison.Ordinal),
+                "C1 审计闭环：身份创建、凭据签发、轮换与撤销事件均结构化记入 audit.jsonl");
+
+            // 13. Host #2：禁用全部业务模块重启（模拟无 Memory / 业务模块全禁用），核验实时能力降级与宿主身份管理完全可用
+            await using (var app2 = OwnCoreHostFactory.CreateApplication(
+                Array.Empty<string>(),
+                new OwnCoreHostOverrides
+                {
+                    Options = BuildC1Options(notesEnabled: false),
+                    Credentials = creds,
+                    RegisteredModules = new IOwnCoreModuleDescriptorProvider[]
+                    {
+                        new VerifierNotesModule(new IModuleMigration[] { new VerifierNotesMigrationV1() }),
+                        new VerifierNeverEnabledModule()
+                    },
+                    TimeProvider = fakeClock
+                }))
+            {
+                await app2.StartAsync();
+                try
+                {
+                    var baseUri2 = new Uri(app2.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
+                    using var client2 = new HttpClient { BaseAddress = baseUri2 };
+
+                    using (var c1Req2 = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities"))
+                    {
+                        c1Req2.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cred1Token);
+                        var c1Res2 = await client2.SendAsync(c1Req2);
+                        var c1Json2 = await c1Res2.Content.ReadFromJsonAsync<JsonElement>();
+                        var capsAfterDisable = c1Json2.GetProperty("grantedCapabilities").EnumerateArray().Select(e => e.GetString()!).ToArray();
+                        ctx.AssertTrue(
+                            c1Res2.StatusCode == HttpStatusCode.OK
+                            && capsAfterDisable.SequenceEqual(new[] { "system.capabilities.read" }),
+                            "C1 模块禁用后实时能力交集：重启禁用 verifier-notes 后，cred1 自动剔除 verifier-notes.read，仅留 system.capabilities.read");
+                    }
+
+                    using (var disabledResReq = new HttpRequestMessage(HttpMethod.Get, "/api/verifier-notes/resources/res_a"))
+                    {
+                        disabledResReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cred1Token);
+                        var disabledResResp = await client2.SendAsync(disabledResReq);
+                        ctx.AssertEqual(HttpStatusCode.NotFound, disabledResResp.StatusCode, "C1 业务模块禁用后路由返回真实 404");
+                    }
+
+                    // Owner 在零启用业务模块时依然可完整管理身份与凭据
+                    var cookieJar2 = new CookieContainer();
+                    using var ownerHandler2 = new HttpClientHandler { CookieContainer = cookieJar2, UseCookies = true };
+                    using var ownerClient2 = new HttpClient(ownerHandler2) { BaseAddress = baseUri2 };
+                    var csrf2a = (await ownerClient2.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery")).GetProperty("requestToken").GetString()!;
+                    using (var unlock2 = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock")
+                    {
+                        Content = JsonContent.Create(new { credential = ownerSecret })
+                    })
+                    {
+                        unlock2.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrf2a);
+                        ctx.AssertEqual(HttpStatusCode.OK, (await ownerClient2.SendAsync(unlock2)).StatusCode, "C1 零业务模块态 Owner 解锁成功");
+                    }
+
+                    var listZeroMod = await ownerClient2.GetFromJsonAsync<JsonElement>("/api/host/identities");
+                    var availZeroMod = listZeroMod.GetProperty("availableAgentCapabilities").EnumerateArray().Select(e => e.GetString()!).ToArray();
+                    ctx.AssertTrue(
+                        availZeroMod.SequenceEqual(new[] { "system.capabilities.read" })
+                        && listZeroMod.GetProperty("identities").EnumerateArray().Any(i => i.GetProperty("principalId").GetString() == agentId),
+                        "C1 零业务模块独立运行：禁用全部业务模块后宿主身份页与 API 仍完全可用，且原 Agent 身份持久保留");
+                }
+                finally
+                {
+                    await app2.StopAsync();
+                }
+            }
+        }
+        finally
+        {
             VerifierContext.SafeDeleteMarkedTempDirectory(ctx.RepoRoot, tempDir);
         }
     }

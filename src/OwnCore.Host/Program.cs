@@ -2,6 +2,7 @@ using System.Net;
 using OwnCore.Host;
 using OwnCore.Host.Logging;
 using OwnCore.Host.Operations;
+using OwnCore.Host.Security;
 
 if (args.Length > 0 && string.Equals(args[0], "--healthcheck", StringComparison.OrdinalIgnoreCase))
 {
@@ -68,6 +69,18 @@ catch (Exception ex)
         var innerName = logEx.InnerException?.GetType().Name ?? logEx.GetType().Name;
         var safeMsg = redactor.Redact(logEx.InnerException?.Message ?? logEx.Message);
         Console.Error.WriteLine($"[OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE] stream={logEx.StreamName} dir={logEx.LogDirectory} cause={innerName}: {safeMsg}");
+        return 73;
+    }
+
+    if (FindException<StorageInitializationException>(ex) is { } storageEx)
+    {
+        // 受控状态库或身份库不可写退出码（POSIX EX_CANTCREAT = 73），绝不静默回退到其他路径或错误初始化
+        var innerName = storageEx.InnerException?.GetType().Name ?? storageEx.GetType().Name;
+        var safeMsg = redactor.Redact(storageEx.InnerException?.Message ?? storageEx.Message);
+        var tag = string.Equals(storageEx.StorageKind, "state", StringComparison.OrdinalIgnoreCase)
+            ? "STATE_STORAGE_UNWRITABLE"
+            : "IDENTITY_STORAGE_UNWRITABLE";
+        Console.Error.WriteLine($"[OWNCORE_FATAL][{tag}] kind={storageEx.StorageKind} dir={storageEx.StorageDirectory} cause={innerName}: {safeMsg}");
         return 73;
     }
 

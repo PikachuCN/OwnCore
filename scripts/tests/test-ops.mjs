@@ -1804,6 +1804,293 @@ async function main() {
     }
   });
 
+  await test('10. C1 真实 Host 端到端运维：deploy 创建 state/、无业务模块 host-identity 全量活备 + 双空目录恢复（含删 db/ 内置纯 JSON 恢复）+ 保留身份且旧凭据 401 + 拒绝 host-auth 污染与目录重叠', async () => {
+    const tempDir = createMarkedTempDir(testTempBase, 'ops-c1-host-id');
+    const runningChildren = [];
+
+    function getFreePort() {
+      return new Promise((resolve, reject) => {
+        const srv = http.createServer();
+        srv.listen(0, '127.0.0.1', () => {
+          const { port } = srv.address();
+          srv.close(() => resolve(port));
+        });
+        srv.on('error', reject);
+      });
+    }
+
+    async function startRealHost(instDir, { ownerSecret, ownerToken }) {
+      const port = await getFreePort();
+      const child = spawn(
+        'dotnet',
+        [
+          hostDllPath,
+          `--OwnCore:Network:BindAddress=127.0.0.1`,
+          `--OwnCore:Network:Port=${port}`,
+          `--OwnCore:Network:AllowContainerWildcardBind=false`,
+          `--OwnCore:Logging:EnableFileLogging=false`,
+        ],
+        {
+          cwd: repoRoot,
+          env: {
+            ...process.env,
+            DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+            DOTNET_NOLOGO: '1',
+            OWNCORE_CONFIG_PATH: path.join(instDir, 'owncore.json'),
+            OWNCORE_OWNER_CREDENTIAL: ownerSecret,
+            OWNCORE_OWNER_API_TOKEN: ownerToken,
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }
+      );
+      runningChildren.push(child);
+      let stderr = '';
+      child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+      const baseUrl = `http://127.0.0.1:${port}`;
+      let ready = false;
+      for (let i = 0; i < 80; i++) {
+        if (child.exitCode !== null) {
+          throw new Error(`OwnCore.Host exited early (${child.exitCode}): ${stderr}`);
+        }
+        try {
+          const h = await httpRequest(`${baseUrl}/api/system/health`);
+          if (h.statusCode === 200) {
+            ready = true;
+            break;
+          }
+        } catch {
+          // still starting
+        }
+        await new Promise((r) => setTimeout(r, 125));
+      }
+      assert.ok(ready, `Timed out waiting for OwnCore.Host on ${baseUrl}. stderr=${stderr}`);
+      return {
+        url: baseUrl,
+        async stop() {
+          if (child.exitCode !== null) return;
+          child.kill();
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, 4000);
+            child.once('exit', () => { clearTimeout(t); resolve(); });
+          });
+        },
+      };
+    }
+
+    try {
+      const srcDir = path.join(tempDir, 'c1-src');
+      const ownerSecret = 'c1-ops-owner-secret-2026';
+      const ownerToken = 'c1-ops-owner-api-token-2026';
+      const imgV1 = 'ghcr.io/pikachucn/owncore:v0.1.0';
+
+      // (a) deploy --init-only 必须初始化独立 state/ 目录
+      const dep = await runDeploy({
+        repoRoot,
+        instanceName: 'c1src',
+        instanceDir: srcDir,
+        imageRef: imgV1,
+        initOnly: true,
+        nonInteractive: true,
+        confirmValue: `c1src:${imgV1}`,
+        log: () => {},
+        logError: () => {},
+      });
+      assert.equal(dep.exitCode, EXIT_CODES.OK);
+      assert.ok(fs.existsSync(path.join(srcDir, 'state')), 'deploy --init-only MUST create independent state/ directory');
+
+      // 将源配置切为原生宿主路径以直接运行 OwnCore.Host.dll（零业务模块）
+      const nativeSrcCfg = {
+        OwnCore: {
+          InstanceName: 'c1src',
+          DataDirectory: path.join(srcDir, 'data'),
+          StateDirectory: path.join(srcDir, 'state'),
+          AttachmentsDirectory: path.join(srcDir, 'attachments'),
+          BackupDirectory: path.join(srcDir, 'backups'),
+          TempDirectory: path.join(srcDir, 'tmp'),
+          Network: { BindAddress: '127.0.0.1', Port: 0, AllowContainerWildcardBind: false },
+          Security: { SessionLifetimeMinutes: 60, EnableRestrictedTestTokens: false },
+          Logging: { EnableFileLogging: false, LogDirectory: path.join(srcDir, 'logs') },
+          Modules: {},
+        },
+      };
+      fs.writeFileSync(path.join(srcDir, 'owncore.json'), `${JSON.stringify(nativeSrcCfg, null, 2)}\n`, 'utf8');
+
+      // (b) 启动真实无业务模块 Host，创建 Agent + 签发本机凭据，触发真实 CLI full-consistent 活机备份
+      const srcHost = await startRealHost(srcDir, { ownerSecret, ownerToken });
+      let agentId;
+      let oldAgentToken;
+      let sourceInstanceId;
+      try {
+        const listBefore = await httpRequest(`${srcHost.url}/api/host/identities`, {
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        });
+        assert.equal(listBefore.statusCode, 200);
+        sourceInstanceId = JSON.parse(listBefore.body).sourceInstanceId;
+
+        const createAgent = await httpRequest(`${srcHost.url}/api/host/identities`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${ownerToken}` },
+          body: {
+            displayName: 'Ops CLI Migrated Agent',
+            roleTag: 'ops-cli',
+            allowedCapabilities: ['system.capabilities.read'],
+            allowedResourceIds: ['res_ops_1'],
+          },
+        });
+        assert.equal(createAgent.statusCode, 201, createAgent.body);
+        agentId = JSON.parse(createAgent.body).principalId;
+
+        const issueCred = await httpRequest(`${srcHost.url}/api/host/identities/${agentId}/credentials`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${ownerToken}` },
+          body: { label: 'src-live-cred', capabilityCeiling: ['system.capabilities.read'] },
+        });
+        assert.equal(issueCred.statusCode, 201, issueCred.body);
+        oldAgentToken = JSON.parse(issueCred.body).plainTextTokenOnce;
+
+        const agentOk = await httpRequest(`${srcHost.url}/api/system/capabilities`, {
+          headers: { Authorization: `Bearer ${oldAgentToken}` },
+        });
+        assert.equal(agentOk.statusCode, 200);
+
+        const bkpRes = runOpsCli([
+          'backup',
+          '--instance',
+          'c1src',
+          '--instance-dir',
+          srcDir,
+          '--backup-source',
+          'live-host',
+          '--backup-mode',
+          'full-consistent',
+          '--host-url',
+          srcHost.url,
+          '--api-token',
+          ownerToken,
+        ]);
+        assert.equal(bkpRes.status, 0, bkpRes.stderr + bkpRes.stdout);
+      } finally {
+        await srcHost.stop();
+      }
+
+      const pkgName = fs.readdirSync(path.join(srcDir, 'backups')).find((d) => d.startsWith('mig_'));
+      assert.ok(pkgName, 'Expected mig_* package from live Host full-consistent backup');
+      const pkgDir = path.join(srcDir, 'backups', pkgName);
+      const manifest = JSON.parse(fs.readFileSync(path.join(pkgDir, 'migration-manifest.json'), 'utf8'));
+      assert.equal(manifest.modules.length, 1);
+      assert.equal(manifest.modules[0].moduleId, 'host-identity');
+      const allPkgEntries = fs.readdirSync(pkgDir, { recursive: true }).map((p) => String(p).replaceAll('\\', '/'));
+      assert.equal(allPkgEntries.some((p) => p.includes('host-auth') || p.startsWith('state/')), false, 'Backup package MUST contain zero host-auth/state files');
+
+      async function verifyRestoredHostIdentityAndOldTokenRejected(targetDir, label) {
+        assert.ok(fs.existsSync(path.join(targetDir, 'state')), `[${label}] Restored instance must have clean state/ directory`);
+        assert.equal(fs.readdirSync(path.join(targetDir, 'state')).length, 0, `[${label}] Restored state/ must be empty prior to Host start`);
+        const restoredCfg = JSON.parse(fs.readFileSync(path.join(targetDir, 'owncore.json'), 'utf8'));
+        const ownCoreSection = restoredCfg.OwnCore ?? restoredCfg.ownCore;
+        assert.ok(ownCoreSection, `[${label}] Restored owncore.json must contain OwnCore section`);
+        const modulesSection = ownCoreSection.Modules ?? ownCoreSection.modules ?? {};
+        assert.equal('host-identity' in modulesSection, false, `[${label}] host-identity MUST NOT be written into OwnCore.Modules`);
+
+        const h = await startRealHost(targetDir, { ownerSecret, ownerToken });
+        try {
+          const oldCheck = await httpRequest(`${h.url}/api/system/capabilities`, {
+            headers: { Authorization: `Bearer ${oldAgentToken}` },
+          });
+          assert.equal(oldCheck.statusCode, 401, `[${label}] Source Agent Bearer MUST return 401 on restored instance`);
+
+          const listAfter = await httpRequest(`${h.url}/api/host/identities`, {
+            headers: { Authorization: `Bearer ${ownerToken}` },
+          });
+          assert.equal(listAfter.statusCode, 200, listAfter.body);
+          const parsed = JSON.parse(listAfter.body);
+          assert.equal(parsed.sourceInstanceId, sourceInstanceId, `[${label}] sourceInstanceId must be preserved`);
+          const preservedAgent = parsed.identities.find((i) => i.principalId === agentId);
+          assert.ok(preservedAgent, `[${label}] Agent identity ${agentId} must be preserved`);
+          assert.equal(preservedAgent.displayName, 'Ops CLI Migrated Agent');
+          assert.deepEqual(preservedAgent.allowedResourceIds, ['res_ops_1']);
+          assert.equal(preservedAgent.credentials.length, 0, `[${label}] Preserved Agent must have 0 credentials prior to reissue`);
+
+          const reissue = await httpRequest(`${h.url}/api/host/identities/${agentId}/credentials`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${ownerToken}` },
+            body: { label: 'reissued', capabilityCeiling: ['system.capabilities.read'] },
+          });
+          assert.equal(reissue.statusCode, 201, reissue.body);
+          const newTok = JSON.parse(reissue.body).plainTextTokenOnce;
+          const newCheck = await httpRequest(`${h.url}/api/system/capabilities`, {
+            headers: { Authorization: `Bearer ${newTok}` },
+          });
+          assert.equal(newCheck.statusCode, 200, `[${label}] Reissued Agent token must return 200`);
+        } finally {
+          await h.stop();
+        }
+      }
+
+      // (c) 路径 A：快照恢复到空目录 A
+      const targetSnap = path.join(tempDir, 'c1-restored-snap');
+      const snapRes = runOpsCli([
+        'restore', '--backup-dir', pkgDir, '--target-instance', 'c1snap', '--target-dir', targetSnap,
+        '--mode', 'snapshot', '--non-interactive', '--confirm-restore', `${manifest.packageId}:c1snap`,
+      ]);
+      assert.equal(snapRes.status, 0, snapRes.stderr + snapRes.stdout);
+      await verifyRestoredHostIdentityAndOldTokenRejected(targetSnap, 'snapshot');
+
+      // (d) 路径 B：物理删除 db/ 后不传 --json-importer-dll，直接用内置 OwnCore.Host.dll 纯 JSON 恢复到空目录 B！
+      const pkgNoDb = path.join(tempDir, 'c1-pkg-no-db');
+      fs.cpSync(pkgDir, pkgNoDb, { recursive: true });
+      fs.rmSync(path.join(pkgNoDb, 'db'), { recursive: true, force: true });
+      const targetJson = path.join(tempDir, 'c1-restored-json');
+      const jsonRes = runOpsCli([
+        'restore', '--backup-dir', pkgNoDb, '--target-instance', 'c1json', '--target-dir', targetJson,
+        '--mode', 'json-export', '--non-interactive', '--confirm-restore', `${manifest.packageId}:c1json`,
+      ]);
+      assert.equal(jsonRes.status, 0, jsonRes.stderr + jsonRes.stdout);
+      assert.equal(readInstanceState(targetJson).copiedAnyDb, false);
+      await verifyRestoredHostIdentityAndOldTokenRejected(targetJson, 'builtin-json-export');
+
+      // (e) 负例：备份包被注入 host-auth.db-wal 或 state/host-auth.db -> verifyBackupPackage 与 restore 必须在建目标目录前拒之门外
+      for (const poisonFile of ['db/host-auth.db-wal', 'state/host-auth.db']) {
+        const poisonPkg = path.join(tempDir, `poison-${poisonFile.replaceAll('/', '-')}`);
+        fs.cpSync(pkgDir, poisonPkg, { recursive: true });
+        const fullPoison = path.join(poisonPkg, ...poisonFile.split('/'));
+        fs.mkdirSync(path.dirname(fullPoison), { recursive: true });
+        fs.writeFileSync(fullPoison, 'POISON', 'utf8');
+        const check = await verifyBackupPackage(poisonPkg, { requireSnapshots: true });
+        assert.equal(check.ok, false, `verifyBackupPackage MUST reject poisoned package with ${poisonFile}`);
+
+        const blockedTarget = path.join(tempDir, `blocked-target-${poisonFile.replaceAll('/', '-')}`);
+        const blockedRestore = runOpsCli([
+          'restore', '--backup-dir', poisonPkg, '--target-instance', 'poisoned', '--target-dir', blockedTarget,
+          '--mode', 'snapshot', '--non-interactive', '--confirm-restore', `${manifest.packageId}:poisoned`,
+        ]);
+        assert.notEqual(blockedRestore.status, 0, `restore MUST reject poisoned package with ${poisonFile}`);
+        assert.equal(fs.existsSync(blockedTarget), false, `restore MUST NOT create target directory for poisoned ${poisonFile}`);
+      }
+
+      // (f) 负例：未映射 /app/mystate 与 StateDirectory 嵌套于 DataDirectory 均在冷备前 Fail-Closed 拒绝
+      const badStateDir = path.join(tempDir, 'neg-state-nested-in-data');
+      fs.mkdirSync(path.join(badStateDir, 'data', 'state'), { recursive: true });
+      fs.mkdirSync(path.join(badStateDir, 'attachments'), { recursive: true });
+      fs.mkdirSync(path.join(badStateDir, 'backups'), { recursive: true });
+      fs.writeFileSync(path.join(badStateDir, 'owncore.json'), JSON.stringify({
+        OwnCore: {
+          InstanceName: 'bad-state',
+          DataDirectory: path.join(badStateDir, 'data'),
+          StateDirectory: path.join(badStateDir, 'data', 'state'),
+          AttachmentsDirectory: path.join(badStateDir, 'attachments'),
+          BackupDirectory: path.join(badStateDir, 'backups'),
+        },
+      }, null, 2), 'utf8');
+      const nestedStateRes = runOpsCli(['backup', '--instance', 'bad-state', '--instance-dir', badStateDir, '--backup-source', 'cold-stopped', '--backup-mode', 'snapshot-only']);
+      assert.notEqual(nestedStateRes.status, 0, 'Cold backup MUST reject StateDirectory nested inside DataDirectory');
+    } finally {
+      for (const c of runningChildren) {
+        try { if (c.exitCode === null) c.kill(); } catch { /* ignore */ }
+      }
+      safeRemoveMarkedTempDir(testTempBase, tempDir);
+    }
+  });
+
   console.log(`\nSummary [ops-self-test]: executed=${executed}, failures=${failures.length}`);
   if (failures.length > 0) {
     console.error('Verdict [ops-self-test]: FAIL');

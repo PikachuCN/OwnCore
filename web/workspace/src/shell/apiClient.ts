@@ -1,4 +1,15 @@
-import type { ApiErrorPayload, SystemCapabilitiesResponse } from './contracts';
+import type {
+  ApiErrorPayload,
+  CreateAgentIdentityRequestDto,
+  HostIdentitiesListResponse,
+  IssueAgentCredentialRequestDto,
+  IssuedAgentCredentialResponseDto,
+  RevokedAgentCredentialResponseDto,
+  RotateAgentCredentialRequestDto,
+  RotatedAgentCredentialResponseDto,
+  SystemCapabilitiesResponse,
+  UpdateAgentIdentityRequestDto,
+} from './contracts';
 
 export class OwnCoreApiError extends Error {
   readonly status: number;
@@ -76,6 +87,99 @@ export class OwnCoreApiClient {
       method: 'GET',
       signal,
     });
+  }
+
+  async listHostIdentities(signal?: AbortSignal): Promise<HostIdentitiesListResponse> {
+    return this.requestJson<HostIdentitiesListResponse>('/api/host/identities', {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  async createAgentIdentity(
+    body: CreateAgentIdentityRequestDto,
+    signal?: AbortSignal,
+  ): Promise<{ principalId: string }> {
+    return this.requestJson<{ principalId: string }>('/api/host/identities', {
+      method: 'POST',
+      body,
+      signal,
+    });
+  }
+
+  async updateAgentIdentity(
+    principalId: string,
+    body: UpdateAgentIdentityRequestDto,
+    signal?: AbortSignal,
+  ): Promise<{ principalId: string }> {
+    return this.requestJson<{ principalId: string }>(
+      `/api/host/identities/${encodeURIComponent(principalId)}`,
+      {
+        method: 'PATCH',
+        body,
+        signal,
+      },
+    );
+  }
+
+  async setAgentIdentityEnabled(
+    principalId: string,
+    enabled: boolean,
+    signal?: AbortSignal,
+  ): Promise<{ principalId: string; isEnabled: boolean }> {
+    const action = enabled ? 'enable' : 'disable';
+    return this.requestJson<{ principalId: string; isEnabled: boolean }>(
+      `/api/host/identities/${encodeURIComponent(principalId)}/${action}`,
+      {
+        method: 'POST',
+        signal,
+      },
+    );
+  }
+
+  async issueAgentCredential(
+    principalId: string,
+    body: IssueAgentCredentialRequestDto,
+    signal?: AbortSignal,
+  ): Promise<IssuedAgentCredentialResponseDto> {
+    return this.requestJson<IssuedAgentCredentialResponseDto>(
+      `/api/host/identities/${encodeURIComponent(principalId)}/credentials`,
+      {
+        method: 'POST',
+        body,
+        signal,
+      },
+    );
+  }
+
+  async rotateAgentCredential(
+    principalId: string,
+    credentialId: string,
+    body?: RotateAgentCredentialRequestDto,
+    signal?: AbortSignal,
+  ): Promise<RotatedAgentCredentialResponseDto> {
+    return this.requestJson<RotatedAgentCredentialResponseDto>(
+      `/api/host/identities/${encodeURIComponent(principalId)}/credentials/${encodeURIComponent(credentialId)}/rotate`,
+      {
+        method: 'POST',
+        body: body ?? {},
+        signal,
+      },
+    );
+  }
+
+  async revokeAgentCredential(
+    principalId: string,
+    credentialId: string,
+    signal?: AbortSignal,
+  ): Promise<RevokedAgentCredentialResponseDto> {
+    return this.requestJson<RevokedAgentCredentialResponseDto>(
+      `/api/host/identities/${encodeURIComponent(principalId)}/credentials/${encodeURIComponent(credentialId)}/revoke`,
+      {
+        method: 'POST',
+        signal,
+      },
+    );
   }
 
   async requestJson<T>(

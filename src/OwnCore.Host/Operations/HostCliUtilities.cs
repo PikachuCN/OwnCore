@@ -5,6 +5,7 @@ using System.Text.Json;
 using OwnCore.Core.Modules;
 using OwnCore.Host.Configuration;
 using OwnCore.Host.Orchestration;
+using OwnCore.Host.Security;
 using OwnCore.Hosting.Modules;
 using OwnCore.Hosting.Storage;
 using OwnCore.Storage.Sqlite;
@@ -90,20 +91,30 @@ public sealed class InstanceProcessLock : IDisposable
 }
 
 /// <summary>
-/// Host 启动期托管排他锁服务：早于所有模块迁移和 Kestrel 监听获取 data/.owncore-host.lock，停机或销毁时释放。
+/// Host 启动期托管排他锁服务：通过 IHostedLifecycleService.StartingAsync 早于所有身份库、凭据库、模块迁移和 Kestrel 监听获取 data/.owncore-host.lock，停机或销毁时释放。
 /// </summary>
-internal sealed class InstanceProcessLockHostedService(OwnCoreOptions options) : IHostedService, IDisposable
+internal sealed class InstanceProcessLockHostedService(OwnCoreOptions options) : IHostedLifecycleService, IDisposable
 {
     private InstanceProcessLock? _lock;
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    public Task StartingAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         _lock = InstanceProcessLock.AcquireForDataDirectory(options.DataDirectory, $"host:{options.InstanceName}");
         return Task.CompletedTask;
     }
 
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     public Task StopAsync(CancellationToken cancellationToken)
+    {
+        ReleaseLock();
+        return Task.CompletedTask;
+    }
+
+    public Task StoppedAsync(CancellationToken cancellationToken)
     {
         ReleaseLock();
         return Task.CompletedTask;
@@ -315,7 +326,7 @@ public static class HostMaintenanceCli
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("[FAIL] Missing --ops-maintenance subcommand: cold-backup | verify-db | validate-json-export");
+            Console.Error.WriteLine("[FAIL] Missing --ops-maintenance subcommand: cold-backup | verify-db | validate-json-export | import-json");
             return 2;
         }
 
@@ -332,6 +343,8 @@ public static class HostMaintenanceCli
                     return await RunValidateJsonExportAsync(map, ct).ConfigureAwait(false);
                 case "cold-backup":
                     return await RunColdBackupAsync(map, ct).ConfigureAwait(false);
+                case "import-json":
+                    return await RunImportJsonAsync(map, ct).ConfigureAwait(false);
                 default:
                     Console.Error.WriteLine($"[FAIL] Unknown --ops-maintenance subcommand: '{sub}'");
                     return 2;
@@ -449,6 +462,18 @@ public static class HostMaintenanceCli
         foreach (var subDir in Directory.GetDirectories(dataDir).OrderBy(d => d, StringComparer.Ordinal))
         {
             var modId = Path.GetFileName(subDir);
+            if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(modId))
+            {
+                throw new InvalidOperationException(
+                    $"Forbidden non-portable credential store '{modId}' detected under DataDirectory '{dataDir}'.");
+            }
+
+            // host-identity 为宿主内置便携库，由 HostMigrationPackageService 原生快照与导出，不作为可开关业务模块加入 modulePlan
+            if (string.Equals(modId, HostIdentityConstants.ModuleId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             var dbPath = Path.Combine(subDir, $"{modId}.db");
             if (File.Exists(dbPath) && ModuleIdFormat.IsValid(modId))
             {
@@ -488,13 +513,14 @@ public static class HostMaintenanceCli
                 attachmentCount = manifest.Attachments.Count,
                 layoutKind = layout.LayoutKind,
                 resolvedDataDirectory = layout.DataDirectory,
+                resolvedStateDirectory = layout.StateDirectory,
                 resolvedAttachmentsDirectory = layout.AttachmentsDirectory,
                 lockFilePath = exclusiveLock.LockFilePath
             }, JsonOptions));
             return 0;
         }
 
-        // full-consistent 模式下若磁盘存在物理库但无导出器，HostMigrationPackageService 必然 Fail-Closed 抛出 BackupIncompleteException
+        // full-consistent 模式下内置 host-identity 自动具备导出器；其余无导出器的物理库必然 Fail-Closed 抛出 BackupIncompleteException
         var (fullManifest, fullPkgDir) = await svc.CreateMigrationPackageAsync(
             options,
             modulePlan,
@@ -518,8 +544,41 @@ public static class HostMaintenanceCli
             attachmentCount = fullManifest.Attachments.Count,
             layoutKind = layout.LayoutKind,
             resolvedDataDirectory = layout.DataDirectory,
+            resolvedStateDirectory = layout.StateDirectory,
             resolvedAttachmentsDirectory = layout.AttachmentsDirectory,
             lockFilePath = exclusiveLock.LockFilePath
+        }, JsonOptions));
+        return 0;
+    }
+
+    private static async Task<int> RunImportJsonAsync(Dictionary<string, string> flags, CancellationToken ct)
+    {
+        if (!flags.TryGetValue("backup-dir", out var backupDir) || string.IsNullOrWhiteSpace(backupDir)
+            || !flags.TryGetValue("target-dir", out var targetDir) || string.IsNullOrWhiteSpace(targetDir)
+            || !flags.TryGetValue("target-instance", out var targetInstance) || string.IsNullOrWhiteSpace(targetInstance))
+        {
+            Console.Error.WriteLine("[FAIL] import-json requires --backup-dir <dir> --target-dir <empty-dir> --target-instance <name>");
+            return 2;
+        }
+
+        // Host 内置纯 JSON 恢复原生支持 host-identity；如迁移包包含未知外部业务模块则 Fail-Closed 拒绝
+        var result = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+            Path.GetFullPath(backupDir),
+            Path.GetFullPath(targetDir),
+            targetInstance.Trim(),
+            createCleanStoreImporterForModule: null,
+            ct).ConfigureAwait(false);
+
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            ok = true,
+            restoreMode = result.RestoreMode,
+            packageId = result.PackageId,
+            targetInstanceRoot = result.TargetInstanceRoot,
+            restoredModuleCount = result.RestoredModuleCount,
+            restoredDisabledModuleCount = result.RestoredDisabledModuleCount,
+            restoredAttachmentCount = result.RestoredAttachmentCount,
+            copiedAnyDb = result.CopiedAnySqliteDatabaseFile
         }, JsonOptions));
         return 0;
     }

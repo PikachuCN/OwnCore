@@ -1,5 +1,8 @@
 import type React from 'react';
 import type { LocaleCode, SystemCapabilitiesResponse } from './contracts';
+import { loadHostIdentitiesMessages } from './identities/messages';
+
+export type WorkspaceWidthTier = 'form' | 'content' | 'workspace' | 'diff';
 
 /**
  * 极薄前端模块编译期注册契约。
@@ -9,6 +12,7 @@ export interface WorkspaceModuleRegistration {
   readonly moduleId: string;
   readonly navLabelKey: string;
   readonly routePath: string;
+  readonly widthTier?: WorkspaceWidthTier;
   readonly requiredFeatures: readonly string[];
   readonly requiredCapabilities: readonly string[];
   readonly loadMessages: (locale: LocaleCode) => Promise<Record<string, string>>;
@@ -16,9 +20,39 @@ export interface WorkspaceModuleRegistration {
 }
 
 /**
- * 基座默认空模块清单：后续按批次接入 memory 等业务模块懒加载注册项。
+ * 宿主内置工作台页面（独立于任意业务模块开关，仅受宿主真实能力控制）。
+ * 即使禁用 Memory 等全部业务模块，具备 system.identities.manage 的 Owner 仍可管理身份与凭据。
+ */
+export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
+  {
+    moduleId: 'host-identities',
+    navLabelKey: 'identities.navLabel',
+    routePath: '/identities',
+    widthTier: 'workspace',
+    requiredFeatures: [],
+    requiredCapabilities: ['system.identities.manage'],
+    loadMessages: loadHostIdentitiesMessages,
+    loadPage: () => import('./identities/IdentitiesPage'),
+  },
+];
+
+/**
+ * 业务模块默认空清单：后续按批次（C2+）接入 memory 等业务模块懒加载注册项。
  */
 export const REGISTERED_WORKSPACE_MODULES: readonly WorkspaceModuleRegistration[] = [];
+
+export function getVisibleHostRoutes(
+  capabilities: SystemCapabilitiesResponse | null,
+): readonly WorkspaceModuleRegistration[] {
+  if (!capabilities) {
+    return [];
+  }
+
+  const capSet = new Set(capabilities.grantedCapabilities);
+  return HOST_BUILTIN_ROUTES.filter((route) =>
+    route.requiredCapabilities.every((cap) => capSet.has(cap)),
+  );
+}
 
 export function getVisibleWorkspaceModules(
   capabilities: SystemCapabilitiesResponse | null,

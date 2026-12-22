@@ -10,12 +10,14 @@ public static class OwnCoreAuthConstants
 {
     public const string CookieScheme = "OwnCoreCookie";
     public const string BearerOwnerScheme = "BearerToken";
+    public const string AgentBearerScheme = "AgentBearerToken";
     public const string RestrictedTestScheme = "RestrictedTestToken";
     public const string SessionIdClaim = "owncore:sid";
     public const string PrincipalKindClaim = "owncore:pkind";
     public const string AntiforgeryHeaderName = "X-CSRF-TOKEN";
     public const string OwnerPrincipalId = "owner:primary";
     public const string RestrictedTestPrincipalId = "restricted:test-verifier";
+    internal static readonly object HttpContextAgentCredentialIdKey = new();
 }
 
 /// <summary>
@@ -80,6 +82,7 @@ public sealed class OwnCoreAccessContextMiddleware
         SessionRevocationStore sessionStore,
         RuntimeCredentials credentials,
         TrustedCapabilityCatalog capabilityCatalog,
+        HostIdentityAndCredentialService identityService,
         IAntiforgery antiforgery,
         TimeProvider timeProvider)
     {
@@ -88,34 +91,53 @@ public sealed class OwnCoreAccessContextMiddleware
         AccessContext? accessContext = null;
         var authenticatedViaCookie = false;
 
-        // 1. 优先检查显式 Bearer 令牌（若带 Bearer 头但令牌无效，绝不静默回退到附带 Cookie）
-        var authHeader = context.Request.Headers.Authorization.ToString();
-        if (authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        // 1. 只要请求携带 Authorization 头，绝不静默回退到附带 Cookie（有效 Bearer 才签发上下文，无效/过期/已撤销/禁用一律 401）
+        if (context.Request.Headers.Authorization.Count > 0)
         {
-            var token = authHeader["Bearer ".Length..].Trim();
-            if (!string.IsNullOrEmpty(token) && !sessionStore.IsBearerTokenRevoked(token))
+            var authHeader = context.Request.Headers.Authorization.ToString();
+            if (authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
             {
-                if (SessionRevocationStore.FixedTimeSecretEquals(token, credentials.OwnerApiToken))
+                var token = authHeader["Bearer ".Length..].Trim();
+                if (!string.IsNullOrEmpty(token) && !sessionStore.IsBearerTokenRevoked(token))
                 {
-                    accessContext = TrustedAccessContextIssuer.CreateAuthenticated(
-                        new Principal(OwnCoreAuthConstants.OwnerPrincipalId, PrincipalKind.Owner),
-                        "host",
-                        capabilityCatalog.OwnerAutoGrantedCapabilities,
-                        ResourceScope.AllOwned,
-                        new ServerProvenance("http-api", OwnCoreAuthConstants.BearerOwnerScheme, correlationId));
-                }
-                else if (credentials.RestrictedTestTokensEnabled
-                         && SessionRevocationStore.FixedTimeSecretEquals(token, credentials.RestrictedTestToken))
-                {
-                    var restrictedCaps = capabilityCatalog.ValidateGrantOrThrow(
-                        PrincipalKind.RestrictedTest,
-                        new[] { SystemCapabilities.CapabilitiesRead });
-                    accessContext = TrustedAccessContextIssuer.CreateAuthenticated(
-                        new Principal(OwnCoreAuthConstants.RestrictedTestPrincipalId, PrincipalKind.RestrictedTest),
-                        "host",
-                        restrictedCaps,
-                        ResourceScope.Empty,
-                        new ServerProvenance("http-api", OwnCoreAuthConstants.RestrictedTestScheme, correlationId));
+                    if (SessionRevocationStore.FixedTimeSecretEquals(token, credentials.OwnerApiToken))
+                    {
+                        accessContext = TrustedAccessContextIssuer.CreateAuthenticated(
+                            new Principal(OwnCoreAuthConstants.OwnerPrincipalId, PrincipalKind.Owner),
+                            "host",
+                            capabilityCatalog.OwnerAutoGrantedCapabilities,
+                            ResourceScope.AllOwned,
+                            new ServerProvenance("http-api", OwnCoreAuthConstants.BearerOwnerScheme, correlationId));
+                    }
+                    else if (credentials.RestrictedTestTokensEnabled
+                             && SessionRevocationStore.FixedTimeSecretEquals(token, credentials.RestrictedTestToken))
+                    {
+                        var restrictedCaps = capabilityCatalog.ValidateGrantOrThrow(
+                            PrincipalKind.RestrictedTest,
+                            new[] { SystemCapabilities.CapabilitiesRead });
+                        accessContext = TrustedAccessContextIssuer.CreateAuthenticated(
+                            new Principal(OwnCoreAuthConstants.RestrictedTestPrincipalId, PrincipalKind.RestrictedTest),
+                            "host",
+                            restrictedCaps,
+                            ResourceScope.Empty,
+                            new ServerProvenance("http-api", OwnCoreAuthConstants.RestrictedTestScheme, correlationId));
+                    }
+                    else
+                    {
+                        var agentAuth = await identityService
+                            .AuthenticateAgentBearerAsync(token, context.RequestAborted)
+                            .ConfigureAwait(false);
+                        if (agentAuth is not null)
+                        {
+                            context.Items[OwnCoreAuthConstants.HttpContextAgentCredentialIdKey] = agentAuth.Credential.CredentialId;
+                            accessContext = TrustedAccessContextIssuer.CreateAuthenticated(
+                                new Principal(agentAuth.Identity.PrincipalId, PrincipalKind.Agent),
+                                "host",
+                                agentAuth.EffectiveCapabilities,
+                                agentAuth.EffectiveScope,
+                                new ServerProvenance("http-api", OwnCoreAuthConstants.AgentBearerScheme, correlationId));
+                        }
+                    }
                 }
             }
         }

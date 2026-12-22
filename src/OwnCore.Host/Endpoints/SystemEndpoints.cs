@@ -29,7 +29,7 @@ public static class SystemEndpoints
         endpoints.MapGet("/api/system/health", () => Results.Ok(new
         {
             status = "ok",
-            stage = "B-baseline"
+            stage = "C1-host-identity"
         }));
 
         endpoints.MapGet("/api/auth/antiforgery", (HttpContext httpContext, IAntiforgery antiforgery) =>
@@ -115,6 +115,7 @@ public static class SystemEndpoints
         endpoints.MapPost("/api/auth/logout", async (
             HttpContext httpContext,
             SessionRevocationStore sessionStore,
+            HostIdentityAndCredentialService identityService,
             TimeProvider timeProvider,
             OwnCoreAuditLogger auditLogger) =>
         {
@@ -132,7 +133,7 @@ public static class SystemEndpoints
             var nowUtc = timeProvider.GetUtcNow();
             var scheme = accessContext.ServerProvenance.AuthScheme;
 
-            // 仅按当次认证通过的 AuthScheme 定向撤销对应凭据，绝不允许受限 Bearer 越权撤销附带的 Owner Cookie
+            // 仅按当次认证通过的 AuthScheme 定向撤销对应凭据，绝不允许受限 Bearer 或 Agent Bearer 越权撤销附带的 Owner Cookie
             if (string.Equals(scheme, OwnCoreAuthConstants.CookieScheme, StringComparison.Ordinal))
             {
                 var authResult = await httpContext.AuthenticateAsync(OwnCoreAuthConstants.CookieScheme).ConfigureAwait(false);
@@ -143,6 +144,17 @@ public static class SystemEndpoints
                 }
 
                 await httpContext.SignOutAsync(OwnCoreAuthConstants.CookieScheme).ConfigureAwait(false);
+            }
+            else if (string.Equals(scheme, OwnCoreAuthConstants.AgentBearerScheme, StringComparison.Ordinal))
+            {
+                if (httpContext.Items.TryGetValue(OwnCoreAuthConstants.HttpContextAgentCredentialIdKey, out var cidObj)
+                    && cidObj is string credentialId
+                    && !string.IsNullOrEmpty(credentialId))
+                {
+                    await identityService
+                        .SelfRevokeAgentCredentialAsync(accessContext.Principal.PrincipalId, credentialId, httpContext.RequestAborted)
+                        .ConfigureAwait(false);
+                }
             }
             else if (string.Equals(scheme, OwnCoreAuthConstants.BearerOwnerScheme, StringComparison.Ordinal)
                      || string.Equals(scheme, OwnCoreAuthConstants.RestrictedTestScheme, StringComparison.Ordinal))
@@ -191,7 +203,10 @@ public static class SystemEndpoints
 
             return Results.Ok(new
             {
+                principalId = accessContext.Principal.PrincipalId,
                 principalKind = accessContext.Principal.Kind.ToString(),
+                allowAllOwnedResources = accessContext.Scope.AllowAllOwnedByPrincipal,
+                allowedResourceIds = accessContext.Scope.AllowedResourceIds.OrderBy(r => r, StringComparer.Ordinal).ToArray(),
                 enabledModules = plan.EnabledModulesInOrder.Select(m => m.Descriptor.ModuleId).ToArray(),
                 disabledModules = plan.DisabledModules.Select(m => m.Descriptor.ModuleId).ToArray(),
                 activeFeatures = plan.ActiveFeatures.ToArray(),

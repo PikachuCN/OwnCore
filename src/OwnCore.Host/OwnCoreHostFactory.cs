@@ -137,18 +137,41 @@ public static class OwnCoreHostFactory
             timeProvider));
         builder.Services.AddSingleton<IWritePauseGate>(writePauseGate);
         builder.Services.AddSingleton<SessionRevocationStore>();
+        builder.Services.AddSingleton<IModuleSqlExecutor<HostIdentityStorageMarker>>(_ =>
+            new SqliteModuleSqlExecutor<HostIdentityStorageMarker>(
+                HostBackupOrchestrator.ResolveModuleDatabasePath(options.DataDirectory, HostIdentityConstants.ModuleId),
+                writePauseGate));
+        builder.Services.AddSingleton<IModuleSqlExecutor<HostAuthStorageMarker>>(_ =>
+            new SqliteModuleSqlExecutor<HostAuthStorageMarker>(
+                Path.Combine(options.ResolveStateDirectory(), HostIdentityConstants.AuthDatabaseFileName),
+                new WritePauseGate()));
+        builder.Services.AddSingleton<HostIdentityStore>();
+        builder.Services.AddSingleton<HostAuthStore>();
+        builder.Services.AddSingleton<HostIdentityAndCredentialService>();
         builder.Services.AddSingleton<HostBackupOrchestrator>();
         builder.Services.AddSingleton<HostMigrationPackageService>();
-        builder.Services.AddSingleton<IReadOnlyDictionary<string, IModuleExportParticipant>>(
-            overrides?.ExportParticipants is not null
-                ? new Dictionary<string, IModuleExportParticipant>(overrides.ExportParticipants, StringComparer.Ordinal)
-                : new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal));
 
-        // 在任何模块迁移与数据库打开之前先注册进程级实例排他锁，防止双 Host 并发写或冷备并发复制活库
+        var mergedExporters = new Dictionary<string, IModuleExportParticipant>(StringComparer.Ordinal)
+        {
+            [HostIdentityConstants.ModuleId] = new HostIdentityExportParticipant()
+        };
+        if (overrides?.ExportParticipants is not null)
+        {
+            foreach (var kv in overrides.ExportParticipants)
+            {
+                mergedExporters[kv.Key] = kv.Value;
+            }
+        }
+
+        builder.Services.AddSingleton<IReadOnlyDictionary<string, IModuleExportParticipant>>(mergedExporters);
+
+        // 在任何数据库打开与迁移之前先注册进程级实例排他锁，随后初始化宿主身份库与本机凭据库
         if (overrides?.EnableInstanceLock ?? true)
         {
             builder.Services.AddHostedService<InstanceProcessLockHostedService>();
         }
+
+        builder.Services.AddHostedService<HostIdentityAndAuthHostedService>();
 
         // 进程内瞬态 DataProtection 密钥：不污染宿主 OS 用户目录，隔离测试/生产实例，且重启或恢复备份绝不复活旧会话 Cookie
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
@@ -250,8 +273,9 @@ public static class OwnCoreHostFactory
         app.UseAuthentication();
         app.UseMiddleware<OwnCoreAccessContextMiddleware>();
 
-        // 5. 挂载系统/认证端点与已启用模块的业务端点
+        // 5. 挂载系统/认证端点、宿主身份与凭据端点以及已启用模块的业务端点
         app.MapSystemAndAuthEndpoints();
+        app.MapHostIdentityEndpoints();
         foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
         {
             if (enabledModule is IHttpEndpointModule httpModule)
@@ -409,6 +433,8 @@ public static class OwnCoreHostFactory
 
     private static void ValidateOptionsFailClosed(OwnCoreOptions options)
     {
+        InstancePathValidator.ValidateRuntimeOptionsLayout(options);
+
         if (options.Security.SessionLifetimeMinutes < 5)
         {
             throw new ArgumentOutOfRangeException(

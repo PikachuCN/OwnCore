@@ -18,7 +18,10 @@ public sealed class LogRedactor
         new(@"(?i)\b(Set-Cookie|Cookie|X-CSRF-TOKEN)\s*[:=]\s*[^\r\n;]+", RegexOptions.Compiled);
 
     private static readonly Regex KeyValueSecretRegex =
-        new(@"(?i)(?:""?(?:credential|password|secret|token|apiKey|api_key|authorization|cookie)""?\s*[:=]\s*""?)([^""\s,&;}\r\n]+)", RegexOptions.Compiled);
+        new(@"(?i)(?:""?(?:credential|password|secret|token|plainTextTokenOnce|apiKey|api_key|authorization|cookie)""?\s*[:=]\s*""?)([^""\s,&;}\r\n]+)", RegexOptions.Compiled);
+
+    private static readonly Regex AgentTokenRegex =
+        new(@"\boc_agt_[0-9a-f]{16,}\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex GitHubTokenRegex =
         new(@"\b(?:gh[posu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b", RegexOptions.Compiled);
@@ -57,6 +60,7 @@ public sealed class LogRedactor
 
         text = PemBlockRegex.Replace(text, "[REDACTED_PRIVATE_KEY]");
         text = GitHubTokenRegex.Replace(text, "[REDACTED_TOKEN]");
+        text = AgentTokenRegex.Replace(text, "[REDACTED_AGENT_TOKEN]");
         text = BearerHeaderRegex.Replace(text, "$1 [REDACTED]");
         text = CookieHeaderRegex.Replace(text, "$1=[REDACTED]");
         text = KeyValueSecretRegex.Replace(text, m =>

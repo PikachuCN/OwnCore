@@ -6,6 +6,7 @@ public sealed class OwnCoreOptions
 
     public string InstanceName { get; set; } = "local";
     public string DataDirectory { get; set; } = "instances/local/data";
+    public string? StateDirectory { get; set; }
     public string? AttachmentsDirectory { get; set; }
     public string BackupDirectory { get; set; } = "instances/local/backups";
     public string? TempDirectory { get; set; }
@@ -15,6 +16,17 @@ public sealed class OwnCoreOptions
     public BackupOptions Backup { get; set; } = new();
     public LoggingOptions Logging { get; set; } = new();
     public Dictionary<string, ModuleToggleOptions> Modules { get; set; } = new(StringComparer.Ordinal);
+
+    public string ResolveStateDirectory()
+    {
+        if (!string.IsNullOrWhiteSpace(StateDirectory))
+        {
+            return Path.GetFullPath(StateDirectory);
+        }
+
+        var parent = Path.GetDirectoryName(Path.GetFullPath(DataDirectory)) ?? Path.GetFullPath(".");
+        return Path.Combine(parent, "state");
+    }
 
     public string ResolveAttachmentsDirectory()
     {

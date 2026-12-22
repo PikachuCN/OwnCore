@@ -245,6 +245,7 @@ public static class PersistenceAndMigrationSuite
             await VerifyMigrationPackageAndDualEmptyRestoreAsync(ctx, tempDir).ConfigureAwait(false);
             await VerifySchemaUpgradeFailureAndRollbackAsync(ctx, tempDir).ConfigureAwait(false);
             await VerifyColdBackupLayoutResolutionAsync(ctx, tempDir).ConfigureAwait(false);
+            await VerifyStateDirectoryIsolationAndOverlapFailuresAsync(ctx, tempDir).ConfigureAwait(false);
         }
         finally
         {
@@ -618,6 +619,9 @@ public static class PersistenceAndMigrationSuite
         });
 
         string capturedSourceCookieHeader;
+        string sourceInstanceId;
+        string createdAgentId;
+        string sourceAgentToken;
         MigrationPackageManifest packageManifest;
         string packageDir;
         string sourceAlphaHashBefore;
@@ -643,6 +647,50 @@ public static class PersistenceAndMigrationSuite
 
             capturedSourceCookieHeader = jarHandler.CookieContainer.GetCookieHeader(new Uri(addr));
             ctx.AssertTrue(capturedSourceCookieHeader.Contains("owncore_session=", StringComparison.Ordinal), "迁移源实例：成功捕获活动会话 Cookie");
+
+            // C1：在源实例创建 Agent 身份并签发活跃 Bearer 凭据，验证迁移保留身份但绝不迁移/复活旧凭据
+            var csrfAfterUnlock = (await http.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery").ConfigureAwait(false)).GetProperty("requestToken").GetString()!;
+            var srcIdList = await http.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+            sourceInstanceId = srcIdList.GetProperty("sourceInstanceId").GetString()!;
+
+            using (var createAgentReq = new HttpRequestMessage(HttpMethod.Post, "/api/host/identities")
+            {
+                Content = JsonContent.Create(new
+                {
+                    displayName = "Migration Persisted Agent",
+                    roleTag = "migrator",
+                    allowedCapabilities = new[] { "system.capabilities.read" },
+                    allowedResourceIds = new[] { "res_mig_1" }
+                })
+            })
+            {
+                createAgentReq.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrfAfterUnlock);
+                var createAgentResp = await http.SendAsync(createAgentReq).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Created, createAgentResp.StatusCode, "迁移源实例：创建可迁移 Agent 身份返回 201");
+                createdAgentId = (await createAgentResp.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("principalId").GetString()!;
+            }
+
+            using (var issueCredReq = new HttpRequestMessage(HttpMethod.Post, $"/api/host/identities/{createdAgentId}/credentials")
+            {
+                Content = JsonContent.Create(new
+                {
+                    label = "source-only-token",
+                    capabilityCeiling = new[] { "system.capabilities.read" }
+                })
+            })
+            {
+                issueCredReq.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrfAfterUnlock);
+                var issueCredResp = await http.SendAsync(issueCredReq).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Created, issueCredResp.StatusCode, "迁移源实例：签发 Agent 本机凭据返回 201");
+                sourceAgentToken = (await issueCredResp.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("plainTextTokenOnce").GetString()!;
+            }
+
+            using (var srcAgentCheck = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities"))
+            {
+                srcAgentCheck.Headers.Authorization = new AuthenticationHeaderValue("Bearer", sourceAgentToken);
+                var srcAgentResp = await http.SendAsync(srcAgentCheck).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.OK, srcAgentResp.StatusCode, "迁移源实例：Agent 本机凭据在源实例生效 (200)");
+            }
 
             // 通过真实启用模块写入可辨识记录（带附件引用）
             var alphaExec = sourceApp.Services.GetRequiredService<IModuleSqlExecutor<FixtureAlphaMarker>>();
@@ -706,10 +754,27 @@ public static class PersistenceAndMigrationSuite
 
             ctx.AssertEqual(false, packageManifest.IncludesSessions, "迁移清单：includesSessions=false");
             ctx.AssertEqual(false, packageManifest.IncludesSecrets, "迁移清单：includesSecrets=false");
-            ctx.AssertEqual(2, packageManifest.Modules.Count, "迁移清单：同时覆盖启用 fixture-alpha 与禁用 fixture-beta");
+            ctx.AssertEqual(3, packageManifest.Modules.Count, "迁移清单：同时覆盖内置 host-identity、启用 fixture-alpha 与禁用 fixture-beta");
+            ctx.AssertTrue(
+                packageManifest.Modules.Any(m => m.ModuleId == HostIdentityConstants.ModuleId)
+                && !packageManifest.Modules.Any(m => m.ModuleId == HostIdentityConstants.AuthStoreId),
+                "迁移清单：纳入便携 host-identity 且绝不含本机 host-auth");
             ctx.AssertEqual(2, packageManifest.Attachments.Count, "迁移清单：同切面记录 2 个附件及其 SHA-256");
             ctx.AssertEqual(1, packageManifest.ExternalStorageReferences.Count, "迁移清单：记录外部存储引用元数据");
             ctx.AssertEqual(0, betaMod.MigrationQueries, "禁用模块守卫：维护态打包全程未触发 fixture-beta 业务迁移");
+
+            // 物理迁移包与结构化导出零 host-auth 产物检查
+            var allPkgRelFiles = Directory.GetFiles(packageDir, "*", SearchOption.AllDirectories)
+                .Select(f => Path.GetRelativePath(packageDir, f).Replace('\\', '/'))
+                .ToArray();
+            var hostIdentityExportText = await File.ReadAllTextAsync(Path.Combine(packageDir, "export", "host-identity.export.json")).ConfigureAwait(false);
+            ctx.AssertTrue(
+                allPkgRelFiles.Contains("db/host-identity.db")
+                && allPkgRelFiles.Contains("export/host-identity.export.json")
+                && !allPkgRelFiles.Any(InstancePathValidator.IsForbiddenHostAuthArtifactPath)
+                && !hostIdentityExportText.Contains(sourceAgentToken, StringComparison.Ordinal)
+                && !hostIdentityExportText.Contains("host-auth", StringComparison.OrdinalIgnoreCase),
+                "迁移包安全核验：包含 host-identity 快照与 JSON 导出，物理包与导出正文零 host-auth/state/明文凭据残留");
         }
         finally
         {
@@ -760,9 +825,13 @@ public static class PersistenceAndMigrationSuite
             "restored-snapshot-A").ConfigureAwait(false);
         ctx.AssertEqual("snapshot-only", resA.RestoreMode, "空实例 A：纯快照恢复模式标记一致");
         ctx.AssertEqual(true, resA.CopiedAnySqliteDatabaseFile, "空实例 A：仅通过 db/ SQLite 快照恢复");
-        ctx.AssertEqual(2, resA.RestoredModuleCount, "空实例 A：恢复 2 个模块（含 1 个禁用模块）");
+        ctx.AssertEqual(3, resA.RestoredModuleCount, "空实例 A：恢复 3 个库（含 host-identity 与 1 个禁用模块）");
         ctx.AssertEqual(1, resA.RestoredDisabledModuleCount, "空实例 A：保留 1 个禁用模块物理库");
         ctx.AssertEqual(2, resA.RestoredAttachmentCount, "空实例 A：恢复 2 个附件");
+        ctx.AssertTrue(
+            Directory.Exists(Path.Combine(emptyInstanceA, "state"))
+            && Directory.GetFiles(Path.Combine(emptyInstanceA, "state"), "*", SearchOption.AllDirectories).Length == 0,
+            "空实例 A：初始化干净空 state/ 目录（零源实例 host-auth.db 复制）");
 
         await VerifyRestoredInstanceHostBehaviorAsync(
             ctx,
@@ -770,6 +839,9 @@ public static class PersistenceAndMigrationSuite
             emptyInstanceA,
             ownerSecret,
             capturedSourceCookieHeader,
+            sourceInstanceId,
+            createdAgentId,
+            sourceAgentToken,
             attNoteHash,
             attBinHash).ConfigureAwait(false);
 
@@ -793,8 +865,12 @@ public static class PersistenceAndMigrationSuite
 
         ctx.AssertEqual("canonical-json-only", resB.RestoreMode, "空实例 B：纯 Canonical JSON 恢复模式标记一致");
         ctx.AssertEqual(false, resB.CopiedAnySqliteDatabaseFile, "空实例 B：严格零 .db 文件复制");
-        ctx.AssertEqual(2, resB.RestoredModuleCount, "空实例 B：纯 JSON 重建 2 个模块库（含 1 个禁用模块）");
+        ctx.AssertEqual(3, resB.RestoredModuleCount, "空实例 B：纯 JSON 重建 3 个库（含内置 host-identity 与 1 个禁用模块）");
         ctx.AssertEqual(2, resB.RestoredAttachmentCount, "空实例 B：恢复 2 个附件");
+        ctx.AssertTrue(
+            Directory.Exists(Path.Combine(emptyInstanceB, "state"))
+            && Directory.GetFiles(Path.Combine(emptyInstanceB, "state"), "*", SearchOption.AllDirectories).Length == 0,
+            "空实例 B：初始化干净空 state/ 目录（零源实例 host-auth.db 复制）");
 
         await VerifyRestoredInstanceHostBehaviorAsync(
             ctx,
@@ -802,6 +878,9 @@ public static class PersistenceAndMigrationSuite
             emptyInstanceB,
             ownerSecret,
             capturedSourceCookieHeader,
+            sourceInstanceId,
+            createdAgentId,
+            sourceAgentToken,
             attNoteHash,
             attBinHash).ConfigureAwait(false);
 
@@ -819,6 +898,9 @@ public static class PersistenceAndMigrationSuite
         string instanceRoot,
         string ownerSecret,
         string staleSourceCookieHeader,
+        string expectedSourceInstanceId,
+        string expectedAgentId,
+        string staleSourceAgentToken,
         string expectedNoteHash,
         string expectedBinHash)
     {
@@ -844,6 +926,10 @@ public static class PersistenceAndMigrationSuite
                 Path.GetFullPath(liveOpts.DataDirectory),
                 $"{label}：运行时显式使用各自恢复目录 DataDirectory（不继承容器/宿主 OwnCore__* 环境变量）");
             ctx.AssertEqual(
+                Path.GetFullPath(Path.Combine(instanceRoot, "state")),
+                Path.GetFullPath(liveOpts.ResolveStateDirectory()),
+                $"{label}：运行时显式使用各自恢复目录 StateDirectory");
+            ctx.AssertEqual(
                 Path.GetFullPath(Path.Combine(instanceRoot, "attachments")),
                 Path.GetFullPath(liveOpts.ResolveAttachmentsDirectory()),
                 $"{label}：运行时显式使用各自恢复目录 AttachmentsDirectory");
@@ -863,12 +949,72 @@ public static class PersistenceAndMigrationSuite
                 $"{label}：客户端严格连接本机回环地址 ({addr})");
             using var http = new HttpClient { BaseAddress = uri };
 
-            // 1. 严禁复活旧会话 Cookie
+            // 1. 严禁复活旧会话 Cookie 与旧实例 Agent Bearer 凭据
             using (var staleReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/diagnostics"))
             {
                 staleReq.Headers.Add("Cookie", staleSourceCookieHeader);
                 var staleResp = await http.SendAsync(staleReq).ConfigureAwait(false);
                 ctx.AssertEqual(HttpStatusCode.Unauthorized, staleResp.StatusCode, $"{label}：旧实例会话 Cookie 绝不复活（返回 401）");
+            }
+
+            using (var staleAgentReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities"))
+            {
+                staleAgentReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", staleSourceAgentToken);
+                var staleAgentResp = await http.SendAsync(staleAgentReq).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Unauthorized, staleAgentResp.StatusCode, $"{label}：旧实例 Agent Bearer 凭据绝不迁移复活（返回 401）");
+            }
+
+            // 1b. Owner 解锁恢复实例 -> 验证 sourceInstanceId 与 Agent 身份完整保留、旧凭据为 0，且签发新凭据可用
+            var restoredJar = new CookieContainer();
+            using var ownerHandler = new HttpClientHandler { CookieContainer = restoredJar, UseCookies = true };
+            using var ownerHttp = new HttpClient(ownerHandler) { BaseAddress = uri };
+            var csrf1 = (await ownerHttp.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery").ConfigureAwait(false)).GetProperty("requestToken").GetString()!;
+            using (var unlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock")
+            {
+                Content = JsonContent.Create(new { credential = ownerSecret })
+            })
+            {
+                unlockReq.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrf1);
+                ctx.AssertEqual(HttpStatusCode.OK, (await ownerHttp.SendAsync(unlockReq).ConfigureAwait(false)).StatusCode, $"{label}：恢复实例 Owner 解锁成功");
+            }
+
+            // 旧 Agent Bearer 即使附带新恢复实例的有效 Owner Cookie 也绝不回退！
+            var freshOwnerCookie = restoredJar.GetCookieHeader(uri);
+            using (var staleAgentWithCookie = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities"))
+            {
+                staleAgentWithCookie.Headers.Authorization = new AuthenticationHeaderValue("Bearer", staleSourceAgentToken);
+                staleAgentWithCookie.Headers.Add("Cookie", freshOwnerCookie);
+                ctx.AssertEqual(HttpStatusCode.Unauthorized, (await http.SendAsync(staleAgentWithCookie).ConfigureAwait(false)).StatusCode,
+                    $"{label}：旧 Agent Bearer 附带新 Owner Cookie 绝不回退 Cookie (401)");
+            }
+
+            var restoredIdsJson = await ownerHttp.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+            var restoredAgent = restoredIdsJson.GetProperty("identities").EnumerateArray()
+                .FirstOrDefault(i => i.GetProperty("principalId").GetString() == expectedAgentId);
+            ctx.AssertTrue(
+                restoredIdsJson.GetProperty("sourceInstanceId").GetString() == expectedSourceInstanceId
+                && restoredAgent.ValueKind == JsonValueKind.Object
+                && restoredAgent.GetProperty("displayName").GetString() == "Migration Persisted Agent"
+                && restoredAgent.GetProperty("isEnabled").GetBoolean()
+                && restoredAgent.GetProperty("allowedCapabilities").EnumerateArray().Select(e => e.GetString()).SequenceEqual(new[] { "system.capabilities.read" })
+                && restoredAgent.GetProperty("allowedResourceIds").EnumerateArray().Select(e => e.GetString()).SequenceEqual(new[] { "res_mig_1" })
+                && restoredAgent.GetProperty("credentials").GetArrayLength() == 0,
+                $"{label}：完整保留 sourceInstanceId 与 Agent 身份/能力/资源范围，且本机凭据清零待重签");
+
+            var csrf2 = (await ownerHttp.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery").ConfigureAwait(false)).GetProperty("requestToken").GetString()!;
+            using (var reissueReq = new HttpRequestMessage(HttpMethod.Post, $"/api/host/identities/{expectedAgentId}/credentials")
+            {
+                Content = JsonContent.Create(new { label = "reissued-after-restore", capabilityCeiling = new[] { "system.capabilities.read" } })
+            })
+            {
+                reissueReq.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrf2);
+                var reissueResp = await ownerHttp.SendAsync(reissueReq).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Created, reissueResp.StatusCode, $"{label}：恢复后可为保留 Agent 签发新凭据 (201)");
+                var newTok = (await reissueResp.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("plainTextTokenOnce").GetString()!;
+                using var checkNewTok = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities");
+                checkNewTok.Headers.Authorization = new AuthenticationHeaderValue("Bearer", newTok);
+                ctx.AssertEqual(HttpStatusCode.OK, (await http.SendAsync(checkNewTok).ConfigureAwait(false)).StatusCode,
+                    $"{label}：恢复后重签 Agent 凭据立即可用 (200)");
             }
 
             // 2. 启用模块语义一致
@@ -915,6 +1061,7 @@ public static class PersistenceAndMigrationSuite
         Directory.CreateDirectory(isoRoot);
         var cfgPath = Path.Combine(isoRoot, "owncore.json");
         var expectedData = Path.Combine(isoRoot, "data");
+        var expectedState = Path.Combine(isoRoot, "state");
         var expectedAtt = Path.Combine(isoRoot, "attachments");
         var expectedLogs = Path.Combine(isoRoot, "logs");
         var expectedBackups = Path.Combine(isoRoot, "backups");
@@ -926,6 +1073,7 @@ public static class PersistenceAndMigrationSuite
             {
                 InstanceName = "isolated-restored-check",
                 DataDirectory = expectedData,
+                StateDirectory = expectedState,
                 AttachmentsDirectory = expectedAtt,
                 BackupDirectory = expectedBackups,
                 TempDirectory = expectedTmp,
@@ -938,6 +1086,7 @@ public static class PersistenceAndMigrationSuite
         var dockerEnvVars = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["OwnCore__DataDirectory"] = "/app/data",
+            ["OwnCore__StateDirectory"] = "/app/state",
             ["OwnCore__AttachmentsDirectory"] = "/app/attachments",
             ["OwnCore__BackupDirectory"] = "/app/backups",
             ["OwnCore__Logging__EnableFileLogging"] = "true",
@@ -972,9 +1121,10 @@ public static class PersistenceAndMigrationSuite
                 ctx.AssertEqual("0.0.0.0", prodOpts.Network.BindAddress, "生产默认保留：未启用测试隔离时 Docker OwnCore__Network__BindAddress 仍覆盖 owncore.json");
                 ctx.AssertEqual(8080, prodOpts.Network.Port, "生产默认保留：未启用测试隔离时 Docker OwnCore__Network__Port 仍覆盖 owncore.json");
                 ctx.AssertEqual("/app/data", prodOpts.DataDirectory, "生产默认保留：未启用测试隔离时 Docker OwnCore__DataDirectory 仍覆盖 owncore.json");
+                ctx.AssertEqual("/app/state", prodOpts.StateDirectory, "生产默认保留：未启用测试隔离时 Docker OwnCore__StateDirectory 仍覆盖 owncore.json");
             }
 
-            // (b) 隔离测试实例（IsolateFromProcessEnvironment=true）：完全屏蔽镜像内 10 项 OwnCore__* 环境变量，精准绑定回环并使用恢复目录
+            // (b) 隔离测试实例（IsolateFromProcessEnvironment=true）：完全屏蔽镜像内 11 项 OwnCore__* 环境变量，精准绑定回环并使用恢复目录
             await using var isoApp = OwnCoreHostFactory.CreateApplication(
                 new[] { "--OwnCore:Network:Port=0" },
                 new OwnCoreHostOverrides
@@ -990,6 +1140,7 @@ public static class PersistenceAndMigrationSuite
                 var addr = isoApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
                 var uri = new Uri(addr);
                 ctx.AssertEqual(Path.GetFullPath(expectedData), Path.GetFullPath(isoOpts.DataDirectory), "容器环境隔离：测试实例 DataDirectory 严格使用恢复目录而非 /app/data");
+                ctx.AssertEqual(Path.GetFullPath(expectedState), Path.GetFullPath(isoOpts.ResolveStateDirectory()), "容器环境隔离：测试实例 StateDirectory 严格使用恢复目录而非 /app/state");
                 ctx.AssertEqual(Path.GetFullPath(expectedAtt), Path.GetFullPath(isoOpts.ResolveAttachmentsDirectory()), "容器环境隔离：测试实例 AttachmentsDirectory 严格使用恢复目录");
                 ctx.AssertEqual(Path.GetFullPath(expectedLogs), Path.GetFullPath(isoOpts.ResolveLogDirectory()), "容器环境隔离：测试实例 LogDirectory 严格使用恢复目录");
                 ctx.AssertTrue(
@@ -1314,8 +1465,8 @@ public static class PersistenceAndMigrationSuite
             }).ConfigureAwait(false);
 
         ctx.AssertTrue(
-            !restoreEmptyRes.CopiedAnySqliteDatabaseFile && restoreEmptyRes.RestoredModuleCount == 3,
-            "合法空集合 + 跨库纯 JSON 独立恢复：零 .db 复制并重建全部 3 个模块（含空集合 fixture-empty）");
+            !restoreEmptyRes.CopiedAnySqliteDatabaseFile && restoreEmptyRes.RestoredModuleCount == 4,
+            "合法空集合 + 跨库纯 JSON 独立恢复：零 .db 复制并重建全部 4 个库（含内置 host-identity 与空集合 fixture-empty）");
         await using (var roEmpty = SqliteSingleDbBackupService.OpenReadOnlySnapshot("fixture-empty", HostBackupOrchestrator.ResolveModuleDatabasePath(Path.Combine(restoredEmptyTarget, "data"), "fixture-empty")))
         {
             var cnt = await roEmpty.QueryAsync("SELECT COUNT(*) FROM fixture_empty_items;", Array.Empty<SqlParam>(), r => r.GetInt64(0)).ConfigureAwait(false);
@@ -1683,6 +1834,344 @@ public static class PersistenceAndMigrationSuite
             "cold-backup", "--instance-dir", nativeDerivedInst, "--mode", "full-consistent"
         }).ConfigureAwait(false);
         ctx.AssertEqual(0, derivedOkExit, "B07 原生推导附件目录已存在（合法空目录）：full-consistent 正常返回 0");
+    }
+
+    private static async Task VerifyStateDirectoryIsolationAndOverlapFailuresAsync(VerifierContext ctx, string tempDir)
+    {
+        var c1Root = Path.Combine(tempDir, "c1-state-isolation");
+        Directory.CreateDirectory(c1Root);
+
+        // 1. 自定义 StateDirectory 正向验证：host-auth.db 仅落盘于自定义状态目录，冷备排除 state/
+        var customInst = Path.Combine(c1Root, "custom-state-inst");
+        var customData = Path.Combine(customInst, "mydata");
+        var customState = Path.Combine(customInst, "mystate");
+        var customAtt = Path.Combine(customInst, "myfiles");
+        var customBkp = Path.Combine(customInst, "backups");
+        Directory.CreateDirectory(customData);
+        Directory.CreateDirectory(customAtt);
+        Directory.CreateDirectory(customBkp);
+
+        var customOpts = new OwnCoreOptions
+        {
+            InstanceName = "custom-state-ok",
+            DataDirectory = customData,
+            StateDirectory = customState,
+            AttachmentsDirectory = customAtt,
+            BackupDirectory = customBkp,
+            Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0 },
+            Logging = new LoggingOptions { EnableFileLogging = false }
+        };
+        await using (var customApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+        {
+            Options = customOpts,
+            Credentials = new RuntimeCredentials("custom-state-pass", null, null, false)
+        }))
+        {
+            await customApp.StartAsync().ConfigureAwait(false);
+            await customApp.StopAsync().ConfigureAwait(false);
+        }
+
+        ctx.AssertTrue(
+            File.Exists(Path.Combine(customState, HostIdentityConstants.AuthDatabaseFileName))
+            && !File.Exists(Path.Combine(customInst, "state", HostIdentityConstants.AuthDatabaseFileName))
+            && File.Exists(Path.Combine(customData, HostIdentityConstants.ModuleId, $"{HostIdentityConstants.ModuleId}.db")),
+            "C1 自定义 StateDirectory：host-auth.db 落盘于自定义 mystate/，绝不回退默认 state/ 或混入 mydata/");
+
+        await File.WriteAllTextAsync(Path.Combine(customInst, "owncore.json"), JsonSerializer.Serialize(new
+        {
+            OwnCore = new
+            {
+                InstanceName = "custom-state-ok",
+                DataDirectory = customData,
+                StateDirectory = customState,
+                AttachmentsDirectory = customAtt,
+                BackupDirectory = customBkp
+            }
+        })).ConfigureAwait(false);
+        var customColdExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", customInst, "--mode", "full-consistent"
+        }).ConfigureAwait(false);
+        ctx.AssertEqual(0, customColdExit, "C1 自定义 StateDirectory 全量冷备：内置 host-identity 自动导出并排除 mystate/ 返回 0");
+
+        var customPkgDir = Directory.GetDirectories(customBkp, "mig_*").Single();
+        var customPkgFiles = Directory.GetFiles(customPkgDir, "*", SearchOption.AllDirectories)
+            .Select(f => Path.GetRelativePath(customPkgDir, f).Replace('\\', '/'))
+            .ToArray();
+        ctx.AssertTrue(
+            customPkgFiles.Contains("db/host-identity.db")
+            && customPkgFiles.Contains("export/host-identity.export.json")
+            && !customPkgFiles.Any(InstancePathValidator.IsForbiddenHostAuthArtifactPath),
+            "C1 自定义 StateDirectory 全量冷备包：包含 host-identity 且零 host-auth 产物");
+
+        // 2. 双向路径重叠（相等、父子互嵌套、附件/备份/日志重叠）在 Host 启动期与冷备解析期均 Fail-Closed
+        var overlapRoot = Path.Combine(c1Root, "overlaps");
+        Directory.CreateDirectory(overlapRoot);
+        var overlapCases = new (string Name, OwnCoreOptions Opts)[]
+        {
+            ("State == Data", new OwnCoreOptions
+            {
+                DataDirectory = Path.Combine(overlapRoot, "same"),
+                StateDirectory = Path.Combine(overlapRoot, "same"),
+                AttachmentsDirectory = Path.Combine(overlapRoot, "att1"),
+                BackupDirectory = Path.Combine(overlapRoot, "bkp1")
+            }),
+            ("State inside Data", new OwnCoreOptions
+            {
+                DataDirectory = Path.Combine(overlapRoot, "d2"),
+                StateDirectory = Path.Combine(overlapRoot, "d2", "state"),
+                AttachmentsDirectory = Path.Combine(overlapRoot, "att2"),
+                BackupDirectory = Path.Combine(overlapRoot, "bkp2")
+            }),
+            ("Data inside State", new OwnCoreOptions
+            {
+                DataDirectory = Path.Combine(overlapRoot, "s3", "data"),
+                StateDirectory = Path.Combine(overlapRoot, "s3"),
+                AttachmentsDirectory = Path.Combine(overlapRoot, "att3"),
+                BackupDirectory = Path.Combine(overlapRoot, "bkp3")
+            }),
+            ("State overlaps Attachments", new OwnCoreOptions
+            {
+                DataDirectory = Path.Combine(overlapRoot, "d4"),
+                StateDirectory = Path.Combine(overlapRoot, "att4", "sub"),
+                AttachmentsDirectory = Path.Combine(overlapRoot, "att4"),
+                BackupDirectory = Path.Combine(overlapRoot, "bkp4")
+            }),
+            ("State overlaps Backups", new OwnCoreOptions
+            {
+                DataDirectory = Path.Combine(overlapRoot, "d5"),
+                StateDirectory = Path.Combine(overlapRoot, "bkp5"),
+                AttachmentsDirectory = Path.Combine(overlapRoot, "att5"),
+                BackupDirectory = Path.Combine(overlapRoot, "bkp5")
+            })
+        };
+
+        foreach (var (name, opts) in overlapCases)
+        {
+            var hostRejected = false;
+            try
+            {
+                await using var _ = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+                {
+                    Options = opts,
+                    Credentials = new RuntimeCredentials("overlap-pass", null, null, false)
+                });
+            }
+            catch (InvalidOperationException)
+            {
+                hostRejected = true;
+            }
+            ctx.AssertTrue(hostRejected, $"C1 Host 启动期双向目录防重叠拒绝：{name}");
+        }
+
+        // 符号链接 / NTFS Junction 别名重叠检测（若当前操作系统权限允许创建链接则强制验证）
+        var linkBase = Path.Combine(c1Root, "link-overlap");
+        var realTargetDir = Path.Combine(linkBase, "real-data");
+        var aliasLinkDir = Path.Combine(linkBase, "state-alias");
+        Directory.CreateDirectory(realTargetDir);
+        var linkCreated = TryCreateDirectoryAlias(aliasLinkDir, realTargetDir);
+        if (linkCreated)
+        {
+            try
+            {
+                ctx.AssertTrue(
+                    InstancePathValidator.PathsOverlap(realTargetDir, aliasLinkDir)
+                    && InstancePathValidator.PathsOverlap(realTargetDir, Path.Combine(aliasLinkDir, "nested")),
+                    "C1 符号链接/目录联接双向防重叠：识别别名指向同一物理目录及其子目录");
+            }
+            finally
+            {
+                // Windows NTFS Junction 必须以非递归方式移除联接点本身，否则后续递归清理临时目录会报拒绝访问
+                if (Directory.Exists(aliasLinkDir))
+                {
+                    Directory.Delete(aliasLinkDir, recursive: false);
+                }
+            }
+        }
+
+        // 未映射 Compose 容器状态路径 /app/mystate -> 冷备解析 Fail-Closed
+        var badComposeStateInst = Path.Combine(c1Root, "bad-compose-mystate");
+        Directory.CreateDirectory(Path.Combine(badComposeStateInst, "data"));
+        Directory.CreateDirectory(Path.Combine(badComposeStateInst, "attachments"));
+        Directory.CreateDirectory(Path.Combine(badComposeStateInst, "backups"));
+        await File.WriteAllTextAsync(Path.Combine(badComposeStateInst, "owncore.json"), JsonSerializer.Serialize(new
+        {
+            OwnCore = new
+            {
+                InstanceName = "bad-compose-state",
+                DataDirectory = "/app/data",
+                StateDirectory = "/app/mystate",
+                AttachmentsDirectory = "/app/attachments",
+                BackupDirectory = "/app/backups"
+            }
+        })).ConfigureAwait(false);
+        var badComposeStateExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", badComposeStateInst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(badComposeStateExit != 0, "C1 未映射容器路径 /app/mystate：冷备非零 Fail-Closed 拒绝");
+
+        // 3. 不可写/文件阻塞 StateDirectory 与 Identity 存储子进程负例：精确退出码 73 + 受控诊断 + 零错误/半途初始化
+        var hostDll = new[]
+        {
+            "/app/OwnCore.Host.dll",
+            Path.Combine(ctx.RepoRoot, "src", "OwnCore.Host", "bin", "Release", "net10.0", "OwnCore.Host.dll")
+        }.FirstOrDefault(File.Exists);
+
+        if (hostDll is not null)
+        {
+            const string subSecret = "c1-subproc-secret-991122";
+            var blockedStateFile = Path.Combine(c1Root, "blocked-state-file");
+            await File.WriteAllTextAsync(blockedStateFile, "regular-file-blocks-state").ConfigureAwait(false);
+            var blockedStateDataDir = Path.Combine(c1Root, "blocked-state-data");
+            Directory.CreateDirectory(blockedStateDataDir);
+
+            // (a) StateDirectory 为常规文件阻塞路径 -> 退出 73 + STATE_STORAGE_UNWRITABLE 且绝不半途建 host-identity.db
+            var psiState = new ProcessStartInfo("dotnet")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            psiState.ArgumentList.Add(hostDll);
+            psiState.ArgumentList.Add("--OwnCore:InstanceName=state-fail-probe");
+            psiState.ArgumentList.Add($"--OwnCore:DataDirectory={blockedStateDataDir}");
+            psiState.ArgumentList.Add($"--OwnCore:StateDirectory={Path.Combine(blockedStateFile, "nested")}");
+            psiState.ArgumentList.Add("--OwnCore:Logging:EnableFileLogging=false");
+            psiState.ArgumentList.Add("--OwnCore:Network:BindAddress=127.0.0.1");
+            psiState.ArgumentList.Add($"--OwnCore:Network:Port={GetFreeLoopbackPort()}");
+            psiState.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+            psiState.Environment["DOTNET_NOLOGO"] = "1";
+            psiState.Environment["OWNCORE_OWNER_CREDENTIAL"] = subSecret;
+            psiState.Environment.Remove("OWNCORE_CONFIG_PATH");
+
+            using var stateProc = Process.Start(psiState) ?? throw new InvalidOperationException("Failed to start Host subprocess for state failure test.");
+            var stateErrTask = stateProc.StandardError.ReadToEndAsync();
+            var stateOutTask = stateProc.StandardOutput.ReadToEndAsync();
+            using var stateCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await stateProc.WaitForExitAsync(stateCts.Token).ConfigureAwait(false);
+            var stateDiag = (await stateErrTask.ConfigureAwait(false)) + "\n" + (await stateOutTask.ConfigureAwait(false));
+            ctx.AssertEqual(73, stateProc.ExitCode, "C1 不可写 StateDirectory 子进程负例：精确返回受控退出码 73");
+            ctx.AssertTrue(
+                stateDiag.Contains("[OWNCORE_FATAL][STATE_STORAGE_UNWRITABLE]", StringComparison.Ordinal)
+                && !stateDiag.Contains(subSecret, StringComparison.Ordinal)
+                && !File.Exists(Path.Combine(blockedStateDataDir, "host-identity", "host-identity.db")),
+                "C1 不可写 StateDirectory 子进程负例：输出 STATE_STORAGE_UNWRITABLE、零凭据泄漏且零半途初始化 host-identity.db");
+
+            // (b) data/host-identity 路径被常规文件阻塞 -> 退出 73 + IDENTITY_STORAGE_UNWRITABLE
+            var blockedIdDataDir = Path.Combine(c1Root, "blocked-id-data");
+            var blockedIdStateDir = Path.Combine(c1Root, "blocked-id-state");
+            Directory.CreateDirectory(blockedIdDataDir);
+            Directory.CreateDirectory(blockedIdStateDir);
+            await File.WriteAllTextAsync(Path.Combine(blockedIdDataDir, "host-identity"), "blocks-host-identity-dir").ConfigureAwait(false);
+
+            var psiId = new ProcessStartInfo("dotnet")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            psiId.ArgumentList.Add(hostDll);
+            psiId.ArgumentList.Add("--OwnCore:InstanceName=id-fail-probe");
+            psiId.ArgumentList.Add($"--OwnCore:DataDirectory={blockedIdDataDir}");
+            psiId.ArgumentList.Add($"--OwnCore:StateDirectory={blockedIdStateDir}");
+            psiId.ArgumentList.Add("--OwnCore:Logging:EnableFileLogging=false");
+            psiId.ArgumentList.Add("--OwnCore:Network:BindAddress=127.0.0.1");
+            psiId.ArgumentList.Add($"--OwnCore:Network:Port={GetFreeLoopbackPort()}");
+            psiId.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+            psiId.Environment["DOTNET_NOLOGO"] = "1";
+            psiId.Environment["OWNCORE_OWNER_CREDENTIAL"] = subSecret;
+            psiId.Environment.Remove("OWNCORE_CONFIG_PATH");
+
+            using var idProc = Process.Start(psiId) ?? throw new InvalidOperationException("Failed to start Host subprocess for identity failure test.");
+            var idErrTask = idProc.StandardError.ReadToEndAsync();
+            var idOutTask = idProc.StandardOutput.ReadToEndAsync();
+            using var idCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await idProc.WaitForExitAsync(idCts.Token).ConfigureAwait(false);
+            var idDiag = (await idErrTask.ConfigureAwait(false)) + "\n" + (await idOutTask.ConfigureAwait(false));
+            ctx.AssertEqual(73, idProc.ExitCode, "C1 不可写 host-identity 子进程负例：精确返回受控退出码 73");
+            ctx.AssertTrue(
+                idDiag.Contains("[OWNCORE_FATAL][IDENTITY_STORAGE_UNWRITABLE]", StringComparison.Ordinal)
+                && !idDiag.Contains(subSecret, StringComparison.Ordinal)
+                && !File.Exists(Path.Combine(blockedIdStateDir, HostIdentityConstants.AuthDatabaseFileName)),
+                "C1 不可写 host-identity 子进程负例：输出 IDENTITY_STORAGE_UNWRITABLE 且零半途初始化 host-auth.db");
+        }
+
+        // 4. 迁移包混入 host-auth.db / -wal / -shm / state/ 强制拒绝守卫
+        foreach (var poisonRel in new[] { "db/host-auth.db", "db/host-auth.db-wal", "db/host-auth.db-shm", "export/host-auth.export.json", "state/host-auth.db" })
+        {
+            var poisonedPkg = Path.Combine(c1Root, "poison-" + poisonRel.Replace('/', '-'));
+            CopyDirectoryRecursive(customPkgDir, poisonedPkg);
+            var poisonFull = Path.Combine(poisonedPkg, poisonRel.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(poisonFull)!);
+            await File.WriteAllTextAsync(poisonFull, "POISON_HOST_AUTH").ConfigureAwait(false);
+
+            var rejected = false;
+            try
+            {
+                await HostMigrationPackageService.ValidateMigrationPackageAsync(poisonedPkg, requireSnapshotsPresent: true, requireJsonExportsPresent: false).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException)
+            {
+                rejected = true;
+            }
+            ctx.AssertTrue(rejected, $"C1 迁移包防混入守卫：存在 {poisonRel} 时 ValidateMigrationPackageAsync 必 Fail-Closed 拒绝");
+        }
+
+        // 5. 源 data/ 目录下异常出现 host-auth.db-wal 旁文件 -> 冷备直接拒绝，防止凭据被带入备份包
+        var rogueDataInst = Path.Combine(c1Root, "rogue-host-auth-in-data");
+        Directory.CreateDirectory(Path.Combine(rogueDataInst, "data", "host-auth"));
+        Directory.CreateDirectory(Path.Combine(rogueDataInst, "attachments"));
+        Directory.CreateDirectory(Path.Combine(rogueDataInst, "backups"));
+        await File.WriteAllTextAsync(Path.Combine(rogueDataInst, "data", "host-auth", "host-auth.db-wal"), "ROGUE").ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(rogueDataInst, "owncore.json"), JsonSerializer.Serialize(new
+        {
+            OwnCore = new
+            {
+                InstanceName = "rogue-auth-data",
+                DataDirectory = Path.Combine(rogueDataInst, "data"),
+                AttachmentsDirectory = Path.Combine(rogueDataInst, "attachments"),
+                BackupDirectory = Path.Combine(rogueDataInst, "backups")
+            }
+        })).ConfigureAwait(false);
+        var rogueColdExit = await HostMaintenanceCli.RunAsync(new[]
+        {
+            "cold-backup", "--instance-dir", rogueDataInst, "--mode", "snapshot-only"
+        }).ConfigureAwait(false);
+        ctx.AssertTrue(rogueColdExit != 0, "C1 源目录防污染守卫：data/ 下出现 host-auth.db-wal 时冷备 Fail-Closed 拒绝");
+    }
+
+    private static bool TryCreateDirectoryAlias(string linkPath, string targetPath)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+            return true;
+        }
+        catch
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return false;
+            }
+
+            try
+            {
+                var psi = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false
+                };
+                using var proc = Process.Start(psi);
+                proc?.WaitForExit(5000);
+                return proc?.ExitCode == 0 && Directory.Exists(linkPath);
+            }
+            catch
+            {
+                return false;
+            }
+        }
     }
 
     private static void CopyDirectoryRecursive(string sourceDir, string destDir)

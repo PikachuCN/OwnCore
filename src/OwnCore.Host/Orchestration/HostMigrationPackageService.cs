@@ -2,6 +2,8 @@ using System.Text.Json;
 using OwnCore.Core.Modules;
 using OwnCore.Host.Configuration;
 using OwnCore.Host.Logging;
+using OwnCore.Host.Operations;
+using OwnCore.Host.Security;
 using OwnCore.Hosting.Modules;
 using OwnCore.Hosting.Storage;
 using OwnCore.Storage.Sqlite;
@@ -103,6 +105,12 @@ public sealed class HostMigrationPackageService
         public ModuleDescriptor Descriptor { get; } = new(moduleId, "0.0.0-unregistered-disk", "1.0");
     }
 
+    private sealed class BuiltinHostIdentityDescriptorProvider : IOwnCoreModuleDescriptorProvider
+    {
+        public static readonly BuiltinHostIdentityDescriptorProvider Instance = new();
+        public ModuleDescriptor Descriptor { get; } = new(HostIdentityConstants.ModuleId, "1.0.0", "1.0");
+    }
+
     public async Task<(MigrationPackageManifest Manifest, string PackageDirectory)> CreateMigrationPackageAsync(
         OwnCoreOptions sourceOptions,
         ModuleBootstrapPlan modulePlan,
@@ -142,7 +150,9 @@ public sealed class HostMigrationPackageService
         var finalManifestPath = Path.Combine(packageDir, ManifestFileName);
 
         var sourceDataDir = Path.GetFullPath(sourceOptions.DataDirectory);
+        var sourceStateDir = sourceOptions.ResolveStateDirectory();
         var sourceAttachmentsDir = sourceOptions.ResolveAttachmentsDirectory();
+        ValidatePortableBackupSourceIsolation(sourceDataDir, sourceStateDir, sourceAttachmentsDir, Path.GetFullPath(outputRootDirectory));
 
         var snapshotResults = new List<(IOwnCoreModuleDescriptorProvider Module, bool Enabled, SingleDbBackupResult Snap)>();
         var attachmentEntries = new List<MigrationAttachmentEntry>();
@@ -162,6 +172,18 @@ public sealed class HostMigrationPackageService
                 Directory.CreateDirectory(exportDir);
                 Directory.CreateDirectory(attachmentsDestDir);
                 Directory.CreateDirectory(configDir);
+
+                // 0. Host 内置便携身份库（data/host-identity/host-identity.db）优先纳入同一停写切面；state/host-auth.db 严禁扫描或纳入
+                var hostIdentitySrcPath = HostBackupOrchestrator.ResolveModuleDatabasePath(sourceDataDir, HostIdentityConstants.ModuleId);
+                if (File.Exists(hostIdentitySrcPath))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var hostIdentityDstPath = Path.Combine(dbDir, $"{HostIdentityConstants.ModuleId}.db");
+                    var idSnap = preferOfflineMaintenanceSnapshots
+                        ? await SqliteSingleDbBackupService.BackupDisabledDatabaseMaintenanceAsync(HostIdentityConstants.ModuleId, hostIdentitySrcPath, hostIdentityDstPath, ct).ConfigureAwait(false)
+                        : await SqliteSingleDbBackupService.BackupEnabledDatabaseAsync(HostIdentityConstants.ModuleId, hostIdentitySrcPath, hostIdentityDstPath, ct).ConfigureAwait(false);
+                    snapshotResults.Add((BuiltinHostIdentityDescriptorProvider.Instance, true, idSnap));
+                }
 
                 foreach (var enabled in modulePlan.EnabledModulesInOrder)
                 {
@@ -245,6 +267,11 @@ public sealed class HostMigrationPackageService
             filesSha256[configRelPath] = configSha256;
 
             var resolvedExporters = new Dictionary<string, IModuleExportParticipant>(exportParticipants, StringComparer.Ordinal);
+            if (!resolvedExporters.ContainsKey(HostIdentityConstants.ModuleId))
+            {
+                resolvedExporters[HostIdentityConstants.ModuleId] = new HostIdentityExportParticipant();
+            }
+
             foreach (var disabled in modulePlan.DisabledModules)
             {
                 ct.ThrowIfCancellationRequested();
@@ -424,7 +451,9 @@ public sealed class HostMigrationPackageService
         var finalManifestPath = Path.Combine(packageDir, SnapshotOnlyManifestFileName);
 
         var sourceDataDir = Path.GetFullPath(sourceOptions.DataDirectory);
+        var sourceStateDir = sourceOptions.ResolveStateDirectory();
         var sourceAttachmentsDir = sourceOptions.ResolveAttachmentsDirectory();
+        ValidatePortableBackupSourceIsolation(sourceDataDir, sourceStateDir, sourceAttachmentsDir, Path.GetFullPath(outputRootDirectory));
         var snapshotResults = new List<(IOwnCoreModuleDescriptorProvider Module, bool Enabled, SingleDbBackupResult Snap)>();
         var attachmentEntries = new List<MigrationAttachmentEntry>();
         var filesSha256 = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -440,6 +469,18 @@ public sealed class HostMigrationPackageService
                 Directory.CreateDirectory(dbDir);
                 Directory.CreateDirectory(attachmentsDestDir);
                 Directory.CreateDirectory(configDir);
+
+                // 0. Host 内置便携身份库（data/host-identity/host-identity.db）优先纳入同一停写切面；state/host-auth.db 严禁扫描或纳入
+                var hostIdentitySrcPath = HostBackupOrchestrator.ResolveModuleDatabasePath(sourceDataDir, HostIdentityConstants.ModuleId);
+                if (File.Exists(hostIdentitySrcPath))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var hostIdentityDstPath = Path.Combine(dbDir, $"{HostIdentityConstants.ModuleId}.db");
+                    var idSnap = preferOfflineMaintenanceSnapshots
+                        ? await SqliteSingleDbBackupService.BackupDisabledDatabaseMaintenanceAsync(HostIdentityConstants.ModuleId, hostIdentitySrcPath, hostIdentityDstPath, ct).ConfigureAwait(false)
+                        : await SqliteSingleDbBackupService.BackupEnabledDatabaseAsync(HostIdentityConstants.ModuleId, hostIdentitySrcPath, hostIdentityDstPath, ct).ConfigureAwait(false);
+                    snapshotResults.Add((BuiltinHostIdentityDescriptorProvider.Instance, true, idSnap));
+                }
 
                 foreach (var enabled in modulePlan.EnabledModulesInOrder)
                 {
@@ -642,6 +683,9 @@ public sealed class HostMigrationPackageService
             throw new InvalidOperationException("Migration manifest is missing filesSha256 verification table.");
         }
 
+        // 硬安全边界：物理磁盘与清单均严禁包含 state/ 或 host-auth.db（含 -wal/-shm/-journal 与导出文件）
+        AssertPackageContainsZeroHostAuthArtifacts(fullPkgDir, manifest);
+
         // 逐项校验路径安全与 SHA-256
         foreach (var (relPath, expectedHash) in manifest.FilesSha256)
         {
@@ -737,12 +781,14 @@ public sealed class HostMigrationPackageService
         var fullPkgDir = Path.GetFullPath(packageDirectory);
 
         var dataDir = Path.Combine(targetRoot, "data");
+        var stateDir = Path.Combine(targetRoot, "state");
         var attachmentsDir = Path.Combine(targetRoot, "attachments");
         var backupsDir = Path.Combine(targetRoot, "backups");
         var logsDir = Path.Combine(targetRoot, "logs");
         var tmpDir = Path.Combine(targetRoot, "tmp");
 
         Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(stateDir);
         Directory.CreateDirectory(attachmentsDir);
         Directory.CreateDirectory(backupsDir);
         Directory.CreateDirectory(logsDir);
@@ -752,7 +798,8 @@ public sealed class HostMigrationPackageService
         var restoredDisabled = 0;
         var copiedAnyDb = false;
 
-        foreach (var mod in manifest.Modules)
+        // 先恢复 host-identity 便携身份库，再恢复各业务模块库；绝不复制任何 host-auth.db（新实例 state/ 保持空白）
+        foreach (var mod in OrderModulesHostIdentityFirst(manifest.Modules))
         {
             ct.ThrowIfCancellationRequested();
             if (!mod.DatabaseExisted || string.IsNullOrWhiteSpace(mod.SnapshotRelativePath))
@@ -816,17 +863,16 @@ public sealed class HostMigrationPackageService
         string packageDirectory,
         string emptyTargetInstanceRoot,
         string targetInstanceName,
-        Func<string, string, IModuleExportParticipant> createCleanStoreImporterForModule,
+        Func<string, string, IModuleExportParticipant>? createCleanStoreImporterForModule = null,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(createCleanStoreImporterForModule);
-
         // requireSnapshotsPresent=false, requireJsonExportsPresent=true：即便物理移除 db/ 目录，纯 JSON 恢复也必须完整工作，且拒绝仅快照或缺失/部分导出包
         var manifest = await ValidateMigrationPackageAsync(packageDirectory, requireSnapshotsPresent: false, requireJsonExportsPresent: true, ct).ConfigureAwait(false);
         var targetRoot = EnsureEmptyTargetInstanceDirectory(emptyTargetInstanceRoot);
         var fullPkgDir = Path.GetFullPath(packageDirectory);
 
         var dataDir = Path.Combine(targetRoot, "data");
+        var stateDir = Path.Combine(targetRoot, "state");
         var attachmentsDir = Path.Combine(targetRoot, "attachments");
         var backupsDir = Path.Combine(targetRoot, "backups");
         var logsDir = Path.Combine(targetRoot, "logs");
@@ -836,6 +882,7 @@ public sealed class HostMigrationPackageService
         try
         {
             Directory.CreateDirectory(dataDir);
+            Directory.CreateDirectory(stateDir);
             Directory.CreateDirectory(attachmentsDir);
             Directory.CreateDirectory(backupsDir);
             Directory.CreateDirectory(logsDir);
@@ -844,7 +891,8 @@ public sealed class HostMigrationPackageService
             var restoredModules = 0;
             var restoredDisabled = 0;
 
-            foreach (var mod in manifest.Modules)
+            // 先由纯 JSON 重建 host-identity 便携库，再依次重建各业务模块库；绝不借用源库、绝不复制 .db、state/ 保持空白
+            foreach (var mod in OrderModulesHostIdentityFirst(manifest.Modules))
             {
                 ct.ThrowIfCancellationRequested();
                 if (!mod.DatabaseExisted)
@@ -859,8 +907,21 @@ public sealed class HostMigrationPackageService
 
                 var exportFull = ResolveContainmentPath(fullPkgDir, mod.ExportRelativePath);
                 var targetDbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDir, mod.ModuleId);
-                var importer = createCleanStoreImporterForModule(mod.ModuleId, targetDbPath)
-                    ?? throw new InvalidOperationException($"No JSON importer provided for module '{mod.ModuleId}'.");
+                IModuleExportParticipant importer;
+                if (string.Equals(mod.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal))
+                {
+                    importer = new HostIdentityExportParticipant(targetDbPath);
+                }
+                else
+                {
+                    if (createCleanStoreImporterForModule is null)
+                    {
+                        throw new InvalidOperationException($"No JSON importer provided for module '{mod.ModuleId}'.");
+                    }
+
+                    importer = createCleanStoreImporterForModule(mod.ModuleId, targetDbPath)
+                        ?? throw new InvalidOperationException($"No JSON importer provided for module '{mod.ModuleId}'.");
+                }
 
                 if (!string.Equals(importer.ModuleId, mod.ModuleId, StringComparison.Ordinal))
                 {
@@ -948,6 +1009,12 @@ public sealed class HostMigrationPackageService
         var modulesMap = new Dictionary<string, object>(StringComparer.Ordinal);
         foreach (var mod in manifest.Modules)
         {
+            // host-identity 为宿主内置不可禁用系统便携库，绝不写入 OwnCore.Modules 开关表
+            if (string.Equals(mod.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             modulesMap[mod.ModuleId] = new { enabled = mod.Enabled };
         }
 
@@ -957,6 +1024,7 @@ public sealed class HostMigrationPackageService
             {
                 InstanceName = targetInstanceName,
                 DataDirectory = Path.Combine(targetRoot, "data"),
+                StateDirectory = Path.Combine(targetRoot, "state"),
                 AttachmentsDirectory = Path.Combine(targetRoot, "attachments"),
                 BackupDirectory = Path.Combine(targetRoot, "backups"),
                 TempDirectory = Path.Combine(targetRoot, "tmp"),
@@ -1024,6 +1092,7 @@ public sealed class HostMigrationPackageService
             {
                 InstanceName = sourceOptions.InstanceName,
                 DataDirectory = "data",
+                StateDirectory = "state",
                 AttachmentsDirectory = "attachments",
                 BackupDirectory = "backups",
                 TempDirectory = "tmp",
@@ -1115,13 +1184,20 @@ public sealed class HostMigrationPackageService
 
         var known = new HashSet<string>(
             modulePlan.EnabledModulesInOrder.Select(m => m.Descriptor.ModuleId)
-                .Concat(modulePlan.DisabledModules.Select(m => m.Descriptor.ModuleId)),
+                .Concat(modulePlan.DisabledModules.Select(m => m.Descriptor.ModuleId))
+                .Append(HostIdentityConstants.ModuleId),
             StringComparer.Ordinal);
 
         var discovered = new List<IOwnCoreModuleDescriptorProvider>();
         foreach (var subDir in Directory.GetDirectories(sourceDataDir).OrderBy(d => d, StringComparer.Ordinal))
         {
             var modId = Path.GetFileName(subDir);
+            if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(modId))
+            {
+                throw new InvalidOperationException(
+                    $"Forbidden non-portable credential store '{modId}' found under DataDirectory '{sourceDataDir}'.");
+            }
+
             if (known.Contains(modId) || !ModuleIdFormat.IsValid(modId))
             {
                 continue;
@@ -1135,6 +1211,82 @@ public sealed class HostMigrationPackageService
         }
 
         return discovered;
+    }
+
+    private static IEnumerable<MigrationModuleEntry> OrderModulesHostIdentityFirst(IReadOnlyList<MigrationModuleEntry> modules) =>
+        modules.OrderBy(m => string.Equals(m.ModuleId, HostIdentityConstants.ModuleId, StringComparison.Ordinal) ? 0 : 1);
+
+    private static void ValidatePortableBackupSourceIsolation(
+        string sourceDataDir,
+        string sourceStateDir,
+        string sourceAttachmentsDir,
+        string outputRootDir)
+    {
+        InstancePathValidator.EnsureNoOverlap("StateDirectory", sourceStateDir, "DataDirectory", sourceDataDir);
+        InstancePathValidator.EnsureNoOverlap("StateDirectory", sourceStateDir, "AttachmentsDirectory", sourceAttachmentsDir);
+        InstancePathValidator.EnsureNoOverlap("StateDirectory", sourceStateDir, "BackupOutputDirectory", outputRootDir);
+        InstancePathValidator.EnsureNoOverlap("DataDirectory", sourceDataDir, "AttachmentsDirectory", sourceAttachmentsDir);
+
+        // 额外深度防御：若便携数据目录或附件目录内被人为放入 host-auth.db 或其 -wal/-shm/-journal 旁文件，立即 Fail-Closed 拒绝打包
+        foreach (var dir in new[] { sourceDataDir, sourceAttachmentsDir })
+        {
+            if (!Directory.Exists(dir))
+            {
+                continue;
+            }
+
+            foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
+                if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(rel))
+                {
+                    throw new InvalidOperationException(
+                        $"Forbidden non-portable credential artifact '{rel}' detected inside portable directory '{dir}'; refusing backup.");
+                }
+            }
+        }
+    }
+
+    private static void AssertPackageContainsZeroHostAuthArtifacts(string fullPkgDir, MigrationPackageManifest manifest)
+    {
+        foreach (var relPath in manifest.FilesSha256.Keys)
+        {
+            if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(relPath))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing unsafe migration package: manifest filesSha256 contains forbidden host-auth or state artifact '{relPath}'.");
+            }
+        }
+
+        foreach (var mod in manifest.Modules)
+        {
+            if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(mod.ModuleId)
+                || InstancePathValidator.IsForbiddenHostAuthArtifactPath(mod.SnapshotRelativePath ?? string.Empty)
+                || InstancePathValidator.IsForbiddenHostAuthArtifactPath(mod.ExportRelativePath ?? string.Empty))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing unsafe migration package: manifest modules list contains forbidden host-auth entry '{mod.ModuleId}'.");
+            }
+        }
+
+        foreach (var att in manifest.Attachments)
+        {
+            if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(att.RelativePath))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing unsafe migration package: attachments list contains forbidden host-auth artifact '{att.RelativePath}'.");
+            }
+        }
+
+        foreach (var diskFile in Directory.GetFiles(fullPkgDir, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(fullPkgDir, diskFile).Replace('\\', '/');
+            if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(rel))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing unsafe migration package: physical package directory contains forbidden host-auth or state file '{rel}'.");
+            }
+        }
     }
 
     private static string ResolveContainmentPath(string rootDir, string relativePath)

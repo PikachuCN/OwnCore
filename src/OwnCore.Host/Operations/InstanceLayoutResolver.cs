@@ -9,6 +9,7 @@ public sealed record ResolvedColdBackupLayout(
     string InstanceRoot,
     string ConfigFilePath,
     string DataDirectory,
+    string StateDirectory,
     string AttachmentsDirectory,
     string BackupDirectory,
     OwnCoreOptions BoundOptions,
@@ -17,9 +18,9 @@ public sealed record ResolvedColdBackupLayout(
 /// <summary>
 /// 实例冷备有效目录的单一来源解析器（先确认布局与目录存在，再加排他锁与枚举）：
 /// 1) 严格读取实例根目录下的 owncore.json，缺失或格式非法立即 Fail-Closed，绝不静默退回默认空目录；
-/// 2) 明确区分标准 Compose 容器到宿主映射（仅映射 /app/data -> &lt;instance&gt;/data、/app/attachments -> &lt;instance&gt;/attachments、/app/backups -> &lt;instance&gt;/backups）
+/// 2) 明确区分标准 Compose 容器到宿主映射（仅映射 /app/data -> &lt;instance&gt;/data、/app/state -> &lt;instance&gt;/state、/app/attachments -> &lt;instance&gt;/attachments、/app/backups -> &lt;instance&gt;/backups）
 ///    与原生宿主路径（绝对路径或指向实例内部且无歧义的相对路径）；
-/// 3) 对未映射容器路径、混用容器/宿主路径、越界或歧义相对路径、缺失/非目录源路径以及数据与附件重叠路径一律非零拒绝。
+/// 3) 对未映射容器路径、混用容器/宿主路径、越界或歧义相对路径、缺失/非目录源路径以及数据/状态/附件/备份双向目录重叠一律非零拒绝。
 /// </summary>
 public static class InstanceLayoutResolver
 {
@@ -27,6 +28,7 @@ public static class InstanceLayoutResolver
     public const string NativeHostLayout = "native-host";
 
     private const string ComposeDataTarget = "/app/data";
+    private const string ComposeStateTarget = "/app/state";
     private const string ComposeAttachmentsTarget = "/app/attachments";
     private const string ComposeBackupsTarget = "/app/backups";
 
@@ -66,6 +68,12 @@ public static class InstanceLayoutResolver
                 $"Configuration '{configPath}' must explicitly declare a non-empty OwnCore.DataDirectory; refusing silent fallback to default directory.");
         }
 
+        if (rawPaths.HasStateProperty && !rawPaths.StateIsNull && string.IsNullOrWhiteSpace(rawPaths.StateDirectory))
+        {
+            throw new InvalidOperationException(
+                $"Configuration '{configPath}' declares an empty OwnCore.StateDirectory; refusing silent fallback.");
+        }
+
         if (rawPaths.HasAttachmentsProperty && !rawPaths.AttachmentsIsNull && string.IsNullOrWhiteSpace(rawPaths.AttachmentsDirectory))
         {
             throw new InvalidOperationException(
@@ -95,10 +103,12 @@ public static class InstanceLayoutResolver
 
         string layoutKind;
         string resolvedDataDir;
+        string resolvedStateDir;
         string resolvedAttachmentsDir;
         string resolvedBackupDir;
 
         var dataIsContainer = IsContainerAppPath(rawPaths.DataDirectory);
+        var stateIsContainer = rawPaths.StateDirectory is not null && IsContainerAppPath(rawPaths.StateDirectory);
         var attIsContainer = rawPaths.AttachmentsDirectory is not null && IsContainerAppPath(rawPaths.AttachmentsDirectory);
         var bkpIsContainer = rawPaths.BackupDirectory is not null && IsContainerAppPath(rawPaths.BackupDirectory);
 
@@ -110,6 +120,16 @@ public static class InstanceLayoutResolver
             {
                 throw new InvalidOperationException(
                     $"Unmapped container DataDirectory '{rawPaths.DataDirectory}' in '{configPath}': standard Compose layout only maps '{ComposeDataTarget}' -> '<instance>/data'. Refusing cold backup because host source cannot be confirmed.");
+            }
+
+            if (rawPaths.StateDirectory is not null)
+            {
+                var normState = NormalizePosixPath(rawPaths.StateDirectory);
+                if (!string.Equals(normState, ComposeStateTarget, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"Unmapped or conflicting StateDirectory '{rawPaths.StateDirectory}' with container DataDirectory '{ComposeDataTarget}' in '{configPath}': standard Compose layout requires '{ComposeStateTarget}' -> '<instance>/state'.");
+                }
             }
 
             if (rawPaths.AttachmentsDirectory is not null)
@@ -133,6 +153,7 @@ public static class InstanceLayoutResolver
             }
 
             resolvedDataDir = Path.Combine(fullInst, "data");
+            resolvedStateDir = Path.Combine(fullInst, "state");
             resolvedAttachmentsDir = Path.Combine(fullInst, "attachments");
             resolvedBackupDir = !string.IsNullOrWhiteSpace(explicitOutputRoot)
                 ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(explicitOutputRoot))
@@ -140,10 +161,17 @@ public static class InstanceLayoutResolver
 
             EnsureExistingDirectory(resolvedDataDir, "DataDirectory", configPath);
             EnsureExistingDirectory(resolvedAttachmentsDir, "AttachmentsDirectory", configPath);
+            EnsureNotAFile(resolvedStateDir, "StateDirectory", configPath);
         }
         else
         {
             layoutKind = NativeHostLayout;
+            if (stateIsContainer)
+            {
+                throw new InvalidOperationException(
+                    $"Conflicting layout in '{configPath}': native host DataDirectory '{rawPaths.DataDirectory}' cannot be mixed with container StateDirectory '{rawPaths.StateDirectory}'.");
+            }
+
             if (attIsContainer)
             {
                 throw new InvalidOperationException(
@@ -163,6 +191,23 @@ public static class InstanceLayoutResolver
                 effectiveBaseDir,
                 configPath,
                 mustExist: true);
+
+            if (rawPaths.StateDirectory is not null)
+            {
+                resolvedStateDir = ResolveNativePath(
+                    rawPaths.StateDirectory,
+                    "StateDirectory",
+                    fullInst,
+                    effectiveBaseDir,
+                    configPath,
+                    mustExist: false);
+            }
+            else
+            {
+                var parent = Path.GetDirectoryName(resolvedDataDir) ?? fullInst;
+                resolvedStateDir = Path.Combine(parent, "state");
+                EnsureNotAFile(resolvedStateDir, "StateDirectory (derived sibling)", configPath);
+            }
 
             if (rawPaths.AttachmentsDirectory is not null)
             {
@@ -203,11 +248,12 @@ public static class InstanceLayoutResolver
             }
         }
 
-        if (PathsOverlap(resolvedDataDir, resolvedAttachmentsDir))
-        {
-            throw new InvalidOperationException(
-                $"Conflicting directories in '{configPath}': DataDirectory ('{resolvedDataDir}') and AttachmentsDirectory ('{resolvedAttachmentsDir}') must not be identical or nested.");
-        }
+        // 双向含符号链接规约的重叠校验：严禁 StateDirectory 与 Data/Attachments/Backup 重叠，也严禁 Data 与 Attachments/Backup 重叠
+        InstancePathValidator.EnsureNoOverlap("DataDirectory", resolvedDataDir, "AttachmentsDirectory", resolvedAttachmentsDir);
+        InstancePathValidator.EnsureNoOverlap("DataDirectory", resolvedDataDir, "BackupDirectory", resolvedBackupDir);
+        InstancePathValidator.EnsureNoOverlap("StateDirectory", resolvedStateDir, "DataDirectory", resolvedDataDir);
+        InstancePathValidator.EnsureNoOverlap("StateDirectory", resolvedStateDir, "AttachmentsDirectory", resolvedAttachmentsDir);
+        InstancePathValidator.EnsureNoOverlap("StateDirectory", resolvedStateDir, "BackupDirectory", resolvedBackupDir);
 
         EnsureNotAFile(resolvedBackupDir, "BackupDirectory", configPath);
 
@@ -215,6 +261,7 @@ public static class InstanceLayoutResolver
             ? instanceNameOverride.Trim()
             : (!string.IsNullOrWhiteSpace(boundOptions.InstanceName) ? boundOptions.InstanceName : Path.GetFileName(fullInst));
         boundOptions.DataDirectory = resolvedDataDir;
+        boundOptions.StateDirectory = resolvedStateDir;
         boundOptions.AttachmentsDirectory = resolvedAttachmentsDir;
         boundOptions.BackupDirectory = resolvedBackupDir;
         boundOptions.Logging.EnableFileLogging = false;
@@ -224,6 +271,7 @@ public static class InstanceLayoutResolver
             fullInst,
             configPath,
             resolvedDataDir,
+            resolvedStateDir,
             resolvedAttachmentsDir,
             resolvedBackupDir,
             boundOptions,
@@ -232,6 +280,9 @@ public static class InstanceLayoutResolver
 
     private sealed record RawPathDeclarations(
         string? DataDirectory,
+        bool HasStateProperty,
+        bool StateIsNull,
+        string? StateDirectory,
         bool HasAttachmentsProperty,
         bool AttachmentsIsNull,
         string? AttachmentsDirectory,
@@ -267,10 +318,11 @@ public static class InstanceLayoutResolver
             }
 
             var dataDir = ReadOptionalStringProperty(section, "DataDirectory", configPath, out _, out _);
+            var stateDir = ReadOptionalStringProperty(section, "StateDirectory", configPath, out var hasState, out var stateNull);
             var attDir = ReadOptionalStringProperty(section, "AttachmentsDirectory", configPath, out var hasAtt, out var attNull);
             var bkpDir = ReadOptionalStringProperty(section, "BackupDirectory", configPath, out var hasBkp, out var bkpNull);
 
-            return new RawPathDeclarations(dataDir, hasAtt, attNull, attDir, hasBkp, bkpNull, bkpDir);
+            return new RawPathDeclarations(dataDir, hasState, stateNull, stateDir, hasAtt, attNull, attDir, hasBkp, bkpNull, bkpDir);
         }
     }
 
@@ -479,18 +531,6 @@ public static class InstanceLayoutResolver
         }
     }
 
-    private static bool IsPathWithinOrEqual(string candidate, string root)
-    {
-        var normCand = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
-        var normRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        if (string.Equals(normCand, normRoot, PathComparison))
-        {
-            return true;
-        }
-
-        return normCand.StartsWith(normRoot + Path.DirectorySeparatorChar, PathComparison);
-    }
-
-    private static bool PathsOverlap(string a, string b) =>
-        IsPathWithinOrEqual(a, b) || IsPathWithinOrEqual(b, a);
+    private static bool IsPathWithinOrEqual(string candidate, string root) =>
+        InstancePathValidator.IsPathWithinOrEqual(candidate, root);
 }

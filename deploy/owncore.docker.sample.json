@@ -2,6 +2,7 @@
   "OwnCore": {
     "InstanceName": "prod",
     "DataDirectory": "/app/data",
+    "StateDirectory": "/app/state",
     "AttachmentsDirectory": "/app/attachments",
     "BackupDirectory": "/app/backups",
     "TempDirectory": "/app/tmp",

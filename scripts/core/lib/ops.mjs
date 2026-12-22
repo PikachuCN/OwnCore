@@ -113,10 +113,13 @@ export function validateComposeFiles(repoRoot) {
   if (/\b777\b/.test(composeText) && !/禁止\s*777/.test(composeText)) {
     errors.push('compose.yaml 禁止出现 777 权限配置。');
   }
-  for (const requiredTarget of ['/app/config/owncore.json', '/app/data', '/app/attachments', '/app/backups', '/app/logs']) {
+  for (const requiredTarget of ['/app/config/owncore.json', '/app/data', '/app/state', '/app/attachments', '/app/backups', '/app/logs']) {
     if (!composeText.includes(requiredTarget)) {
       errors.push(`compose.yaml 缺少必需托管路径挂载：${requiredTarget}`);
     }
+  }
+  if (!/OwnCore__StateDirectory:\s*\/app\/state\b/.test(composeText)) {
+    errors.push('compose.yaml 必须显式配置 OwnCore__StateDirectory: /app/state 以与 /app/data 物理隔离。');
   }
   checked.push('compose.yaml');
 
@@ -125,6 +128,9 @@ export function validateComposeFiles(repoRoot) {
     const oc = sampleJson?.OwnCore;
     if (!oc || oc.Security?.EnableRestrictedTestTokens !== false) {
       errors.push('deploy/owncore.docker.sample.json 必须保持 Security.EnableRestrictedTestTokens=false。');
+    }
+    if (oc?.StateDirectory !== '/app/state') {
+      errors.push('deploy/owncore.docker.sample.json 必须显式配置 StateDirectory="/app/state"。');
     }
     if (!oc?.Logging?.EnableFileLogging || !oc?.Logging?.LogDirectory) {
       errors.push('deploy/owncore.docker.sample.json 必须开启落盘日志配置。');
@@ -148,8 +154,8 @@ export function validateComposeFiles(repoRoot) {
   if (!pluginText.includes('owncore_internal') || !pluginText.includes('read_only: true') || !pluginText.includes('user: "1654:1654"')) {
     errors.push('deploy/compose.plugin-sidecar.example.yaml 必须遵循非 root、read_only 与 internal 网络边界。');
   }
-  if (/target:\s*\/app\/data/m.test(pluginText) || /\/var\/run\/docker\.sock/m.test(pluginText)) {
-    errors.push('插件扩展示例禁止直接挂载核心 /app/data 或 Docker socket。');
+  if (/target:\s*\/app\/(?:data|state)/m.test(pluginText) || /\/var\/run\/docker\.sock/m.test(pluginText)) {
+    errors.push('插件扩展示例禁止直接挂载核心 /app/data、/app/state 或 Docker socket。');
   }
   checked.push('deploy/compose.plugin-sidecar.example.yaml');
 
@@ -642,7 +648,7 @@ export async function runDeploy({
   }
 
   fs.mkdirSync(targetDir, { recursive: true, mode: 0o750 });
-  for (const sub of ['data', 'attachments', 'backups', 'logs', 'tmp']) {
+  for (const sub of ['data', 'state', 'attachments', 'backups', 'logs', 'tmp']) {
     fs.mkdirSync(path.join(targetDir, sub), { recursive: true, mode: 0o750 });
   }
 
@@ -988,6 +994,32 @@ export async function runBackup({
  * - 显式区分 full-consistent（migration-manifest.json, jsonRestoreCapable=true）与 snapshot-only（snapshot-only-manifest.json, jsonRestoreCapable=false）；
  * - requireJsonExports=true 时：拒绝 snapshot-only 包、拒绝缺失/部分/损坏/非合法 UTF-8 JSON 导出的包，绝不放行空恢复！
  */
+function isForbiddenHostAuthPath(relPath) {
+  if (typeof relPath !== 'string' || relPath.trim().length === 0) return false;
+  const segments = relPath.trim().replaceAll('\\', '/').replace(/^\/+/, '').split('/').filter(Boolean);
+  if (segments.length === 0) return false;
+  if (segments[0].toLowerCase() === 'state') return true;
+  return segments.some((seg) => {
+    const lower = seg.toLowerCase();
+    return lower === 'host-auth' || lower.startsWith('host-auth.');
+  });
+}
+
+function listRelativeFilesRecursive(rootDir, prefix = '') {
+  const results = [];
+  if (!fs.existsSync(rootDir)) return results;
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listRelativeFilesRecursive(full, rel));
+    } else {
+      results.push(rel);
+    }
+  }
+  return results;
+}
+
 export async function verifyBackupPackage(backupDir, { requireDataFiles = true, requireJsonExports = false } = {}) {
   const fullDir = path.resolve(backupDir);
   const fullManifestPath = path.join(fullDir, 'migration-manifest.json');
@@ -1042,6 +1074,29 @@ export async function verifyBackupPackage(backupDir, { requireDataFiles = true, 
   if (!filesMap || typeof filesMap !== 'object' || Object.keys(filesMap).length === 0) {
     errors.push('备份清单缺少 filesSha256 校验映射。');
     return { ok: false, errors, manifest, manifestKind };
+  }
+
+  // 硬安全边界：严禁 state/ 或 host-auth.db（及 -wal/-shm/-journal 旁文件、导出文件）出现在备份清单或物理目录中
+  for (const rel of Object.keys(filesMap)) {
+    if (isForbiddenHostAuthPath(rel)) {
+      errors.push(`备份清单包含禁止迁移的本机凭据或状态文件：${rel}`);
+    }
+  }
+  if (Array.isArray(manifest.modules)) {
+    for (const mod of manifest.modules) {
+      if (
+        isForbiddenHostAuthPath(mod.moduleId)
+        || isForbiddenHostAuthPath(mod.snapshotRelativePath)
+        || isForbiddenHostAuthPath(mod.exportRelativePath)
+      ) {
+        errors.push(`备份模块清单包含禁止迁移的 host-auth 条目：${mod.moduleId}`);
+      }
+    }
+  }
+  for (const diskRel of listRelativeFilesRecursive(fullDir)) {
+    if (isForbiddenHostAuthPath(diskRel)) {
+      errors.push(`备份包物理目录包含禁止迁移的本机凭据或状态文件：${diskRel}`);
+    }
   }
 
   // 校验路径防穿越与全文件 SHA-256
@@ -1169,11 +1224,20 @@ export async function runRestore({
   }
 
   const modulesWithDb = (check.manifest.modules || []).filter((m) => m.databaseExisted);
-  if (mode === 'json-export' && modulesWithDb.length > 0 && !jsonImporterDll && !runtimeHooks?.runJsonImport) {
+  const externalModulesWithDb = modulesWithDb.filter((m) => m.moduleId !== 'host-identity');
+  const builtinHostIdentityOnly = modulesWithDb.length > 0 && externalModulesWithDb.length === 0;
+  if (mode === 'json-export' && externalModulesWithDb.length > 0 && !jsonImporterDll && !runtimeHooks?.runJsonImport) {
     logError(
       '[FAIL] json-export 恢复拒绝空转：备份包包含需要重建的模块库，必须提供真实模块 JSON 导入器（--json-importer-dll <path>），绝不通过复制到 inbox 冒充导入成功！'
     );
     return { exitCode: EXIT_CODES.FAIL, missingJsonImporter: true };
+  }
+  if (mode === 'json-export' && builtinHostIdentityOnly && !jsonImporterDll && !runtimeHooks?.runJsonImport) {
+    const builtinHostDll = resolveHostDllPath(repoRoot, hostDllPath);
+    if (!builtinHostDll || !fs.existsSync(builtinHostDll)) {
+      logError('[BLOCKED] 缺少已编译 OwnCore.Host.dll，无法执行内置 host-identity 纯 JSON 导入恢复。');
+      return { exitCode: EXIT_CODES.BLOCKED };
+    }
   }
 
   const backupId = check.manifest.packageId || check.manifest.backupId || path.basename(fullBackupDir);
@@ -1226,23 +1290,39 @@ export async function runRestore({
         restoredModuleCount = importRes.restoredModuleCount ?? modulesWithDb.length;
         restoredFiles = (importRes.restoredAttachmentCount ?? 0) + restoredModuleCount + 1;
       } else if (modulesWithDb.length > 0) {
-        const importerDll = path.resolve(jsonImporterDll);
-        if (!fs.existsSync(importerDll)) {
+        const useBuiltinHostImport = !jsonImporterDll && builtinHostIdentityOnly;
+        const importerDll = useBuiltinHostImport
+          ? resolveHostDllPath(repoRoot, hostDllPath)
+          : path.resolve(jsonImporterDll);
+        if (!importerDll || !fs.existsSync(importerDll)) {
           throw new Error(`指定的 JSON 导入器程序集不存在：${importerDll}`);
         }
+        const impCliArgs = useBuiltinHostImport
+          ? [
+              importerDll,
+              '--ops-maintenance',
+              'import-json',
+              '--backup-dir',
+              fullBackupDir,
+              '--target-dir',
+              fullTargetDir,
+              '--target-instance',
+              targetInstanceName,
+            ]
+          : [
+              importerDll,
+              '--ops-fixture-cli',
+              'import-json',
+              '--backup-dir',
+              fullBackupDir,
+              '--target-dir',
+              fullTargetDir,
+              '--target-instance',
+              targetInstanceName,
+            ];
         const impRes = runCommand(
           'dotnet',
-          [
-            importerDll,
-            '--ops-fixture-cli',
-            'import-json',
-            '--backup-dir',
-            fullBackupDir,
-            '--target-dir',
-            fullTargetDir,
-            '--target-instance',
-            targetInstanceName,
-          ],
+          impCliArgs,
           {
             cwd: repoRoot,
             env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
@@ -1259,9 +1339,9 @@ export async function runRestore({
         restoredModuleCount = impJson.restoredModuleCount ?? 0;
         restoredFiles = (impJson.restoredAttachmentCount ?? 0) + restoredModuleCount + 1;
       } else {
-        // 合法空实例（0 个物理库）：仅恢复附件与脱敏 owncore.json
+        // 合法空实例（0 个物理库）：仅恢复附件与脱敏 owncore.json，同时创建空 state/
         fs.mkdirSync(fullTargetDir, { recursive: true, mode: 0o750 });
-        for (const sub of ['data', 'attachments', 'backups', 'logs', 'tmp']) {
+        for (const sub of ['data', 'state', 'attachments', 'backups', 'logs', 'tmp']) {
           fs.mkdirSync(path.join(fullTargetDir, sub), { recursive: true, mode: 0o750 });
         }
         restoreConfigAndAttachmentsFromManifest(fullBackupDir, fullTargetDir, targetInstanceName, check.manifest);
@@ -1283,7 +1363,7 @@ export async function runRestore({
     } else {
       // mode === 'snapshot'
       fs.mkdirSync(fullTargetDir, { recursive: true, mode: 0o750 });
-      for (const sub of ['data', 'attachments', 'backups', 'logs', 'tmp']) {
+      for (const sub of ['data', 'state', 'attachments', 'backups', 'logs', 'tmp']) {
         fs.mkdirSync(path.join(fullTargetDir, sub), { recursive: true, mode: 0o750 });
       }
 
@@ -1414,16 +1494,19 @@ function restoreConfigAndAttachmentsFromManifest(fullBackupDir, fullTargetDir, t
       const modulesMap = {};
       if (Array.isArray(manifest.modules)) {
         for (const m of manifest.modules) {
+          if (m.moduleId === 'host-identity') continue;
           modulesMap[m.moduleId] = { enabled: Boolean(m.enabled) };
         }
       } else if (oc.Modules || oc.modules) {
         Object.assign(modulesMap, oc.Modules || oc.modules);
+        delete modulesMap['host-identity'];
       }
 
       const normalized = {
         OwnCore: {
           InstanceName: targetInstanceName,
           DataDirectory: path.join(fullTargetDir, 'data'),
+          StateDirectory: path.join(fullTargetDir, 'state'),
           AttachmentsDirectory: path.join(fullTargetDir, 'attachments'),
           BackupDirectory: path.join(fullTargetDir, 'backups'),
           TempDirectory: path.join(fullTargetDir, 'tmp'),

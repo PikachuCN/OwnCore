@@ -2,6 +2,7 @@
   "OwnCore": {
     "InstanceName": "local-sample",
     "DataDirectory": "instances/local-sample/data",
+    "StateDirectory": "instances/local-sample/state",
     "AttachmentsDirectory": "instances/local-sample/attachments",
     "BackupDirectory": "instances/local-sample/backups",
     "TempDirectory": "instances/local-sample/tmp",

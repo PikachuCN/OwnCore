@@ -39,9 +39,9 @@ LABEL org.opencontainers.image.title="OwnCore" \
       org.opencontainers.image.created="${OWNCORE_BUILD_TIME}"
 
 WORKDIR /app
-RUN mkdir -p /app/config /app/data /app/attachments /app/backups /app/logs /app/tmp /app/wwwroot \
+RUN mkdir -p /app/config /app/data /app/state /app/attachments /app/backups /app/logs /app/tmp /app/wwwroot \
     && chown -R app:app /app \
-    && chmod 0750 /app/config /app/data /app/attachments /app/backups /app/logs /app/tmp
+    && chmod 0750 /app/config /app/data /app/state /app/attachments /app/backups /app/logs /app/tmp
 COPY --from=dotnet-build /app/publish ./
 COPY --from=web-build /src/web/workspace/dist ./wwwroot
 
@@ -57,6 +57,7 @@ RUN set -eu; \
 # 不预设 OWNCORE_CONFIG_PATH，允许默认读取可选的 /app/owncore.json；所有 OwnCore__* 环境变量优先级高于 JSON 配置
 ENV ASPNETCORE_ENVIRONMENT=Production
 ENV OwnCore__DataDirectory=/app/data
+ENV OwnCore__StateDirectory=/app/state
 ENV OwnCore__AttachmentsDirectory=/app/attachments
 ENV OwnCore__BackupDirectory=/app/backups
 ENV OwnCore__Logging__EnableFileLogging=true

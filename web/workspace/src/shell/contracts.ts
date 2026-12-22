@@ -229,11 +229,119 @@ export interface MemoryRevisionConflictResponse {
 }
 
 export interface SystemCapabilitiesResponse {
+  readonly principalId?: string;
   readonly principalKind: string;
+  readonly allowAllOwnedResources?: boolean;
+  readonly allowedResourceIds?: readonly string[];
   readonly enabledModules: readonly string[];
   readonly disabledModules: readonly string[];
   readonly activeFeatures: readonly string[];
   readonly grantedCapabilities: readonly string[];
+}
+
+export type HostCredentialStatus = 'active' | 'expired' | 'revoked';
+
+export interface HostCredentialSummaryDto {
+  readonly credentialId: string;
+  readonly principalId: string;
+  readonly label: string;
+  readonly tokenPrefix: string;
+  readonly status: HostCredentialStatus;
+  readonly capabilityCeiling: readonly string[];
+  readonly effectiveCapabilities: readonly string[];
+  readonly resourceScopeIds: readonly string[] | null;
+  readonly effectiveResourceIds: readonly string[];
+  readonly expiresAtUtc: string | null;
+  readonly revokedAtUtc: string | null;
+  readonly rotatedFromCredentialId: string | null;
+  readonly createdAtUtc: string;
+  readonly lastUsedAtUtc: string | null;
+}
+
+export interface HostModuleAuthSummaryDto {
+  readonly moduleId: string;
+  readonly enabled: boolean;
+  readonly activeGrantCount: number | null;
+  readonly summaryLabel: string | null;
+}
+
+export interface HostIdentityItemDto {
+  readonly principalId: string;
+  readonly principalKind: string;
+  readonly displayName: string;
+  readonly roleTag: string | null;
+  readonly isEnabled: boolean;
+  readonly allowedCapabilities: readonly string[];
+  readonly effectiveCapabilities: readonly string[];
+  readonly allowedResourceIds: readonly string[];
+  readonly createdAtUtc: string;
+  readonly updatedAtUtc: string;
+  readonly credentials: readonly HostCredentialSummaryDto[];
+  readonly moduleAuthorizationSummaries: readonly HostModuleAuthSummaryDto[];
+}
+
+export interface HostIdentitiesListResponse {
+  readonly sourceInstanceId: string;
+  readonly calendarTimezone: string;
+  readonly availableAgentCapabilities: readonly string[];
+  readonly enabledModules: readonly string[];
+  readonly disabledModules: readonly string[];
+  readonly identities: readonly HostIdentityItemDto[];
+}
+
+export interface CreateAgentIdentityRequestDto {
+  readonly displayName: string;
+  readonly roleTag?: string | null;
+  readonly allowedCapabilities: readonly string[];
+  readonly allowedResourceIds: readonly string[];
+}
+
+export interface UpdateAgentIdentityRequestDto {
+  readonly displayName?: string;
+  readonly roleTag?: string | null;
+  readonly allowedCapabilities?: readonly string[];
+  readonly allowedResourceIds?: readonly string[];
+  readonly isEnabled?: boolean;
+}
+
+export interface IssueAgentCredentialRequestDto {
+  readonly label: string;
+  readonly capabilityCeiling: readonly string[];
+  readonly resourceScopeIds?: readonly string[] | null;
+  readonly expiresAtUtc?: string | null;
+}
+
+export interface IssuedAgentCredentialResponseDto {
+  readonly credentialId: string;
+  readonly principalId: string;
+  readonly label: string;
+  readonly tokenPrefix: string;
+  readonly plainTextTokenOnce: string;
+  readonly capabilityCeiling: readonly string[];
+  readonly resourceScopeIds: readonly string[] | null;
+  readonly expiresAtUtc: string | null;
+  readonly createdAtUtc: string;
+}
+
+export interface RotateAgentCredentialRequestDto {
+  readonly label?: string;
+  readonly capabilityCeiling?: readonly string[];
+  readonly resourceScopeIds?: readonly string[] | null;
+  readonly expiresAtUtc?: string | null;
+}
+
+export interface RotatedAgentCredentialResponseDto extends IssuedAgentCredentialResponseDto {
+  readonly rotatedFromCredentialId: string;
+  readonly revokedCredentialId: string;
+  readonly revokedAtUtc: string;
+}
+
+export interface RevokedAgentCredentialResponseDto {
+  readonly revoked: boolean;
+  readonly credentialId: string;
+  readonly principalId: string;
+  readonly revokedAtUtc: string;
+  readonly alreadyRevoked: boolean;
 }
 
 export interface ApiErrorPayload {

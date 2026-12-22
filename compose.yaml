@@ -32,6 +32,7 @@ services:
       OWNCORE_CONFIG_PATH: /app/config/owncore.json
       OwnCore__InstanceName: ${OWNCORE_INSTANCE_NAME:-prod}
       OwnCore__DataDirectory: /app/data
+      OwnCore__StateDirectory: /app/state
       OwnCore__AttachmentsDirectory: /app/attachments
       OwnCore__BackupDirectory: /app/backups
       OwnCore__Logging__EnableFileLogging: "true"
@@ -50,6 +51,9 @@ services:
       - type: bind
         source: ${OWNCORE_INSTANCE_DIR:-./instances/prod}/data
         target: /app/data
+      - type: bind
+        source: ${OWNCORE_INSTANCE_DIR:-./instances/prod}/state
+        target: /app/state
       - type: bind
         source: ${OWNCORE_INSTANCE_DIR:-./instances/prod}/attachments
         target: /app/attachments

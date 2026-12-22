@@ -22,6 +22,9 @@ public static class ArchitectureGuardSuite
     private static readonly Regex LocalStorageRegex =
         new(@"\b(?:(?:window|globalThis)\.)?localStorage\s*(?:\.[a-zA-Z_$]|\[)", RegexOptions.Compiled);
 
+    private static readonly Regex SessionStorageRegex =
+        new(@"\b(?:(?:window|globalThis)\.)?sessionStorage\s*(?:\.[a-zA-Z_$]|\[)", RegexOptions.Compiled);
+
     private static readonly Regex AspNetAnyReferenceRegex =
         new(@"\bMicrosoft\.AspNetCore\b", RegexOptions.Compiled);
 
@@ -149,7 +152,7 @@ public static class ArchitectureGuardSuite
         ctx.AssertTrue(
             !hostRefs.Any(n => string.Equals(n, "OwnCore.DemoLauncher", StringComparison.OrdinalIgnoreCase)
                                || string.Equals(n, "OwnCore.Memory.Contracts", StringComparison.OrdinalIgnoreCase)),
-            "IL 守卫：OwnCore.Host 零依赖 OwnCore.DemoLauncher 且 C0 阶段无冗余业务契约编译依赖");
+            "IL 守卫：OwnCore.Host 零依赖 OwnCore.DemoLauncher 且 C1 阶段无冗余业务契约编译依赖");
 
         // 3. P0-1 守卫：OwnCore.Hosting 不得向业务模块公开任何构造/修改/返回 AccessContext 的工厂入口（仅允许只读 TryGetAccessContext）
         var hostingPublicAccessContextLeak = typeof(HttpContextAccessReader).Assembly
@@ -366,6 +369,11 @@ public static class ArchitectureGuardSuite
                 if (LocalStorageRegex.IsMatch(content))
                 {
                     violations.Add($"FrontendForbiddenLocalStorage:{Path.GetRelativePath(feSrcDir, tsFile)}");
+                }
+
+                if (SessionStorageRegex.IsMatch(content))
+                {
+                    violations.Add($"FrontendForbiddenSessionStorage:{Path.GetRelativePath(feSrcDir, tsFile)}");
                 }
             }
 
@@ -743,7 +751,7 @@ public static class ArchitectureGuardSuite
             WriteSample(tempDir, "web/workspace/src/modules/blog/sub/ok.ts",
                 "import { helper } from '../components/helper';\nexport const v = helper;\n");
             WriteSample(tempDir, "web/workspace/src/modules/blog/sub/bad.ts",
-                "const m = import('../../memory');\nimport '../../memory/internal';\nglobalThis.localStorage.setItem('tok', String(m));\n");
+                "const m = import('../../memory');\nimport '../../memory/internal';\nglobalThis.localStorage.setItem('tok', String(m));\nwindow.sessionStorage.setItem('tok2', String(m));\n");
 
             var detected = InspectWorkspaceDependencies(tempDir, checkBusinessProjects: false);
 
@@ -811,6 +819,8 @@ public static class ArchitectureGuardSuite
                 "正向防误报自证：模块内子目录相对导入 ../components/helper 不被误判为跨模块越界");
             ctx.AssertTrue(detected.Any(v => v.StartsWith("FrontendForbiddenLocalStorage:", StringComparison.Ordinal)),
                 "负向自证 14：拦截前端 globalThis.localStorage 访问");
+            ctx.AssertTrue(detected.Any(v => v.StartsWith("FrontendForbiddenSessionStorage:", StringComparison.Ordinal)),
+                "负向自证 15：拦截前端 window.sessionStorage 访问");
         }
         finally
         {

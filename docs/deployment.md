@@ -11,8 +11,11 @@
   owncore.json                   # 只读挂载至 /app/config/owncore.json:ro（脱敏配置，不含密钥）
   secrets.env                    # 独立凭据文件（权限 0600/0440，严禁入库或打入镜像）
   instance-state.json            # 一键运维版本与升级前备份状态记录
-  data/                          # 挂载至 /app/data:rw（按模块物理分库及 -wal/-shm）
+  data/                          # 挂载至 /app/data:rw（按模块物理分库及 -wal/-shm；含内置便携 host-identity/host-identity.db）
+    host-identity/host-identity.db
     <moduleId>/<moduleId>.db
+  state/                         # 挂载至 /app/state:rw（本机非迁移状态库 host-auth.db 及 -wal/-shm，绝不进入任何备份/迁移包）
+    host-auth.db
   attachments/                   # 挂载至 /app/attachments:rw（托管附件，与多库同一停写切面备份）
   backups/                       # 挂载至 /app/backups:rw（一致性备份与迁移包）
     <backupId>/
@@ -30,14 +33,14 @@
 ### 安全与最小权限红线
 - **非 root 最小权限**：容器固定以 `app`（`1654:1654`）运行，启用 `read_only: true`、`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]`；仅对宿主机受管目录授权 `1654:1654`（`0750`），**严禁使用 `chmod 777`、严禁挂载整个 `/app` 目录、严禁挂载 `/var/run/docker.sock`**。
 - **凭据独立注入**：支持独立 `secrets.env` 或 `*_FILE` 秘密文件（如 `OWNCORE_OWNER_CREDENTIAL_FILE`；配置 `*_FILE` 但目标文件缺失时启动 Fail-Closed 拒绝）。脱敏模板见 `deploy/owncore.docker.sample.json` 与 `deploy/secrets.sample.env`。
-- **会话与数据保护密钥隔离**：`DataProtection` 密钥与会话撤销表常驻进程瞬态内存；容器重启、升级、备份恢复或跨机迁移**绝不复活**旧 Cookie 会话或旧测试令牌。
+- **会话、凭据与数据保护密钥隔离**：`DataProtection` 密钥与会话撤销表常驻进程瞬态内存；Agent 持久化多凭据摘要独立存于本机 `state/host-auth.db`（挂至 `/app/state:rw`），与便携 `data/host-identity/host-identity.db` 物理分离且**严禁进入任何迁移包或结构化导出**。容器重建可保持本机有效 Agent 凭据可用而使旧 Cookie 失效；跨目录恢复与异机迁移完整保留稳定身份但**绝不复活**旧会话 Cookie 或源实例 Agent 凭据。
 - **固定镜像版本或 Digest**：`compose.yaml` 强制要求设置 `OWNCORE_IMAGE` 为不可变版本号（如 `ghcr.io/pikachucn/owncore:v0.1.0`）或 `@sha256:<64位摘要>`，**严禁以 `:latest` 作为部署基准**。
 
 ## 2. 落盘脱敏日志、轮转与限额
 
 OwnCore Host 内置零第三方依赖的 JSONL 落盘日志与审计日志（`OwnCore__Logging__*`）：
 - **双流落盘**：运行日志 `runtime.jsonl` 与安全/运维审计日志 `audit.jsonl`（记录启动/停机、解锁成功/失败、注销、诊断端点访问、迁移打包结果）直接写入宿主挂载的 `/app/logs`；**容器删除后宿主机日志依然完整可查**，不依赖临时 `docker logs` 导出。
-- **落盘前脱敏**：`LogRedactor` 在写入磁盘前自动抹除运行期注入的已知明文凭据、`Authorization: Bearer ...`、`Cookie`/`Set-Cookie`、`X-CSRF-TOKEN`、常见凭据键值、GitHub Token 及私钥 PEM 块。
+- **落盘前脱敏**：`LogRedactor` 在写入磁盘前自动抹除运行期注入的已知明文凭据、Agent Bearer 明文（`oc_agt_*`、`plainTextTokenOnce`）、`Authorization: Bearer ...`、`Cookie`/`Set-Cookie`、`X-CSRF-TOKEN`、常见凭据键值、GitHub Token 及私钥 PEM 块。
 - **轮转与容量限额**：默认单文件上限 `10 MiB`（`MaxFileSizeBytes >= 1024`）、每流最多保留 `10` 个历史轮转文件（`MaxRetainedFiles` 范围 `1..100`），超出上限自动清理最旧归档以封顶磁盘占用。
 
 ## 3. 网络边界：解决「宿主机回环可达 + 应用禁止公网外发」
@@ -89,8 +92,8 @@ bash scripts/owncore-ops.sh rollback --instance prod --image ghcr.io/pikachucn/o
 ## 5. 一致性迁移、双空实例独立恢复与异地副本
 
 ### 迁移包结构与一致性保障
-- **活机一致性备份端点**（`POST /api/system/maintenance/migration-backup`，仅 Owner / `system.backup.execute` 能力）：`HostMigrationPackageService` 在统一 `WritePauseGate` 停写窗口内同步完成全部启用/禁用及磁盘已有模块库的 SQLite Online Backup API 快照（含未 checkpoint `-wal`）与 `attachments/` 附件切面拷贝，随即释放停写；之后逐模块执行结构化 Canonical JSON 导出并复用流式单值完整 UTF-8 JSON 校验，最后原子写入 `migration-manifest.json`（`jsonRestoreCapable=true`、`includesSessions=false`、`includesSecrets=false`）。若存在无导出器的物理库，默认 `full-consistent` 必然返回 `409 BACKUP_INCOMPLETE` Fail-Closed；仅在显式指定 `snapshot-only` 时产出 `snapshot-only-manifest.json`（`jsonRestoreCapable=false`），绝不冒充全量清单。
-- **停机排他锁冷备**（`OwnCore.Host.dll --ops-maintenance cold-backup`）：通过单一来源解析器 `InstanceLayoutResolver` 先读取实例 `owncore.json` 确认有效布局（区分标准 Compose 容器到宿主映射 `/app/data` → `<instance>/data`、`/app/attachments` → `<instance>/attachments`、`/app/backups` → `<instance>/backups` 与原生宿主绝对/实例内相对路径），再按实际有效的 `DataDirectory` 获取 OS 级独占文件锁 `<DataDirectory>/.owncore-host.lock` 并枚举数据库与附件。数据目录与附件目录（含标准 Compose 映射的 `<instance>/attachments` 及原生省略配置时的同级推导 `attachments/`）均必须已作为目录存在：已存在的空目录属合法空实例正常放行，缺失/未挂载/被移走的源目录一律 Fail-Closed 非零拒绝（绝不自动创建空目录、不静默退回默认空目录、不产出成功清单、不更新最近备份并阻断升级）。对缺失 `owncore.json`、未映射容器路径（如 `/app/mydata`）、混用容器/宿主路径、越界或歧义相对路径、重叠源目录同样非零拒绝。活 Host 运行时冷备必然非零拒绝；停机后冷备通过隔离暂存合并未 checkpoint `-wal` 且绝不改写源库。
+- **活机一致性备份端点**（`POST /api/system/maintenance/migration-backup`，仅 Owner / `system.backup.execute` 能力）：`HostMigrationPackageService` 在统一 `WritePauseGate` 停写窗口内同步完成宿主内置便携库 `data/host-identity/host-identity.db` 及全部启用/禁用与磁盘已有模块库的 SQLite Online Backup API 快照（含未 checkpoint `-wal`）与 `attachments/` 附件切面拷贝，随即释放停写；之后逐库执行结构化 Canonical JSON 导出并复用流式单值完整 UTF-8 JSON 校验，最后原子写入 `migration-manifest.json`（`jsonRestoreCapable=true`、`includesSessions=false`、`includesSecrets=false`）。`state/host-auth.db` 及其 `-wal`/`-shm`/`-journal` 旁文件被严格排除，若源目录或校验包中出现任何 `host-auth` 产物则直接 Fail-Closed 拒绝。若存在无导出器的物理库，默认 `full-consistent` 必然返回 `409 BACKUP_INCOMPLETE` Fail-Closed；仅在显式指定 `snapshot-only` 时产出 `snapshot-only-manifest.json`（`jsonRestoreCapable=false`），绝不冒充全量清单。
+- **停机排他锁冷备**（`OwnCore.Host.dll --ops-maintenance cold-backup`）：通过单一来源解析器 `InstanceLayoutResolver` 先读取实例 `owncore.json` 确认有效布局（区分标准 Compose 容器到宿主映射 `/app/data` → `<instance>/data`、`/app/state` → `<instance>/state`、`/app/attachments` → `<instance>/attachments`、`/app/backups` → `<instance>/backups` 与原生宿主绝对/实例内相对路径，并双向校验 `DataDirectory`/`StateDirectory`/`AttachmentsDirectory`/`BackupDirectory` 不重叠、不含符号链接别名重叠），再按实际有效的 `DataDirectory` 获取 OS 级独占文件锁 `<DataDirectory>/.owncore-host.lock` 并枚举数据库与附件（自动纳入并导出内置 `host-identity`，绝不纳入 `state/`）。数据目录与附件目录（含标准 Compose 映射的 `<instance>/attachments` 及原生省略配置时的同级推导 `attachments/`）均必须已作为目录存在：已存在的空目录属合法空实例正常放行，缺失/未挂载/被移走的源目录一律 Fail-Closed 非零拒绝（绝不自动创建空目录、不静默退回默认空目录、不产出成功清单、不更新最近备份并阻断升级）。对缺失 `owncore.json`、未映射容器路径（如 `/app/mydata`、`/app/mystate`）、混用容器/宿主路径、越界或歧义相对路径、重叠源目录同样非零拒绝。活 Host 运行时冷备必然非零拒绝；停机后冷备通过隔离暂存合并未 checkpoint `-wal` 且绝不改写源库。
 
 ### 双空实例独立恢复
 - **空实例 A（纯快照恢复）**：写目标前先核验清单与全部 SHA-256；仅凭 `db/*.db` + `attachments/` + `config/owncore.template.json` 恢复至空目录，逐库执行只读 `PRAGMA integrity_check`；禁用模块物理库完整保留且启动时零业务激活。
@@ -122,7 +125,7 @@ bash scripts/owncore-ops.sh rollback --instance prod --image ghcr.io/pikachucn/o
 | 现象 | 常见原因 | 排查与恢复方式 |
 |---|---|---|
 | `docker compose port` 返回 `:0` | 将业务容器仅连入 `internal: true` 网络却直接在该服务声明 `ports` | 使用仓库正式 `compose.yaml`（`owncore` 仅挂 `owncore_internal`，由 `owncore-ingress` 暴露 `127.0.0.1` 端口） |
-| 容器启动即退出（退出码 `73` / `[OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE]` 或 `Permission denied`） | 宿主挂载的 `logs` / `data` / `attachments` / `backups` 目录只读或属主不是 `1654:1654`（`read_only: true` 容器同时须挂载可写 `/tmp` 与 `/app/tmp` tmpfs） | 宿主机执行 `chown -R 1654:1654 <InstanceDir>/{data,attachments,backups,logs,tmp}` 与 `chmod 0750`，确认 `/app/logs` 可写，**切勿 `chmod 777`** |
+| 容器启动即退出（退出码 `73` / `[OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE]`、`[OWNCORE_FATAL][STATE_STORAGE_UNWRITABLE]` 或 `[OWNCORE_FATAL][IDENTITY_STORAGE_UNWRITABLE]`） | 宿主挂载的 `logs` / `state` / `data` / `attachments` / `backups` 目录只读、被常规文件占用或属主不是 `1654:1654`（`read_only: true` 容器同时须挂载可写 `/tmp` 与 `/app/tmp` tmpfs） | 宿主机执行 `chown -R 1654:1654 <InstanceDir>/{data,state,attachments,backups,logs,tmp}` 与 `chmod 0750`，确认 `/app/logs` 与 `/app/state` 可写且未重叠，**切勿 `chmod 777`** |
 | 启动报 `Configured secret file was not found` | 配置了 `OWNCORE_*_FILE` 但容器内对应文件不存在或未挂载 | 检查只读秘密文件挂载路径与 `0440` 权限 |
 | `HEALTHCHECK` 持续 `unhealthy` | `owncore.json` 语法错误、迁移失败中止启动或 `OWNCORE_CONFIG_PATH` 缺失 | 检查宿主机 `<InstanceDir>/logs/runtime.jsonl` 与 `audit.jsonl`（容器停止后仍留存） |
 | 回滚被拦截报 `数据库结构不兼容` | 当前 `currentSchemaVersion > targetSchemaVersion` | 严禁强切旧镜像；使用升级前备份配合 `rollback --restore-backup-dir <dir> --restore-target-dir <emptyDir>` |
