@@ -175,5 +175,192 @@ internal static class MemoryProposalEndpoints
                 return MemoryEndpointHelpers.ToErrorResult(ex);
             }
         });
+
+        endpoints.MapGet("/api/memory/proposals", async (
+            HttpContext httpContext,
+            MemoryReviewService reviewService,
+            string? spaceId = null,
+            string? status = null) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            ProposalStatus? parsedStatus = null;
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                parsedStatus = status.Trim() switch
+                {
+                    "pending" => ProposalStatus.Pending,
+                    "approved" => ProposalStatus.Approved,
+                    "rejected" => ProposalStatus.Rejected,
+                    "superseded" => ProposalStatus.Superseded,
+                    _ => null
+                };
+                if (!parsedStatus.HasValue)
+                {
+                    return MemoryEndpointHelpers.ToErrorResult(new MemoryDomainException(422, "INVALID_REQUEST", $"Invalid status filter '{status}'."));
+                }
+            }
+
+            try
+            {
+                var proposals = await reviewService
+                    .ListProposalsWithCardTicketsAsync(actor, spaceId, parsedStatus, httpContext.RequestAborted)
+                    .ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(new { proposals });
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
+        endpoints.MapGet("/api/memory/proposals/{proposalId}/full-review", async (
+            string proposalId,
+            HttpContext httpContext,
+            MemoryReviewService reviewService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            try
+            {
+                var review = await reviewService
+                    .GetFullReviewAsync(actor, proposalId, httpContext.RequestAborted)
+                    .ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(review);
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
+        endpoints.MapPost("/api/memory/proposals/{proposalId}/review-preview", async (
+            string proposalId,
+            HttpContext httpContext,
+            MemoryReviewService reviewService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            var (ok, req, _, parseErr) = await MemoryEndpointHelpers
+                .TryReadStrictJsonAsync<ReviewPreviewProposalRequest>(httpContext, httpContext.RequestAborted)
+                .ConfigureAwait(false);
+            if (!ok)
+            {
+                return parseErr!;
+            }
+
+            try
+            {
+                var preview = await reviewService
+                    .CreateReviewPreviewAsync(actor, proposalId, req!, httpContext.RequestAborted)
+                    .ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(preview);
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
+        endpoints.MapPost("/api/memory/proposals/{proposalId}/approve", async (
+            string proposalId,
+            HttpContext httpContext,
+            MemoryReviewService reviewService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            var (ok, req, _, parseErr) = await MemoryEndpointHelpers
+                .TryReadStrictJsonAsync<ApproveMemoryProposalRequest>(httpContext, httpContext.RequestAborted)
+                .ConfigureAwait(false);
+            if (!ok)
+            {
+                return parseErr!;
+            }
+
+            try
+            {
+                var approved = await reviewService
+                    .ApproveSingleAsync(actor, proposalId, req!, httpContext.RequestAborted)
+                    .ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(approved);
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
+        endpoints.MapPost("/api/memory/proposals/batch-approve", async (
+            HttpContext httpContext,
+            MemoryReviewService reviewService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            var (ok, req, _, parseErr) = await MemoryEndpointHelpers
+                .TryReadStrictJsonAsync<BatchApproveProposalsRequest>(httpContext, httpContext.RequestAborted)
+                .ConfigureAwait(false);
+            if (!ok)
+            {
+                return parseErr!;
+            }
+
+            try
+            {
+                var result = await reviewService
+                    .BatchApproveAsync(actor, req!, httpContext.RequestAborted)
+                    .ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(result);
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
+        endpoints.MapPost("/api/memory/proposals/{proposalId}/reject", async (
+            string proposalId,
+            HttpContext httpContext,
+            MemoryReviewService reviewService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            var (ok, req, _, parseErr) = await MemoryEndpointHelpers
+                .TryReadStrictJsonAsync<RejectMemoryProposalRequest>(httpContext, httpContext.RequestAborted)
+                .ConfigureAwait(false);
+            if (!ok)
+            {
+                return parseErr!;
+            }
+
+            try
+            {
+                var rejected = await reviewService
+                    .RejectAsync(actor, proposalId, req, httpContext.RequestAborted)
+                    .ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(rejected);
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
     }
 }

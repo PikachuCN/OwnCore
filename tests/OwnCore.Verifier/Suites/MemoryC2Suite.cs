@@ -35,6 +35,7 @@ public static class MemoryC2Suite
 
         await RunStep1ModuleStorageBackupLifecycleAsync(ctx).ConfigureAwait(false);
         await MemoryC2Step2Tests.RunAsync(ctx).ConfigureAwait(false);
+        await MemoryC2Step3Tests.RunAsync(ctx).ConfigureAwait(false);
     }
 
     /// <summary>

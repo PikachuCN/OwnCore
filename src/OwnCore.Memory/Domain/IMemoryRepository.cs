@@ -43,10 +43,12 @@ internal interface IMemoryWriteContext
     Task<MemorySourceLinkRecord?> GetSourceLinkAsync(string linkId, CancellationToken ct);
     Task InsertSourceLinkAsync(MemorySourceLinkRecord link, CancellationToken ct);
     Task UpdateSourceLinkShareModeAsync(string linkId, ExcerptShareMode shareMode, string? approvedBy, DateTimeOffset? approvedAtUtc, CancellationToken ct);
+    Task BindProposalSourceLinksToMemoryAsync(string proposalId, string memoryId, long revision, ExcerptShareMode shareMode, DerivationMode derivationMode, string? approvedBy, DateTimeOffset? approvedAtUtc, CancellationToken ct);
 
     Task<IReadOnlyList<MemoryPromotionLinkRecord>> ListPromotionLinksForProposalAsync(string proposalId, CancellationToken ct);
     Task<IReadOnlyList<MemoryPromotionLinkRecord>> ListPromotionLinksForMemoryAsync(string memoryId, CancellationToken ct);
     Task InsertPromotionLinkAsync(MemoryPromotionLinkRecord link, CancellationToken ct);
+    Task BindProposalPromotionLinksToMemoryAsync(string proposalId, string memoryId, CancellationToken ct);
 
     Task<MemoryProposalRecord?> GetProposalAsync(string proposalId, CancellationToken ct);
     Task<IReadOnlyList<MemoryProposalRecord>> ListProposalsAsync(string? spaceId, ProposalStatus? status, CancellationToken ct);
@@ -64,6 +66,7 @@ internal interface IMemoryWriteContext
     Task<ReviewConfirmTicketRecord?> GetReviewTicketAsync(string ticketId, CancellationToken ct);
     Task InsertReviewTicketAsync(ReviewConfirmTicketRecord ticket, CancellationToken ct);
     Task DeleteReviewTicketAsync(string ticketId, CancellationToken ct);
+    Task DeleteReviewTicketsForProposalAsync(string proposalId, CancellationToken ct);
     Task DeleteExpiredReviewTicketsAsync(DateTimeOffset nowUtc, CancellationToken ct);
 
     Task<IdempotencyRecord?> GetIdempotencyRecordAsync(string principalId, string spaceId, string key, CancellationToken ct);

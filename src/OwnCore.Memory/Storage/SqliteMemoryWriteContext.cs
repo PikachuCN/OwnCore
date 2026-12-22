@@ -283,7 +283,8 @@ internal sealed class SqliteMemoryWriteContext(ISqlTransactionSession session) :
         await session.ExecuteNonQueryAsync("DELETE FROM review_confirm_tickets WHERE proposal_id IN (SELECT proposal_id FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid);", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_source_links WHERE proposal_id IN (SELECT proposal_id FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid);", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_promotion_links WHERE target_proposal_id IN (SELECT proposal_id FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid);", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
-        await session.ExecuteNonQueryAsync("DELETE FROM idempotency_records WHERE target_resource_id = @mid OR target_resource_id IN (SELECT proposal_id FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid);", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
+        // 保留零正文幂等索引行并标记为 purged，防止目标彻底清除后客户端重放旧 Idempotency-Key 复活已清除记忆（重放返 404 零正文）
+        await session.ExecuteNonQueryAsync("UPDATE idempotency_records SET target_resource_kind = 'purged' WHERE target_resource_id = @mid OR target_resource_id IN (SELECT proposal_id FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid);", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid;", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync(
             "UPDATE memory_items SET lifecycle_status = 'purged', recall_enabled = 0, fact_key = NULL, expires_at_utc = NULL, subject_key = NULL, working_group_key = NULL WHERE memory_id = @mid;",
@@ -503,6 +504,37 @@ internal sealed class SqliteMemoryWriteContext(ISqlTransactionSession session) :
             },
             ct);
 
+    public Task BindProposalSourceLinksToMemoryAsync(
+        string proposalId,
+        string memoryId,
+        long revision,
+        ExcerptShareMode shareMode,
+        DerivationMode derivationMode,
+        string? approvedBy,
+        DateTimeOffset? approvedAtUtc,
+        CancellationToken ct) =>
+        session.ExecuteNonQueryAsync("""
+            UPDATE memory_source_links
+            SET memory_id = @mid,
+                revision = @rev,
+                excerpt_share_mode = @esm,
+                derivation_mode = @dm,
+                share_approved_by_principal_id = @aby,
+                share_approved_at_utc = @aat
+            WHERE proposal_id = @pid;
+            """,
+            new[]
+            {
+                new SqlParam("@pid", proposalId),
+                new SqlParam("@mid", memoryId),
+                new SqlParam("@rev", revision),
+                new SqlParam("@esm", MemoryWireHelpers.ToWire(shareMode)),
+                new SqlParam("@dm", MemoryWireHelpers.ToWire(derivationMode)),
+                new SqlParam("@aby", approvedBy),
+                new SqlParam("@aat", approvedAtUtc.HasValue ? MemoryWireHelpers.FormatUtc(approvedAtUtc.Value) : null)
+            },
+            ct);
+
     public Task<IReadOnlyList<MemoryPromotionLinkRecord>> ListPromotionLinksForProposalAsync(string proposalId, CancellationToken ct) =>
         session.QueryAsync(
             "SELECT promotion_link_id, source_memory_id, source_revision, target_memory_id, target_proposal_id, created_at_utc FROM memory_promotion_links WHERE target_proposal_id = @pid ORDER BY promotion_link_id ASC;",
@@ -532,6 +564,12 @@ internal sealed class SqliteMemoryWriteContext(ISqlTransactionSession session) :
                 new SqlParam("@tp", link.TargetProposalId),
                 new SqlParam("@cat", MemoryWireHelpers.FormatUtc(link.CreatedAtUtc))
             },
+            ct);
+
+    public Task BindProposalPromotionLinksToMemoryAsync(string proposalId, string memoryId, CancellationToken ct) =>
+        session.ExecuteNonQueryAsync(
+            "UPDATE memory_promotion_links SET target_memory_id = @mid WHERE target_proposal_id = @pid;",
+            new[] { new SqlParam("@pid", proposalId), new SqlParam("@mid", memoryId) },
             ct);
 
     public async Task<MemoryProposalRecord?> GetProposalAsync(string proposalId, CancellationToken ct)
@@ -820,6 +858,12 @@ internal sealed class SqliteMemoryWriteContext(ISqlTransactionSession session) :
         session.ExecuteNonQueryAsync(
             "DELETE FROM review_confirm_tickets WHERE ticket_id = @tid;",
             new[] { new SqlParam("@tid", ticketId) },
+            ct);
+
+    public Task DeleteReviewTicketsForProposalAsync(string proposalId, CancellationToken ct) =>
+        session.ExecuteNonQueryAsync(
+            "DELETE FROM review_confirm_tickets WHERE proposal_id = @pid;",
+            new[] { new SqlParam("@pid", proposalId) },
             ct);
 
     public Task DeleteExpiredReviewTicketsAsync(DateTimeOffset nowUtc, CancellationToken ct) =>
