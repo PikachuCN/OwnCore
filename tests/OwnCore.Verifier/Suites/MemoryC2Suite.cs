@@ -39,6 +39,7 @@ public static class MemoryC2Suite
         await MemoryC2Step4Tests.RunAsync(ctx).ConfigureAwait(false);
         await MemoryC2Step5Tests.RunAsync(ctx).ConfigureAwait(false);
         await MemoryC2Step6Tests.RunAsync(ctx).ConfigureAwait(false);
+        await MemoryC2R9CounterexampleTests.RunAsync(ctx).ConfigureAwait(false);
     }
 
     /// <summary>
