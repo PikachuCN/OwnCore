@@ -256,7 +256,11 @@ export function SpacesAndGrantsTab({
       setVerifyResult({ kind: 'allowed', count: res.totalCount, principalId: verifyPrincipalId });
     } catch (err) {
       if (err instanceof OwnCoreApiError && (err.status === 403 || err.status === 409)) {
-        setVerifyResult({ kind: 'denied', code: err.errorCode, principalId: verifyPrincipalId });
+        setVerifyResult({
+          kind: 'denied',
+          code: `${err.status} ${err.errorCode}`,
+          principalId: verifyPrincipalId,
+        });
       } else {
         setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
       }

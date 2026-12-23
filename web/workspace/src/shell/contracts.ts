@@ -279,6 +279,14 @@ export interface MemoryRecallLogItemDto {
   readonly traceabilityLevel: RecallTraceabilityLevel;
 }
 
+export interface MemoryRecallLogQueryEntryDto {
+  readonly log: MemoryRecallLogItemDto;
+  readonly currentMemoryStatus: MemoryLifecycleStatus | null;
+  readonly resolvedStatement: string | null;
+  readonly effectiveTraceabilityLevel: RecallTraceabilityLevel;
+  readonly sources: readonly MemorySourceViewDto[];
+}
+
 export interface CloseWorkingGroupRequest {
   readonly ownerPrincipalId?: string | null;
   readonly closeReason: ShortTermInvalidationReason;

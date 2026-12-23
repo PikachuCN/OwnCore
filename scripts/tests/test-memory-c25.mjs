@@ -572,6 +572,19 @@ await test('真实 OwnCore.Host C2.5 端到端闭环（双 Agent 独立 HTTP / 4
     assert.equal(stage2.status, 0, `Stage 2 failed: ${stage2.stdout} ${stage2.stderr}`);
     assert.equal(stage2.json?.memoryId, confirmedMemoryId);
 
+    // 验证真实召回留痕 API 嵌套结构（entry.log.*）及前端组件绑定一致
+    const recallLogsRes = await owner.request('GET', `/api/memory/recall-logs?memoryId=${encodeURIComponent(confirmedMemoryId)}&limit=20`);
+    assert.equal(recallLogsRes.status, 200);
+    const agentALogEntry = (recallLogsRes.json?.logs ?? []).find((e) => e.log?.principalId === agentAId);
+    assert.ok(agentALogEntry, '召回留痕必须记录 Agent A 的真实召回条目');
+    assert.equal(agentALogEntry.log.deliveryOutcome, 'server_write_completed');
+    const previewCompSrc = fs.readFileSync(
+      path.join(memoryDir, 'components', 'PrincipalPreviewSection.tsx'),
+      'utf8',
+    );
+    assert.ok(previewCompSrc.includes('entry.log.principalId'), 'PrincipalPreviewSection 必须解包 entry.log.principalId');
+    assert.ok(previewCompSrc.includes('entry.log.deliveryOutcome'), 'PrincipalPreviewSection 必须解包 entry.log.deliveryOutcome');
+
     // F. Owner 撤权 Agent A -> 主人视角仍保留（未删除），模拟预览返回 403，演练阶段 3 通过
     const revokeSpace = await owner.request('DELETE', `/api/memory/spaces/${spaceId}/grants/${agentAId}`);
     assert.equal(revokeSpace.status, 200);

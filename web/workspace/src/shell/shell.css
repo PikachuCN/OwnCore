@@ -220,6 +220,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .oc-field-label {
@@ -231,6 +232,8 @@
 .oc-input,
 .oc-textarea {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 9px 12px;
   border: 1px solid var(--oc-border-strong);
   border-radius: var(--oc-radius-sm);
@@ -238,6 +241,11 @@
   color: var(--oc-ink);
   font-family: inherit;
   font-size: 0.92rem;
+}
+
+select.oc-input {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .oc-textarea {
@@ -693,6 +701,9 @@
   border-radius: var(--oc-radius-sm);
   padding: var(--oc-space-2) var(--oc-space-3);
   font-size: 0.84rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .oc-detail-section {

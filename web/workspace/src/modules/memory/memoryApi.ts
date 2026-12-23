@@ -5,7 +5,7 @@ import type {
   CreateMemorySpaceRequest,
   MemoryPreviewAsPrincipalRequest,
   MemoryPreviewAsPrincipalResponse,
-  MemoryRecallLogItemDto,
+  MemoryRecallLogQueryEntryDto,
   MemoryRecallRequest,
   MemoryRecallResponse,
   MemorySpaceViewDto,
@@ -118,7 +118,7 @@ export const memoryApi = {
   async listRecallLogs(
     params?: { readonly principalId?: string; readonly memoryId?: string; readonly limit?: number },
     signal?: AbortSignal,
-  ): Promise<readonly MemoryRecallLogItemDto[]> {
+  ): Promise<readonly MemoryRecallLogQueryEntryDto[]> {
     const search = new URLSearchParams();
     if (params?.principalId) {
       search.set('principalId', params.principalId);
@@ -130,7 +130,7 @@ export const memoryApi = {
       search.set('limit', String(params.limit));
     }
     const qs = search.toString();
-    const res = await apiClient.requestJson<{ readonly logs: readonly MemoryRecallLogItemDto[] }>(
+    const res = await apiClient.requestJson<{ readonly logs: readonly MemoryRecallLogQueryEntryDto[] }>(
       `/api/memory/recall-logs${qs ? `?${qs}` : ''}`,
       { method: 'GET', signal },
     );

@@ -3,7 +3,7 @@ import { OwnCoreApiError } from '../../../shell/apiClient';
 import type {
   HostIdentityItemDto,
   MemoryPreviewAsPrincipalResponse,
-  MemoryRecallLogItemDto,
+  MemoryRecallLogQueryEntryDto,
 } from '../../../shell/contracts';
 import { useI18n } from '../../../shell/i18n';
 import { memoryApi } from '../memoryApi';
@@ -48,7 +48,7 @@ export function PrincipalPreviewSection({
   const [credentialId, setCredentialId] = useState('');
   const [previewResult, setPreviewResult] = useState<MemoryPreviewAsPrincipalResponse | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [recallLogs, setRecallLogs] = useState<readonly MemoryRecallLogItemDto[] | null>(null);
+  const [recallLogs, setRecallLogs] = useState<readonly MemoryRecallLogQueryEntryDto[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
@@ -237,14 +237,14 @@ export function PrincipalPreviewSection({
               </tr>
             </thead>
             <tbody>
-              {recallLogs.map((log) => (
-                <tr key={log.logId}>
-                  <td>{formatUtc(log.calledAtUtc)}</td>
-                  <td>{log.principalId}</td>
-                  <td>{log.credentialId ?? '-'}</td>
-                  <td>v{log.revision}</td>
-                  <td>{log.deliveryOutcome}</td>
-                  <td>{log.traceabilityLevel}</td>
+              {recallLogs.map((entry) => (
+                <tr key={entry.log.logId}>
+                  <td>{formatUtc(entry.log.calledAtUtc)}</td>
+                  <td>{entry.log.principalId}</td>
+                  <td>{entry.log.credentialId ?? '-'}</td>
+                  <td>v{entry.log.revision}</td>
+                  <td>{entry.log.deliveryOutcome}</td>
+                  <td>{entry.effectiveTraceabilityLevel}</td>
                 </tr>
               ))}
             </tbody>

@@ -177,7 +177,7 @@ if ([string]::IsNullOrWhiteSpace($ownerCredential)) {
 
     # 收紧 NTFS ACL 仅允许当前 Windows 用户读写
     $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    & icacls $secretFile /inheritance:r /grant:r "${currentUser}:(R,W)" | Out-Null
+    & icacls $secretFile /inheritance:r /grant:r "${currentUser}:(M)" | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "收紧凭据文件权限失败（icacls 退出码 $LASTEXITCODE），请妥善保护 $secretFile。"
     }
