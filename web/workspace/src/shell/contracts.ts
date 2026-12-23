@@ -502,6 +502,201 @@ export interface RevokedAgentCredentialResponseDto {
   readonly alreadyRevoked: boolean;
 }
 
+export interface MemorySpaceViewDto {
+  readonly spaceId: string;
+  readonly spaceKind: MemorySpaceKind;
+  readonly sharedAudienceMode: SharedAudienceMode;
+  readonly ownerPrincipalId: string | null;
+  readonly displayName: string;
+  readonly writePolicy: SpaceWritePolicy;
+  readonly sensitivityLevel: string;
+  readonly isArchived: boolean;
+  readonly createdAtUtc: string;
+  readonly updatedAtUtc: string;
+}
+
+export interface CreateMemorySpaceRequest {
+  readonly spaceKind: MemorySpaceKind;
+  readonly sharedAudienceMode?: SharedAudienceMode;
+  readonly ownerPrincipalId?: string | null;
+  readonly displayName: string;
+  readonly writePolicy?: SpaceWritePolicy | null;
+  readonly sensitivityLevel?: string | null;
+}
+
+export interface UpdateMemorySpaceRequest {
+  readonly displayName?: string | null;
+  readonly sharedAudienceMode?: SharedAudienceMode | null;
+  readonly writePolicy?: SpaceWritePolicy | null;
+  readonly sensitivityLevel?: string | null;
+  readonly isArchived?: boolean | null;
+}
+
+export interface SpaceGrantViewDto {
+  readonly grantId: string;
+  readonly spaceId: string;
+  readonly principalId: string;
+  readonly accessEffect: SpaceGrantEffect;
+  readonly canRead: boolean;
+  readonly canPropose: boolean;
+  readonly canReadHistory: boolean;
+  readonly canReadSource: boolean;
+  readonly canExport: boolean;
+  readonly grantedByPrincipalId: string;
+  readonly grantedAtUtc: string;
+}
+
+export interface UpsertSpaceGrantRequest {
+  readonly principalId: string;
+  readonly accessEffect: SpaceGrantEffect;
+  readonly canRead: boolean;
+  readonly canPropose: boolean;
+  readonly canReadHistory: boolean;
+  readonly canReadSource: boolean;
+  readonly canExport: boolean;
+}
+
+export interface OwnerCreateMemoryItemRequest {
+  readonly spaceId: string;
+  readonly memoryKind: MemoryKind;
+  readonly lifecycle: MemoryLifecycle;
+  readonly subjectKind?: MemorySubjectKind;
+  readonly subjectKey?: string | null;
+  readonly workingGroup?: WorkingGroupRefDto | null;
+  readonly expiresAtUtc?: string | null;
+  readonly factKey?: string | null;
+  readonly factCardinality?: FactCardinality;
+  readonly derivationMode?: DerivationMode;
+  readonly statement: string;
+  readonly details?: string | null;
+  readonly reason?: string | null;
+  readonly originKind?: MemoryOriginKind;
+  readonly validFrom?: FuzzyTimeValueDto | null;
+  readonly validTo?: FuzzyTimeValueDto | null;
+  readonly sources?: readonly ProposalSourceInputDto[];
+  readonly promotedFromRefs?: readonly MemoryRevisionRefDto[];
+}
+
+export interface OwnerAppendRevisionRequest {
+  readonly expectedLatestRevision: number;
+  readonly changeKind: RevisionChangeKind;
+  readonly targetRevision?: number | null;
+  readonly statement: string;
+  readonly details?: string | null;
+  readonly reason?: string | null;
+  readonly validFrom?: FuzzyTimeValueDto | null;
+  readonly validTo?: FuzzyTimeValueDto | null;
+  readonly derivationMode?: DerivationMode | null;
+  readonly excerptShareMode?: ExcerptShareMode | null;
+}
+
+export interface CreatedSourceLinkDto {
+  readonly sourceId: string;
+  readonly linkId: string;
+  readonly excerptShareMode: ExcerptShareMode;
+}
+
+export interface OwnerMemoryItemResponse {
+  readonly memoryId: string;
+  readonly spaceId: string;
+  readonly revision: number;
+  readonly changeKind: RevisionChangeKind;
+  readonly verificationState: VerificationState;
+  readonly supersedesRevision: number | null;
+  readonly invalidatesRevision: number | null;
+  readonly replacesWordingOfRevision: number | null;
+  readonly recordedAtUtc: string;
+  readonly sources: readonly CreatedSourceLinkDto[];
+}
+
+export interface ProposalQueueItemDto {
+  readonly proposalId: string;
+  readonly spaceId: string;
+  readonly targetMemoryId: string | null;
+  readonly baseRevision: number | null;
+  readonly proposalKind: ProposalKind;
+  readonly status: ProposalStatus;
+  readonly riskLevel: ProposalRiskLevel;
+  readonly conflictReason: string | null;
+  readonly conflictGroupKey: string | null;
+  readonly memoryKind: MemoryKind;
+  readonly lifecycle: MemoryLifecycle;
+  readonly subjectKind: MemorySubjectKind;
+  readonly subjectKey: string | null;
+  readonly workingGroupKey: string | null;
+  readonly workingGroupOwnerPrincipalId: string | null;
+  readonly factKey: string | null;
+  readonly factCardinality: FactCardinality;
+  readonly statement: string;
+  readonly details: string | null;
+  readonly originKind: MemoryOriginKind;
+  readonly proposedValidFrom: FuzzyTimeValueDto;
+  readonly proposedValidTo: FuzzyTimeValueDto | null;
+  readonly submittedByPrincipalId: string;
+  readonly submittedAtUtc: string;
+  readonly requiresExpandedReview: boolean;
+  readonly mandatoryExpandReasons: readonly string[];
+  readonly defaultChangeKind: RevisionChangeKind;
+  readonly defaultDerivationMode: DerivationMode;
+  readonly defaultExcerptShareMode: ExcerptShareMode;
+  readonly cardReviewTicketId: string | null;
+}
+
+export interface ProposalPromotionPreviewDto {
+  readonly sourceMemoryId: string;
+  readonly sourceRevision: number;
+  readonly sourceLifecycleStatus: MemoryLifecycleStatus | null;
+  readonly isSourceRetracted: boolean;
+}
+
+export interface ProposalFullReviewResponse {
+  readonly proposalId: string;
+  readonly spaceId: string;
+  readonly spaceDisplayName: string;
+  readonly sharedAudienceMode: SharedAudienceMode;
+  readonly sensitivityLevel: string;
+  readonly activeGrantCount: number;
+  readonly viewLevel: ReviewViewLevel;
+  readonly reviewTicketId: string;
+  readonly ticketExpiresAtUtc: string;
+  readonly requiresExpandedReview: boolean;
+  readonly mandatoryExpandReasons: readonly string[];
+  readonly effectiveChangeKind: RevisionChangeKind;
+  readonly effectiveStatement: string;
+  readonly effectiveDetails: string | null;
+  readonly effectiveValidFrom: FuzzyTimeValueDto;
+  readonly effectiveValidTo: FuzzyTimeValueDto | null;
+  readonly effectiveDerivationMode: DerivationMode;
+  readonly effectiveExcerptShareMode: ExcerptShareMode;
+  readonly targetMemoryId: string | null;
+  readonly targetLatestRevision: number | null;
+  readonly targetCurrentStatement: string | null;
+  readonly competingProposalIds: readonly string[];
+  readonly sources: readonly MemorySourceViewDto[];
+  readonly promotions: readonly ProposalPromotionPreviewDto[];
+}
+
+export interface ReviewPreviewProposalRequest {
+  readonly changeKind: RevisionChangeKind;
+  readonly editedStatement?: string | null;
+  readonly editedDetails?: string | null;
+  readonly validFrom?: FuzzyTimeValueDto | null;
+  readonly validTo?: FuzzyTimeValueDto | null;
+  readonly derivationMode: DerivationMode;
+  readonly excerptShareMode?: ExcerptShareMode;
+  readonly reviewNote?: string | null;
+}
+
+export interface RejectMemoryProposalRequest {
+  readonly reviewNote?: string | null;
+}
+
+export interface RejectMemoryProposalResponse {
+  readonly proposalId: string;
+  readonly status: ProposalStatus;
+  readonly reviewedAtUtc: string;
+}
+
 export interface ApiErrorPayload {
   readonly errorCode: string;
   readonly message: string;
@@ -512,6 +707,7 @@ export interface ApiErrorPayload {
   readonly expectedRevision?: number;
   readonly currentRevision?: number;
   readonly currentStatement?: string;
+  readonly staleReasons?: readonly string[];
   readonly duplicateIdentifier?: string;
   readonly invalidIdentifier?: string;
   readonly requiredCapability?: string;

@@ -1,8 +1,27 @@
 import type React from 'react';
+import { memoryModuleRegistration } from '../modules/memory/registration';
 import type { LocaleCode, SystemCapabilitiesResponse } from './contracts';
 import { loadHostIdentitiesMessages } from './identities/messages';
 
 export type WorkspaceWidthTier = 'form' | 'content' | 'workspace' | 'diff';
+
+export interface WorkspacePageProps {
+  readonly capabilities?: SystemCapabilitiesResponse;
+}
+
+export interface WorkspaceOverviewQuickLink {
+  readonly labelKey: string;
+  readonly countLabelKey?: string;
+  readonly routePath: string;
+  readonly requiredCapabilities?: readonly string[];
+  readonly primary?: boolean;
+}
+
+export interface WorkspaceOverviewEntry {
+  readonly descriptionKey: string;
+  readonly quickLinks: readonly WorkspaceOverviewQuickLink[];
+  readonly loadPendingCount?: (capabilities: SystemCapabilitiesResponse) => Promise<number | null>;
+}
 
 /**
  * 极薄前端模块编译期注册契约。
@@ -16,7 +35,8 @@ export interface WorkspaceModuleRegistration {
   readonly requiredFeatures: readonly string[];
   readonly requiredCapabilities: readonly string[];
   readonly loadMessages: (locale: LocaleCode) => Promise<Record<string, string>>;
-  readonly loadPage: () => Promise<{ default: React.ComponentType }>;
+  readonly loadPage: () => Promise<{ default: React.ComponentType<WorkspacePageProps> }>;
+  readonly overviewEntry?: WorkspaceOverviewEntry;
 }
 
 /**
@@ -33,13 +53,32 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
     requiredCapabilities: ['system.identities.manage'],
     loadMessages: loadHostIdentitiesMessages,
     loadPage: () => import('./identities/IdentitiesPage'),
+    overviewEntry: {
+      descriptionKey: 'shell.identitiesOverviewDesc',
+      quickLinks: [
+        {
+          labelKey: 'shell.openIdentities',
+          routePath: '/identities',
+          requiredCapabilities: ['system.identities.manage'],
+        },
+      ],
+    },
   },
 ];
 
 /**
- * 业务模块默认空清单：后续按批次（C2+）接入 memory 等业务模块懒加载注册项。
+ * 业务模块注册清单：仅按后端真实启用状态与能力按需懒加载。
  */
-export const REGISTERED_WORKSPACE_MODULES: readonly WorkspaceModuleRegistration[] = [];
+export const REGISTERED_WORKSPACE_MODULES: readonly WorkspaceModuleRegistration[] = [
+  memoryModuleRegistration,
+];
+
+export function matchesModuleRoute(
+  registration: WorkspaceModuleRegistration,
+  routePath: string,
+): boolean {
+  return routePath === registration.routePath || routePath.startsWith(`${registration.routePath}/`);
+}
 
 export function getVisibleHostRoutes(
   capabilities: SystemCapabilitiesResponse | null,

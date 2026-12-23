@@ -1,3 +1,5 @@
+import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
+
 /**
  * 跨模块导航意图契约（由工作台 shell 唯一维护）。
  * 严禁跨模块传递整篇记忆记录、正文摘录或认证凭据；仅允许传递无害资源定位标识，
@@ -11,3 +13,42 @@ export interface MemorySpaceAccessIntent {
 export type WorkspaceNavigationIntent =
   | { readonly kind: 'none' }
   | { readonly kind: 'memory-space-access'; readonly payload: MemorySpaceAccessIntent };
+
+interface NavigationIntentContextValue {
+  readonly intent: WorkspaceNavigationIntent;
+  readonly setIntent: (next: WorkspaceNavigationIntent) => void;
+  readonly clearIntent: () => void;
+}
+
+const NavigationIntentContext = createContext<NavigationIntentContextValue | null>(null);
+
+export function NavigationIntentProvider({
+  children,
+}: {
+  readonly children: React.ReactNode;
+}): React.JSX.Element {
+  const [intent, setIntentState] = useState<WorkspaceNavigationIntent>({ kind: 'none' });
+
+  const setIntent = useCallback((next: WorkspaceNavigationIntent) => {
+    setIntentState(next);
+  }, []);
+
+  const clearIntent = useCallback(() => {
+    setIntentState({ kind: 'none' });
+  }, []);
+
+  const value = useMemo<NavigationIntentContextValue>(
+    () => ({ intent, setIntent, clearIntent }),
+    [intent, setIntent, clearIntent],
+  );
+
+  return React.createElement(NavigationIntentContext.Provider, { value }, children);
+}
+
+export function useNavigationIntent(): NavigationIntentContextValue {
+  const ctx = useContext(NavigationIntentContext);
+  if (!ctx) {
+    throw new Error('useNavigationIntent must be used inside NavigationIntentProvider.');
+  }
+  return ctx;
+}

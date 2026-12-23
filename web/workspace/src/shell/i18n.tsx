@@ -19,8 +19,11 @@ const SHELL_MESSAGES: Record<LocaleCode, Record<string, string>> = {
     'shell.unlockServiceError': '无法连接本机服务或服务端发生异常，请稍后重试。',
     'shell.overviewTitle': 'OwnCore 工作台已就绪',
     'shell.overviewDesc':
-      '当前已启用宿主可信身份目录、独立非迁移凭据库与同源会话安全边界。您可在此查看实例状态，或进入「身份与凭据」管理多 Agent 与凭据生命周期。',
+      '当前已启用宿主可信身份目录、独立非迁移凭据库与同源会话安全边界。您可在此查看实例状态，或通过下方工作区入口访问已启用的模块与身份管理。',
+    'shell.workspaceEntriesHeading': '工作区入口',
+    'shell.workspaceEntriesDesc': '以下入口依据当前真实启用的模块与主体能力动态呈现，前端显隐不替代服务端授权校验。',
     'shell.openIdentities': '进入身份与凭据管理',
+    'shell.identitiesOverviewDesc': '管理全局 Agent 身份、多设备凭据签发/轮换/秒级吊销与宿主资源范围限制。',
     'shell.principal': '当前主体类型',
     'shell.principalId': '主体标识',
     'shell.enabledModules': '已启用业务模块',
@@ -58,8 +61,13 @@ const SHELL_MESSAGES: Record<LocaleCode, Record<string, string>> = {
     'shell.unlockServiceError': 'Unable to reach the local OwnCore service or server returned an error.',
     'shell.overviewTitle': 'OwnCore Workspace Ready',
     'shell.overviewDesc':
-      'Host identity directory, isolated non-portable credential storage, and same-origin session security are active. Inspect instance status or open Identities & Credentials to manage Agents and token lifecycles.',
+      'Host identity directory, isolated non-portable credential storage, and same-origin session security are active. Inspect instance status or open enabled modules and identity management below.',
+    'shell.workspaceEntriesHeading': 'Workspace Entries',
+    'shell.workspaceEntriesDesc':
+      'Entries below reflect currently enabled modules and granted capabilities; UI visibility never replaces server-side authorization.',
     'shell.openIdentities': 'Open Identities & Credentials',
+    'shell.identitiesOverviewDesc':
+      'Manage global Agent identities, per-device credentials, instant revocation, and Host resource scopes.',
     'shell.principal': 'Principal Kind',
     'shell.principalId': 'Principal ID',
     'shell.enabledModules': 'Enabled Modules',
