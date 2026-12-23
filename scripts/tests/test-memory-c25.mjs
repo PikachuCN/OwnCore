@@ -413,6 +413,45 @@ await test('状态机：R10-01/R10-02 跨提议与跨空间/主体对齐门禁�
   assert.equal(stateMod.isSpaceVerifyResultAligned(verifyForA, 'spc_apollo', 'agt_a'), true);
   assert.equal(stateMod.isSpaceVerifyResultAligned(verifyForA, 'spc_apollo', 'agt_b'), false);
   assert.equal(stateMod.isSpaceVerifyResultAligned(verifyForA, 'spc_orion', 'agt_a'), false);
+
+  // R10-02 补充：授权主体唯一来源、下拉/手填互斥、歧义阻断与跨空间隔离
+  const emptyOrionDraft = stateMod.createDefaultSpaceGrantDraft('spc_orion');
+  assert.equal(stateMod.resolveSpaceGrantSubmission('spc_orion', emptyOrionDraft).reason, 'missing_principal');
+  assert.equal(stateMod.resolveSpaceGrantSubmission('spc_orion', emptyOrionDraft).canSubmit, false);
+
+  const apolloManualDraft = stateMod.applyGrantManualPrincipal(
+    stateMod.createDefaultSpaceGrantDraft('spc_apollo'),
+    'agt_a',
+  );
+  assert.equal(apolloManualDraft.selectedPrincipalId, '');
+  assert.equal(apolloManualDraft.manualPrincipalId, 'agt_a');
+  assert.equal(stateMod.resolveSpaceGrantSubmission('spc_orion', apolloManualDraft).reason, 'space_mismatch');
+  assert.equal(stateMod.resolveSpaceGrantSubmission('spc_orion', apolloManualDraft).canSubmit, false);
+
+  const ambiguousDraft = {
+    ...stateMod.createDefaultSpaceGrantDraft('spc_orion'),
+    selectedPrincipalId: 'agt_b',
+    manualPrincipalId: 'agt_a',
+  };
+  const ambiguousRes = stateMod.resolveSpaceGrantSubmission('spc_orion', ambiguousDraft);
+  assert.equal(ambiguousRes.canSubmit, false);
+  assert.equal(ambiguousRes.reason, 'ambiguous_principal');
+
+  const swappedToSelect = stateMod.applyGrantDropdownPrincipal(apolloManualDraft, 'agt_b');
+  assert.equal(swappedToSelect.selectedPrincipalId, 'agt_b');
+  assert.equal(swappedToSelect.manualPrincipalId, '');
+  const selectRes = stateMod.resolveSpaceGrantSubmission('spc_apollo', swappedToSelect);
+  assert.equal(selectRes.canSubmit, true);
+  assert.equal(selectRes.effectivePrincipalId, 'agt_b');
+  assert.equal(selectRes.source, 'select');
+
+  const swappedToManual = stateMod.applyGrantManualPrincipal(swappedToSelect, 'agt_a');
+  assert.equal(swappedToManual.selectedPrincipalId, '');
+  assert.equal(swappedToManual.manualPrincipalId, 'agt_a');
+  const manualRes = stateMod.resolveSpaceGrantSubmission('spc_apollo', swappedToManual);
+  assert.equal(manualRes.canSubmit, true);
+  assert.equal(manualRes.effectivePrincipalId, 'agt_a');
+  assert.equal(manualRes.source, 'manual');
 });
 
 await test('状态机：来源可见性不变量（restricted / deleted 绝不暴露摘录或定位标签）与双语字典键完全对齐', async () => {

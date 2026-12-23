@@ -308,6 +308,35 @@ function submitProposalViaWalkthrough({ baseUrl, spaceId, statement, factKey, ex
 }
 
 /**
+ * 独立真实 Agent HTTP recall（严格零 Cookie，仅携带各自 Bearer Token）。
+ */
+async function agentRecallSpace(baseUrl, token, spaceId, query) {
+  const res = await fetch(`${baseUrl}/api/memory/recall`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      query,
+      spaceIds: [spaceId],
+      includeSourceRefs: true,
+      limit: 20,
+    }),
+    redirect: 'manual',
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  return { status: res.status, errorCode: json?.errorCode ?? null, json };
+}
+
+/**
  * 注入真实浏览器 post-fetch 响应暂缓门控：
  * - 不修改任何请求 URL/Header/Body，不修改服务端返回的真实 Response 内容，不触碰数据库。
  * - 仅对匹配当前测试规则的请求：在真实 fetch 返回真实 Response 后，暂缓将 Response（或指定迟到错误）交付给页面代码，
@@ -1504,6 +1533,262 @@ try {
       { label: 'normal entry switched to Orion' },
     );
     assert.equal(await browser.getText('selected-space-id'), orionId);
+  });
+
+  // ---------------------------------------------------------------------------
+  // R10-02 补充（P0）回归 1：跨空间未提交手填主体与权限选项彻底清空 + 对照组 + 切回 + 双 Agent 真实 HTTP 读写权限
+  // ---------------------------------------------------------------------------
+  const orionSecretStmt = 'Orion 专属合成记忆：仅获准助理可读（R10-02 补充回归）';
+  const orionMemRes = await ownerApi.request('POST', '/api/memory/items', {
+    spaceId: orionId,
+    memoryKind: 'fact',
+    lifecycle: 'long_term',
+    statement: orionSecretStmt,
+    originKind: 'owner_statement',
+  });
+  assert.equal(orionMemRes.status, 201);
+
+  await test('R10-02-d：跨空间手填旧主体绝不覆盖新空间下拉选择（含对照组、未提交权限隔离、切回、原空间未改与双 Agent 真实 HTTP 召回）', async () => {
+    await browser.clearFetchGates();
+
+    // 基线：Orion 无授权，Apollo 仅授权 A；A/B 独立指定空间 recall Orion 均为 403
+    const baseA = await agentRecallSpace(baseUrl, agentAToken, orionId, 'Orion 专属合成记忆');
+    const baseB = await agentRecallSpace(baseUrl, agentBToken, orionId, 'Orion 专属合成记忆');
+    assert.equal(baseA.status, 403);
+    assert.equal(baseA.errorCode, 'SPACE_ACCESS_DENIED');
+    assert.equal(baseB.status, 403);
+    assert.equal(baseB.errorCode, 'SPACE_ACCESS_DENIED');
+
+    await browser.navigate(`${baseUrl}/#/memory/spaces`);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-row-${apolloId}"]'))`, {
+      label: 'Apollo row visible for R10-02-d',
+    });
+
+    // ① 精确复现组：Apollo 下拉选 A -> 手填 A 完整 ID + 勾额外权限（均不保存）-> 切 Orion -> 下拉改选 B -> 保存
+    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.waitFor(
+      `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(apolloId)} && Boolean(document.querySelector('[data-testid="grant-row-${agentAId}"]'))`,
+      { label: 'Apollo selected with Agent A grant' },
+    );
+    await browser.setInputValue('grant-principal-select', agentAId);
+    await browser.setInputValue('grant-principal-manual-input', agentAId);
+    // 互斥断言：手填 A 后下拉立即清空，生效目标唯一指向 Apollo + A (manual)
+    assert.equal(await browser.getValue('grant-principal-select'), '', '手填主体后下拉必须立即清空');
+    assert.equal(
+      await browser.evaluate(`(() => document.querySelector('[data-testid="grant-effective-target"]')?.getAttribute('data-principal-source'))()`),
+      'manual',
+    );
+    // 顺带修改 Apollo 未提交的权限复选框（不保存），验证切空间后权限草稿亦隔离重置
+    await browser.clickTestId('grant-perm-history');
+    await browser.clickTestId('grant-perm-export');
+
+    // 切到 Orion（不保存 Apollo）
+    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.waitFor(
+      `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(orionId)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
+      { label: 'Orion selected and empty' },
+    );
+
+    // 断言旧手填主体与未提交权限均已清空，提交按钮在未指定主体前保持禁用
+    assert.equal(await browser.getValue('grant-principal-manual-input'), '', '切空间后旧手填主体必须清空');
+    assert.equal(await browser.getValue('grant-principal-select'), '', '切空间后下拉选择必须重置为空');
+    assert.equal(
+      await browser.evaluate(`(() => document.querySelector('[data-testid="grant-perm-history"]').checked)()`),
+      false,
+      '切空间后未提交的读历史权限必须重置',
+    );
+    assert.equal(
+      await browser.evaluate(`(() => document.querySelector('[data-testid="grant-perm-export"]').checked)()`),
+      false,
+      '切空间后未提交的导出权限必须重置',
+    );
+    assert.equal(
+      await browser.evaluate(`(() => document.querySelector('[data-testid="save-space-grant-btn"]').disabled)()`),
+      true,
+      '未指定主体时必须禁止提交',
+    );
+
+    // 在 Orion 下拉明确选择 B -> 核对唯一生效目标为 Orion + B (select) -> 保存
+    await browser.setInputValue('grant-principal-select', agentBId);
+    const targetInfo = await browser.evaluate(`(() => {
+      const el = document.querySelector('[data-testid="grant-effective-target"]');
+      return el ? {
+        spaceId: el.getAttribute('data-space-id'),
+        principalId: el.getAttribute('data-principal-id'),
+        source: el.getAttribute('data-principal-source'),
+        text: el.textContent.trim(),
+      } : null;
+    })()`);
+    assert.equal(targetInfo?.spaceId, orionId);
+    assert.equal(targetInfo?.principalId, agentBId);
+    assert.equal(targetInfo?.source, 'select');
+    assert.equal(await browser.getValue('grant-principal-manual-input'), '');
+
+    await browser.clickTestId('save-space-grant-btn');
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${agentBId}"]'))`, {
+      label: 'Orion shows Agent B grant after save',
+    });
+
+    // 整页刷新后核对服务端 GET 与双 Agent 独立真实 HTTP recall
+    await browser.send('Page.reload', { ignoreCache: true });
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-row-${orionId}"]'))`, {
+      label: 'spaces reloaded after reload',
+    });
+    const orionGrants1 = await ownerApi.request('GET', `/api/memory/spaces/${orionId}/grants`);
+    const apolloGrants1 = await ownerApi.request('GET', `/api/memory/spaces/${apolloId}/grants`);
+    assert.deepEqual(
+      orionGrants1.json.grants.map((g) => g.principalId),
+      [agentBId],
+      'Orion 授权必须仅有 B，绝不可错授给 A',
+    );
+    assert.equal(orionGrants1.json.grants[0].canReadHistory, false, 'Orion 不可继承 Apollo 未提交的读历史勾选');
+    assert.equal(orionGrants1.json.grants[0].canExport, false, 'Orion 不可继承 Apollo 未提交的导出勾选');
+    assert.deepEqual(
+      apolloGrants1.json.grants.map((g) => g.principalId),
+      [agentAId],
+      '原空间 Apollo 必须完全未被修改',
+    );
+    assert.equal(apolloGrants1.json.grants[0].canReadHistory, false);
+    assert.equal(apolloGrants1.json.grants[0].canExport, false);
+
+    const recallA1 = await agentRecallSpace(baseUrl, agentAToken, orionId, 'Orion 专属合成记忆');
+    const recallB1 = await agentRecallSpace(baseUrl, agentBToken, orionId, 'Orion 专属合成记忆');
+    assert.equal(recallA1.status, 403, `A 绝不可读 Orion，实际 HTTP ${recallA1.status}`);
+    assert.equal(recallA1.errorCode, 'SPACE_ACCESS_DENIED');
+    assert.equal(recallB1.status, 200, `B 必须可读 Orion，实际 HTTP ${recallB1.status}`);
+    assert.ok(
+      (recallB1.json?.items ?? []).some((i) => i.statement === orionSecretStmt),
+      'B 真实 HTTP recall 必须命中 Orion 合成记忆正文',
+    );
+
+    // ② 切回原空间 Apollo：确认旧未提交草稿未残留且原空间授权未变
+    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.waitFor(
+      `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(apolloId)} && Boolean(document.querySelector('[data-testid="grant-row-${agentAId}"]'))`,
+      { label: 'switched back to Apollo' },
+    );
+    assert.equal(await browser.getValue('grant-principal-manual-input'), '', '切回 Apollo 后旧手填 A 不应残留');
+    assert.equal(await browser.getValue('grant-principal-select'), '');
+
+    // ③ 对照组：撤销 Orion 上 B 后直接切到 Orion（省略在 Apollo 手填 A）选 B 保存，结果与复现组完全一致
+    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="revoke-grant-btn-${agentBId}"]'))`, {
+      label: 'Orion B revoke btn visible',
+    });
+    await browser.clickTestId(`revoke-grant-btn-${agentBId}`);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`, {
+      label: 'Orion empty before control group',
+    });
+    assert.equal((await agentRecallSpace(baseUrl, agentBToken, orionId, 'Orion 专属合成记忆')).status, 403);
+
+    await browser.setInputValue('grant-principal-select', agentBId);
+    await browser.clickTestId('save-space-grant-btn');
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${agentBId}"]'))`, {
+      label: 'control group Orion B saved',
+    });
+    const orionControl = await ownerApi.request('GET', `/api/memory/spaces/${orionId}/grants`);
+    assert.deepEqual(orionControl.json.grants.map((g) => g.principalId), [agentBId]);
+    assert.equal((await agentRecallSpace(baseUrl, agentAToken, orionId, 'Orion 专属合成记忆')).status, 403);
+    const ctrlB = await agentRecallSpace(baseUrl, agentBToken, orionId, 'Orion 专属合成记忆');
+    assert.equal(ctrlB.status, 200);
+    assert.ok((ctrlB.json?.items ?? []).some((i) => i.statement === orionSecretStmt));
+
+    // 清理 Orion 授权供下一测试
+    await browser.clickTestId(`revoke-grant-btn-${agentBId}`);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`, {
+      label: 'Orion cleared after R10-02-d',
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // R10-02 补充（P0）回归 2：跨空间反向选择 + 同空间手填与下拉双向互换 + 双 Agent 真实 HTTP 召回
+  // ---------------------------------------------------------------------------
+  await test('R10-02-e：跨空间反向选择（Apollo 手填 B 不保存→切 Orion 选 A）与同空间手填/下拉双向互换均精准落库且真实双 Agent 权限匹配', async () => {
+    await browser.clearFetchGates();
+
+    // ① 反向跨空间：Apollo 手填 B + 改选 Deny（不保存）-> 切 Orion -> 断言清空且恢复 Allow -> 下拉选 A -> 保存
+    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.waitFor(
+      `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(apolloId)}`,
+      { label: 'Apollo selected for reverse test' },
+    );
+    await browser.setInputValue('grant-principal-manual-input', agentBId);
+    await browser.setInputValue('grant-effect-select', 'deny');
+
+    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.waitFor(
+      `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(orionId)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
+      { label: 'Orion selected for reverse test' },
+    );
+    assert.equal(await browser.getValue('grant-principal-manual-input'), '');
+    assert.equal(await browser.getValue('grant-effect-select'), 'allow', '切空间后未提交的 Deny 效果必须重置为 Allow');
+
+    await browser.setInputValue('grant-principal-select', agentAId);
+    await browser.clickTestId('save-space-grant-btn');
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${agentAId}"]'))`, {
+      label: 'Orion granted A in reverse test',
+    });
+    const orionRev = await ownerApi.request('GET', `/api/memory/spaces/${orionId}/grants`);
+    assert.deepEqual(orionRev.json.grants.map((g) => g.principalId), [agentAId]);
+    assert.equal(orionRev.json.grants[0].accessEffect, 'allow');
+    const revA = await agentRecallSpace(baseUrl, agentAToken, orionId, 'Orion 专属合成记忆');
+    const revB = await agentRecallSpace(baseUrl, agentBToken, orionId, 'Orion 专属合成记忆');
+    assert.equal(revA.status, 200);
+    assert.ok((revA.json?.items ?? []).some((i) => i.statement === orionSecretStmt));
+    assert.equal(revB.status, 403);
+
+    // 撤销 A 恢复空态
+    await browser.clickTestId(`revoke-grant-btn-${agentAId}`);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`, {
+      label: 'Orion empty after reverse revoke',
+    });
+
+    // ② 同空间互换（手填 A → 改用下拉选 B）：下拉必须清空手填 A，保存后仅 B 有权
+    await browser.setInputValue('grant-principal-manual-input', agentAId);
+    assert.equal(await browser.getValue('grant-principal-select'), '');
+    await browser.setInputValue('grant-principal-select', agentBId);
+    assert.equal(await browser.getValue('grant-principal-manual-input'), '', '同空间改选下拉必须清空手填主体');
+    assert.equal(
+      await browser.evaluate(`(() => document.querySelector('[data-testid="grant-effective-target"]')?.getAttribute('data-principal-id'))()`),
+      agentBId,
+    );
+    await browser.clickTestId('save-space-grant-btn');
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${agentBId}"]'))`, {
+      label: 'Orion granted B after manual->select swap',
+    });
+    assert.deepEqual((await ownerApi.request('GET', `/api/memory/spaces/${orionId}/grants`)).json.grants.map((g) => g.principalId), [agentBId]);
+    assert.equal((await agentRecallSpace(baseUrl, agentAToken, orionId, 'Orion 专属合成记忆')).status, 403);
+    const swapB = await agentRecallSpace(baseUrl, agentBToken, orionId, 'Orion 专属合成记忆');
+    assert.equal(swapB.status, 200);
+    assert.ok((swapB.json?.items ?? []).some((i) => i.statement === orionSecretStmt));
+
+    await browser.clickTestId(`revoke-grant-btn-${agentBId}`);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`, {
+      label: 'Orion empty before select->manual swap',
+    });
+
+    // ③ 同空间互换（下拉选 B → 改用手填 A）：手填必须清空下拉 B，保存后仅 A 有权
+    await browser.setInputValue('grant-principal-select', agentBId);
+    assert.equal(await browser.getValue('grant-principal-manual-input'), '');
+    await browser.setInputValue('grant-principal-manual-input', agentAId);
+    assert.equal(await browser.getValue('grant-principal-select'), '', '同空间改用手填必须清空下拉主体');
+    assert.equal(
+      await browser.evaluate(`(() => document.querySelector('[data-testid="grant-effective-target"]')?.getAttribute('data-principal-id'))()`),
+      agentAId,
+    );
+    await browser.clickTestId('save-space-grant-btn');
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${agentAId}"]'))`, {
+      label: 'Orion granted A after select->manual swap',
+    });
+    assert.deepEqual((await ownerApi.request('GET', `/api/memory/spaces/${orionId}/grants`)).json.grants.map((g) => g.principalId), [agentAId]);
+    const swapA = await agentRecallSpace(baseUrl, agentAToken, orionId, 'Orion 专属合成记忆');
+    assert.equal(swapA.status, 200);
+    assert.ok((swapA.json?.items ?? []).some((i) => i.statement === orionSecretStmt));
+    assert.equal((await agentRecallSpace(baseUrl, agentBToken, orionId, 'Orion 专属合成记忆')).status, 403);
+
+    // 确认原空间 Apollo 全程保持仅授权 A 且未被误改
+    const apolloFinal = await ownerApi.request('GET', `/api/memory/spaces/${apolloId}/grants`);
+    assert.deepEqual(apolloFinal.json.grants.map((g) => g.principalId), [agentAId]);
   });
 } finally {
   if (browser) await browser.close();

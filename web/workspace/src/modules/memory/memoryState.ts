@@ -8,6 +8,7 @@ import type {
   ProposalFullReviewResponse,
   ProposalQueueItemDto,
   RevisionChangeKind,
+  SpaceGrantEffect,
   SpaceGrantViewDto,
   TimePrecision,
   MemoryPreviewAsPrincipalResponse,
@@ -38,6 +39,33 @@ export type BoundSpaceVerifyResult =
       readonly principalId: string;
       readonly code: string;
     };
+
+export type GrantPrincipalSourceMode = 'select' | 'manual';
+
+export interface SpaceGrantFormDraft {
+  readonly spaceId: string;
+  readonly selectedPrincipalId: string;
+  readonly manualPrincipalId: string;
+  readonly accessEffect: SpaceGrantEffect;
+  readonly canRead: boolean;
+  readonly canPropose: boolean;
+  readonly canReadHistory: boolean;
+  readonly canReadSource: boolean;
+  readonly canExport: boolean;
+}
+
+export interface SpaceGrantResolution {
+  readonly canSubmit: boolean;
+  readonly reason:
+    | 'ok'
+    | 'no_space'
+    | 'space_mismatch'
+    | 'missing_principal'
+    | 'ambiguous_principal';
+  readonly targetSpaceId: string | null;
+  readonly effectivePrincipalId: string | null;
+  readonly source: GrantPrincipalSourceMode | null;
+}
 
 export interface ProposalReviewDraft {
   readonly proposalId: string;
@@ -408,6 +436,120 @@ export function isSpaceVerifyResultAligned(
     result.spaceId === selectedSpaceId &&
     result.principalId === verifyPrincipalId
   );
+}
+
+/**
+ * R10-02 补充强不变量：为指定空间创建干净的授权表单草稿，切换空间时清空旧主体与权限选项。
+ */
+export function createDefaultSpaceGrantDraft(spaceId: string): SpaceGrantFormDraft {
+  return {
+    spaceId,
+    selectedPrincipalId: '',
+    manualPrincipalId: '',
+    accessEffect: 'allow',
+    canRead: true,
+    canPropose: true,
+    canReadHistory: false,
+    canReadSource: false,
+    canExport: false,
+  };
+}
+
+/**
+ * R10-02 补充强不变量：下拉选择与手动输入严格互斥，修改下拉时清空手填主体 ID。
+ */
+export function applyGrantDropdownPrincipal(
+  draft: SpaceGrantFormDraft,
+  principalId: string,
+): SpaceGrantFormDraft {
+  return {
+    ...draft,
+    selectedPrincipalId: principalId,
+    manualPrincipalId: '',
+  };
+}
+
+/**
+ * R10-02 补充强不变量：下拉选择与手动输入严格互斥，输入手填主体 ID 时清空下拉选择。
+ */
+export function applyGrantManualPrincipal(
+  draft: SpaceGrantFormDraft,
+  manualPrincipalId: string,
+): SpaceGrantFormDraft {
+  return {
+    ...draft,
+    selectedPrincipalId: manualPrincipalId.trim().length > 0 ? '' : draft.selectedPrincipalId,
+    manualPrincipalId,
+  };
+}
+
+/**
+ * R10-02 补充强不变量：解析授权提交的唯一生效空间与唯一生效主体。
+ * - 草稿空间与当前选中空间不一致时禁止提交；
+ * - 下拉与手填同时非空存在歧义时禁止提交（绝不静默覆盖或隐式择一）；
+ * - 均为空时禁止提交。
+ */
+export function resolveSpaceGrantSubmission(
+  selectedSpaceId: string | null,
+  draft: SpaceGrantFormDraft,
+): SpaceGrantResolution {
+  if (!selectedSpaceId) {
+    return {
+      canSubmit: false,
+      reason: 'no_space',
+      targetSpaceId: null,
+      effectivePrincipalId: null,
+      source: null,
+    };
+  }
+  if (draft.spaceId !== selectedSpaceId) {
+    return {
+      canSubmit: false,
+      reason: 'space_mismatch',
+      targetSpaceId: null,
+      effectivePrincipalId: null,
+      source: null,
+    };
+  }
+
+  const selectVal = draft.selectedPrincipalId.trim();
+  const manualVal = draft.manualPrincipalId.trim();
+
+  if (selectVal.length > 0 && manualVal.length > 0) {
+    return {
+      canSubmit: false,
+      reason: 'ambiguous_principal',
+      targetSpaceId: selectedSpaceId,
+      effectivePrincipalId: null,
+      source: null,
+    };
+  }
+  if (selectVal.length > 0) {
+    return {
+      canSubmit: true,
+      reason: 'ok',
+      targetSpaceId: selectedSpaceId,
+      effectivePrincipalId: selectVal,
+      source: 'select',
+    };
+  }
+  if (manualVal.length > 0) {
+    return {
+      canSubmit: true,
+      reason: 'ok',
+      targetSpaceId: selectedSpaceId,
+      effectivePrincipalId: manualVal,
+      source: 'manual',
+    };
+  }
+
+  return {
+    canSubmit: false,
+    reason: 'missing_principal',
+    targetSpaceId: selectedSpaceId,
+    effectivePrincipalId: null,
+    source: null,
+  };
 }
 
 /**

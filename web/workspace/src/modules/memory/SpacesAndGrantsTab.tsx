@@ -11,12 +11,17 @@ import { useI18n } from '../../shell/i18n';
 import { CreateSpaceCard } from './components/CreateSpaceCard';
 import { memoryApi } from './memoryApi';
 import {
+  applyGrantDropdownPrincipal,
+  applyGrantManualPrincipal,
+  createDefaultSpaceGrantDraft,
   isAccessRevocationStatus,
   isSpaceGrantsAligned,
   isSpaceVerifyResultAligned,
+  resolveSpaceGrantSubmission,
   type BoundSpaceGrantsState,
   type BoundSpaceVerifyResult,
   type SpaceFocusRequest,
+  type SpaceGrantFormDraft,
 } from './memoryState';
 
 interface SpacesAndGrantsTabProps {
@@ -79,14 +84,10 @@ export function SpacesAndGrantsTab({
   const [copiedSpaceId, setCopiedSpaceId] = useState(false);
   const [editWritePolicy, setEditWritePolicy] = useState<SpaceWritePolicy>('manual_review');
 
-  const [grantPrincipalId, setGrantPrincipalId] = useState('');
-  const [grantManualPrincipalId, setGrantManualPrincipalId] = useState('');
-  const [grantEffect, setGrantEffect] = useState<SpaceGrantEffect>('allow');
-  const [canRead, setCanRead] = useState(true);
-  const [canPropose, setCanPropose] = useState(true);
-  const [canReadHistory, setCanReadHistory] = useState(false);
-  const [canReadSource, setCanReadSource] = useState(false);
-  const [canExport, setCanExport] = useState(false);
+  // R10-02 补充：授权草稿按空间隔离，切换空间即重置；下拉与手填严格互斥，杜绝旧手填覆盖新选择
+  const [grantForm, setGrantForm] = useState<SpaceGrantFormDraft>(() =>
+    createDefaultSpaceGrantDraft(selectedSpaceId ?? ''),
+  );
 
   const [verifyPrincipalId, setVerifyPrincipalId] = useState('');
   const [verifyResult, setVerifyResult] = useState<BoundSpaceVerifyResult | null>(null);
@@ -153,6 +154,7 @@ export function SpacesAndGrantsTab({
       setGrantsState(null);
       setLoadingGrants(false);
       setGrantsError(null);
+      setGrantForm(createDefaultSpaceGrantDraft(nextSpaceId ?? ''));
       setBusyAction(null);
       setCopiedSpaceId(false);
       setStatusBanner(null);
@@ -202,15 +204,12 @@ export function SpacesAndGrantsTab({
   }, [spaces, selectedSpaceId, pendingSpaceFocus, selectSpace]);
 
   useEffect(() => {
-    if (!grantPrincipalId && agentIdentities.length > 0) {
-      setGrantPrincipalId(agentIdentities[0]?.principalId ?? '');
-    }
     if (!verifyPrincipalId && agentIdentities.length > 0) {
       const firstId = agentIdentities[0]?.principalId ?? '';
       verifyPrincipalIdRef.current = firstId;
       setVerifyPrincipalId(firstId);
     }
-  }, [agentIdentities, grantPrincipalId, verifyPrincipalId]);
+  }, [agentIdentities, verifyPrincipalId]);
 
   const selectedSpace = useMemo(
     () => spaces.find((s) => s.spaceId === selectedSpaceId) ?? null,
@@ -295,6 +294,11 @@ export function SpacesAndGrantsTab({
     ? verifyResult
     : null;
 
+  const grantResolution = useMemo(
+    () => resolveSpaceGrantSubmission(selectedSpace?.spaceId ?? null, grantForm),
+    [selectedSpace, grantForm],
+  );
+
   function formatPrincipal(principalId: string): string {
     const hit = identityMap.get(principalId);
     if (!hit) {
@@ -347,14 +351,19 @@ export function SpacesAndGrantsTab({
 
   async function handleUpsertGrant(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!selectedSpace) {
+    const resolution = resolveSpaceGrantSubmission(selectedSpace?.spaceId ?? null, grantForm);
+    if (
+      !selectedSpace ||
+      !resolution.canSubmit ||
+      !resolution.effectivePrincipalId ||
+      resolution.targetSpaceId !== selectedSpace.spaceId ||
+      selectedSpaceIdRef.current !== selectedSpace.spaceId
+    ) {
       return;
     }
-    const targetSpaceId = selectedSpace.spaceId;
-    const targetPrincipal = grantManualPrincipalId.trim() || grantPrincipalId.trim();
-    if (!targetPrincipal) {
-      return;
-    }
+    const targetSpaceId = resolution.targetSpaceId;
+    const targetPrincipal = resolution.effectivePrincipalId;
+    const submittedForm = grantForm;
 
     const gen = ++mutationReqGenRef.current;
     mutationAbortRef.current?.abort();
@@ -366,17 +375,17 @@ export function SpacesAndGrantsTab({
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      const isDeny = grantEffect === 'deny';
+      const isDeny = submittedForm.accessEffect === 'deny';
       await memoryApi.upsertSpaceGrant(
         targetSpaceId,
         {
           principalId: targetPrincipal,
-          accessEffect: grantEffect,
-          canRead: isDeny ? false : canRead,
-          canPropose: isDeny ? false : canPropose,
-          canReadHistory: isDeny ? false : canReadHistory,
-          canReadSource: isDeny ? false : canReadSource,
-          canExport: isDeny ? false : canExport,
+          accessEffect: submittedForm.accessEffect,
+          canRead: isDeny ? false : submittedForm.canRead,
+          canPropose: isDeny ? false : submittedForm.canPropose,
+          canReadHistory: isDeny ? false : submittedForm.canReadHistory,
+          canReadSource: isDeny ? false : submittedForm.canReadSource,
+          canExport: isDeny ? false : submittedForm.canExport,
         },
         controller.signal,
       );
@@ -386,7 +395,7 @@ export function SpacesAndGrantsTab({
         return;
       }
 
-      setGrantManualPrincipalId('');
+      setGrantForm(createDefaultSpaceGrantDraft(targetSpaceId));
       await loadGrants(targetSpaceId);
       if (gen !== mutationReqGenRef.current || selectedSpaceIdRef.current !== targetSpaceId) {
         return;
@@ -743,6 +752,7 @@ export function SpacesAndGrantsTab({
                 <div className="oc-divider" />
 
                 <h4 className="oc-subsection-title">{t('memory.spaces.upsertHeading')}</h4>
+                <p className="oc-muted">{t('memory.spaces.principalModeHint')}</p>
                 {agentIdentities.length === 0 && (
                   <p className="oc-muted">{t('memory.spaces.noAgentsHint')}</p>
                 )}
@@ -753,8 +763,11 @@ export function SpacesAndGrantsTab({
                       <select
                         className="oc-input"
                         data-testid="grant-principal-select"
-                        value={grantPrincipalId}
-                        onChange={(e) => setGrantPrincipalId(e.target.value)}
+                        disabled={busyAction !== null}
+                        value={grantForm.selectedPrincipalId}
+                        onChange={(e) =>
+                          setGrantForm((prev) => applyGrantDropdownPrincipal(prev, e.target.value))
+                        }
                       >
                         <option value="">--</option>
                         {agentIdentities.map((a) => (
@@ -770,56 +783,131 @@ export function SpacesAndGrantsTab({
                       <input
                         type="text"
                         className="oc-input"
-                        value={grantManualPrincipalId}
-                        onChange={(e) => setGrantManualPrincipalId(e.target.value)}
+                        data-testid="grant-principal-manual-input"
+                        disabled={busyAction !== null}
+                        value={grantForm.manualPrincipalId}
+                        onChange={(e) =>
+                          setGrantForm((prev) => applyGrantManualPrincipal(prev, e.target.value))
+                        }
                         placeholder="agt_..."
                       />
                     </label>
                   </div>
+
+                  {grantResolution.reason === 'ambiguous_principal' ? (
+                    <div
+                      className="oc-alert-error"
+                      role="alert"
+                      data-testid="grant-ambiguous-error"
+                    >
+                      {t('memory.spaces.principalAmbiguousError')}
+                    </div>
+                  ) : grantResolution.canSubmit && grantResolution.effectivePrincipalId && grantResolution.source ? (
+                    <div
+                      className="oc-detail-section"
+                      data-testid="grant-effective-target"
+                      data-space-id={selectedSpace.spaceId}
+                      data-principal-id={grantResolution.effectivePrincipalId}
+                      data-principal-source={grantResolution.source}
+                    >
+                      {t('memory.spaces.effectiveTargetLabel', {
+                        spaceName: selectedSpace.displayName,
+                        spaceId: selectedSpace.spaceId,
+                        principal: formatPrincipal(grantResolution.effectivePrincipalId),
+                        principalId: grantResolution.effectivePrincipalId,
+                        source:
+                          grantResolution.source === 'manual'
+                            ? t('memory.spaces.principalSourceManual')
+                            : t('memory.spaces.principalSourceSelect'),
+                      })}
+                    </div>
+                  ) : (
+                    <p className="oc-muted" data-testid="grant-effective-target-empty">
+                      {t('memory.spaces.effectiveTargetEmpty', { spaceName: selectedSpace.displayName })}
+                    </p>
+                  )}
 
                   <label className="oc-field">
                     <span className="oc-field-label">{t('memory.spaces.effectLabel')}</span>
                     <select
                       className="oc-input"
                       data-testid="grant-effect-select"
-                      value={grantEffect}
-                      onChange={(e) => setGrantEffect(e.target.value as SpaceGrantEffect)}
+                      disabled={busyAction !== null}
+                      value={grantForm.accessEffect}
+                      onChange={(e) =>
+                        setGrantForm((prev) => ({
+                          ...prev,
+                          accessEffect: e.target.value as SpaceGrantEffect,
+                        }))
+                      }
                     >
                       <option value="allow">{t('memory.spaces.effectAllow')}</option>
                       <option value="deny">{t('memory.spaces.effectDeny')}</option>
                     </select>
                   </label>
 
-                  {grantEffect === 'deny' ? (
+                  {grantForm.accessEffect === 'deny' ? (
                     <p className="oc-muted">{t('memory.spaces.denyHint')}</p>
                   ) : (
                     <div className="oc-checkbox-group">
                       <label className="oc-checkbox-item">
-                        <input type="checkbox" checked={canRead} onChange={(e) => setCanRead(e.target.checked)} />
+                        <input
+                          type="checkbox"
+                          data-testid="grant-perm-read"
+                          disabled={busyAction !== null}
+                          checked={grantForm.canRead}
+                          onChange={(e) =>
+                            setGrantForm((prev) => ({ ...prev, canRead: e.target.checked }))
+                          }
+                        />
                         <span>{t('memory.spaces.permRead')}</span>
                       </label>
                       <label className="oc-checkbox-item">
-                        <input type="checkbox" checked={canPropose} onChange={(e) => setCanPropose(e.target.checked)} />
+                        <input
+                          type="checkbox"
+                          data-testid="grant-perm-propose"
+                          disabled={busyAction !== null}
+                          checked={grantForm.canPropose}
+                          onChange={(e) =>
+                            setGrantForm((prev) => ({ ...prev, canPropose: e.target.checked }))
+                          }
+                        />
                         <span>{t('memory.spaces.permPropose')}</span>
                       </label>
                       <label className="oc-checkbox-item">
                         <input
                           type="checkbox"
-                          checked={canReadHistory}
-                          onChange={(e) => setCanReadHistory(e.target.checked)}
+                          data-testid="grant-perm-history"
+                          disabled={busyAction !== null}
+                          checked={grantForm.canReadHistory}
+                          onChange={(e) =>
+                            setGrantForm((prev) => ({ ...prev, canReadHistory: e.target.checked }))
+                          }
                         />
                         <span>{t('memory.spaces.permHistory')}</span>
                       </label>
                       <label className="oc-checkbox-item">
                         <input
                           type="checkbox"
-                          checked={canReadSource}
-                          onChange={(e) => setCanReadSource(e.target.checked)}
+                          data-testid="grant-perm-source"
+                          disabled={busyAction !== null}
+                          checked={grantForm.canReadSource}
+                          onChange={(e) =>
+                            setGrantForm((prev) => ({ ...prev, canReadSource: e.target.checked }))
+                          }
                         />
                         <span>{t('memory.spaces.permSource')}</span>
                       </label>
                       <label className="oc-checkbox-item">
-                        <input type="checkbox" checked={canExport} onChange={(e) => setCanExport(e.target.checked)} />
+                        <input
+                          type="checkbox"
+                          data-testid="grant-perm-export"
+                          disabled={busyAction !== null}
+                          checked={grantForm.canExport}
+                          onChange={(e) =>
+                            setGrantForm((prev) => ({ ...prev, canExport: e.target.checked }))
+                          }
+                        />
                         <span>{t('memory.spaces.permExport')}</span>
                       </label>
                     </div>
@@ -830,7 +918,7 @@ export function SpacesAndGrantsTab({
                       type="submit"
                       className="oc-btn oc-btn-primary"
                       data-testid="save-space-grant-btn"
-                      disabled={busyAction !== null || !(grantManualPrincipalId.trim() || grantPrincipalId.trim())}
+                      disabled={busyAction !== null || loadingGrants || !grantResolution.canSubmit}
                     >
                       {busyAction === 'upsert-grant'
                         ? t('memory.spaces.grantSubmitting')
