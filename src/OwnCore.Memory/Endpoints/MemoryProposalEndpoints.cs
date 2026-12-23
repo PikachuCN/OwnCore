@@ -13,7 +13,7 @@ internal static class MemoryProposalEndpoints
     {
         endpoints.MapPost("/api/memory/items", async (
             HttpContext httpContext,
-            MemoryProposalService proposalService) =>
+            MemoryOwnerItemService ownerItemService) =>
         {
             if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
             {
@@ -30,7 +30,7 @@ internal static class MemoryProposalEndpoints
 
             try
             {
-                var created = await proposalService.OwnerCreateItemAsync(actor, req!, httpContext.RequestAborted).ConfigureAwait(false);
+                var created = await ownerItemService.OwnerCreateItemAsync(actor, req!, httpContext.RequestAborted).ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(created, StatusCodes.Status201Created);
             }
             catch (MemoryDomainException ex)
@@ -42,7 +42,7 @@ internal static class MemoryProposalEndpoints
         endpoints.MapPost("/api/memory/items/{memoryId}/revisions", async (
             string memoryId,
             HttpContext httpContext,
-            MemoryProposalService proposalService) =>
+            MemoryOwnerItemService ownerItemService) =>
         {
             if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
             {
@@ -59,7 +59,7 @@ internal static class MemoryProposalEndpoints
 
             try
             {
-                var updated = await proposalService.OwnerAppendRevisionAsync(actor, memoryId, req!, httpContext.RequestAborted).ConfigureAwait(false);
+                var updated = await ownerItemService.OwnerAppendRevisionAsync(actor, memoryId, req!, httpContext.RequestAborted).ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(updated, StatusCodes.Status201Created);
             }
             catch (MemoryDomainException ex)
@@ -71,7 +71,7 @@ internal static class MemoryProposalEndpoints
         endpoints.MapPost("/api/memory/items/{memoryId}/verify", async (
             string memoryId,
             HttpContext httpContext,
-            MemoryProposalService proposalService) =>
+            MemoryItemLifecycleService lifecycleService) =>
         {
             if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
             {
@@ -80,7 +80,7 @@ internal static class MemoryProposalEndpoints
 
             try
             {
-                var verified = await proposalService.OwnerVerifyAutoAcceptedItemAsync(actor, memoryId, httpContext.RequestAborted).ConfigureAwait(false);
+                var verified = await lifecycleService.OwnerVerifyAutoAcceptedItemAsync(actor, memoryId, httpContext.RequestAborted).ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(verified);
             }
             catch (MemoryDomainException ex)
@@ -92,7 +92,7 @@ internal static class MemoryProposalEndpoints
         endpoints.MapPost("/api/memory/items/{memoryId}/close", async (
             string memoryId,
             HttpContext httpContext,
-            MemoryProposalService proposalService) =>
+            MemoryItemLifecycleService lifecycleService) =>
         {
             if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
             {
@@ -109,7 +109,7 @@ internal static class MemoryProposalEndpoints
 
             try
             {
-                await proposalService.CloseShortTermItemAsync(actor, memoryId, req!, httpContext.RequestAborted).ConfigureAwait(false);
+                await lifecycleService.CloseShortTermItemAsync(actor, memoryId, req!, httpContext.RequestAborted).ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(new { memoryId, closed = true, reason = req!.Reason });
             }
             catch (MemoryDomainException ex)
@@ -121,7 +121,7 @@ internal static class MemoryProposalEndpoints
         endpoints.MapPost("/api/memory/items/{memoryId}/purge", async (
             string memoryId,
             HttpContext httpContext,
-            MemoryProposalService proposalService) =>
+            MemoryItemLifecycleService lifecycleService) =>
         {
             if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
             {
@@ -130,7 +130,7 @@ internal static class MemoryProposalEndpoints
 
             try
             {
-                await proposalService.OwnerPurgeMemoryItemAsync(actor, memoryId, httpContext.RequestAborted).ConfigureAwait(false);
+                await lifecycleService.OwnerPurgeMemoryItemAsync(actor, memoryId, httpContext.RequestAborted).ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(new { memoryId, purged = true });
             }
             catch (MemoryDomainException ex)
@@ -178,7 +178,7 @@ internal static class MemoryProposalEndpoints
 
         endpoints.MapGet("/api/memory/proposals", async (
             HttpContext httpContext,
-            MemoryReviewService reviewService,
+            MemoryReviewTicketService ticketService,
             string? spaceId = null,
             string? status = null) =>
         {
@@ -206,7 +206,7 @@ internal static class MemoryProposalEndpoints
 
             try
             {
-                var proposals = await reviewService
+                var proposals = await ticketService
                     .ListProposalsWithCardTicketsAsync(actor, spaceId, parsedStatus, httpContext.RequestAborted)
                     .ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(new { proposals });
@@ -220,7 +220,7 @@ internal static class MemoryProposalEndpoints
         endpoints.MapGet("/api/memory/proposals/{proposalId}/full-review", async (
             string proposalId,
             HttpContext httpContext,
-            MemoryReviewService reviewService) =>
+            MemoryReviewTicketService ticketService) =>
         {
             if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
             {
@@ -229,7 +229,7 @@ internal static class MemoryProposalEndpoints
 
             try
             {
-                var review = await reviewService
+                var review = await ticketService
                     .GetFullReviewAsync(actor, proposalId, httpContext.RequestAborted)
                     .ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(review);
@@ -243,7 +243,7 @@ internal static class MemoryProposalEndpoints
         endpoints.MapPost("/api/memory/proposals/{proposalId}/review-preview", async (
             string proposalId,
             HttpContext httpContext,
-            MemoryReviewService reviewService) =>
+            MemoryReviewTicketService ticketService) =>
         {
             if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
             {
@@ -260,7 +260,7 @@ internal static class MemoryProposalEndpoints
 
             try
             {
-                var preview = await reviewService
+                var preview = await ticketService
                     .CreateReviewPreviewAsync(actor, proposalId, req!, httpContext.RequestAborted)
                     .ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(preview);

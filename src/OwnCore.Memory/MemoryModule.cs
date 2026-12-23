@@ -47,10 +47,15 @@ public sealed class MemoryModule
         services.AddSingleton<IMemorySpaceGrantResolver>(sp => sp.GetRequiredService<SqliteMemorySpaceGrantResolver>());
         services.AddSingleton<IPrincipalModuleAuthorizationSummaryProvider>(sp => sp.GetRequiredService<SqliteMemorySpaceGrantResolver>());
         services.AddSingleton<MemorySpaceService>();
+        services.AddSingleton<MemorySourceService>();
         services.AddSingleton<MemoryWorkingGroupService>();
+        services.AddSingleton<MemoryOwnerItemService>();
+        services.AddSingleton<MemoryItemLifecycleService>();
         services.AddSingleton<MemoryProposalService>();
+        services.AddSingleton<MemoryReviewTicketService>();
         services.AddSingleton<MemoryReviewService>();
         services.AddSingleton<MemoryRecallService>();
+        services.AddSingleton<MemoryRecallAuditExportService>();
         services.AddHostedService<MemoryBootstrapHostedService>();
     }
 

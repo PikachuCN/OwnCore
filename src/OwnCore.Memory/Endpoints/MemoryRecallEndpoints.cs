@@ -16,7 +16,8 @@ internal static class MemoryRecallEndpoints
         // 按写出与连接状态更新为 server_write_completed 或 client_aborted_or_write_failed。
         endpoints.MapPost("/api/memory/recall", async (
             HttpContext httpContext,
-            MemoryRecallService recallService) =>
+            MemoryRecallService recallService,
+            MemoryRecallAuditExportService auditExportService) =>
         {
             if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
             {
@@ -82,14 +83,14 @@ internal static class MemoryRecallEndpoints
                     var outcome = httpContext.RequestAborted.IsCancellationRequested
                         ? RecallDeliveryOutcome.ClientAbortedOrWriteFailed
                         : RecallDeliveryOutcome.ServerWriteCompleted;
-                    await recallService.TryFinalizeRecallDeliveryOutcomeAsync(correlationId, outcome).ConfigureAwait(false);
+                    await auditExportService.TryFinalizeRecallDeliveryOutcomeAsync(correlationId, outcome).ConfigureAwait(false);
                 }
             }
             catch (Exception)
             {
                 if (loggedCount > 0)
                 {
-                    await recallService
+                    await auditExportService
                         .TryFinalizeRecallDeliveryOutcomeAsync(correlationId, RecallDeliveryOutcome.ClientAbortedOrWriteFailed)
                         .ConfigureAwait(false);
                 }
@@ -128,7 +129,7 @@ internal static class MemoryRecallEndpoints
 
         endpoints.MapGet("/api/memory/recall-logs", async (
             HttpContext httpContext,
-            MemoryRecallService recallService,
+            MemoryRecallAuditExportService auditExportService,
             string? principalId = null,
             string? memoryId = null,
             string? correlationId = null,
@@ -141,7 +142,7 @@ internal static class MemoryRecallEndpoints
 
             try
             {
-                var logs = await recallService
+                var logs = await auditExportService
                     .QueryRecallLogsAsync(actor, principalId, memoryId, correlationId, limit, httpContext.RequestAborted)
                     .ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(new { logs });
@@ -154,7 +155,7 @@ internal static class MemoryRecallEndpoints
 
         endpoints.MapPost("/api/memory/export", async (
             HttpContext httpContext,
-            MemoryRecallService recallService) =>
+            MemoryRecallAuditExportService auditExportService) =>
         {
             if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
             {
@@ -171,7 +172,7 @@ internal static class MemoryRecallEndpoints
 
             try
             {
-                var items = await recallService.ExportAuthorizedItemsAsync(actor, req!, httpContext.RequestAborted).ConfigureAwait(false);
+                var items = await auditExportService.ExportAuthorizedItemsAsync(actor, req!, httpContext.RequestAborted).ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(new { items });
             }
             catch (MemoryDomainException ex)

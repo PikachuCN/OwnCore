@@ -164,7 +164,7 @@ internal static class MemorySpaceEndpoints
             string sourceId,
             string linkId,
             HttpContext httpContext,
-            MemorySpaceService spaceService) =>
+            MemorySourceService sourceService) =>
         {
             if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
             {
@@ -181,7 +181,7 @@ internal static class MemorySpaceEndpoints
 
             try
             {
-                await spaceService.UpdateSourceLinkShareModeAsync(actor, sourceId, linkId, req!, httpContext.RequestAborted).ConfigureAwait(false);
+                await sourceService.UpdateSourceLinkShareModeAsync(actor, sourceId, linkId, req!, httpContext.RequestAborted).ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(new { sourceId, linkId, excerptShareMode = req!.ExcerptShareMode });
             }
             catch (MemoryDomainException ex)
@@ -193,7 +193,7 @@ internal static class MemorySpaceEndpoints
         endpoints.MapDelete("/api/memory/sources/{sourceId}", async (
             string sourceId,
             HttpContext httpContext,
-            MemorySpaceService spaceService) =>
+            MemorySourceService sourceService) =>
         {
             if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
             {
@@ -202,7 +202,7 @@ internal static class MemorySpaceEndpoints
 
             try
             {
-                await spaceService.SoftDeleteSourceAsync(actor, sourceId, httpContext.RequestAborted).ConfigureAwait(false);
+                await sourceService.SoftDeleteSourceAsync(actor, sourceId, httpContext.RequestAborted).ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(new { sourceId, deleted = true });
             }
             catch (MemoryDomainException ex)
