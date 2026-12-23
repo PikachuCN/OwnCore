@@ -27,7 +27,7 @@ internal interface IMemoryWriteContext
     Task<IReadOnlyList<MemoryItemRecord>> ListItemsInSpacesAsync(IReadOnlyCollection<string>? spaceIds, bool includeNonActive, CancellationToken ct);
     Task InsertMemoryItemAsync(MemoryItemRecord item, CancellationToken ct);
     Task UpdateMemoryItemLifecycleAsync(string memoryId, MemoryLifecycleStatus status, ShortTermInvalidationReason? invalidationReason, bool recallEnabled, CancellationToken ct);
-    Task PurgeMemoryItemDataAsync(string memoryId, CancellationToken ct);
+    Task PurgeMemoryItemDataAsync(string memoryId, DateTimeOffset minProtectionExpiresAtUtc, CancellationToken ct);
 
     Task<IReadOnlyList<MemoryRevisionRecord>> ListRevisionsForMemoryAsync(string memoryId, CancellationToken ct);
     Task<IReadOnlyDictionary<string, IReadOnlyList<MemoryRevisionRecord>>> ListRevisionsForMemoriesAsync(IReadOnlyCollection<string> memoryIds, CancellationToken ct);

@@ -194,6 +194,11 @@ internal sealed class MemoryProposalService
                         throw new MemoryDomainException(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with a different request payload.", spaceId: spaceId.Value);
                     }
 
+                    if (string.Equals(existingIdem.TargetResourceKind, "purged", StringComparison.Ordinal))
+                    {
+                        throw new MemoryDomainException(404, "NOT_FOUND", "Original resource referenced by idempotency key was purged.");
+                    }
+
                     var origProposal = await tx.GetProposalAsync(existingIdem.TargetResourceId, token).ConfigureAwait(false);
                     if (origProposal is null)
                     {

@@ -168,6 +168,7 @@ internal sealed class MemoryItemLifecycleService
             throw new MemoryDomainException(422, "INVALID_IDENTIFIER", $"Invalid memoryId '{rawMemoryId}'.", invalidIdentifier: rawMemoryId);
         }
 
+        var minProtectionExpiresAtUtc = _timeProvider.GetUtcNow().ToUniversalTime().Add(MemoryConstants.IdempotencyLifetime);
         await _repo.ExecuteAtomicAsync(async (tx, token) =>
         {
             var item = await tx.GetMemoryItemAsync(memoryId.Value, token).ConfigureAwait(false)
@@ -177,7 +178,7 @@ internal sealed class MemoryItemLifecycleService
                 throw new MemoryDomainException(403, "SPACE_ACCESS_DENIED", "Owner Host scope denies access.", spaceId: item.SpaceId);
             }
 
-            await tx.PurgeMemoryItemDataAsync(memoryId.Value, token).ConfigureAwait(false);
+            await tx.PurgeMemoryItemDataAsync(memoryId.Value, minProtectionExpiresAtUtc, token).ConfigureAwait(false);
             return 0;
         }, ct).ConfigureAwait(false);
     }

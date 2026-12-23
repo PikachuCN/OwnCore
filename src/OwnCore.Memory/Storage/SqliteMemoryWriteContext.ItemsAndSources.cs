@@ -112,8 +112,9 @@ internal sealed partial class SqliteMemoryWriteContext
             },
             ct);
 
-    public async Task PurgeMemoryItemDataAsync(string memoryId, CancellationToken ct)
+    public async Task PurgeMemoryItemDataAsync(string memoryId, DateTimeOffset minProtectionExpiresAtUtc, CancellationToken ct)
     {
+        var minExpIso = MemoryWireHelpers.FormatUtc(minProtectionExpiresAtUtc);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_effective_timeline WHERE memory_id = @mid;", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_revisions WHERE memory_id = @mid;", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_source_links WHERE memory_id = @mid;", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
@@ -121,8 +122,25 @@ internal sealed partial class SqliteMemoryWriteContext
         await session.ExecuteNonQueryAsync("DELETE FROM review_confirm_tickets WHERE proposal_id IN (SELECT proposal_id FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid);", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_source_links WHERE proposal_id IN (SELECT proposal_id FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid);", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_promotion_links WHERE target_proposal_id IN (SELECT proposal_id FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid);", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
-        // 保留零正文幂等索引行并标记为 purged，防止目标彻底清除后客户端重放旧 Idempotency-Key 复活已清除记忆（重放返 404 零正文）
-        await session.ExecuteNonQueryAsync("UPDATE idempotency_records SET target_resource_kind = 'purged' WHERE target_resource_id = @mid OR target_resource_id IN (SELECT proposal_id FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid);", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
+        // 保留零正文幂等索引行并标记为 purged，同时确保防复活保护截止至少顺延至清除时刻 + 幂等窗口（不缩短已有更晚期限）
+        await session.ExecuteNonQueryAsync("""
+            UPDATE idempotency_records
+            SET target_resource_kind = 'purged',
+                expires_at_utc = CASE
+                    WHEN expires_at_utc < @minExp THEN @minExp
+                    ELSE expires_at_utc
+                END
+            WHERE target_resource_id = @mid
+               OR target_resource_id IN (
+                   SELECT proposal_id FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid
+               );
+            """,
+            new[]
+            {
+                new SqlParam("@mid", memoryId),
+                new SqlParam("@minExp", minExpIso)
+            },
+            ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid;", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync(
             "UPDATE memory_items SET lifecycle_status = 'purged', recall_enabled = 0, fact_key = NULL, expires_at_utc = NULL, subject_key = NULL, working_group_key = NULL WHERE memory_id = @mid;",

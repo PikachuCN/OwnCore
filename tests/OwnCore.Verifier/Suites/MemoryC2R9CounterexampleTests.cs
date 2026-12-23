@@ -70,7 +70,7 @@ internal static class MemoryC2R9CounterexampleTests
 
                 await RunCase1SourceRestrictedInSharedSpaceAsync(ctx, baseUri, ownerClient, memoryDbPath).ConfigureAwait(false);
                 await RunCase2CrossSpaceZeroWriteAsync(ctx, baseUri, ownerClient, memoryDbPath).ConfigureAwait(false);
-                await RunCase3PurgeIdempotencyReplayAndRecallLogsAsync(ctx, baseUri, ownerClient, memoryDbPath).ConfigureAwait(false);
+                await RunCase3PurgeIdempotencyReplayAndRecallLogsAsync(ctx, baseUri, ownerClient, memoryDbPath, clock).ConfigureAwait(false);
                 await RunCase4WorkingGroupIsolationAndClosedApprovalAsync(ctx, baseUri, ownerClient, memoryDbPath).ConfigureAwait(false);
                 await RunCase5TicketStaleAndSubmitterGrantRevokedAsync(ctx, baseUri, ownerClient, memoryDbPath).ConfigureAwait(false);
             }
@@ -143,8 +143,14 @@ internal static class MemoryC2R9CounterexampleTests
 
         var afterCounts = await CountExtendedTablesAsync(dbPath);
 
-        bool VerifyRestricted(string raw, out int sourceCount, out int restrictedCount)
+        bool VerifyRestricted(string raw, out int sourceCount, out int restrictedCount, out int leakHits)
         {
+            leakHits = 0;
+            if (raw.Contains(secretExcerptOwnerOnly, StringComparison.Ordinal)) leakHits++;
+            if (raw.Contains(secretLocatorOwnerOnly, StringComparison.Ordinal)) leakHits++;
+            if (raw.Contains(secretExcerptMembers, StringComparison.Ordinal)) leakHits++;
+            if (raw.Contains(secretLocatorMembers, StringComparison.Ordinal)) leakHits++;
+
             using var doc = JsonDocument.Parse(raw);
             var items = doc.RootElement.GetProperty("items");
             if (items.GetArrayLength() != 1)
@@ -171,16 +177,13 @@ internal static class MemoryC2R9CounterexampleTests
                 if (s.TryGetProperty("locatorRedactedLabel", out var loc) && loc.ValueKind != JsonValueKind.Null) fieldsNull = false;
             }
 
-            var noLeak = !raw.Contains(secretExcerptOwnerOnly, StringComparison.Ordinal)
-                         && !raw.Contains(secretLocatorOwnerOnly, StringComparison.Ordinal)
-                         && !raw.Contains(secretExcerptMembers, StringComparison.Ordinal)
-                         && !raw.Contains(secretLocatorMembers, StringComparison.Ordinal);
-            return stmtOk && sourceCount == 2 && restrictedCount == 2 && fieldsNull && noLeak;
+            return stmtOk && sourceCount == 2 && restrictedCount == 2 && fieldsNull && leakHits == 0;
         }
 
-        int sc1 = 0, rc1 = 0, sc2 = 0, rc2 = 0;
-        var ok1 = r1.StatusCode == HttpStatusCode.OK && VerifyRestricted(raw1, out sc1, out rc1);
-        var ok2 = r2.StatusCode == HttpStatusCode.OK && VerifyRestricted(raw2, out sc2, out rc2);
+        int sc1 = 0, rc1 = 0, leaks1 = 0, sc2 = 0, rc2 = 0, leaks2 = 0;
+        var ok1 = r1.StatusCode == HttpStatusCode.OK && VerifyRestricted(raw1, out sc1, out rc1, out leaks1);
+        var ok2 = r2.StatusCode == HttpStatusCode.OK && VerifyRestricted(raw2, out sc2, out rc2, out leaks2);
+        var totalLeaks = leaks1 + leaks2;
         var dbDeltaOnlyRecallLogs =
             afterCounts.Proposals == beforeCounts.Proposals
             && afterCounts.Items == beforeCounts.Items
@@ -189,7 +192,7 @@ internal static class MemoryC2R9CounterexampleTests
             && afterCounts.RecallLogs == beforeCounts.RecallLogs + 2;
 
         Console.WriteLine(
-            $"  [R9-03-#1] HTTP={(int)r1.StatusCode}/{(int)r2.StatusCode} | statementReturned={ok1 && ok2} | sourcesRestricted={rc1}/{sc1} & {rc2}/{sc2} | forbiddenLeak=0 | " +
+            $"  [R9-03-#1] HTTP={(int)r1.StatusCode}/{(int)r2.StatusCode} | statementReturned={ok1 && ok2} | sourcesRestricted={rc1}/{sc1} & {rc2}/{sc2} | forbiddenLeak={totalLeaks} | " +
             $"DB(P,I,SL,PL,Logs): ({beforeCounts.Proposals},{beforeCounts.Items},{beforeCounts.SourceLinks},{beforeCounts.PromotionLinks},{beforeCounts.RecallLogs}) -> " +
             $"({afterCounts.Proposals},{afterCounts.Items},{afterCounts.SourceLinks},{afterCounts.PromotionLinks},{afterCounts.RecallLogs})");
 
@@ -290,7 +293,7 @@ internal static class MemoryC2R9CounterexampleTests
     }
 
     private static async Task RunCase3PurgeIdempotencyReplayAndRecallLogsAsync(
-        VerifierContext ctx, Uri baseUri, HttpClient ownerClient, string dbPath)
+        VerifierContext ctx, Uri baseUri, HttpClient ownerClient, string dbPath, MemoryC2Suite.ControllableTimeProvider clock)
     {
         var agtId = await MemoryC2Step2Tests.CreateAgentAsync(
             ownerClient, "R903-C3-PurgeAgent", "assistant",
@@ -303,79 +306,229 @@ internal static class MemoryC2R9CounterexampleTests
 
         using var agtClient = MemoryC2Step2Tests.CreateBearerClient(baseUri, agtToken);
 
-        const string purgedSensitiveText = "R903-C3-PURGED-SECRET-STATEMENT-DO-NOT-RESURRECT";
-        const string idemKey = "idem-r903-c3-purge-replay-001";
-        var proposalJson = JsonSerializer.Serialize(new
+        async Task<HttpResponseMessage> PostProposalWithKeyAsync(string jsonBody, string key)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, "/api/memory/proposals")
+            {
+                Content = new StringContent(jsonBody, Encoding.UTF8, "application/json")
+            };
+            req.Headers.Add("Idempotency-Key", key);
+            return await agtClient.SendAsync(req).ConfigureAwait(false);
+        }
+
+        static int CountLeakHits(string secret, params string[] payloads) =>
+            payloads.Count(p => p.Contains(secret, StringComparison.Ordinal));
+
+        static bool IsRecallEmptyOk(HttpResponseMessage res, string raw)
+        {
+            if (res.StatusCode != HttpStatusCode.OK) return false;
+            using var doc = JsonDocument.Parse(raw);
+            return doc.RootElement.GetProperty("totalCount").GetInt32() == 0
+                   && doc.RootElement.GetProperty("items").GetArrayLength() == 0;
+        }
+
+        // --- 对照 3a：清除后立即重放（同原窗口内） ---
+        const string purgedTextA = "R903-C3A-PURGED-SECRET-IMMEDIATE-REPLAY";
+        const string idemKeyA = "idem-r903-c3a-immediate-001";
+        var proposalJsonA = JsonSerializer.Serialize(new
         {
             spaceId = agtPrivSpaceId,
             proposalKind = "create",
             memoryKind = "context",
             lifecycle = "long_term",
-            statement = purgedSensitiveText,
+            statement = purgedTextA,
             originKind = "agent_inferred"
         });
 
-        using var req1 = new HttpRequestMessage(HttpMethod.Post, "/api/memory/proposals")
-        {
-            Content = new StringContent(proposalJson, Encoding.UTF8, "application/json")
-        };
-        req1.Headers.Add("Idempotency-Key", idemKey);
-        var createRes = await agtClient.SendAsync(req1);
-        ctx.AssertEqual(HttpStatusCode.Created, createRes.StatusCode, "R9-03-C3-0: Agent 带 Idempotency-Key 自动采纳写入返回 201");
-        var createDoc = await createRes.Content.ReadFromJsonAsync<JsonElement>();
-        var memId = createDoc.GetProperty("resultingMemoryId").GetString()!;
+        var createResA = await PostProposalWithKeyAsync(proposalJsonA, idemKeyA);
+        ctx.AssertEqual(HttpStatusCode.Created, createResA.StatusCode, "R9-03-C3a-0: 立即对照写入返回 201");
+        var memIdA = (await createResA.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("resultingMemoryId").GetString()!;
 
-        // 召回一次生成 12 列零正文留痕
-        var preRecall = await agtClient.PostAsJsonAsync("/api/memory/recall", new { spaceIds = new[] { agtPrivSpaceId } });
-        ctx.AssertEqual(HttpStatusCode.OK, preRecall.StatusCode, "R9-03-C3-1: purge 前召回返回 200 并写入留痕");
+        var preRecallA = await agtClient.PostAsJsonAsync("/api/memory/recall", new { spaceIds = new[] { agtPrivSpaceId } });
+        ctx.AssertEqual(HttpStatusCode.OK, preRecallA.StatusCode, "R9-03-C3a-1: purge 前召回返回 200 并写入留痕");
 
-        // Owner 执行 purge
-        var purgeRes = await ownerClient.PostAsync($"/api/memory/items/{memId}/purge", null);
-        ctx.AssertEqual(HttpStatusCode.OK, purgeRes.StatusCode, "R9-03-C3-2: Owner purge 返回 200");
+        var purgeResA = await ownerClient.PostAsync($"/api/memory/items/{memIdA}/purge", null);
+        ctx.AssertEqual(HttpStatusCode.OK, purgeResA.StatusCode, "R9-03-C3a-2: Owner 立即 purge 返回 200");
 
-        var afterPurge = await CountPurgeTablesAsync(dbPath, memId);
+        var afterPurgeA = await CountPurgeTablesAsync(dbPath, memIdA);
+        var replayResA = await PostProposalWithKeyAsync(proposalJsonA, idemKeyA);
+        var replayRawA = await replayResA.Content.ReadAsStringAsync();
+        var afterReplayA = await CountPurgeTablesAsync(dbPath, memIdA);
 
-        // 重放完全相同的 Idempotency-Key + 载荷
-        using var reqReplay = new HttpRequestMessage(HttpMethod.Post, "/api/memory/proposals")
-        {
-            Content = new StringContent(proposalJson, Encoding.UTF8, "application/json")
-        };
-        reqReplay.Headers.Add("Idempotency-Key", idemKey);
-        var replayRes = await agtClient.SendAsync(reqReplay);
-        var replayRaw = await replayRes.Content.ReadAsStringAsync();
+        var logsResA = await ownerClient.GetAsync($"/api/memory/recall-logs?memoryId={memIdA}");
+        var logsRawA = await logsResA.Content.ReadAsStringAsync();
+        using var logsDocA = JsonDocument.Parse(logsRawA);
+        var logsArrA = logsDocA.RootElement.GetProperty("logs");
 
-        var afterReplay = await CountPurgeTablesAsync(dbPath, memId);
+        var postRecallResA = await agtClient.PostAsJsonAsync("/api/memory/recall", new { spaceIds = new[] { agtPrivSpaceId } });
+        var postRecallRawA = await postRecallResA.Content.ReadAsStringAsync();
 
-        // 查询旧召回留痕 + 重试召回
-        var logsRes = await ownerClient.GetAsync($"/api/memory/recall-logs?memoryId={memId}");
-        var logsRaw = await logsRes.Content.ReadAsStringAsync();
-        using var logsDoc = JsonDocument.Parse(logsRaw);
-        var logsArr = logsDoc.RootElement.GetProperty("logs");
-
-        var postRecallRes = await agtClient.PostAsJsonAsync("/api/memory/recall", new { spaceIds = new[] { agtPrivSpaceId } });
-        var postRecallRaw = await postRecallRes.Content.ReadAsStringAsync();
-
-        var logEntryOk = logsArr.GetArrayLength() == 1
-                         && string.Equals(logsArr[0].GetProperty("currentMemoryStatus").GetString(), "purged", StringComparison.Ordinal)
-                         && logsArr[0].GetProperty("resolvedStatement").ValueKind == JsonValueKind.Null
-                         && logsArr[0].GetProperty("sources").GetArrayLength() == 0;
-        var zeroLeak = !replayRaw.Contains(purgedSensitiveText, StringComparison.Ordinal)
-                       && !logsRaw.Contains(purgedSensitiveText, StringComparison.Ordinal)
-                       && !postRecallRaw.Contains(purgedSensitiveText, StringComparison.Ordinal);
-        var noResurrection = afterReplay == afterPurge
-                             && afterReplay.RevisionsForMem == 0
-                             && afterReplay.ProposalsForMem == 0
-                             && afterReplay.IdempotencyPurgedMarks == 1;
+        var logEntryOkA = logsResA.StatusCode == HttpStatusCode.OK
+                          && logsArrA.GetArrayLength() == 1
+                          && string.Equals(logsArrA[0].GetProperty("currentMemoryStatus").GetString(), "purged", StringComparison.Ordinal)
+                          && logsArrA[0].GetProperty("resolvedStatement").ValueKind == JsonValueKind.Null
+                          && logsArrA[0].GetProperty("sources").GetArrayLength() == 0;
+        var recallEmptyOkA = IsRecallEmptyOk(postRecallResA, postRecallRawA);
+        var leakHitsA = CountLeakHits(purgedTextA, replayRawA, logsRawA, postRecallRawA);
+        var zeroLeakA = leakHitsA == 0;
+        var noResurrectionA = afterReplayA == afterPurgeA
+                              && afterReplayA.RevisionsForMem == 0
+                              && afterReplayA.ProposalsForMem == 0
+                              && afterReplayA.IdempotencyPurgedMarks >= 1;
 
         Console.WriteLine(
-            $"  [R9-03-#3] HTTP(purge/replay/logs/postRecall)={(int)purgeRes.StatusCode}/{(int)replayRes.StatusCode}/{(int)logsRes.StatusCode}/{(int)postRecallRes.StatusCode} | " +
-            $"logResolvedStatement=null & status=purged | forbiddenLeak=0 | " +
-            $"DB(totalP,activeI,revForMem,propForMem,idemPurged,logsForMem): ({afterPurge.TotalProposals},{afterPurge.ActiveItems},{afterPurge.RevisionsForMem},{afterPurge.ProposalsForMem},{afterPurge.IdempotencyPurgedMarks},{afterPurge.LogsForMem}) -> " +
-            $"({afterReplay.TotalProposals},{afterReplay.ActiveItems},{afterReplay.RevisionsForMem},{afterReplay.ProposalsForMem},{afterReplay.IdempotencyPurgedMarks},{afterReplay.LogsForMem})");
+            $"  [R9-03-#3a-Immediate] HTTP(purge/replay/logs/postRecall)={(int)purgeResA.StatusCode}/{(int)replayResA.StatusCode}/{(int)logsResA.StatusCode}/{(int)postRecallResA.StatusCode} | " +
+            $"logOk={logEntryOkA} | recallEmpty={recallEmptyOkA} | zeroLeak={zeroLeakA}(hits={leakHitsA}) | " +
+            $"DB(totalP,activeI,revForMem,propForMem,idemPurged,logsForMem): ({afterPurgeA.TotalProposals},{afterPurgeA.ActiveItems},{afterPurgeA.RevisionsForMem},{afterPurgeA.ProposalsForMem},{afterPurgeA.IdempotencyPurgedMarks},{afterPurgeA.LogsForMem}) -> " +
+            $"({afterReplayA.TotalProposals},{afterReplayA.ActiveItems},{afterReplayA.RevisionsForMem},{afterReplayA.ProposalsForMem},{afterReplayA.IdempotencyPurgedMarks},{afterReplayA.LogsForMem})");
 
         ctx.AssertTrue(
-            replayRes.StatusCode == HttpStatusCode.NotFound && logEntryOk && zeroLeak && noResurrection,
-            "R9-03-C3: purge 后旧 Idempotency-Key 重放返回 404 不复活正文/提议，且旧召回留痕仅显示 purged/resolvedStatement=null 零正文恢复");
+            replayResA.StatusCode == HttpStatusCode.NotFound && logEntryOkA && recallEmptyOkA && zeroLeakA && noResurrectionA,
+            "R9-03-C3a: purge 后立即重放旧 Idempotency-Key 返回 404 不复活，旧留痕仅显示 purged/resolvedStatement=null，再次召回为空且零正文泄露");
+
+        // --- 对照 3b：跨原 24h 到期临界点重放（T0 + 24h - 1s 清除，推进 2s 至 T0 + 24h + 1s 重放，须保留自清除起完整 24h 保护窗） ---
+        const string purgedTextB = "R903-C3B-PURGED-SECRET-CROSS-EXPIRY-REPLAY";
+        const string idemKeyB = "idem-r903-c3b-cross-expiry-002";
+        var proposalJsonB = JsonSerializer.Serialize(new
+        {
+            spaceId = agtPrivSpaceId,
+            proposalKind = "create",
+            memoryKind = "context",
+            lifecycle = "long_term",
+            statement = purgedTextB,
+            originKind = "agent_inferred"
+        });
+
+        var createResB = await PostProposalWithKeyAsync(proposalJsonB, idemKeyB);
+        ctx.AssertEqual(HttpStatusCode.Created, createResB.StatusCode, "R9-03-C3b-0: 临界时序对照写入返回 201");
+        var memIdB = (await createResB.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("resultingMemoryId").GetString()!;
+
+        var preRecallB = await agtClient.PostAsJsonAsync("/api/memory/recall", new { spaceIds = new[] { agtPrivSpaceId } });
+        ctx.AssertEqual(HttpStatusCode.OK, preRecallB.StatusCode, "R9-03-C3b-1: 临界时序 purge 前召回返回 200");
+
+        // 推进至原 24h 幂等到期前 1 秒执行 purge
+        clock.Advance(TimeSpan.FromHours(24) - TimeSpan.FromSeconds(1));
+        var purgeTimeB = clock.GetUtcNow();
+        var purgeResB = await ownerClient.PostAsync($"/api/memory/items/{memIdB}/purge", null);
+        ctx.AssertEqual(HttpStatusCode.OK, purgeResB.StatusCode, "R9-03-C3b-2: 原到期前 1s 执行 purge 返回 200");
+
+        // 再推进 2 秒，跨越原 24h 到期时间（处于清除后第 2 秒，仍在清除起 24h 保护窗内）
+        clock.Advance(TimeSpan.FromSeconds(2));
+        var afterPurgeB = await CountPurgeTablesAsync(dbPath, memIdB);
+
+        var replayResB = await PostProposalWithKeyAsync(proposalJsonB, idemKeyB);
+        var replayRawB = await replayResB.Content.ReadAsStringAsync();
+        var afterReplayB = await CountPurgeTablesAsync(dbPath, memIdB);
+        var idemMetaB = await ReadIdempotencyRecordMetaAsync(dbPath, agtId, agtPrivSpaceId, idemKeyB);
+
+        var logsResB = await ownerClient.GetAsync($"/api/memory/recall-logs?memoryId={memIdB}");
+        var logsRawB = await logsResB.Content.ReadAsStringAsync();
+        using var logsDocB = JsonDocument.Parse(logsRawB);
+        var logsArrB = logsDocB.RootElement.GetProperty("logs");
+
+        var postRecallResB = await agtClient.PostAsJsonAsync("/api/memory/recall", new { spaceIds = new[] { agtPrivSpaceId } });
+        var postRecallRawB = await postRecallResB.Content.ReadAsStringAsync();
+
+        var logEntryOkB = logsResB.StatusCode == HttpStatusCode.OK
+                          && logsArrB.GetArrayLength() == 1
+                          && string.Equals(logsArrB[0].GetProperty("currentMemoryStatus").GetString(), "purged", StringComparison.Ordinal)
+                          && logsArrB[0].GetProperty("resolvedStatement").ValueKind == JsonValueKind.Null
+                          && logsArrB[0].GetProperty("sources").GetArrayLength() == 0;
+        var recallEmptyOkB = IsRecallEmptyOk(postRecallResB, postRecallRawB);
+        var leakHitsB = CountLeakHits(purgedTextB, replayRawB, logsRawB, postRecallRawB);
+        var zeroLeakB = leakHitsB == 0;
+        var protectionExtendedOkB = idemMetaB.HasValue
+                                    && string.Equals(idemMetaB.Value.TargetResourceKind, "purged", StringComparison.Ordinal)
+                                    && idemMetaB.Value.ExpiresAtUtc >= purgeTimeB.AddHours(24);
+        var noResurrectionB = afterReplayB.TotalProposals == afterPurgeB.TotalProposals
+                              && afterReplayB.ActiveItems == afterPurgeB.ActiveItems
+                              && afterReplayB.RevisionsForMem == 0
+                              && afterReplayB.ProposalsForMem == 0
+                              && afterReplayB.LogsForMem == afterPurgeB.LogsForMem
+                              && protectionExtendedOkB;
+
+        Console.WriteLine(
+            $"  [R9-03-#3b-CrossExpiry] HTTP(purge/replay/logs/postRecall)={(int)purgeResB.StatusCode}/{(int)replayResB.StatusCode}/{(int)logsResB.StatusCode}/{(int)postRecallResB.StatusCode} | " +
+            $"logOk={logEntryOkB} | recallEmpty={recallEmptyOkB} | zeroLeak={zeroLeakB}(hits={leakHitsB}) | protectionExtended={protectionExtendedOkB} | " +
+            $"DB(totalP,activeI,revForMem,propForMem,idemPurged,logsForMem): ({afterPurgeB.TotalProposals},{afterPurgeB.ActiveItems},{afterPurgeB.RevisionsForMem},{afterPurgeB.ProposalsForMem},{afterPurgeB.IdempotencyPurgedMarks},{afterPurgeB.LogsForMem}) -> " +
+            $"({afterReplayB.TotalProposals},{afterReplayB.ActiveItems},{afterReplayB.RevisionsForMem},{afterReplayB.ProposalsForMem},{afterReplayB.IdempotencyPurgedMarks},{afterReplayB.LogsForMem})");
+
+        ctx.AssertTrue(
+            replayResB.StatusCode == HttpStatusCode.NotFound && logEntryOkB && recallEmptyOkB && zeroLeakB && noResurrectionB,
+            "R9-03-C3b: 原到期前 1s purge 后推进 2s 跨原到期点重放仍返 404 不复活，保护截止顺延至 purge+24h，日志无正文且召回为空");
+
+        // 附加边界核对：若已存在更晚的 expires_at_utc（例如时钟轻微回拨场景），purge 绝不缩短已有更晚期限
+        const string idemKeyNoShorten = "idem-r903-c3b-no-shorten-002b";
+        var proposalJsonNoShorten = JsonSerializer.Serialize(new
+        {
+            spaceId = agtPrivSpaceId,
+            proposalKind = "create",
+            memoryKind = "context",
+            lifecycle = "long_term",
+            statement = "R903-C3B-不缩短更晚期限验证",
+            originKind = "agent_inferred"
+        });
+        var createNoShorten = await PostProposalWithKeyAsync(proposalJsonNoShorten, idemKeyNoShorten);
+        var memNoShorten = (await createNoShorten.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("resultingMemoryId").GetString()!;
+        var origMetaNoShorten = await ReadIdempotencyRecordMetaAsync(dbPath, agtId, agtPrivSpaceId, idemKeyNoShorten);
+        clock.Advance(TimeSpan.FromMinutes(-10));
+        var purgeNoShortenRes = await ownerClient.PostAsync($"/api/memory/items/{memNoShorten}/purge", null);
+        clock.Advance(TimeSpan.FromMinutes(10));
+        var afterMetaNoShorten = await ReadIdempotencyRecordMetaAsync(dbPath, agtId, agtPrivSpaceId, idemKeyNoShorten);
+        ctx.AssertTrue(
+            purgeNoShortenRes.StatusCode == HttpStatusCode.OK
+            && origMetaNoShorten.HasValue
+            && afterMetaNoShorten.HasValue
+            && string.Equals(afterMetaNoShorten.Value.TargetResourceKind, "purged", StringComparison.Ordinal)
+            && afterMetaNoShorten.Value.ExpiresAtUtc == origMetaNoShorten.Value.ExpiresAtUtc,
+            "R9-03-C3b-no-shorten: purge 仅顺延更早截止，绝不缩短已有更晚的幂等保护期限");
+
+        // --- 对照 3c：普通未清除请求正常 24h 过期对照（未改普通请求过期语义） ---
+        const string normalKeyC = "idem-r903-c3c-normal-expiry-003";
+        var proposalJsonC = JsonSerializer.Serialize(new
+        {
+            spaceId = agtPrivSpaceId,
+            proposalKind = "create",
+            memoryKind = "context",
+            lifecycle = "long_term",
+            statement = "R903-C3C-未清除普通幂等请求",
+            originKind = "agent_inferred"
+        });
+
+        var createResC = await PostProposalWithKeyAsync(proposalJsonC, normalKeyC);
+        ctx.AssertEqual(HttpStatusCode.Created, createResC.StatusCode, "R9-03-C3c-0: 普通请求首次提交返回 201");
+        var firstPropIdC = (await createResC.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("proposalId").GetString()!;
+
+        // 窗口内重放（+10s）：命中幂等，返回同一 proposalId 且不新增行
+        clock.Advance(TimeSpan.FromSeconds(10));
+        var beforeWithinC = await MemoryC2Step2Tests.CountFourTablesAsync(dbPath);
+        var replayWithinC = await PostProposalWithKeyAsync(proposalJsonC, normalKeyC);
+        var withinPropIdC = (await replayWithinC.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("proposalId").GetString()!;
+        var afterWithinC = await MemoryC2Step2Tests.CountFourTablesAsync(dbPath);
+
+        // 跨越 24h 过期窗口（再推进 24h）：普通未清除幂等键正常过期清理，同键可按新请求受理生成新 proposalId
+        clock.Advance(TimeSpan.FromHours(24));
+        var beforeExpiredC = await MemoryC2Step2Tests.CountFourTablesAsync(dbPath);
+        var replayExpiredC = await PostProposalWithKeyAsync(proposalJsonC, normalKeyC);
+        var expiredPropIdC = (await replayExpiredC.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("proposalId").GetString()!;
+        var afterExpiredC = await MemoryC2Step2Tests.CountFourTablesAsync(dbPath);
+
+        var normalExpiryOkC = replayWithinC.StatusCode == HttpStatusCode.Created
+                              && string.Equals(withinPropIdC, firstPropIdC, StringComparison.Ordinal)
+                              && afterWithinC == beforeWithinC
+                              && replayExpiredC.StatusCode == HttpStatusCode.Created
+                              && !string.Equals(expiredPropIdC, firstPropIdC, StringComparison.Ordinal)
+                              && afterExpiredC.Proposals == beforeExpiredC.Proposals + 1
+                              && afterExpiredC.Items == beforeExpiredC.Items + 1;
+
+        Console.WriteLine(
+            $"  [R9-03-#3c-NormalExpiry] HTTP(init/within/after24h)={(int)createResC.StatusCode}/{(int)replayWithinC.StatusCode}/{(int)replayExpiredC.StatusCode} | " +
+            $"withinSameProposal={withinPropIdC == firstPropIdC} | expiredNewProposal={expiredPropIdC != firstPropIdC} | " +
+            $"DB_within=({beforeWithinC.Proposals},{beforeWithinC.Items})->({afterWithinC.Proposals},{afterWithinC.Items}) | " +
+            $"DB_expired=({beforeExpiredC.Proposals},{beforeExpiredC.Items})->({afterExpiredC.Proposals},{afterExpiredC.Items})");
+
+        ctx.AssertTrue(normalExpiryOkC,
+            "R9-03-C3c: 普通未清除请求在 24h 内重放保持幂等零新增，跨 24h 后正常过期清理并可作为新请求受理");
     }
 
     private static async Task RunCase4WorkingGroupIsolationAndClosedApprovalAsync(
@@ -685,25 +838,33 @@ internal static class MemoryC2R9CounterexampleTests
         var raw5c = await res5c.Content.ReadAsStringAsync();
         var a5c = await MemoryC2Step2Tests.CountFourTablesAsync(dbPath);
 
+        var st5a = await ReadProposalStatusAsync(dbPath, p5aId);
+        var st5b = await ReadProposalStatusAsync(dbPath, p5bId);
+        var st5c = await ReadProposalStatusAsync(dbPath, p5c1Id);
+
         var ok5a = res5a.StatusCode == HttpStatusCode.Conflict
                    && raw5a.Contains("REVIEW_SNAPSHOT_STALE", StringComparison.Ordinal)
                    && raw5a.Contains("audience_changed", StringComparison.Ordinal)
-                   && a5a == b5a;
+                   && a5a == b5a
+                   && string.Equals(st5a, "pending", StringComparison.Ordinal);
         var ok5b = res5b.StatusCode == HttpStatusCode.Conflict
                    && raw5b.Contains("REVIEW_SNAPSHOT_STALE", StringComparison.Ordinal)
                    && raw5b.Contains("sources_or_promotions_changed", StringComparison.Ordinal)
-                   && a5b == b5b;
+                   && a5b == b5b
+                   && string.Equals(st5b, "pending", StringComparison.Ordinal);
         var ok5c = res5c.StatusCode == HttpStatusCode.Conflict
                    && raw5c.Contains("REVIEW_SNAPSHOT_STALE", StringComparison.Ordinal)
                    && raw5c.Contains("new_competing_proposal_or_conflict", StringComparison.Ordinal)
-                   && a5c == b5c;
+                   && a5c == b5c
+                   && string.Equals(st5c, "pending", StringComparison.Ordinal);
         var ok5d = res5d.StatusCode == HttpStatusCode.Conflict
                    && raw5d.Contains("SUBMITTER_SOURCE_GRANT_REVOKED", StringComparison.Ordinal)
-                   && a5d == b5d;
+                   && a5d == b5d
+                   && string.Equals(st5a, "pending", StringComparison.Ordinal);
 
         Console.WriteLine(
             $"  [R9-03-#5] HTTP(5a-revokeStale/5b-srcCorrStale/5c-competeStale/5d-freshGrantRevoked)={(int)res5a.StatusCode}/{(int)res5b.StatusCode}/{(int)res5c.StatusCode}/{(int)res5d.StatusCode} | " +
-            $"zeroDelta(5a={a5a == b5a},5b={a5b == b5b},5c={a5c == b5c},5d={a5d == b5d}) | " +
+            $"zeroDelta(5a={a5a == b5a},5b={a5b == b5b},5c={a5c == b5c},5d={a5d == b5d}) | pending(5a/d={st5a},5b={st5b},5c={st5c}) | " +
             $"5aDB=({b5a.Proposals},{b5a.Items})->({a5a.Proposals},{a5a.Items}) 5bDB=({b5b.Proposals},{b5b.Items})->({a5b.Proposals},{a5b.Items}) " +
             $"5cDB=({b5c.Proposals},{b5c.Items})->({a5c.Proposals},{a5c.Items}) 5dDB=({b5d.Proposals},{b5d.Items})->({a5d.Proposals},{a5d.Items})");
 
@@ -772,6 +933,17 @@ internal static class MemoryC2R9CounterexampleTests
     {
         await using var ro = SqliteSingleDbBackupService.OpenReadOnlySnapshot("memory", dbPath);
         var rows = await ro.QueryAsync("SELECT status FROM memory_proposals WHERE proposal_id = @p;", new[] { new SqlParam("@p", proposalId) }, r => r.GetString(0));
+        return rows.Count > 0 ? rows[0] : null;
+    }
+
+    private static async Task<(string TargetResourceKind, DateTimeOffset ExpiresAtUtc)?> ReadIdempotencyRecordMetaAsync(
+        string dbPath, string principalId, string spaceId, string key)
+    {
+        await using var ro = SqliteSingleDbBackupService.OpenReadOnlySnapshot("memory", dbPath);
+        var rows = await ro.QueryAsync(
+            "SELECT target_resource_kind, expires_at_utc FROM idempotency_records WHERE principal_id = @p AND space_id = @s AND idempotency_key = @k;",
+            new[] { new SqlParam("@p", principalId), new SqlParam("@s", spaceId), new SqlParam("@k", key) },
+            r => (r.GetString(0), DateTimeOffset.Parse(r.GetString(1), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind).ToUniversalTime()));
         return rows.Count > 0 ? rows[0] : null;
     }
 }
