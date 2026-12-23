@@ -31,6 +31,38 @@ import {
 } from './WorkspaceIcons';
 
 type LogoutState = 'idle' | 'logging_out' | 'failed';
+type ViewportTier = 'desktop' | 'tablet' | 'mobile';
+
+function detectViewportTier(): ViewportTier {
+  if (typeof window === 'undefined') {
+    return 'desktop';
+  }
+  const w = window.innerWidth;
+  if (w >= 1000) {
+    return 'desktop';
+  }
+  if (w >= 680) {
+    return 'tablet';
+  }
+  return 'mobile';
+}
+
+function getFocusableInside(container: HTMLElement | null): HTMLElement[] {
+  if (!container) {
+    return [];
+  }
+  const candidates = container.querySelectorAll<HTMLElement>(
+    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+  );
+  return Array.from(candidates).filter((el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+}
 
 export function AppShell(): React.JSX.Element {
   const { locale, t, toggleLocale, mergeScopeMessages } = useI18n();
@@ -43,20 +75,25 @@ export function AppShell(): React.JSX.Element {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // 待审状态机：严格区分 idle / loading / ready / error，失败绝不冒充 0
+  // R12-02：全局唯一权威待审计数状态机（idle / loading / ready / error，带代次防迟到响应覆盖，失败绝不冒充 0）
   const [memoryPendingState, setMemoryPendingState] = useState<PendingCountState>({
     status: 'idle',
   });
   const [memorySnapshot, setMemorySnapshot] = useState<WorkspaceModuleOverviewSnapshot | null>(
     null,
   );
-  const [pendingRefreshToken, setPendingRefreshToken] = useState(0);
+  const pendingReqGenRef = useRef(0);
 
-  // 左侧多层菜单折叠态与窄平板抽屉开关
+  // R12-01：按实时视口层级严格隔离桌面侧栏收起态与窄平板抽屉开关
+  const [viewportTier, setViewportTier] = useState<ViewportTier>(() => detectViewportTier());
   const [manualExpandOverrides, setManualExpandOverrides] = useState<Record<string, boolean>>({});
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+
+  const sidebarRef = useRef<HTMLElement | null>(null);
   const drawerToggleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const desktopExpandBtnRef = useRef<HTMLButtonElement | null>(null);
+  const mobileHomeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // B04：显式建模退出确认状态机，未获服务端确认前绝不清空 capabilities 伪装已退出
   const [logoutState, setLogoutState] = useState<LogoutState>('idle');
@@ -79,6 +116,52 @@ export function AppShell(): React.JSX.Element {
 
     return () => controller.abort();
   }, []);
+
+  // R12-01：监听窗口尺寸跨越 1000 / 680 断点，离开窄平板层级时立即关闭抽屉，防止宽屏或手机残留遮罩与错位
+  useEffect(() => {
+    const syncTier = () => {
+      const next = detectViewportTier();
+      setViewportTier((prev) => (prev === next ? prev : next));
+      if (next !== 'tablet') {
+        setDrawerOpen(false);
+      }
+    };
+
+    syncTier();
+    window.addEventListener('resize', syncTier);
+    const mqDesktop = window.matchMedia('(min-width: 1000px)');
+    const mqMobile = window.matchMedia('(max-width: 679px)');
+    mqDesktop.addEventListener?.('change', syncTier);
+    mqMobile.addEventListener?.('change', syncTier);
+
+    return () => {
+      window.removeEventListener('resize', syncTier);
+      mqDesktop.removeEventListener?.('change', syncTier);
+      mqMobile.removeEventListener?.('change', syncTier);
+    };
+  }, []);
+
+  const isTabletDrawerOpen = viewportTier === 'tablet' && drawerOpen;
+  const isDesktopCollapsed = viewportTier === 'desktop' && desktopSidebarCollapsed;
+  const isSidebarVisible =
+    (viewportTier === 'desktop' && !desktopSidebarCollapsed) || isTabletDrawerOpen;
+
+  // R12-01：当侧栏变为隐藏态时，若当前焦点仍留在侧栏内部，立即将焦点转移到当前可见入口
+  useEffect(() => {
+    if (isSidebarVisible) {
+      return;
+    }
+    const activeEl = document.activeElement;
+    if (activeEl && sidebarRef.current?.contains(activeEl)) {
+      if (viewportTier === 'tablet') {
+        drawerToggleBtnRef.current?.focus();
+      } else if (viewportTier === 'desktop') {
+        desktopExpandBtnRef.current?.focus();
+      } else {
+        mobileHomeBtnRef.current?.focus();
+      }
+    }
+  }, [isSidebarVisible, viewportTier]);
 
   const visibleHostRoutes = useMemo(() => getVisibleHostRoutes(capabilities), [capabilities]);
   const visibleModules = useMemo(() => getVisibleWorkspaceModules(capabilities), [capabilities]);
@@ -121,21 +204,56 @@ export function AppShell(): React.JSX.Element {
     }
   }, [activeRoute, navActiveState.expandedIds]);
 
-  // 窄平板抽屉键盘 Esc 关闭并把焦点归还给顶栏菜单按钮
+  // R12-01：窄平板抽屉打开时将焦点移入抽屉，锁定 Tab / Shift+Tab 在抽屉内循环，Esc 关闭并归还焦点至菜单触发器
   useEffect(() => {
-    if (!drawerOpen) {
+    if (!isTabletDrawerOpen) {
       return;
     }
+
+    const focusTimer = window.requestAnimationFrame(() => {
+      const focusables = getFocusableInside(sidebarRef.current);
+      const currentPageBtn = focusables.find((el) => el.getAttribute('aria-current') === 'page');
+      (currentPageBtn ?? focusables[0])?.focus();
+    });
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         setDrawerOpen(false);
         drawerToggleBtnRef.current?.focus();
+        return;
+      }
+
+      if (event.key === 'Tab') {
+        const focusables = getFocusableInside(sidebarRef.current);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        const inside = Boolean(active && sidebarRef.current?.contains(active));
+
+        if (!inside) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen]);
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.cancelAnimationFrame(focusTimer);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [isTabletDrawerOpen]);
 
   // 动态加载已启用模块与宿主页面的双语字典，绝不修改用户记忆正文
   useEffect(() => {
@@ -162,68 +280,80 @@ export function AppShell(): React.JSX.Element {
     };
   }, [allVisibleRoutes, locale, mergeScopeMessages]);
 
-  // 刷新真实记忆待审核计数与首页摘要（禁用模块零请求；服务报错标记 error，绝不冒充 0）
-  useEffect(() => {
-    if (!capabilities || logoutState !== 'idle') {
-      return;
-    }
+  // R12-02：统一带代次防竞态的全局待审计数与首页快照刷新器（审批/否决/手动刷新/撤权均即时同步左栏、顶栏、底栏与页内徽章）
+  const refreshGlobalPendingState = useCallback(
+    (knownCount?: number) => {
+      const gen = ++pendingReqGenRef.current;
 
-    const memoryMod = visibleModules.find((m) => m.moduleId === 'memory');
-    const canReviewMemory = Boolean(
-      memoryMod && capabilities.grantedCapabilities.includes('memory.review'),
-    );
-    const canReadMemory = Boolean(
-      memoryMod && capabilities.grantedCapabilities.includes('memory.read'),
-    );
+      if (!capabilities || logoutState !== 'idle') {
+        setMemoryPendingState({ status: 'idle' });
+        setMemorySnapshot(null);
+        return;
+      }
 
-    if (!memoryMod || (!canReviewMemory && !canReadMemory)) {
-      setMemoryPendingState({ status: 'idle' });
-      setMemorySnapshot(null);
-      return;
-    }
+      const memoryMod = visibleModules.find((m) => m.moduleId === 'memory');
+      const canReviewMem = Boolean(
+        memoryMod && capabilities.grantedCapabilities.includes('memory.review'),
+      );
+      const canReadMem = Boolean(
+        memoryMod && capabilities.grantedCapabilities.includes('memory.read'),
+      );
 
-    // 在首页拉取完整摘要；在子页仅轻量同步待审徽章计数
-    let canceled = false;
-    if (canReviewMemory) {
-      setMemoryPendingState((prev) => (prev.status === 'ready' && activeRoute !== '/' ? prev : { status: 'loading' }));
-    }
+      if (!memoryMod || (!canReviewMem && !canReadMem)) {
+        setMemoryPendingState({ status: 'idle' });
+        setMemorySnapshot(null);
+        return;
+      }
 
-    if (activeRoute === '/' && memoryMod.overviewEntry?.loadOverviewSnapshot) {
-      void memoryMod.overviewEntry
-        .loadOverviewSnapshot(capabilities)
-        .then((snap) => {
-          if (canceled) {
-            return;
-          }
-          setMemorySnapshot(snap);
-          if (canReviewMemory && snap.pendingCount !== null) {
-            setMemoryPendingState({ status: 'ready', count: snap.pendingCount });
-          }
-        })
-        .catch((err: unknown) => {
-          if (canceled) {
-            return;
-          }
-          const detail =
-            err instanceof OwnCoreApiError
-              ? `${err.errorCode} (${err.status})`
-              : err instanceof Error
-                ? err.message
-                : String(err);
-          if (canReviewMemory) {
-            setMemoryPendingState({ status: 'error', message: detail });
-          }
-        });
-    } else if (canReviewMemory && memoryMod.overviewEntry?.loadPendingCount) {
-      void memoryMod.overviewEntry
-        .loadPendingCount(capabilities)
-        .then((count) => {
-          if (!canceled && count !== null) {
-            setMemoryPendingState({ status: 'ready', count });
-          }
-        })
-        .catch((err: unknown) => {
-          if (!canceled) {
+      if (typeof knownCount === 'number' && canReviewMem) {
+        setMemoryPendingState({ status: 'ready', count: knownCount });
+      } else if (canReviewMem) {
+        setMemoryPendingState((prev) =>
+          prev.status === 'ready' && activeRoute !== '/' ? prev : { status: 'loading' },
+        );
+      }
+
+      if (activeRoute === '/' && memoryMod.overviewEntry?.loadOverviewSnapshot) {
+        void memoryMod.overviewEntry
+          .loadOverviewSnapshot(capabilities)
+          .then((snap) => {
+            if (gen !== pendingReqGenRef.current) {
+              return;
+            }
+            setMemorySnapshot(snap);
+            if (canReviewMem && snap.pendingCount !== null) {
+              setMemoryPendingState({ status: 'ready', count: snap.pendingCount });
+            }
+          })
+          .catch((err: unknown) => {
+            if (gen !== pendingReqGenRef.current) {
+              return;
+            }
+            const detail =
+              err instanceof OwnCoreApiError
+                ? `${err.errorCode} (${err.status})`
+                : err instanceof Error
+                  ? err.message
+                  : String(err);
+            if (canReviewMem) {
+              setMemoryPendingState({ status: 'error', message: detail });
+            }
+          });
+      } else if (typeof knownCount !== 'number' && canReviewMem && memoryMod.overviewEntry?.loadPendingCount) {
+        void memoryMod.overviewEntry
+          .loadPendingCount(capabilities)
+          .then((count) => {
+            if (gen !== pendingReqGenRef.current) {
+              return;
+            }
+            if (count !== null) {
+              setMemoryPendingState({ status: 'ready', count });
+            }
+          })
+          .catch((err: unknown) => {
+            if (gen !== pendingReqGenRef.current) {
+              return;
+            }
             const detail =
               err instanceof OwnCoreApiError
                 ? `${err.errorCode} (${err.status})`
@@ -231,14 +361,15 @@ export function AppShell(): React.JSX.Element {
                   ? err.message
                   : String(err);
             setMemoryPendingState({ status: 'error', message: detail });
-          }
-        });
-    }
+          });
+      }
+    },
+    [capabilities, logoutState, visibleModules, activeRoute],
+  );
 
-    return () => {
-      canceled = true;
-    };
-  }, [capabilities, visibleModules, logoutState, activeRoute, pendingRefreshToken]);
+  useEffect(() => {
+    refreshGlobalPendingState();
+  }, [refreshGlobalPendingState]);
 
   const unlocked = Boolean(capabilities) && logoutState === 'idle';
   const spaceName = useMemo(
@@ -354,6 +485,7 @@ export function AppShell(): React.JSX.Element {
   }
 
   async function handleLogout(): Promise<void> {
+    pendingReqGenRef.current += 1;
     setLogoutState('logging_out');
     setLogoutErrorDetail(null);
     clearIntent();
@@ -619,30 +751,46 @@ export function AppShell(): React.JSX.Element {
   const isSettingsActive =
     activeRoute.startsWith('/settings') || activeRoute.startsWith('/identities');
 
+  const sidebarClassName = [
+    'oc-sidebar',
+    isTabletDrawerOpen ? 'oc-sidebar-drawer-open' : '',
+    !isSidebarVisible ? 'oc-sidebar-hidden-focus' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
     <div
       className={
-        desktopSidebarCollapsed
+        isDesktopCollapsed
           ? 'oc-workbench oc-workbench-sidebar-collapsed'
           : 'oc-workbench'
       }
+      data-viewport-tier={viewportTier}
     >
-      {/* 窄平板抽屉遮罩层 */}
-      {drawerOpen && (
+      {/* 仅在窄平板层级且抽屉开启时渲染固定遮罩，杜绝宽屏占用 Grid 列 */}
+      {isTabletDrawerOpen && (
         <div
           className="oc-drawer-backdrop"
           data-testid="sidebar-drawer-backdrop"
           aria-hidden="true"
-          onClick={() => setDrawerOpen(false)}
+          onClick={() => {
+            setDrawerOpen(false);
+            drawerToggleBtnRef.current?.focus();
+          }}
         />
       )}
 
-      {/* 左侧多层导航栏（桌面与方屏常驻，窄平板折叠为抽屉，手机视口隐藏由底部触控导航接管） */}
+      {/* 左侧多层导航栏（隐藏时通过 visibility:hidden 彻底排除键盘 Tab 焦点） */}
       <aside
-        className={drawerOpen ? 'oc-sidebar oc-sidebar-drawer-open' : 'oc-sidebar'}
+        ref={sidebarRef}
+        className={sidebarClassName}
         data-testid="workspace-sidebar"
-        data-drawer-open={drawerOpen ? 'true' : 'false'}
+        data-drawer-open={isTabletDrawerOpen ? 'true' : 'false'}
         aria-label="Workspace Navigation"
+        aria-hidden={!isSidebarVisible ? true : undefined}
+        aria-modal={isTabletDrawerOpen ? true : undefined}
+        role={isTabletDrawerOpen ? 'dialog' : undefined}
       >
         <div className="oc-sidebar-brand-bar">
           <button
@@ -656,15 +804,34 @@ export function AppShell(): React.JSX.Element {
             </span>
           </button>
 
-          <button
-            type="button"
-            className="oc-sidebar-collapse-btn oc-desktop-collapse-only"
-            aria-label={t('shell.collapseSidebar')}
-            title={t('shell.collapseSidebar')}
-            onClick={() => setDesktopSidebarCollapsed(true)}
-          >
-            ‹
-          </button>
+          {viewportTier === 'desktop' && (
+            <button
+              type="button"
+              className="oc-sidebar-collapse-btn oc-desktop-collapse-only"
+              data-testid="desktop-sidebar-collapse-btn"
+              aria-label={t('shell.collapseSidebar')}
+              title={t('shell.collapseSidebar')}
+              onClick={() => setDesktopSidebarCollapsed(true)}
+            >
+              ‹
+            </button>
+          )}
+
+          {isTabletDrawerOpen && (
+            <button
+              type="button"
+              className="oc-sidebar-collapse-btn"
+              data-testid="sidebar-drawer-close"
+              aria-label={t('shell.closeDrawer')}
+              title={t('shell.closeDrawer')}
+              onClick={() => {
+                setDrawerOpen(false);
+                drawerToggleBtnRef.current?.focus();
+              }}
+            >
+              ×
+            </button>
+          )}
         </div>
 
         <div className="oc-sidebar-scroll">
@@ -693,13 +860,15 @@ export function AppShell(): React.JSX.Element {
       </aside>
 
       {/* 右侧统一工作区（单一稳定 Outlet 保证跨视口拖动或横竖切换绝不卸载页面组件、绝不丢草稿） */}
-      <div className="oc-stage">
+      <div className="oc-stage" aria-hidden={isTabletDrawerOpen ? true : undefined}>
         <header className="oc-topbar" data-testid="workspace-topbar">
           <div className="oc-topbar-left">
-            {desktopSidebarCollapsed && (
+            {isDesktopCollapsed && (
               <button
+                ref={desktopExpandBtnRef}
                 type="button"
                 className="oc-icon-tool-btn oc-desktop-collapse-only"
+                data-testid="desktop-sidebar-expand-btn"
                 aria-label={t('shell.expandSidebar')}
                 title={t('shell.expandSidebar')}
                 onClick={() => setDesktopSidebarCollapsed(false)}
@@ -715,13 +884,13 @@ export function AppShell(): React.JSX.Element {
               className="oc-icon-tool-btn oc-tablet-drawer-trigger"
               data-testid="sidebar-drawer-toggle"
               aria-label={t('shell.toggleDrawer')}
-              aria-expanded={drawerOpen}
+              aria-expanded={isTabletDrawerOpen}
               onClick={() => setDrawerOpen((prev) => !prev)}
             >
               <HamburgerIcon />
             </button>
 
-            {/* 手机顶栏品牌（414 / 390 视口可见，对标 414.png） */}
+            {/* 手机顶栏品牌（414 / 390 视口可见） */}
             <button
               type="button"
               className="oc-mobile-brand-btn"
@@ -731,7 +900,7 @@ export function AppShell(): React.JSX.Element {
               <span className="oc-space-name">{spaceName}</span>
             </button>
 
-            {/* 面包屑层级（桌面与窄平板显示；右侧顶栏只放面包屑和工具） */}
+            {/* 面包屑层级（右侧顶栏只放面包屑和工具） */}
             <nav
               className="oc-breadcrumbs"
               data-testid="workspace-breadcrumbs"
@@ -746,18 +915,16 @@ export function AppShell(): React.JSX.Element {
               </button>
               {navActiveState.breadcrumbs.map((crumb, idx) => (
                 <React.Fragment key={crumb.id}>
-                  {(idx > 0 || true) && (
-                    <span
-                      className={
-                        idx === 0
-                          ? 'oc-breadcrumb-sep oc-tablet-root-crumb'
-                          : 'oc-breadcrumb-sep'
-                      }
-                      aria-hidden="true"
-                    >
-                      /
-                    </span>
-                  )}
+                  <span
+                    className={
+                      idx === 0
+                        ? 'oc-breadcrumb-sep oc-tablet-root-crumb'
+                        : 'oc-breadcrumb-sep'
+                    }
+                    aria-hidden="true"
+                  >
+                    /
+                  </span>
                   {crumb.isCurrent ? (
                     <span className="oc-breadcrumb-current" aria-current="page">
                       {t(crumb.labelKey)}
@@ -840,7 +1007,7 @@ export function AppShell(): React.JSX.Element {
               allVisibleRoutes={allVisibleRoutes}
               memoryPendingState={memoryPendingState}
               memorySnapshot={memorySnapshot}
-              onRetryPending={() => setPendingRefreshToken((n) => n + 1)}
+              onRetryPending={() => refreshGlobalPendingState()}
               onNavigate={(next) => navigate(next)}
               onOpenManualRecord={handleOpenManualRecord}
               onOpenMemorySearch={handleOpenMemorySearch}
@@ -853,7 +1020,11 @@ export function AppShell(): React.JSX.Element {
                 </section>
               }
             >
-              <LazyRoutePage capabilities={capabilities} />
+              <LazyRoutePage
+                capabilities={capabilities}
+                shellPendingState={memoryPendingState}
+                onPendingCountChanged={refreshGlobalPendingState}
+              />
             </Suspense>
           ) : (
             <section className="oc-card" data-testid="route-not-found-card">
@@ -872,7 +1043,7 @@ export function AppShell(): React.JSX.Element {
           )}
         </main>
 
-        {/* 低调页脚项目署名（WS-03：日常空间名归主人，OwnCore 低调置于页脚与关于页） */}
+        {/* 低调页脚项目署名（WS-03） */}
         <footer className="oc-footer" data-testid="workspace-footer">
           <span>{spaceName}</span>
           <span aria-hidden="true">·</span>
@@ -886,13 +1057,14 @@ export function AppShell(): React.JSX.Element {
         </footer>
       </div>
 
-      {/* 手机独立底部触控任务导航栏（< 680px 显示，仅渲染有真实功能的入口） */}
+      {/* 手机独立底部触控任务导航栏（< 680px 显示，>= 680px display:none 自动排除焦点） */}
       <nav
         className="oc-mobile-bottom-nav"
         data-testid="mobile-bottom-nav"
         aria-label="Mobile Navigation"
       >
         <button
+          ref={mobileHomeBtnRef}
           type="button"
           data-testid="mobile-tab-home"
           className={

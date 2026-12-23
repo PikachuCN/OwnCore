@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type {
   HostIdentityItemDto,
   MemorySpaceKind,
@@ -6,6 +6,7 @@ import type {
   SharedAudienceMode,
   SpaceWritePolicy,
 } from '../../../shell/contracts';
+import { buildPrincipalDisplayMap } from '../../../shell/displayLabels';
 import { useI18n } from '../../../shell/i18n';
 import { memoryApi } from '../memoryApi';
 
@@ -24,7 +25,11 @@ export function CreateSpaceCard({
   onCreated,
   onError,
 }: CreateSpaceCardProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const principalDisplayMap = useMemo(
+    () => buildPrincipalDisplayMap(agentIdentities, locale),
+    [agentIdentities, locale],
+  );
 
   const [name, setName] = useState('');
   const [kind, setKind] = useState<MemorySpaceKind>('shared');
@@ -138,7 +143,7 @@ export function CreateSpaceCard({
             >
               {agentIdentities.map((a) => (
                 <option key={a.principalId} value={a.principalId}>
-                  {a.displayName} ({a.principalId})
+                  {principalDisplayMap.get(a.principalId)?.label ?? a.displayName}
                 </option>
               ))}
             </select>

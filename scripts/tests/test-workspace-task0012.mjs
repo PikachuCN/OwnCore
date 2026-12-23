@@ -432,6 +432,33 @@ async function launchCdpBrowser(browserBin, userDataDir) {
     assert.equal(ok, true, `Expected input [data-testid="${testId}"]`);
   }
 
+  async function pressKey(key, { shift = false } = {}) {
+    const keyMap = {
+      Tab: { code: 'Tab', keyCode: 9 },
+      Escape: { code: 'Escape', keyCode: 27 },
+      Enter: { code: 'Enter', keyCode: 13 },
+    };
+    const meta = keyMap[key] ?? { code: key, keyCode: 0 };
+    const modifiers = shift ? 8 : 0; // Shift = 8 in CDP
+    await send('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      key,
+      code: meta.code,
+      windowsVirtualKeyCode: meta.keyCode,
+      nativeVirtualKeyCode: meta.keyCode,
+      modifiers,
+    });
+    await send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key,
+      code: meta.code,
+      windowsVirtualKeyCode: meta.keyCode,
+      nativeVirtualKeyCode: meta.keyCode,
+      modifiers,
+    });
+    await evaluate(`new Promise((r) => requestAnimationFrame(r))`);
+  }
+
   async function close() {
     try {
       ws.close();
@@ -450,7 +477,7 @@ async function launchCdpBrowser(browserBin, userDataDir) {
     }
   }
 
-  return { send, evaluate, waitFor, setViewport, clickTestId, setInputValue, close };
+  return { send, evaluate, waitFor, setViewport, clickTestId, setInputValue, pressKey, close };
 }
 
 console.log('=== OwnCore TASK-0012 暖白松绿工作台、多层导航与四端响应式回归套件 ===');
@@ -753,6 +780,138 @@ await test('待审计数状态机：加载中、真实数值与失败态严格�
   const threeBadge = navMod.resolvePendingCountBadgeState({ status: 'ready', count: 3 });
   assert.equal(threeBadge.status, 'ready');
   assert.equal(threeBadge.numericCount, 3);
+});
+
+await test('WS-05 展示消歧与能力可读映射：同名上下文/尾号消歧、空名与长名回退、双语能力说明且不歪曲未知权限', async () => {
+  const displayLabelsPath = path.join(wsSrcDir, 'shell', 'displayLabels.ts');
+  assert.ok(fs.existsSync(displayLabelsPath), '缺少 web/workspace/src/shell/displayLabels.ts');
+  const dl = await import(pathToFileURL(displayLabelsPath).href);
+
+  // 1) 不同名助理：仅展示清晰名称与角色，不含 36 位原始 ID
+  const uniqueMap = dl.buildPrincipalDisplayMap(
+    [
+      {
+        principalId: 'agt_019c00000000700080000000000000a1',
+        principalKind: 'Agent',
+        displayName: '写作助理',
+        roleTag: '日常草稿',
+        credentials: [],
+      },
+      {
+        principalId: 'agt_019c00000000700080000000000000b2',
+        principalKind: 'Agent',
+        displayName: '整理助理',
+        roleTag: null,
+        credentials: [],
+      },
+    ],
+    'zh-CN',
+  );
+  assert.equal(uniqueMap.get('agt_019c00000000700080000000000000a1').label, '写作助理（日常草稿）');
+  assert.equal(uniqueMap.get('agt_019c00000000700080000000000000b2').label, '整理助理');
+  assert.ok(!uniqueMap.get('agt_019c00000000700080000000000000a1').label.includes('agt_'));
+
+  // 2) 同名助理（有可核实设备/用途上下文差异 -> 优先用上下文区分；上下文完全相同时 -> 才加最短可辨尾号）
+  const homonymDiffCtx = dl.buildPrincipalDisplayMap(
+    [
+      {
+        principalId: 'agt_019c0000000070008000000000001101',
+        principalKind: 'Agent',
+        displayName: '写作助理',
+        roleTag: 'writer',
+        credentials: [{ status: 'active', label: '书房主机' }],
+      },
+      {
+        principalId: 'agt_019c0000000070008000000000002202',
+        principalKind: 'Agent',
+        displayName: '写作助理',
+        roleTag: 'writer',
+        credentials: [{ status: 'active', label: '随身平板' }],
+      },
+    ],
+    'zh-CN',
+  );
+  const lblCtx1 = homonymDiffCtx.get('agt_019c0000000070008000000000001101').label;
+  const lblCtx2 = homonymDiffCtx.get('agt_019c0000000070008000000000002202').label;
+  assert.notEqual(lblCtx1, lblCtx2, '同名不同设备上下文必须可区分');
+  assert.ok(lblCtx1.includes('书房主机') && lblCtx2.includes('随身平板'));
+
+  const homonymSameCtx = dl.buildPrincipalDisplayMap(
+    [
+      {
+        principalId: 'agt_019c000000007000800000000000aa11',
+        principalKind: 'Agent',
+        displayName: '写作助理',
+        roleTag: 'writer',
+        credentials: [],
+      },
+      {
+        principalId: 'agt_019c000000007000800000000000bb22',
+        principalKind: 'Agent',
+        displayName: '写作助理',
+        roleTag: 'writer',
+        credentials: [],
+      },
+      {
+        principalId: 'agt_019c000000007000800000000000cc33',
+        principalKind: 'Agent',
+        displayName: '   ',
+        roleTag: null,
+        credentials: [],
+      },
+    ],
+    'zh-CN',
+  );
+  const same1 = homonymSameCtx.get('agt_019c000000007000800000000000aa11');
+  const same2 = homonymSameCtx.get('agt_019c000000007000800000000000bb22');
+  const blank3 = homonymSameCtx.get('agt_019c000000007000800000000000cc33');
+  assert.notEqual(same1.label, same2.label, '同名且同上下文时必须追加最短可辨后缀');
+  assert.equal(same1.isHomonym, true);
+  assert.ok(same1.label.includes('aa11') && !same1.label.includes('agt_019c'), '仅展示最短尾号而非整串 ID');
+  assert.ok(blank3.label.includes('未命名助理') && blank3.label.includes('cc33'), '空名称回退可读类型与区分尾号');
+
+  // 3) 重名空间与长名称空间消歧
+  const longName = '超长阅读与跨学科文献摘录归档共享空间'.repeat(4);
+  const spaceMap = dl.buildSpaceDisplayMap(
+    [
+      {
+        spaceId: 'spc_019c0000000070008000000000005501',
+        displayName: '读书笔记',
+        spaceKind: 'shared',
+        sharedAudienceMode: 'explicit_grants',
+        ownerPrincipalId: null,
+      },
+      {
+        spaceId: 'spc_019c0000000070008000000000006602',
+        displayName: '读书笔记',
+        spaceKind: 'shared',
+        sharedAudienceMode: 'explicit_grants',
+        ownerPrincipalId: null,
+      },
+      {
+        spaceId: 'spc_019c0000000070008000000000007703',
+        displayName: longName,
+        spaceKind: 'owner_private',
+        sharedAudienceMode: 'explicit_grants',
+        ownerPrincipalId: null,
+      },
+    ],
+    homonymSameCtx,
+    'zh-CN',
+  );
+  assert.notEqual(
+    spaceMap.get('spc_019c0000000070008000000000005501').label,
+    spaceMap.get('spc_019c0000000070008000000000006602').label,
+    '重名且同类型空间必须自动消歧',
+  );
+  assert.ok(spaceMap.get('spc_019c0000000070008000000000007703').label.length <= 72, '超长空间名在摘要标签适度收敛且不暴露原始 ID');
+
+  // 4) 权限可读中文与英文映射，未知权限原样保留不歪曲
+  const knownCap = dl.describeCapability('memory.propose', 'zh-CN');
+  assert.ok(knownCap.title.includes('提议') && knownCap.secondaryLabel.includes('Submit'), '已知权限必须同时提供可读中文与对应英文');
+  const unknownCap = dl.describeCapability('future-plugin.custom_sync', 'zh-CN');
+  assert.equal(unknownCap.isKnown, false);
+  assert.equal(unknownCap.code, 'future-plugin.custom_sync', '未知权限必须原样保留代码，绝不歪曲含义');
 });
 
 // --- 3. 真实 OwnCore.Host + 真实 Chromium 四端视口、待审故障注入与连续切屏保草稿回归 ---
@@ -1182,6 +1341,368 @@ if (!browserBin) {
 
       await browser.evaluate(`(() => window.history.back())()`);
       await browser.waitFor(`() => window.location.hash.includes('/memory/pending')`, 'history back to pending');
+
+      // --- R12-01 专项真实浏览器回归：跨断点展开/收起状态、内容真实可见位置与隐藏区焦点完全隔离 ---
+      // (A) 834 窄平板打开抽屉 -> 不按 Esc 直接拉宽至 1000 / 1024：顶栏必须位于 y=0，主内容实际可见，无遮罩挤走正文
+      await browser.setViewport(834, 1112, false);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="proposal-edit-statement"]'))`, 'pending ready at 834');
+      await browser.setInputValue('proposal-edit-statement', draftText);
+      await browser.clickTestId('sidebar-drawer-toggle');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="workspace-sidebar"]')?.getAttribute('data-drawer-open') === 'true'`,
+        'drawer opened before widening',
+      );
+
+      for (const wideW of [1000, 1024]) {
+        await browser.setViewport(wideW, 1024, false);
+        const layoutAfterWiden = await browser.evaluate(`(() => {
+          const backdrop = document.querySelector('[data-testid="sidebar-drawer-backdrop"]');
+          const sidebar = document.querySelector('[data-testid="workspace-sidebar"]').getBoundingClientRect();
+          const topbar = document.querySelector('[data-testid="workspace-topbar"]').getBoundingClientRect();
+          const mainEl = document.querySelector('main').getBoundingClientRect();
+          const detail = document.querySelector('[data-testid="proposal-detail-panel"]').getBoundingClientRect();
+          return {
+            hasBackdrop: Boolean(backdrop && backdrop.getBoundingClientRect().width > 0),
+            sidebarLeft: sidebar.left,
+            sidebarWidth: sidebar.width,
+            topbarTop: topbar.top,
+            topbarWidth: topbar.width,
+            mainTop: mainEl.top,
+            mainLeft: mainEl.left,
+            mainWidth: mainEl.width,
+            detailLeft: detail.left,
+            detailTop: detail.top,
+            detailWidth: detail.width,
+            detailVisibleInFirstScreen:
+              mainEl.top >= 54 &&
+              mainEl.top <= 64 &&
+              mainEl.left >= 216 &&
+              mainEl.width >= window.innerWidth - 240 &&
+              detail.left >= sidebar.width + 200 &&
+              detail.top >= 300 &&
+              detail.top < 720 &&
+              detail.width >= 340,
+            draftVal: document.querySelector('[data-testid="proposal-edit-statement"]')?.value,
+          };
+        })()`);
+        assert.equal(layoutAfterWiden.hasBackdrop, false, `${wideW} 宽屏不得残留抽屉遮罩占用网格列`);
+        assert.ok(layoutAfterWiden.sidebarWidth >= 200 && layoutAfterWiden.sidebarLeft === 0, `${wideW} 左栏位置与宽度必须正常`);
+        assert.ok(layoutAfterWiden.topbarTop <= 2 && layoutAfterWiden.topbarWidth >= wideW - 260, `${wideW} 顶栏必须位于顶部 y=0 且宽度正常，实际 top=${layoutAfterWiden.topbarTop}, w=${layoutAfterWiden.topbarWidth}`);
+        assert.equal(layoutAfterWiden.detailVisibleInFirstScreen, true, `${wideW} 主内容必须在首屏正确位置可见，实际 ${JSON.stringify(layoutAfterWiden)}`);
+        assert.equal(layoutAfterWiden.draftVal, draftText, `${wideW} 拉宽后未提交草稿必须保留`);
+      }
+
+      // (B) 1024 收起桌面菜单 -> 缩至 999 / 834 点击菜单按钮：侧栏抽屉必须真实可见（绝不可 0×0），且草稿保留
+      await browser.clickTestId('desktop-sidebar-collapse-btn');
+      const desktopCollapsedCheck = await browser.evaluate(`(() => {
+        const s = document.querySelector('[data-testid="workspace-sidebar"]').getBoundingClientRect();
+        return s.width;
+      })()`);
+      assert.equal(desktopCollapsedCheck, 0, '1024 点击收起后桌面侧栏应收起');
+
+      await browser.setViewport(834, 1112, false);
+      // 抽屉关闭态：连续真实按键 Tab 10 次，焦点绝不可落入屏幕外隐藏侧栏
+      await browser.evaluate(`(() => { document.body.focus(); window.scrollTo(0, 0); })()`);
+      for (let step = 0; step < 10; step++) {
+        await browser.pressKey('Tab');
+        const focusCheck = await browser.evaluate(`(() => {
+          const el = document.activeElement;
+          if (!el || el === document.body) return { inSidebar: false, visible: true };
+          const r = el.getBoundingClientRect();
+          const inSidebar = Boolean(el.closest('[data-testid="workspace-sidebar"]'));
+          return {
+            inSidebar,
+            left: r.left,
+            right: r.right,
+            width: r.width,
+            height: r.height,
+            visible: r.width > 0 && r.height > 0 && r.right > 0 && r.left < window.innerWidth,
+          };
+        })()`);
+        assert.equal(focusCheck.inSidebar, false, `834 抽屉关闭时第 ${step + 1} 次 Tab 焦点不得进入隐藏侧栏`);
+        assert.equal(focusCheck.visible, true, `834 抽屉关闭时第 ${step + 1} 次 Tab 焦点必须在可见区域内: ${JSON.stringify(focusCheck)}`);
+      }
+
+      // 打开 834 抽屉：验证未继承桌面 display:none，侧栏宽高真实可见，且 Tab/Shift+Tab 焦点严格限制在抽屉内
+      await browser.clickTestId('sidebar-drawer-toggle');
+      await browser.waitFor(
+        `() => {
+          const el = document.querySelector('[data-testid="workspace-sidebar"]');
+          if (!el || el.getAttribute('data-drawer-open') !== 'true') return false;
+          const r = el.getBoundingClientRect();
+          return r.width >= 220 && r.left >= -1 && r.right <= 834;
+        }`,
+        'drawer opened and slid into view at 834 after desktop collapse',
+      );
+      const drawerRect = await browser.evaluate(`(() => {
+        const r = document.querySelector('[data-testid="workspace-sidebar"]').getBoundingClientRect();
+        return { width: r.width, height: r.height, left: r.left, right: r.right };
+      })()`);
+      assert.ok(drawerRect.width >= 220 && drawerRect.height >= 800 && drawerRect.left >= -1 && drawerRect.right <= 834, `834 抽屉必须真实可见: ${JSON.stringify(drawerRect)}`);
+
+      for (let step = 0; step < 12; step++) {
+        await browser.pressKey('Tab');
+        const insideDrawer = await browser.evaluate(
+          `(() => Boolean(document.activeElement && document.activeElement.closest('[data-testid="workspace-sidebar"]')))()`,
+        );
+        assert.equal(insideDrawer, true, `834 抽屉打开时第 ${step + 1} 次 Tab 焦点必须留在抽屉内，不得穿透到遮罩后工具栏`);
+      }
+      await browser.pressKey('Tab', { shift: true });
+      assert.equal(
+        await browser.evaluate(`(() => Boolean(document.activeElement?.closest('[data-testid="workspace-sidebar"]')))()`),
+        true,
+        '834 抽屉打开时 Shift+Tab 同样必须留在抽屉内',
+      );
+
+      // 窄屏打开抽屉 -> 直接缩至 414 手机 -> 再拉回 1440 桌面：主内容全程可见且草稿不丢
+      await browser.setViewport(414, 896, true);
+      const mobileAfterDrawer = await browser.evaluate(`(() => {
+        const backdrop = document.querySelector('[data-testid="sidebar-drawer-backdrop"]');
+        const detail = document.querySelector('[data-testid="proposal-detail-panel"]').getBoundingClientRect();
+        const bottomNav = document.querySelector('[data-testid="mobile-bottom-nav"]').getBoundingClientRect();
+        return {
+          hasBackdrop: Boolean(backdrop && backdrop.getBoundingClientRect().width > 0),
+          detailVisible: detail.width >= 300 && detail.height > 100,
+          bottomNavVisible: bottomNav.height >= 50 && bottomNav.width >= 380,
+          draftVal: document.querySelector('[data-testid="proposal-edit-statement"]')?.value,
+        };
+      })()`);
+      assert.equal(mobileAfterDrawer.hasBackdrop, false, '414 手机视口不得残留平板抽屉遮罩');
+      assert.equal(mobileAfterDrawer.detailVisible && mobileAfterDrawer.bottomNavVisible, true);
+      assert.equal(mobileAfterDrawer.draftVal, draftText);
+
+      await browser.setViewport(1440, 900, false);
+      // 恢复桌面侧栏展开态供后续测试核验左栏徽章
+      await browser.evaluate(`(() => {
+        const expandBtn = document.querySelector('[data-testid="desktop-sidebar-expand-btn"]');
+        if (expandBtn) expandBtn.click();
+      })()`);
+
+      // --- WS-05 专项真实浏览器回归：默认收起长 ID / factKey / 原始能力码，技术详情按需展开，同名双助理与重名空间精准授权 ---
+      const homonymAgentRes = await ownerApi.request('POST', '/api/host/identities', {
+        displayName: '写作助理',
+        roleTag: 'writer',
+        allowedCapabilities: ['system.capabilities.read', 'memory.read', 'memory.propose'],
+        resourceRestrictionMode: 'unrestricted_by_host',
+      });
+      assert.equal(homonymAgentRes.status, 201);
+      const homonymAgent2Id = homonymAgentRes.json.principalId;
+      const homonymCred2 = await ownerApi.request('POST', `/api/host/identities/${homonymAgent2Id}/credentials`, {
+        label: 'travel-notebook',
+        capabilityCeiling: ['system.capabilities.read', 'memory.read', 'memory.propose'],
+      });
+      assert.equal(homonymCred2.status, 201);
+      const homonymAgent2Token = homonymCred2.json.plainTextTokenOnce;
+
+      const dupSpace1 = (
+        await ownerApi.request('POST', '/api/memory/spaces', {
+          spaceKind: 'shared',
+          sharedAudienceMode: 'explicit_grants',
+          displayName: '项目笔记',
+          writePolicy: 'manual_review',
+          sensitivityLevel: 'standard',
+        })
+      ).json.spaceId;
+      const dupSpace2 = (
+        await ownerApi.request('POST', '/api/memory/spaces', {
+          spaceKind: 'shared',
+          sharedAudienceMode: 'explicit_grants',
+          displayName: '项目笔记',
+          writePolicy: 'manual_review',
+          sensitivityLevel: 'standard',
+        })
+      ).json.spaceId;
+      const dupSpace2Mem = await ownerApi.request('POST', '/api/memory/items', {
+        spaceId: dupSpace2,
+        memoryKind: 'fact',
+        lifecycle: 'long_term',
+        statement: '第二个重名空间「项目笔记」内的专属核验事实。',
+        originKind: 'owner_statement',
+      });
+      assert.equal(dupSpace2Mem.status, 201);
+
+      await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/spaces` });
+      await browser.clickTestId('memory-refresh-all-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-row-${dupSpace2}"]'))`, 'dup spaces loaded');
+      await browser.clickTestId(`space-row-${dupSpace2}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="space-detail-card"]')?.getAttribute('data-space-id') === ${JSON.stringify(dupSpace2)}`,
+        'dupSpace2 selected',
+      );
+
+      // 默认收起态：日常列表与详情首屏 visible innerText 不暴露 spc_ / agt_ 36 位原始长编号，手填高级入口默认收起
+      const defaultVisibleSpacesText = await browser.evaluate(`(() => ({
+        mainInnerText: document.querySelector('main').innerText,
+        techOpen: document.querySelector('[data-testid="space-tech-details"]')?.hasAttribute('open'),
+        manualOpen: document.querySelector('[data-testid="grant-manual-advanced"]')?.hasAttribute('open'),
+        optionLabels: Array.from(document.querySelectorAll('[data-testid="grant-principal-select"] option'))
+          .filter((o) => o.value)
+          .map((o) => ({ value: o.value, text: o.textContent.trim() })),
+      }))()`);
+      assert.equal(defaultVisibleSpacesText.techOpen, false, '空间技术详情默认必须收起');
+      assert.equal(defaultVisibleSpacesText.manualOpen, false, '手填主体 ID 高级入口默认必须收起');
+      assert.ok(!defaultVisibleSpacesText.mainInnerText.includes(dupSpace2), '默认首屏可见文本不得直接铺开 36 位 spc_ 编号');
+      const writerOpts = defaultVisibleSpacesText.optionLabels.filter((o) => o.text.includes('写作助理'));
+      assert.equal(writerOpts.length, 2, '两个同名写作助理均必须出现在授权下拉列表中');
+      assert.notEqual(writerOpts[0].text, writerOpts[1].text, '两个同名写作助理在下拉选项中必须通过可核实上下文区分');
+      assert.ok(!writerOpts[0].text.includes('agt_01') && !writerOpts[1].text.includes('agt_01'), '下拉选项不得直接拼接整串 agt_ ID');
+
+      // 点击展开「技术详情」后必须能看到完整 spc_ ID，再次点击可收起
+      await browser.evaluate(`(() => document.querySelector('[data-testid="space-tech-details"] > summary')?.click())()`);
+      const expandedSpacesText = await browser.evaluate(`(() => document.querySelector('main').innerText)()`);
+      assert.ok(expandedSpacesText.includes(dupSpace2), '展开技术详情后必须能核对完整空间 ID');
+      await browser.evaluate(`(() => document.querySelector('[data-testid="space-tech-details"] > summary')?.click())()`);
+
+      // 选择第二个同名「写作助理」授权 dupSpace2 并保存：仅第二个同名助理获权，第一个同名助理 403！
+      await browser.setInputValue('grant-principal-select', homonymAgent2Id);
+      const effectiveConfirm = await browser.evaluate(`(() => {
+        const el = document.querySelector('[data-testid="grant-effective-target"]');
+        return {
+          principalId: el?.getAttribute('data-principal-id'),
+          spaceId: el?.getAttribute('data-space-id'),
+          innerText: el?.innerText || '',
+        };
+      })()`);
+      assert.equal(effectiveConfirm.principalId, homonymAgent2Id);
+      assert.equal(effectiveConfirm.spaceId, dupSpace2);
+      assert.ok(effectiveConfirm.innerText.includes('写作助理') && !effectiveConfirm.innerText.includes(homonymAgent2Id), '确认摘要默认展示易懂名称与区分上下文而非原始长 ID');
+
+      await browser.clickTestId('save-space-grant-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${homonymAgent2Id}"]'))`, 'homonym2 granted');
+
+      const recallHomonym1 = await fetch(`${baseUrl}/api/memory/recall`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${agentAToken}` },
+        body: JSON.stringify({ spaceIds: [dupSpace2], limit: 10 }),
+      });
+      const recallHomonym2 = await fetch(`${baseUrl}/api/memory/recall`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${homonymAgent2Token}` },
+        body: JSON.stringify({ spaceIds: [dupSpace2], limit: 10 }),
+      });
+      assert.equal(recallHomonym1.status, 403, '同名助理 1 未获授权，访问 dupSpace2 必须返回 403');
+      assert.equal(recallHomonym2.status, 200, '同名助理 2 已获授权，访问 dupSpace2 必须返回 200');
+      const recallHomonym2Json = await recallHomonym2.json();
+      assert.equal(recallHomonym2Json.items.length, 1);
+
+      // 进一步核验访问与安全页（IdentitiesPage）与当前记忆页（CurrentMemoriesTab）默认收起长 ID、双语能力说明及统一原生控件样式
+      await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/current` });
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-card"]'))`, 'current memory detail loaded');
+      const currentMemWs05 = await browser.evaluate(`(() => {
+        const card = document.querySelector('[data-testid="memory-detail-card"]');
+        const memId = card?.getAttribute('data-memory-id') || '';
+        const text = document.querySelector('main').innerText;
+        const selectStyle = window.getComputedStyle(document.querySelector('[data-testid="memory-space-filter"]'));
+        return {
+          memId,
+          exposesMemId: memId ? text.includes(memId) : false,
+          exposesRawSrc: text.includes('1 src'),
+          selectAppearance: selectStyle.appearance,
+          techOpen: document.querySelector('[data-testid="memory-tech-details"]')?.hasAttribute('open'),
+        };
+      })()`);
+      assert.ok(currentMemWs05.memId.startsWith('mem_'), '当前记忆卡片应携带结构化 data-memory-id');
+      assert.equal(currentMemWs05.techOpen, false, '当前记忆技术详情默认必须收起');
+      assert.equal(currentMemWs05.exposesMemId, false, '当前记忆默认首屏不得铺开 36 位 mem_ 编号');
+      assert.equal(currentMemWs05.exposesRawSrc, false, '当前记忆列表不得残留英文缩写 "1 src"');
+      assert.equal(currentMemWs05.selectAppearance, 'none', '原生 select 必须套用统一暖白松绿自定义外观');
+
+      await browser.send('Page.navigate', { url: `${baseUrl}/#/settings/access` });
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="selected-identity-card"]'))`, 'identities page loaded');
+      const identitiesWs05 = await browser.evaluate(`(() => {
+        const text = document.querySelector('main').innerText;
+        const cb = document.querySelector('[data-testid="edit-cap-memory.read"]');
+        const cbStyle = cb ? window.getComputedStyle(cb) : null;
+        return {
+          exposesRawAgt36: /agt_[0-9a-f]{24,}/i.test(text),
+          exposesRawCred36: /cred_[0-9a-f]{24,}/i.test(text),
+          exposesRawInst: /inst_[0-9a-f]{16,}/i.test(text),
+          hasReadableZhCap: text.includes('读取获准空间的记忆结论'),
+          hasReadableEnCap: text.includes('Read memory conclusions in authorized spaces'),
+          checkboxAppearance: cbStyle?.appearance || '',
+        };
+      })()`);
+      assert.equal(identitiesWs05.exposesRawAgt36, false, '访问与安全默认界面不得直接铺开 36 位 agt_ 编号');
+      assert.equal(identitiesWs05.exposesRawCred36, false, '访问与安全默认界面不得直接铺开 36 位 cred_ 编号');
+      assert.equal(identitiesWs05.exposesRawInst, false, '访问与安全默认界面不得直接铺开实例技术编号 inst_');
+      assert.equal(identitiesWs05.hasReadableZhCap && identitiesWs05.hasReadableEnCap, true, '能力复选框必须同时呈现易懂中文与对应英文说明');
+      assert.equal(identitiesWs05.checkboxAppearance, 'none', '原生 checkbox 必须套用统一松绿自定义外观');
+
+      // --- R12-02 专项真实浏览器回归：审批与否决（2 -> 1 -> 0）后左栏、顶栏、页内标签与手机底栏待审数无需整页刷新即时同步 ---
+      const secondPropRes = await fetch(`${baseUrl}/api/memory/proposals`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${agentAToken}`,
+        },
+        body: JSON.stringify({
+          spaceId,
+          proposalKind: 'create',
+          memoryKind: 'fact',
+          lifecycle: 'long_term',
+          statement: '第二条用于核验待审徽章同步归零的候选提议。',
+          originKind: 'agent_inferred',
+        }),
+      });
+      assert.equal(secondPropRes.status, 201);
+      const secondProposalId = (await secondPropRes.json()).proposalId;
+
+      await browser.setViewport(1440, 900, false);
+      await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/pending` });
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-refresh-all-btn"]'))`, 'memory page remounted');
+      await browser.clickTestId('memory-refresh-all-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim() === '2' && document.querySelector('[data-testid="nav-child-/memory/pending"] .oc-nav-badge')?.textContent?.trim() === '2'`,
+        'all badges synced to 2',
+      );
+
+      // 1440 宽采纳第一条（2 -> 1）：不整页刷新，左栏、顶栏、页内与切到 390 后的手机底栏均同步为 1
+      await browser.clickTestId(`proposal-row-${proposalId}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="proposal-detail-panel"]')?.getAttribute('data-proposal-id') === ${JSON.stringify(proposalId)} && Boolean(document.querySelector('[data-testid="proposal-approve-btn"]:not([disabled])'))`,
+        'first proposal ready to approve',
+      );
+      // 若草稿曾改动则先刷新预览再采纳
+      const needsPreview = await browser.evaluate(`(() => document.querySelector('[data-testid="proposal-preview-btn"]')?.classList.contains('oc-btn-primary'))()`);
+      if (needsPreview) {
+        await browser.clickTestId('proposal-preview-btn');
+        await browser.waitFor(`() => !document.querySelector('[data-testid="proposal-preview-btn"]')?.classList.contains('oc-btn-primary')`, 'preview synced');
+      }
+      await browser.clickTestId('proposal-approve-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim() === '1' && document.querySelector('[data-testid="nav-child-/memory/pending"] .oc-nav-badge')?.textContent?.trim() === '1' && document.querySelector('[data-testid="topbar-pending-btn"] .oc-tool-count')?.textContent?.trim() === '1'`,
+        'desktop badges synced 2 -> 1 without reload',
+      );
+
+      // 切换到 390×844 手机视口：核对底栏为 1，随后否决最后一条（1 -> 0），不整页刷新核对底栏、页内、左栏、顶栏全部归零！
+      await browser.setViewport(390, 844, true);
+      assert.equal(
+        await browser.evaluate(`(() => document.querySelector('[data-testid="mobile-tab-review"] .oc-mobile-tab-badge')?.textContent?.trim())()`),
+        '1',
+        '390 手机底栏待审徽章必须同步为 1',
+      );
+
+      await browser.clickTestId(`proposal-row-${secondProposalId}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="proposal-detail-panel"]')?.getAttribute('data-proposal-id') === ${JSON.stringify(secondProposalId)} && Boolean(document.querySelector('[data-testid="proposal-reject-btn"]:not([disabled])'))`,
+        'last proposal ready to reject on 390',
+      );
+      await browser.clickTestId('proposal-reject-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim() === '0' && !document.querySelector('[data-testid="mobile-tab-review"] .oc-mobile-tab-badge')`,
+        'mobile bottom bar and page badge cleared 1 -> 0 without reload',
+      );
+
+      await browser.setViewport(1440, 900, false);
+      const zeroBadgesDesktop = await browser.evaluate(`(() => ({
+        pageBadge: document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim(),
+        sidebarBadge: document.querySelector('[data-testid="nav-child-/memory/pending"] .oc-nav-badge')?.textContent?.trim() || null,
+        topbarBadge: document.querySelector('[data-testid="topbar-pending-btn"] .oc-tool-count')?.textContent?.trim() || null,
+      }))()`);
+      assert.equal(zeroBadgesDesktop.pageBadge, '0');
+      assert.equal(zeroBadgesDesktop.sidebarBadge, null, '最后一条处理后左栏待审数字徽章必须同步清除（不得残留 1）');
+      assert.equal(zeroBadgesDesktop.topbarBadge, null, '最后一条处理后顶栏待审数字徽章必须同步清除（不得残留 1）');
 
       // 锁定退出彻底清理敏感详情并返回干净解锁页
       await browser.clickTestId('logout-btn');

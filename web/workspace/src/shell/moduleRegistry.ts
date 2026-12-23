@@ -3,6 +3,7 @@ import { memoryModuleRegistration } from '../modules/memory/registration';
 import type { LocaleCode, SystemCapabilitiesResponse } from './contracts';
 import { loadHostIdentitiesMessages } from './identities/messages';
 import type {
+  PendingCountState,
   WorkspaceExtensionSlot,
   WorkspaceNavChildDeclaration,
   WorkspaceNavIconId,
@@ -14,6 +15,8 @@ export type WorkspaceWidthTier = 'form' | 'content' | 'workspace' | 'diff';
 
 export interface WorkspacePageProps {
   readonly capabilities?: SystemCapabilitiesResponse;
+  readonly shellPendingState?: PendingCountState;
+  readonly onPendingCountChanged?: (knownCount?: number) => void;
 }
 
 export interface WorkspaceOverviewQuickLink {

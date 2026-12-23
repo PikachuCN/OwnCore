@@ -219,7 +219,7 @@ export function ProposalEditForm({
         fullReview && (
           <div className="oc-meta-line">
             {t('memory.pending.ticketReadyNotice', {
-              level: fullReview.viewLevel,
+              level: t(`memory.viewLevel.${fullReview.viewLevel}`),
               expires: formatUtc(fullReview.ticketExpiresAtUtc),
             })}
           </div>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type {
   ExcerptShareMode,
   FactCardinality,
@@ -7,6 +7,7 @@ import type {
   MemorySpaceViewDto,
   OwnerMemoryItemResponse,
 } from '../../../shell/contracts';
+import { buildSpaceDisplayMap } from '../../../shell/displayLabels';
 import { useI18n } from '../../../shell/i18n';
 import { memoryApi } from '../memoryApi';
 
@@ -25,7 +26,11 @@ export function ManualEntryCard({
   onCreated,
   onError,
 }: ManualEntryCardProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const spaceDisplayMap = useMemo(
+    () => buildSpaceDisplayMap(spaces, new Map(), locale),
+    [spaces, locale],
+  );
 
   const [spaceId, setSpaceId] = useState('');
   const [kind, setKind] = useState<MemoryKind>('fact');
@@ -109,7 +114,7 @@ export function ManualEntryCard({
             >
               {spaces.map((s) => (
                 <option key={s.spaceId} value={s.spaceId}>
-                  {s.displayName} ({t(`memory.spaceKind.${s.spaceKind}`)})
+                  {spaceDisplayMap.get(s.spaceId)?.label ?? s.displayName} ({t(`memory.spaceKind.${s.spaceKind}`)})
                 </option>
               ))}
             </select>
@@ -132,42 +137,53 @@ export function ManualEntryCard({
           </label>
         </div>
 
-        <div className="oc-form-grid-2">
-          <label className="oc-field">
-            <span className="oc-field-label">{t('memory.current.lifecycleLabel')}</span>
-            <select
-              className="oc-input"
-              value={lifecycle}
-              onChange={(e) => setLifecycle(e.target.value as MemoryLifecycle)}
-            >
-              <option value="long_term">{t('memory.lifecycle.long_term')}</option>
-              <option value="short_term">{t('memory.lifecycle.short_term')}</option>
-            </select>
-          </label>
-
-          <label className="oc-field">
-            <span className="oc-field-label">{t('memory.current.cardinalityLabel')}</span>
-            <select
-              className="oc-input"
-              value={cardinality}
-              onChange={(e) => setCardinality(e.target.value as FactCardinality)}
-            >
-              <option value="single">{t('memory.current.cardinalitySingle')}</option>
-              <option value="multi">{t('memory.current.cardinalityMulti')}</option>
-            </select>
-          </label>
-        </div>
-
         <label className="oc-field">
-          <span className="oc-field-label">{t('memory.current.factKeyLabel')}</span>
-          <input
-            type="text"
+          <span className="oc-field-label">{t('memory.current.lifecycleLabel')}</span>
+          <select
             className="oc-input"
-            value={factKey}
-            onChange={(e) => setFactKey(e.target.value)}
-            placeholder={t('memory.current.factKeyPlaceholder')}
-          />
+            value={lifecycle}
+            onChange={(e) => setLifecycle(e.target.value as MemoryLifecycle)}
+          >
+            <option value="long_term">{t('memory.lifecycle.long_term')}</option>
+            <option value="short_term">{t('memory.lifecycle.short_term')}</option>
+          </select>
         </label>
+
+        <details
+          className="oc-tech-details"
+          data-testid="manual-advanced-details"
+          open={factKey.trim().length > 0 || cardinality !== 'single' ? true : undefined}
+        >
+          <summary className="oc-tech-summary">
+            <span>{t('memory.current.manualAdvancedSummary')}</span>
+          </summary>
+          <div className="oc-tech-body">
+            <div className="oc-form-grid-2">
+              <label className="oc-field">
+                <span className="oc-field-label">{t('memory.current.factKeyLabel')}</span>
+                <input
+                  type="text"
+                  className="oc-input"
+                  value={factKey}
+                  onChange={(e) => setFactKey(e.target.value)}
+                  placeholder={t('memory.current.factKeyPlaceholder')}
+                />
+              </label>
+
+              <label className="oc-field">
+                <span className="oc-field-label">{t('memory.current.cardinalityLabel')}</span>
+                <select
+                  className="oc-input"
+                  value={cardinality}
+                  onChange={(e) => setCardinality(e.target.value as FactCardinality)}
+                >
+                  <option value="single">{t('memory.current.cardinalitySingle')}</option>
+                  <option value="multi">{t('memory.current.cardinalityMulti')}</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        </details>
 
         <label className="oc-field">
           <span className="oc-field-label">{t('memory.pending.statementLabel')}</span>

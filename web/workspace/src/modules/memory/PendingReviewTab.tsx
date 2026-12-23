@@ -10,7 +10,14 @@ import type {
   RevisionChangeKind,
   TimePrecision,
 } from '../../shell/contracts';
+import {
+  buildPrincipalDisplayMap,
+  buildSpaceDisplayMap,
+  formatPrincipalReference,
+  formatSpaceReference,
+} from '../../shell/displayLabels';
 import { useI18n } from '../../shell/i18n';
+import { TechnicalDetails, type TechnicalDetailItem } from '../../shell/TechnicalDetails';
 import { MemorySourceList } from './components/MemorySourceList';
 import { ProposalEditForm } from './components/ProposalEditForm';
 import { memoryApi } from './memoryApi';
@@ -28,8 +35,15 @@ interface PendingReviewTabProps {
   readonly spaces: readonly MemorySpaceViewDto[];
   readonly identities: readonly HostIdentityItemDto[];
   readonly revocationEpoch: number;
-  readonly onProposalsChanged: () => void;
+  readonly onProposalsChanged: (knownPendingCount?: number) => void;
   readonly onMemoryMutated: () => void;
+}
+
+interface PendingStatusBannerState {
+  readonly text: string;
+  readonly proposalId?: string;
+  readonly memoryId?: string;
+  readonly techItems?: readonly TechnicalDetailItem[];
 }
 
 interface ActiveProposalAction {
@@ -78,9 +92,11 @@ export function PendingReviewTab({
   onProposalsChanged,
   onMemoryMutated,
 }: PendingReviewTabProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const tRef = useRef(t);
   tRef.current = t;
+  const onProposalsChangedRef = useRef(onProposalsChanged);
+  onProposalsChangedRef.current = onProposalsChanged;
 
   const [spaceFilter, setSpaceFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<ProposalStatus | ''>('pending');
@@ -100,7 +116,7 @@ export function PendingReviewTab({
 
   const [expandedSourceIds, setExpandedSourceIds] = useState<readonly string[]>([]);
   const [activeAction, setActiveAction] = useState<ActiveProposalAction | null>(null);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<PendingStatusBannerState | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [detailReloadToken, setDetailReloadToken] = useState(0);
 
@@ -122,38 +138,25 @@ export function PendingReviewTab({
     };
   }, []);
 
-  const spaceMap = useMemo(() => {
-    const map = new Map<string, MemorySpaceViewDto>();
-    for (const s of spaces) {
-      map.set(s.spaceId, s);
-    }
-    return map;
-  }, [spaces]);
+  const principalDisplayMap = useMemo(
+    () => buildPrincipalDisplayMap(identities, locale),
+    [identities, locale],
+  );
 
-  const identityMap = useMemo(() => {
-    const map = new Map<string, HostIdentityItemDto>();
-    for (const id of identities) {
-      map.set(id.principalId, id);
-    }
-    return map;
-  }, [identities]);
+  const spaceDisplayMap = useMemo(
+    () => buildSpaceDisplayMap(spaces, principalDisplayMap, locale),
+    [spaces, principalDisplayMap, locale],
+  );
 
   const formatPrincipal = useCallback(
-    (principalId: string): string => {
-      const hit = identityMap.get(principalId);
-      if (!hit) {
-        return principalId;
-      }
-      return hit.roleTag
-        ? `${hit.displayName} (${hit.roleTag}) · ${principalId}`
-        : `${hit.displayName} · ${principalId}`;
-    },
-    [identityMap],
+    (principalId: string): string =>
+      formatPrincipalReference(principalId, principalDisplayMap, locale),
+    [principalDisplayMap, locale],
   );
 
   const formatSpaceName = useCallback(
-    (spaceId: string): string => spaceMap.get(spaceId)?.displayName ?? spaceId,
-    [spaceMap],
+    (spaceId: string): string => formatSpaceReference(spaceId, spaceDisplayMap, locale),
+    [spaceDisplayMap, locale],
   );
 
   const invalidateInFlightDetailAndAction = useCallback(() => {
@@ -208,6 +211,9 @@ export function PendingReviewTab({
           return;
         }
         setProposals(list);
+        if (!spaceFilter && statusFilter === 'pending') {
+          onProposalsChangedRef.current(list.length);
+        }
 
         const targetId =
           preserveSelectionId !== undefined ? preserveSelectionId : selectedProposalIdRef.current;
@@ -478,7 +484,10 @@ export function PendingReviewTab({
         delete next[targetId];
         return next;
       });
-      setStatusBanner(tRef.current('memory.pending.previewRefreshed'));
+      setStatusBanner({
+        text: tRef.current('memory.pending.previewRefreshed'),
+        proposalId: targetId,
+      });
     } catch (err) {
       if (
         gen !== actionReqGenRef.current ||
@@ -583,14 +592,20 @@ export function PendingReviewTab({
         return;
       }
 
+      const targetSpaceLabel = formatSpaceName(selectedProposal.spaceId);
       setFullReview(null);
-      setStatusBanner(
-        tRef.current('memory.pending.approvedSuccess', {
-          proposalId: approved.proposalId,
-          memoryId: approved.memoryId,
+      setStatusBanner({
+        text: tRef.current('memory.pending.approvedSuccess', {
+          spaceName: targetSpaceLabel,
           revision: approved.revision,
         }),
-      );
+        proposalId: approved.proposalId,
+        memoryId: approved.memoryId,
+        techItems: [
+          { label: tRef.current('memory.tech.proposalId'), value: approved.proposalId },
+          { label: tRef.current('memory.tech.memoryId'), value: approved.memoryId },
+        ],
+      });
       await loadProposals(null);
     } catch (err) {
       if (
@@ -671,8 +686,13 @@ export function PendingReviewTab({
         return;
       }
 
+      const submitterLabel = formatPrincipal(selectedProposal.submittedByPrincipalId);
       setFullReview(null);
-      setStatusBanner(tRef.current('memory.pending.rejectedSuccess', { proposalId: rejected.proposalId }));
+      setStatusBanner({
+        text: tRef.current('memory.pending.rejectedSuccess', { submitter: submitterLabel }),
+        proposalId: rejected.proposalId,
+        techItems: [{ label: tRef.current('memory.tech.proposalId'), value: rejected.proposalId }],
+      });
       await loadProposals(null);
     } catch (err) {
       if (
@@ -727,7 +747,6 @@ export function PendingReviewTab({
         <div className="oc-identity-row-meta">
           <span>{formatPrincipal(item.submittedByPrincipalId)}</span>
         </div>
-        {item.factKey && <div className="oc-mono-small">factKey: {item.factKey}</div>}
       </button>
     );
   }
@@ -771,11 +790,18 @@ export function PendingReviewTab({
               onChange={(e) => setSpaceFilter(e.target.value)}
             >
               <option value="">{t('memory.pending.allSpaces')}</option>
-              {spaces.map((s) => (
-                <option key={s.spaceId} value={s.spaceId}>
-                  {s.displayName} ({t(`memory.spaceKind.${s.spaceKind}`)})
-                </option>
-              ))}
+              {spaces.map((s) => {
+                const entry = spaceDisplayMap.get(s.spaceId);
+                const optLabel =
+                  entry && (entry.isHomonym || entry.isUnnamed)
+                    ? entry.label
+                    : `${s.displayName}（${t(`memory.spaceKind.${s.spaceKind}`)}）`;
+                return (
+                  <option key={s.spaceId} value={s.spaceId}>
+                    {optLabel}
+                  </option>
+                );
+              })}
             </select>
           </label>
 
@@ -800,8 +826,17 @@ export function PendingReviewTab({
           </div>
         )}
         {statusBanner && (
-          <div className="oc-alert-success" role="status" data-testid="pending-status-banner">
-            {statusBanner}
+          <div
+            className="oc-alert-success"
+            role="status"
+            data-testid="pending-status-banner"
+            data-proposal-id={statusBanner.proposalId}
+            data-memory-id={statusBanner.memoryId}
+          >
+            <div>{statusBanner.text}</div>
+            {statusBanner.techItems && statusBanner.techItems.length > 0 && (
+              <TechnicalDetails compact items={statusBanner.techItems} />
+            )}
           </div>
         )}
       </section>
@@ -847,15 +882,16 @@ export function PendingReviewTab({
               <div className="oc-empty-state">{t('memory.pending.selectPrompt')}</div>
             </section>
           ) : (
-            <section className="oc-card" data-testid="proposal-detail-panel">
+            <section
+              className="oc-card"
+              data-testid="proposal-detail-panel"
+              data-proposal-id={selectedProposal.proposalId}
+            >
               <div className="oc-card-header-row">
                 <div>
                   <h3 className="oc-section-title" data-testid="proposal-detail-statement">
                     {selectedProposal.statement}
                   </h3>
-                  <div className="oc-mono-small" data-testid="proposal-detail-id">
-                    {selectedProposal.proposalId}
-                  </div>
                 </div>
                 <span className="oc-pill oc-pill-info">{t(`memory.status.${selectedProposal.status}`)}</span>
               </div>
@@ -872,7 +908,7 @@ export function PendingReviewTab({
                 <div className="oc-kv-item">
                   <div className="oc-status-label">{t('memory.pending.targetSpace')}</div>
                   <div>
-                    {alignedFullReview?.spaceDisplayName ?? formatSpaceName(selectedProposal.spaceId)}
+                    {formatSpaceName(selectedProposal.spaceId)}
                     {alignedFullReview && (
                       <div className="oc-muted">
                         {t(`memory.audience.${alignedFullReview.sharedAudienceMode}`)} ·{' '}
@@ -890,6 +926,48 @@ export function PendingReviewTab({
                   </div>
                 </div>
               </div>
+
+              <TechnicalDetails
+                testId="proposal-tech-details"
+                compact
+                items={[
+                  {
+                    label: t('memory.tech.proposalId'),
+                    value: selectedProposal.proposalId,
+                    valueTestId: 'proposal-detail-id',
+                  },
+                  {
+                    label: t('memory.tech.principalId'),
+                    value: selectedProposal.submittedByPrincipalId,
+                  },
+                  {
+                    label: t('memory.tech.spaceId'),
+                    value: selectedProposal.spaceId,
+                  },
+                  ...(selectedProposal.factKey
+                    ? [{ label: t('memory.tech.factKey'), value: selectedProposal.factKey }]
+                    : []),
+                  ...(alignedFullReview?.targetMemoryId
+                    ? [{ label: t('memory.tech.memoryId'), value: alignedFullReview.targetMemoryId }]
+                    : []),
+                  ...(alignedFullReview?.reviewTicketId
+                    ? [
+                        {
+                          label: t('memory.tech.reviewTicketId'),
+                          value: alignedFullReview.reviewTicketId,
+                        },
+                      ]
+                    : []),
+                  ...(alignedFullReview && alignedFullReview.competingProposalIds.length > 0
+                    ? [
+                        {
+                          label: t('memory.tech.competingIds'),
+                          value: alignedFullReview.competingProposalIds.join(', '),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
 
               {selectedProposal.status !== 'pending' ? (
                 <div className="oc-alert-warn">
@@ -971,7 +1049,6 @@ export function PendingReviewTab({
                     <div className="oc-alert-warn">
                       {t('memory.pending.competingNotice', {
                         count: alignedFullReview.competingProposalIds.length,
-                        ids: alignedFullReview.competingProposalIds.join(', '),
                       })}
                     </div>
                   )}

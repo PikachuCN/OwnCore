@@ -9,7 +9,13 @@ import type {
   OwnerMemoryItemResponse,
   TimePrecision,
 } from '../../shell/contracts';
+import {
+  buildPrincipalDisplayMap,
+  buildSpaceDisplayMap,
+  formatSpaceReference,
+} from '../../shell/displayLabels';
 import { useI18n } from '../../shell/i18n';
+import { TechnicalDetails, type TechnicalDetailItem } from '../../shell/TechnicalDetails';
 import { ManualEntryCard } from './components/ManualEntryCard';
 import { MemorySourceList } from './components/MemorySourceList';
 import { PrincipalPreviewSection } from './components/PrincipalPreviewSection';
@@ -61,11 +67,19 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
 
-function formatFuzzyTime(ft: FuzzyTimeValueDto | null | undefined, unknownLabel: string): string {
+function formatFuzzyTime(
+  ft: FuzzyTimeValueDto | null | undefined,
+  translate: (key: string) => string,
+): string {
   if (!ft || ft.precision === 'unknown' || !ft.raw) {
-    return unknownLabel;
+    return translate('memory.precision.unknown');
   }
-  return `${ft.raw} (${ft.precision})`;
+  return `${ft.raw} · ${translate(`memory.precision.${ft.precision}`)}`;
+}
+
+interface CurrentStatusBannerState {
+  readonly text: string;
+  readonly techItems?: readonly TechnicalDetailItem[];
 }
 
 export function CurrentMemoriesTab({
@@ -80,7 +94,7 @@ export function CurrentMemoriesTab({
   onOpenSpaceGrants,
   onMemoryMutated,
 }: CurrentMemoriesTabProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -100,7 +114,7 @@ export function CurrentMemoriesTab({
   const [editConflict, setEditConflict] = useState<ConflictNotice | null>(null);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<CurrentStatusBannerState | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const selectedMemoryIdRef = useRef<string | null>(selectedMemoryId);
@@ -135,13 +149,15 @@ export function CurrentMemoriesTab({
     };
   }, []);
 
-  const spaceMap = useMemo(() => {
-    const map = new Map<string, MemorySpaceViewDto>();
-    for (const s of spaces) {
-      map.set(s.spaceId, s);
-    }
-    return map;
-  }, [spaces]);
+  const principalDisplayMap = useMemo(
+    () => buildPrincipalDisplayMap(identities, locale),
+    [identities, locale],
+  );
+
+  const spaceDisplayMap = useMemo(
+    () => buildSpaceDisplayMap(spaces, principalDisplayMap, locale),
+    [spaces, principalDisplayMap, locale],
+  );
 
   const agentIdentities = useMemo(
     () => identities.filter((i) => i.principalKind === 'Agent'),
@@ -270,9 +286,10 @@ export function CurrentMemoriesTab({
 
   async function handleManualCreated(created: OwnerMemoryItemResponse): Promise<void> {
     setShowManualForm(false);
-    setStatusBanner(
-      t('memory.current.createdSuccess', { memoryId: created.memoryId, revision: created.revision }),
-    );
+    setStatusBanner({
+      text: t('memory.current.createdSuccess', { revision: created.revision }),
+      techItems: [{ label: t('memory.tech.memoryId'), value: created.memoryId }],
+    });
     onMemoryMutated();
     await runSearch({ selectMemoryId: created.memoryId });
   }
@@ -302,12 +319,13 @@ export function CurrentMemoriesTab({
 
       setEditDraft(null);
       setEditConflict(null);
-      setStatusBanner(
-        t('memory.current.editSuccess', {
+      setStatusBanner({
+        text: t('memory.current.editSuccess', {
           revision: updated.revision,
-          changeKind: updated.changeKind,
+          changeKind: t(`memory.changeKind.${updated.changeKind}`),
         }),
-      );
+        techItems: [{ label: t('memory.tech.memoryId'), value: draftToSubmit.memoryId }],
+      });
       onMemoryMutated();
       await runSearch({ selectMemoryId: draftToSubmit.memoryId });
     } catch (err) {
@@ -341,9 +359,10 @@ export function CurrentMemoriesTab({
     setStatusBanner(null);
     try {
       const res = await memoryApi.verifyItem(selectedItem.memoryId);
-      setStatusBanner(
-        t('memory.current.verifiedSuccess', { memoryId: res.memoryId, revision: res.revision }),
-      );
+      setStatusBanner({
+        text: t('memory.current.verifiedSuccess', { revision: res.revision }),
+        techItems: [{ label: t('memory.tech.memoryId'), value: res.memoryId }],
+      });
       onMemoryMutated();
       await runSearch({ selectMemoryId: selectedItem.memoryId });
     } catch (err) {
@@ -353,14 +372,17 @@ export function CurrentMemoriesTab({
     }
   }
 
-  async function handleSoftDeleteSource(sourceId: string): Promise<void> {
+  async function handleSoftDeleteSource(sourceId: string, humanLabel: string): Promise<void> {
     setBusyAction(`del-src-${sourceId}`);
     setErrorBanner(null);
     setStatusBanner(null);
     try {
       await memoryApi.softDeleteSource(sourceId);
       setExpandedSourceIds((prev) => prev.filter((id) => id !== sourceId));
-      setStatusBanner(t('memory.current.sourceSoftDeletedSuccess', { sourceId }));
+      setStatusBanner({
+        text: t('memory.current.sourceSoftDeletedSuccess', { label: humanLabel }),
+        techItems: [{ label: t('memory.tech.sourceId'), value: sourceId }],
+      });
       await runSearch({ selectMemoryId: selectedMemoryId });
     } catch (err) {
       setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
@@ -428,7 +450,7 @@ export function CurrentMemoriesTab({
               <option value="">{t('memory.pending.allSpaces')}</option>
               {spaces.map((s) => (
                 <option key={s.spaceId} value={s.spaceId}>
-                  {s.displayName}
+                  {formatSpaceReference(s.spaceId, spaceDisplayMap, locale)}
                 </option>
               ))}
             </select>
@@ -480,7 +502,10 @@ export function CurrentMemoriesTab({
         )}
         {statusBanner && (
           <div className="oc-alert-success" role="status">
-            {statusBanner}
+            <div>{statusBanner.text}</div>
+            {statusBanner.techItems && statusBanner.techItems.length > 0 && (
+              <TechnicalDetails compact items={statusBanner.techItems} />
+            )}
           </div>
         )}
       </section>
@@ -518,7 +543,7 @@ export function CurrentMemoriesTab({
               <div className="oc-identity-list">
                 {items.map((item) => {
                   const isSelected = item.memoryId === selectedMemoryId;
-                  const spaceName = spaceMap.get(item.spaceId)?.displayName ?? item.spaceId;
+                  const spaceName = formatSpaceReference(item.spaceId, spaceDisplayMap, locale);
                   return (
                     <button
                       key={item.memoryId}
@@ -544,9 +569,10 @@ export function CurrentMemoriesTab({
                         <span>· v{item.revision}</span>
                         <span>· {t(`memory.kind.${item.memoryKind}`)}</span>
                         <span>· {t(`memory.lifecycle.${item.lifecycle}`)}</span>
-                        {item.sources.length > 0 && <span>· {item.sources.length} src</span>}
+                        {item.sources.length > 0 && (
+                          <span>· {t('memory.current.sourceCountTag', { count: item.sources.length })}</span>
+                        )}
                       </div>
-                      {item.factKey && <div className="oc-mono-small">{item.factKey}</div>}
                     </button>
                   );
                 })}
@@ -562,11 +588,14 @@ export function CurrentMemoriesTab({
             </section>
           ) : (
             <>
-              <section className="oc-card" data-testid="memory-detail-card">
+              <section
+                className="oc-card"
+                data-testid="memory-detail-card"
+                data-memory-id={selectedItem.memoryId}
+              >
                 <div className="oc-card-header-row">
                   <div>
                     <div className="oc-field-label">{t('memory.current.statementHeading')}</div>
-                    <div className="oc-mono-small">{selectedItem.memoryId}</div>
                   </div>
                   <div className="oc-inline-actions">
                     <span
@@ -601,7 +630,7 @@ export function CurrentMemoriesTab({
                   </div>
                   <div className="oc-kv-item">
                     <div className="oc-status-label">{t('memory.current.metaSpace')}</div>
-                    <div>{spaceMap.get(selectedItem.spaceId)?.displayName ?? selectedItem.spaceId}</div>
+                    <div>{formatSpaceReference(selectedItem.spaceId, spaceDisplayMap, locale)}</div>
                   </div>
                   <div className="oc-kv-item">
                     <div className="oc-status-label">{t('memory.current.metaOrigin')}</div>
@@ -613,19 +642,25 @@ export function CurrentMemoriesTab({
                   </div>
                   <div className="oc-kv-item">
                     <div className="oc-status-label">{t('memory.current.metaValidFrom')}</div>
-                    <div>{formatFuzzyTime(selectedItem.validFrom, t('memory.precision.unknown'))}</div>
+                    <div>{formatFuzzyTime(selectedItem.validFrom, t)}</div>
                   </div>
                   <div className="oc-kv-item">
                     <div className="oc-status-label">{t('memory.current.metaRecorded')}</div>
                     <div>{formatUtc(selectedItem.recordedAtUtc)}</div>
                   </div>
-                  {selectedItem.factKey && (
-                    <div className="oc-kv-item">
-                      <div className="oc-status-label">{t('memory.current.metaFactKey')}</div>
-                      <div className="oc-mono-small">{selectedItem.factKey}</div>
-                    </div>
-                  )}
                 </div>
+
+                <TechnicalDetails
+                  testId="memory-tech-details"
+                  compact
+                  items={[
+                    { label: t('memory.tech.memoryId'), value: selectedItem.memoryId },
+                    { label: t('memory.tech.spaceId'), value: selectedItem.spaceId },
+                    ...(selectedItem.factKey
+                      ? [{ label: t('memory.tech.factKey'), value: selectedItem.factKey }]
+                      : []),
+                  ]}
+                />
 
                 <div className="oc-inline-actions oc-mt-4">
                   {canManageSpaces && (

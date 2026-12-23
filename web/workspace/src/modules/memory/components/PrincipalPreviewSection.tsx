@@ -5,7 +5,12 @@ import type {
   MemoryPreviewAsPrincipalResponse,
   MemoryRecallLogQueryEntryDto,
 } from '../../../shell/contracts';
+import {
+  buildPrincipalDisplayMap,
+  formatPrincipalReference,
+} from '../../../shell/displayLabels';
 import { useI18n } from '../../../shell/i18n';
+import { TechnicalDetails } from '../../../shell/TechnicalDetails';
 import { memoryApi } from '../memoryApi';
 
 interface PrincipalPreviewSectionProps {
@@ -65,7 +70,20 @@ export function PrincipalPreviewSection({
   revocationEpoch,
   onError,
 }: PrincipalPreviewSectionProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const principalDisplayMap = useMemo(
+    () => buildPrincipalDisplayMap(agentIdentities, locale),
+    [agentIdentities, locale],
+  );
+  const credentialLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ag of agentIdentities) {
+      for (const cred of ag.credentials) {
+        map.set(cred.credentialId, cred.label || cred.tokenPrefix);
+      }
+    }
+    return map;
+  }, [agentIdentities]);
 
   const [principalId, setPrincipalId] = useState('');
   const [credentialId, setCredentialId] = useState('');
@@ -272,7 +290,7 @@ export function PrincipalPreviewSection({
               >
                 {agentIdentities.map((a) => (
                   <option key={a.principalId} value={a.principalId}>
-                    {a.displayName} ({a.principalId})
+                    {principalDisplayMap.get(a.principalId)?.label ?? a.displayName}
                   </option>
                 ))}
               </select>
@@ -296,7 +314,7 @@ export function PrincipalPreviewSection({
                   .filter((c) => c.status === 'active')
                   .map((c) => (
                     <option key={c.credentialId} value={c.credentialId}>
-                      {c.label} ({c.tokenPrefix}...)
+                      {c.label}
                     </option>
                   ))}
               </select>
@@ -330,8 +348,13 @@ export function PrincipalPreviewSection({
             >
               <div className="oc-meta-line">
                 {t('memory.current.previewScopeLabel', {
-                  principal: alignedPreviewResult.targetPrincipalId,
-                  scope: alignedPreviewResult.resolvedCredentialLabel ?? alignedPreviewResult.previewScopeKind,
+                  principal: formatPrincipalReference(
+                    alignedPreviewResult.targetPrincipalId,
+                    principalDisplayMap,
+                    locale,
+                  ),
+                  scope:
+                    alignedPreviewResult.resolvedCredentialLabel ?? t('memory.current.previewCredCeiling'),
                 })}
               </div>
               {alignedPreviewResult.items.length > 0 ? (
@@ -342,10 +365,15 @@ export function PrincipalPreviewSection({
                     })}
                   </span>
                   <div className="oc-statement-box">{alignedPreviewResult.items[0]?.statement}</div>
-                  {(alignedPreviewResult.items[0]?.sources ?? []).map((src) => (
+                  {(alignedPreviewResult.items[0]?.sources ?? []).map((src, idx) => (
                     <div key={src.sourceId} className="oc-meta-line">
-                      <code>{src.sourceId}</code>: {t(`memory.sourceAvail.${src.availability}`)} (
-                      {t(`memory.shareMode.${src.excerptShareMode}`)})
+                      <strong>
+                        {src.availability === 'visible' && src.locatorRedactedLabel
+                          ? src.locatorRedactedLabel
+                          : t('memory.source.unlabeledTitle', { index: idx + 1 })}
+                      </strong>
+                      ：{t(`memory.sourceAvail.${src.availability}`)}（
+                      {t(`memory.shareMode.${src.excerptShareMode}`)}）
                     </div>
                   ))}
                 </>
@@ -357,6 +385,24 @@ export function PrincipalPreviewSection({
                   <p className="oc-muted">{t('memory.current.previewInvisibleExplain')}</p>
                 </>
               )}
+              <TechnicalDetails
+                compact
+                testId="principal-preview-tech-details"
+                items={[
+                  {
+                    label: t('memory.tech.principalId'),
+                    value: alignedPreviewResult.targetPrincipalId,
+                  },
+                  ...(alignedPreviewResult.resolvedCredentialId
+                    ? [
+                        {
+                          label: t('memory.tech.credentialId'),
+                          value: alignedPreviewResult.resolvedCredentialId,
+                        },
+                      ]
+                    : []),
+                ]}
+              />
             </div>
           )}
         </>
@@ -382,30 +428,51 @@ export function PrincipalPreviewSection({
             {t('memory.current.recallLogsEmpty')}
           </p>
         ) : (
-          <table className="oc-log-table" data-testid="recall-logs-table" data-memory-id={memoryId}>
-            <thead>
-              <tr>
-                <th>UTC</th>
-                <th>Principal</th>
-                <th>Credential</th>
-                <th>Rev</th>
-                <th>Outcome</th>
-                <th>Trace</th>
-              </tr>
-            </thead>
-            <tbody>
-              {alignedRecallLogs.map((entry) => (
-                <tr key={entry.log.logId}>
-                  <td data-label="UTC">{formatUtc(entry.log.calledAtUtc)}</td>
-                  <td data-label="Principal">{entry.log.principalId}</td>
-                  <td data-label="Credential">{entry.log.credentialId ?? '-'}</td>
-                  <td data-label="Rev">v{entry.log.revision}</td>
-                  <td data-label="Outcome">{entry.log.deliveryOutcome}</td>
-                  <td data-label="Trace">{entry.effectiveTraceabilityLevel}</td>
+          <>
+            <table className="oc-log-table" data-testid="recall-logs-table" data-memory-id={memoryId}>
+              <thead>
+                <tr>
+                  <th>UTC</th>
+                  <th>{t('memory.pending.submittedBy')}</th>
+                  <th>{t('memory.current.previewSelectCred')}</th>
+                  <th>{t('memory.current.metaRevision')}</th>
+                  <th>Outcome</th>
+                  <th>Trace</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {alignedRecallLogs.map((entry) => (
+                  <tr key={entry.log.logId}>
+                    <td data-label="UTC">{formatUtc(entry.log.calledAtUtc)}</td>
+                    <td data-label={t('memory.pending.submittedBy')}>
+                      {formatPrincipalReference(entry.log.principalId, principalDisplayMap, locale)}
+                    </td>
+                    <td data-label={t('memory.current.previewSelectCred')}>
+                      {entry.log.credentialId
+                        ? credentialLabelMap.get(entry.log.credentialId) ??
+                          t('memory.recallCredFallback')
+                        : t('memory.recallCredFallback')}
+                    </td>
+                    <td data-label={t('memory.current.metaRevision')}>v{entry.log.revision}</td>
+                    <td data-label="Outcome">
+                      {t(`memory.recallOutcome.${entry.log.deliveryOutcome}`)}
+                    </td>
+                    <td data-label="Trace">
+                      {t(`memory.recallTrace.${entry.effectiveTraceabilityLevel}`)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <TechnicalDetails
+              compact
+              testId="recall-logs-tech-details"
+              items={alignedRecallLogs.map((entry) => ({
+                label: formatUtc(entry.log.calledAtUtc),
+                value: `${entry.log.logId} · ${entry.log.principalId}${entry.log.credentialId ? ` · ${entry.log.credentialId}` : ''}`,
+              }))}
+            />
+          </>
         ))}
     </section>
   );

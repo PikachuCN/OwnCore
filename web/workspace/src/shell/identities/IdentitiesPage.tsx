@@ -7,7 +7,9 @@ import type {
   HostIdentityItemDto,
   UpdateAgentIdentityRequestDto,
 } from '../contracts';
+import { buildPrincipalDisplayMap, describeCapability } from '../displayLabels';
 import { useI18n } from '../i18n';
+import { TechnicalDetails, type TechnicalDetailItem } from '../TechnicalDetails';
 import {
   applyDraftChange,
   buildMinimalUpdatePayload,
@@ -37,6 +39,11 @@ interface OneTimeTokenReveal {
 
 type ExpiryMode = 'never' | '7d' | '30d' | 'custom';
 
+interface IdentityStatusBannerState {
+  readonly text: string;
+  readonly techItems?: readonly TechnicalDetailItem[];
+}
+
 function formatUtcDisplay(iso: string | null): string {
   if (!iso) {
     return '-';
@@ -59,12 +66,12 @@ function formatErrorDetail(err: unknown): string {
 }
 
 export default function IdentitiesPage(): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const [data, setData] = useState<HostIdentitiesListResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<IdentityStatusBannerState | null>(null);
   const [selectedPrincipalId, setSelectedPrincipalId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
@@ -193,12 +200,45 @@ export default function IdentitiesPage(): React.JSX.Element {
     };
   }, [loadIdentities]);
 
+  const principalDisplayMap = useMemo(
+    () => buildPrincipalDisplayMap(data?.identities ?? [], locale),
+    [data?.identities, locale],
+  );
+
   const selectedIdentity: HostIdentityItemDto | null = useMemo(() => {
     if (!data || !selectedPrincipalId) {
       return null;
     }
     return data.identities.find((i) => i.principalId === selectedPrincipalId) ?? null;
   }, [data, selectedPrincipalId]);
+
+  function renderCapabilityChoiceContent(cap: string): React.JSX.Element {
+    const info = describeCapability(cap, locale);
+    return (
+      <span className="oc-cap-option-stack">
+        <span className="oc-cap-option-title">{info.title}</span>
+        <span className="oc-cap-option-sub">{info.secondaryLabel}</span>
+      </span>
+    );
+  }
+
+  function formatReadableCapList(caps: readonly string[]): string {
+    if (caps.length === 0) {
+      return t('shell.none');
+    }
+    return caps
+      .map((c) => {
+        const info = describeCapability(c, locale);
+        return info.isKnown ? `${info.title} (${info.secondaryLabel})` : info.code;
+      })
+      .join('；');
+  }
+
+  function formatModuleTitle(moduleId: string): string {
+    const key = `identities.moduleName.${moduleId}`;
+    const translated = t(key);
+    return translated === key ? moduleId : translated;
+  }
 
   function updateEditDraft(patch: Partial<IdentityEditDraft>): void {
     if (profileEditLocked) {
@@ -209,7 +249,7 @@ export default function IdentitiesPage(): React.JSX.Element {
     setEditDraft(next.draft);
     setPendingWidening(next.pendingWidening);
     if (next.invalidatedWidening) {
-      setStatusBanner(t('identities.wideningInvalidatedByEdit'));
+      setStatusBanner({ text: t('identities.wideningInvalidatedByEdit') });
     }
   }
 
@@ -298,7 +338,10 @@ export default function IdentitiesPage(): React.JSX.Element {
       setNewResourceMode('unrestricted_by_host');
       setNewResourcesText('');
       await loadIdentities({ forceResetDraft: true, selectPrincipalId: created.principalId });
-      setStatusBanner(t('identities.createdSuccess', { name: createdDisplayName, id: created.principalId }));
+      setStatusBanner({
+        text: t('identities.createdSuccess', { name: createdDisplayName }),
+        techItems: [{ label: t('identities.techPrincipalId'), value: created.principalId }],
+      });
     } catch (err) {
       setErrorBanner(t('identities.actionFailed', { detail: formatErrorDetail(err) }));
     } finally {
@@ -364,7 +407,7 @@ export default function IdentitiesPage(): React.JSX.Element {
 
     const patchBody = built.payload;
     if (Object.keys(patchBody).length === 0) {
-      setStatusBanner(t('identities.savedSuccess'));
+      setStatusBanner({ text: t('identities.savedSuccess') });
       return;
     }
 
@@ -389,7 +432,7 @@ export default function IdentitiesPage(): React.JSX.Element {
       }
       setPendingWidening(null);
       await loadIdentities({ forceResetDraft: true, owningProfileRequestId: token.requestId });
-      setStatusBanner(tRef.current('identities.savedSuccess'));
+      setStatusBanner({ text: tRef.current('identities.savedSuccess') });
     } catch (err) {
       const outcome = captureWideningError(token, patchBody, err);
       if (
@@ -448,7 +491,7 @@ export default function IdentitiesPage(): React.JSX.Element {
       }
       setPendingWidening(null);
       await loadIdentities({ forceResetDraft: true, owningProfileRequestId: token.requestId });
-      setStatusBanner(tRef.current('identities.savedSuccess'));
+      setStatusBanner({ text: tRef.current('identities.savedSuccess') });
     } catch (err) {
       const outcome = captureWideningError(token, currentPending.basePayload, err);
       if (
@@ -481,7 +524,7 @@ export default function IdentitiesPage(): React.JSX.Element {
     if (selectedIdentity) {
       setEditDraft(createDraftFromIdentity(selectedIdentity));
     }
-    setStatusBanner(t('identities.wideningCanceled'));
+    setStatusBanner({ text: t('identities.wideningCanceled') });
   }
 
   async function handleToggleEnabled(targetEnabled: boolean): Promise<void> {
@@ -494,7 +537,9 @@ export default function IdentitiesPage(): React.JSX.Element {
     try {
       await apiClient.setAgentIdentityEnabled(selectedIdentity.principalId, targetEnabled);
       await loadIdentities({ forceResetDraft: true });
-      setStatusBanner(targetEnabled ? t('identities.toggledEnabled') : t('identities.toggledDisabled'));
+      setStatusBanner({
+        text: targetEnabled ? t('identities.toggledEnabled') : t('identities.toggledDisabled'),
+      });
     } catch (err) {
       setErrorBanner(t('identities.actionFailed', { detail: formatErrorDetail(err) }));
     } finally {
@@ -587,7 +632,10 @@ export default function IdentitiesPage(): React.JSX.Element {
         setOneTimeReveal(null);
       }
       await loadIdentities({ forceResetDraft: false });
-      setStatusBanner(t('identities.revokedSuccess', { id: cred.credentialId }));
+      setStatusBanner({
+        text: t('identities.revokedSuccess', { label: cred.label }),
+        techItems: [{ label: t('identities.techCredentialId'), value: cred.credentialId }],
+      });
     } catch (err) {
       setErrorBanner(t('identities.actionFailed', { detail: formatErrorDetail(err) }));
     } finally {
@@ -644,19 +692,26 @@ export default function IdentitiesPage(): React.JSX.Element {
         </div>
 
         {data && (
-          <div className="oc-meta-strip">
-            <span>
-              <strong>{t('identities.instanceId')}:</strong> <code>{data.sourceInstanceId}</code>
-            </span>
-            <span>
-              <strong>{t('identities.timezone')}:</strong> <code>{data.calendarTimezone}</code>
-            </span>
-            <span className="oc-muted">
-              {data.enabledModules.length > 0
-                ? t('identities.enabledModulesNotice', { modules: data.enabledModules.join(', ') })
-                : t('identities.noBusinessModulesNotice')}
-            </span>
-          </div>
+          <>
+            <div className="oc-meta-strip">
+              <span className="oc-muted">
+                {data.enabledModules.length > 0
+                  ? t('identities.enabledModulesNotice', {
+                      modules: data.enabledModules.map((m) => formatModuleTitle(m)).join('、'),
+                    })
+                  : t('identities.noBusinessModulesNotice')}
+              </span>
+            </div>
+            <TechnicalDetails
+              testId="identities-instance-tech-details"
+              summaryLabel={t('identities.instanceTechSummary')}
+              compact
+              items={[
+                { label: t('identities.instanceId'), value: data.sourceInstanceId },
+                { label: t('identities.timezone'), value: data.calendarTimezone },
+              ]}
+            />
+          </>
         )}
 
         {errorBanner && (
@@ -666,7 +721,10 @@ export default function IdentitiesPage(): React.JSX.Element {
         )}
         {statusBanner && (
           <div className="oc-alert-success" role="status">
-            {statusBanner}
+            <div>{statusBanner.text}</div>
+            {statusBanner.techItems && statusBanner.techItems.length > 0 && (
+              <TechnicalDetails compact items={statusBanner.techItems} />
+            )}
           </div>
         )}
       </section>
@@ -676,16 +734,26 @@ export default function IdentitiesPage(): React.JSX.Element {
           <h2 className="oc-section-title">{t('identities.tokenOnceTitle')}</h2>
           <p className="oc-muted">{t('identities.tokenOnceWarning')}</p>
           <p className="oc-meta-line">
-            {t('identities.tokenOnceMeta', { id: oneTimeReveal.credentialId, label: oneTimeReveal.label })}
+            {t('identities.tokenOnceMeta', { label: oneTimeReveal.label })}
           </p>
           {oneTimeReveal.revokedCredentialId && (
             <p className="oc-meta-line">
-              {t('identities.tokenOnceRotatedFrom', { oldId: oneTimeReveal.revokedCredentialId })}
+              {t('identities.tokenOnceRotatedFrom')}
             </p>
           )}
           <div className="oc-token-display" data-testid="token-once-value">
             <code>{oneTimeReveal.plainTextTokenOnce}</code>
           </div>
+          <TechnicalDetails
+            compact
+            items={[
+              { label: t('identities.techCredentialId'), value: oneTimeReveal.credentialId },
+              { label: t('identities.techPrincipalId'), value: oneTimeReveal.principalId },
+              ...(oneTimeReveal.revokedCredentialId
+                ? [{ label: t('identities.techRotatedFrom'), value: oneTimeReveal.revokedCredentialId }]
+                : []),
+            ]}
+          />
           <div className="oc-inline-actions">
             <button type="button" className="oc-btn oc-btn-primary" onClick={() => void handleCopyToken()}>
               {copiedToken ? t('identities.copied') : t('identities.copyToken')}
@@ -717,16 +785,18 @@ export default function IdentitiesPage(): React.JSX.Element {
                 {(data?.identities ?? []).map((item) => {
                   const activeCreds = item.credentials.filter((c) => c.status === 'active').length;
                   const isSelected = item.principalId === selectedPrincipalId;
+                  const disp = principalDisplayMap.get(item.principalId);
                   return (
                     <button
                       key={item.principalId}
                       type="button"
+                      data-testid={`identity-row-${item.principalId}`}
                       className={isSelected ? 'oc-identity-row oc-identity-row-active' : 'oc-identity-row'}
                       disabled={profileEditLocked}
                       onClick={() => handleSelectPrincipal(item.principalId)}
                     >
                       <div className="oc-identity-row-top">
-                        <span className="oc-identity-name">{item.displayName}</span>
+                        <span className="oc-identity-name">{disp?.label ?? item.displayName}</span>
                         <span className={item.isEnabled ? 'oc-pill oc-pill-success' : 'oc-pill oc-pill-danger'}>
                           {item.isEnabled ? t('identities.statusEnabled') : t('identities.statusDisabled')}
                         </span>
@@ -743,7 +813,6 @@ export default function IdentitiesPage(): React.JSX.Element {
                         )}
                       </div>
                       <div className="oc-identity-row-meta">{renderIdentityModeBadge(item)}</div>
-                      <div className="oc-mono-small">{item.principalId}</div>
                     </button>
                   );
                 })}
@@ -790,7 +859,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                         checked={newCapabilities.includes(cap)}
                         onChange={() => setNewCapabilities((prev) => toggleSelection(prev, cap))}
                       />
-                      <code>{cap}</code>
+                      {renderCapabilityChoiceContent(cap)}
                     </label>
                   ))}
                 </div>
@@ -866,12 +935,18 @@ export default function IdentitiesPage(): React.JSX.Element {
             </section>
           ) : (
             <>
-              <section className="oc-card">
+              <section
+                className="oc-card"
+                data-testid="selected-identity-card"
+                data-principal-id={selectedIdentity.principalId}
+              >
                 <div className="oc-card-header-row">
                   <div>
-                    <h2 className="oc-section-title">{selectedIdentity.displayName}</h2>
-                    <div className="oc-mono-small">
-                      {selectedIdentity.principalId} ·{' '}
+                    <h2 className="oc-section-title">
+                      {principalDisplayMap.get(selectedIdentity.principalId)?.label ??
+                        selectedIdentity.displayName}
+                    </h2>
+                    <div className="oc-muted">
                       {t('identities.identityVersionLabel', { version: selectedIdentity.identityVersion })}
                     </div>
                   </div>
@@ -882,6 +957,26 @@ export default function IdentitiesPage(): React.JSX.Element {
                     </span>
                   </div>
                 </div>
+
+                <TechnicalDetails
+                  testId="identity-profile-tech-details"
+                  compact
+                  items={[
+                    { label: t('identities.techPrincipalId'), value: selectedIdentity.principalId },
+                    {
+                      label: t('identities.techIdentityVersion'),
+                      value: `v${selectedIdentity.identityVersion}`,
+                    },
+                    ...(selectedIdentity.effectiveCapabilities.length > 0
+                      ? [
+                          {
+                            label: t('identities.techCapCodes'),
+                            value: selectedIdentity.effectiveCapabilities.join(', '),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
 
                 {selectedIdentity.principalKind === 'Owner' ? (
                   <p className="oc-muted">{t('identities.ownerProtectedNote')}</p>
@@ -929,11 +1024,11 @@ export default function IdentitiesPage(): React.JSX.Element {
                             {summary.hasCapabilitiesChange && (
                               <p className="oc-meta-line">
                                 <strong>{t('identities.wideningPendingCapsLabel')}:</strong>{' '}
-                                <code data-testid="widening-pending-caps">
+                                <span data-testid="widening-pending-caps">
                                   {summary.allowedCapabilities && summary.allowedCapabilities.length > 0
-                                    ? summary.allowedCapabilities.join(', ')
+                                    ? formatReadableCapList(summary.allowedCapabilities)
                                     : t('identities.wideningPendingCapsEmpty')}
-                                </code>
+                                </span>
                               </p>
                             )}
                           </div>
@@ -949,8 +1044,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                                 {pendingWidening.affectedCredentials.map((aff) => (
                                   <li key={aff.credentialId} className="oc-widening-item">
                                     <div>
-                                      <strong>{aff.label}</strong> · <code>{aff.tokenPrefix}...</code>{' '}
-                                      <span className="oc-mono-small">({aff.credentialId})</span>
+                                      <strong>{aff.label}</strong>
                                     </div>
                                     <div className="oc-meta-line">
                                       <span>
@@ -963,6 +1057,13 @@ export default function IdentitiesPage(): React.JSX.Element {
                                         <code>{formatEffectiveScope(aff.effectiveAfter)}</code>
                                       </span>
                                     </div>
+                                    <TechnicalDetails
+                                      compact
+                                      items={[
+                                        { label: t('identities.techCredentialId'), value: aff.credentialId },
+                                        { label: t('identities.techTokenPrefix'), value: `${aff.tokenPrefix}...` },
+                                      ]}
+                                    />
                                   </li>
                                 ))}
                               </ul>
@@ -1039,7 +1140,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                                   })
                                 }
                               />
-                              <code>{cap}</code>
+                              {renderCapabilityChoiceContent(cap)}
                             </label>
                           ))}
                         </div>
@@ -1140,7 +1241,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                   <div className="oc-status-list">
                     {selectedIdentity.moduleAuthorizationSummaries.map((mod) => (
                       <div key={mod.moduleId} className="oc-status-item">
-                        <div className="oc-status-label">{mod.moduleId}</div>
+                        <div className="oc-status-label">{formatModuleTitle(mod.moduleId)}</div>
                         <div className="oc-status-value">
                           {!mod.enabled
                             ? t('identities.moduleDisabledLabel')
@@ -1186,7 +1287,7 @@ export default function IdentitiesPage(): React.JSX.Element {
                                   checked={credCaps.includes(cap)}
                                   onChange={() => setCredCaps((prev) => toggleSelection(prev, cap))}
                                 />
-                                <code>{cap}</code>
+                                {renderCapabilityChoiceContent(cap)}
                               </label>
                             ))}
                           </div>
@@ -1279,20 +1380,20 @@ export default function IdentitiesPage(): React.JSX.Element {
                     ) : (
                       <div className="oc-cred-list">
                         {selectedIdentity.credentials.map((cred) => (
-                          <article key={cred.credentialId} className="oc-cred-item" data-testid={`cred-${cred.credentialId}`}>
+                          <article
+                            key={cred.credentialId}
+                            className="oc-cred-item"
+                            data-testid={`cred-${cred.credentialId}`}
+                            data-credential-id={cred.credentialId}
+                          >
                             <div className="oc-card-header-row">
                               <div>
                                 <strong>{cred.label}</strong>
-                                <div className="oc-mono-small">{cred.credentialId}</div>
                               </div>
                               {renderStatusBadge(cred.status)}
                             </div>
 
                             <div className="oc-cred-grid">
-                              <div>
-                                <span className="oc-status-label">{t('identities.credPrefix')}: </span>
-                                <code>{cred.tokenPrefix}...</code>
-                              </div>
                               <div>
                                 <span className="oc-status-label">{t('identities.credCreated')}: </span>
                                 <span>{formatUtcDisplay(cred.createdAtUtc)}</span>
@@ -1315,30 +1416,16 @@ export default function IdentitiesPage(): React.JSX.Element {
                                   <span>{formatUtcDisplay(cred.revokedAtUtc)}</span>
                                 </div>
                               )}
-                              {cred.rotatedFromCredentialId && (
-                                <div>
-                                  <span className="oc-status-label">{t('identities.credRotatedFrom')}: </span>
-                                  <code>{cred.rotatedFromCredentialId}</code>
-                                </div>
-                              )}
                             </div>
 
                             <div className="oc-cred-tags">
                               <div>
                                 <span className="oc-status-label">{t('identities.credEffectiveCaps')}: </span>
-                                <code>
-                                  {cred.effectiveCapabilities.length > 0
-                                    ? cred.effectiveCapabilities.join(', ')
-                                    : t('shell.none')}
-                                </code>
+                                <span>{formatReadableCapList(cred.effectiveCapabilities)}</span>
                               </div>
                               <div>
                                 <span className="oc-status-label">{t('identities.credCeilingCaps')}: </span>
-                                <code>
-                                  {cred.capabilityCeiling.length > 0
-                                    ? cred.capabilityCeiling.join(', ')
-                                    : t('shell.none')}
-                                </code>
+                                <span>{formatReadableCapList(cred.capabilityCeiling)}</span>
                               </div>
                               <div>
                                 <span className="oc-status-label">{t('identities.credScopeSourceLabel')}: </span>
@@ -1358,6 +1445,31 @@ export default function IdentitiesPage(): React.JSX.Element {
                                 </code>
                               </div>
                             </div>
+
+                            <TechnicalDetails
+                              testId={`cred-tech-details-${cred.credentialId}`}
+                              compact
+                              items={[
+                                { label: t('identities.techCredentialId'), value: cred.credentialId },
+                                { label: t('identities.techTokenPrefix'), value: `${cred.tokenPrefix}...` },
+                                ...(cred.rotatedFromCredentialId
+                                  ? [
+                                      {
+                                        label: t('identities.techRotatedFrom'),
+                                        value: cred.rotatedFromCredentialId,
+                                      },
+                                    ]
+                                  : []),
+                                ...(cred.effectiveCapabilities.length > 0
+                                  ? [
+                                      {
+                                        label: t('identities.techCapCodes'),
+                                        value: cred.effectiveCapabilities.join(', '),
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                            />
 
                             {cred.status !== 'revoked' && (
                               <div className="oc-inline-actions">

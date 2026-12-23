@@ -99,7 +99,7 @@ body {
   font-family: var(--oc-font-sans);
   line-height: 1.62;
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 button,

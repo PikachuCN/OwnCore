@@ -129,6 +129,10 @@ const SHELL_MESSAGES: Record<LocaleCode, Record<string, string>> = {
     'shell.aboutZeroBrowserStorageBadge': '零浏览器凭据存储',
     'shell.footerAttribution': 'Powered by OwnCore',
     'shell.footerAboutLink': '关于与空间信息',
+    'shell.techDetailsLabel': '技术详情',
+    'shell.techCopy': '复制',
+    'shell.techCopied': '已复制',
+    'shell.closeDrawer': '关闭导航菜单',
   },
   'en-US': {
     'shell.defaultSpaceName': 'My Space',
@@ -252,6 +256,10 @@ const SHELL_MESSAGES: Record<LocaleCode, Record<string, string>> = {
     'shell.aboutZeroBrowserStorageBadge': 'Zero Browser Credential Storage',
     'shell.footerAttribution': 'Powered by OwnCore',
     'shell.footerAboutLink': 'About & Space Info',
+    'shell.techDetailsLabel': 'Technical Details',
+    'shell.techCopy': 'Copy',
+    'shell.techCopied': 'Copied',
+    'shell.closeDrawer': 'Close navigation menu',
   },
 };
 

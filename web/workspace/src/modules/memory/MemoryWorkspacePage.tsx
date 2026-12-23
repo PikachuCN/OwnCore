@@ -3,10 +3,10 @@ import { apiClient, OwnCoreApiError } from '../../shell/apiClient';
 import type {
   HostIdentityItemDto,
   MemorySpaceViewDto,
-  SystemCapabilitiesResponse,
 } from '../../shell/contracts';
 import { useHashRoute } from '../../shell/hashRouter';
 import { useI18n } from '../../shell/i18n';
+import type { WorkspacePageProps } from '../../shell/moduleRegistry';
 import { useNavigationIntent } from '../../shell/navigationIntents';
 import { WorkspaceHeroArtwork } from '../../shell/WorkspaceIcons';
 import { CurrentMemoriesTab } from './CurrentMemoriesTab';
@@ -20,16 +20,17 @@ import {
 import { PendingReviewTab } from './PendingReviewTab';
 import { SpacesAndGrantsTab } from './SpacesAndGrantsTab';
 
-interface MemoryWorkspacePageProps {
-  readonly capabilities?: SystemCapabilitiesResponse;
-}
-
 export default function MemoryWorkspacePage({
   capabilities,
-}: MemoryWorkspacePageProps): React.JSX.Element {
+  shellPendingState,
+  onPendingCountChanged,
+}: WorkspacePageProps): React.JSX.Element {
   const { t } = useI18n();
   const tRef = useRef(t);
   tRef.current = t;
+  const onPendingCountChangedRef = useRef(onPendingCountChanged);
+  onPendingCountChangedRef.current = onPendingCountChanged;
+
   const { route, navigate } = useHashRoute();
   const { intent, clearIntent } = useNavigationIntent();
 
@@ -44,6 +45,9 @@ export default function MemoryWorkspacePage({
   const [spaces, setSpaces] = useState<readonly MemorySpaceViewDto[]>([]);
   const [identities, setIdentities] = useState<readonly HostIdentityItemDto[]>([]);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
+  const sharedDataGenRef = useRef(0);
+  const pendingReqGenRef = useRef(0);
+
   // R10-03：一次性可消费的空间定位意图，绝不在用户手动切换空间后重新施加
   const [pendingSpaceFocus, setPendingSpaceFocus] = useState<SpaceFocusRequest | null>(null);
   const spaceFocusNonceRef = useRef(0);
@@ -63,6 +67,8 @@ export default function MemoryWorkspacePage({
   }, []);
 
   const loadSharedData = useCallback(async () => {
+    const sharedGen = ++sharedDataGenRef.current;
+    const pendingGen = ++pendingReqGenRef.current;
     setLoadError(null);
     try {
       const [spaceList, identityList, pendingList] = await Promise.all([
@@ -70,18 +76,35 @@ export default function MemoryWorkspacePage({
         canManageIdentities ? apiClient.listHostIdentities().then((r) => r.identities) : Promise.resolve([]),
         canReview ? memoryApi.listProposals({ status: 'pending' }) : Promise.resolve(null),
       ]);
+      if (sharedGen !== sharedDataGenRef.current) {
+        return;
+      }
       setSpaces(spaceList);
       setIdentities(identityList);
-      setPendingCount(pendingList ? pendingList.length : null);
+      if (pendingGen === pendingReqGenRef.current) {
+        const nextCount = pendingList ? pendingList.length : null;
+        setPendingCount(nextCount);
+        if (canReview) {
+          onPendingCountChangedRef.current?.(nextCount ?? undefined);
+        }
+      }
     } catch (err) {
+      if (sharedGen !== sharedDataGenRef.current) {
+        return;
+      }
       const detail =
         err instanceof OwnCoreApiError
           ? `${err.errorCode}: ${err.message}`
           : err instanceof Error
             ? err.message
             : String(err);
-      setPendingCount(null);
       setLoadError(tRef.current('memory.loadFailed', { detail }));
+      if (pendingGen === pendingReqGenRef.current) {
+        setPendingCount(null);
+        if (canReview) {
+          onPendingCountChangedRef.current?.();
+        }
+      }
     }
   }, [canManageIdentities, canReview]);
 
@@ -112,17 +135,38 @@ export default function MemoryWorkspacePage({
     }
   }, [intent, clearIntent, canManageSpaces, activeTab, navigate, requestSpaceFocus]);
 
-  const handleRefreshPendingCount = useCallback(() => {
-    if (!canReview) {
-      return;
-    }
-    void memoryApi
-      .listProposals({ status: 'pending' })
-      .then((list) => setPendingCount(list.length))
-      .catch(() => {
-        setPendingCount(null);
-      });
-  }, [canReview]);
+  // R12-02：审批、否决、队列刷新或撤权后，带代次防迟到响应更新页内与全局（左栏/顶栏/手机底栏）待审徽章
+  const handleRefreshPendingCount = useCallback(
+    (knownCount?: number) => {
+      if (!canReview) {
+        return;
+      }
+      const gen = ++pendingReqGenRef.current;
+      if (typeof knownCount === 'number') {
+        setPendingCount(knownCount);
+        onPendingCountChangedRef.current?.(knownCount);
+        return;
+      }
+
+      void memoryApi
+        .listProposals({ status: 'pending' })
+        .then((list) => {
+          if (gen !== pendingReqGenRef.current) {
+            return;
+          }
+          setPendingCount(list.length);
+          onPendingCountChangedRef.current?.(list.length);
+        })
+        .catch(() => {
+          if (gen !== pendingReqGenRef.current) {
+            return;
+          }
+          setPendingCount(null);
+          onPendingCountChangedRef.current?.();
+        });
+    },
+    [canReview],
+  );
 
   const handleOpenSpaceGrants = useCallback(
     (spaceId: string) => {
@@ -149,6 +193,13 @@ export default function MemoryWorkspacePage({
     navigate(formatMemoryTabRoute(next));
   }
 
+  const effectivePendingBadge =
+    shellPendingState?.status === 'ready'
+      ? shellPendingState.count
+      : shellPendingState?.status === 'error'
+        ? null
+        : pendingCount;
+
   return (
     <div className="oc-page-stack" data-testid="memory-workspace-page">
       <div className="oc-page-heading-row">
@@ -156,7 +207,12 @@ export default function MemoryWorkspacePage({
           <h1 className="oc-page-serif-title">{t('memory.title')}</h1>
         </div>
         <div className="oc-inline-actions">
-          <button type="button" className="oc-btn" onClick={() => void loadSharedData()}>
+          <button
+            type="button"
+            className="oc-btn"
+            data-testid="memory-refresh-all-btn"
+            onClick={() => void loadSharedData()}
+          >
             {t('memory.refreshAll')}
           </button>
           {activeTab === 'spaces' && canManageSpaces ? (
@@ -205,9 +261,9 @@ export default function MemoryWorkspacePage({
                 onClick={() => switchTab('pending')}
               >
                 <span>{t('memory.tabPending')}</span>
-                {pendingCount !== null && (
+                {effectivePendingBadge !== null && (
                   <span className="oc-badge-count" data-testid="memory-pending-badge">
-                    {pendingCount}
+                    {effectivePendingBadge}
                   </span>
                 )}
               </button>

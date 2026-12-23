@@ -7,7 +7,14 @@ import type {
   SpaceGrantViewDto,
   SpaceWritePolicy,
 } from '../../shell/contracts';
+import {
+  buildPrincipalDisplayMap,
+  buildSpaceDisplayMap,
+  formatPrincipalReference,
+  formatSpaceReference,
+} from '../../shell/displayLabels';
 import { useI18n } from '../../shell/i18n';
+import { TechnicalDetails } from '../../shell/TechnicalDetails';
 import { CreateSpaceCard } from './components/CreateSpaceCard';
 import { memoryApi } from './memoryApi';
 import {
@@ -66,7 +73,7 @@ export function SpacesAndGrantsTab({
   onSpacesChanged,
   onGrantMutated,
 }: SpacesAndGrantsTabProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -88,6 +95,7 @@ export function SpacesAndGrantsTab({
   const [grantForm, setGrantForm] = useState<SpaceGrantFormDraft>(() =>
     createDefaultSpaceGrantDraft(selectedSpaceId ?? ''),
   );
+  const [manualAdvancedOpen, setManualAdvancedOpen] = useState(false);
 
   const [verifyPrincipalId, setVerifyPrincipalId] = useState('');
   const [verifyResult, setVerifyResult] = useState<BoundSpaceVerifyResult | null>(null);
@@ -124,13 +132,14 @@ export function SpacesAndGrantsTab({
     [identities],
   );
 
-  const identityMap = useMemo(() => {
-    const map = new Map<string, HostIdentityItemDto>();
-    for (const id of identities) {
-      map.set(id.principalId, id);
-    }
-    return map;
-  }, [identities]);
+  const principalDisplayMap = useMemo(
+    () => buildPrincipalDisplayMap(identities, locale),
+    [identities, locale],
+  );
+  const spaceDisplayMap = useMemo(
+    () => buildSpaceDisplayMap(spaces, principalDisplayMap, locale),
+    [spaces, principalDisplayMap, locale],
+  );
 
   const invalidateVerifyRequest = useCallback(() => {
     verifyReqGenRef.current += 1;
@@ -155,6 +164,7 @@ export function SpacesAndGrantsTab({
       setLoadingGrants(false);
       setGrantsError(null);
       setGrantForm(createDefaultSpaceGrantDraft(nextSpaceId ?? ''));
+      setManualAdvancedOpen(false);
       setBusyAction(null);
       setCopiedSpaceId(false);
       setStatusBanner(null);
@@ -300,11 +310,11 @@ export function SpacesAndGrantsTab({
   );
 
   function formatPrincipal(principalId: string): string {
-    const hit = identityMap.get(principalId);
-    if (!hit) {
-      return principalId;
-    }
-    return hit.roleTag ? `${hit.displayName} (${hit.roleTag})` : hit.displayName;
+    return formatPrincipalReference(principalId, principalDisplayMap, locale);
+  }
+
+  function formatSpace(spaceId: string): string {
+    return formatSpaceReference(spaceId, spaceDisplayMap, locale);
   }
 
   async function handleSpaceCreated(created: MemorySpaceViewDto): Promise<void> {
@@ -396,6 +406,7 @@ export function SpacesAndGrantsTab({
       }
 
       setGrantForm(createDefaultSpaceGrantDraft(targetSpaceId));
+      setManualAdvancedOpen(false);
       await loadGrants(targetSpaceId);
       if (gen !== mutationReqGenRef.current || selectedSpaceIdRef.current !== targetSpaceId) {
         return;
@@ -579,11 +590,14 @@ export function SpacesAndGrantsTab({
             <div className="oc-identity-list">
               {spaces.map((s) => {
                 const isSelected = s.spaceId === selectedSpaceId;
+                const spaceDisp = spaceDisplayMap.get(s.spaceId);
                 return (
                   <button
                     key={s.spaceId}
                     type="button"
                     data-testid={`space-row-${s.spaceId}`}
+                    data-space-id={s.spaceId}
+                    title={spaceDisp?.fullTitle ?? s.displayName}
                     className={isSelected ? 'oc-identity-row oc-identity-row-active' : 'oc-identity-row'}
                     onClick={() => {
                       if (s.spaceId !== selectedSpaceId) {
@@ -592,7 +606,7 @@ export function SpacesAndGrantsTab({
                     }}
                   >
                     <div className="oc-identity-row-top">
-                      <span className="oc-identity-name">{s.displayName}</span>
+                      <span className="oc-identity-name">{spaceDisp?.label ?? s.displayName}</span>
                       <span
                         className={
                           s.sharedAudienceMode === 'all_enabled_members'
@@ -607,7 +621,6 @@ export function SpacesAndGrantsTab({
                       <span>{t(`memory.audience.${s.sharedAudienceMode}`)}</span>
                       <span>· {t(`memory.writePolicy.${s.writePolicy}`)}</span>
                     </div>
-                    <div className="oc-mono-small">{s.spaceId}</div>
                   </button>
                 );
               })}
@@ -630,15 +643,16 @@ export function SpacesAndGrantsTab({
             </section>
           ) : (
             <>
-              <section className="oc-card" data-testid="space-detail-card">
+              <section
+                className="oc-card"
+                data-testid="space-detail-card"
+                data-space-id={selectedSpace.spaceId}
+              >
                 <div className="oc-card-header-row">
                   <div>
                     <h3 className="oc-section-title" data-testid="selected-space-name">
-                      {selectedSpace.displayName}
+                      {formatSpace(selectedSpace.spaceId)}
                     </h3>
-                    <div className="oc-mono-small" data-testid="selected-space-id">
-                      {selectedSpace.spaceId}
-                    </div>
                   </div>
                   <button type="button" className="oc-btn" onClick={() => void handleCopySpaceId()}>
                     {copiedSpaceId ? t('memory.spaces.copiedId') : t('memory.spaces.copyIdBtn')}
@@ -651,6 +665,17 @@ export function SpacesAndGrantsTab({
                   <span>· {t(`memory.writePolicy.${selectedSpace.writePolicy}`)}</span>
                   <span>· {t(`memory.sensitivity.${selectedSpace.sensitivityLevel}`)}</span>
                 </div>
+
+                <TechnicalDetails
+                  testId="space-tech-details"
+                  items={[
+                    {
+                      label: t('memory.tech.spaceId'),
+                      value: selectedSpace.spaceId,
+                      valueTestId: 'selected-space-id',
+                    },
+                  ]}
+                />
 
                 {selectedSpace.sharedAudienceMode === 'all_enabled_members' && (
                   <div className="oc-alert-warn">{t('memory.spaces.publicNotice')}</div>
@@ -702,11 +727,16 @@ export function SpacesAndGrantsTab({
                 ) : (
                   <div className="oc-cred-list" data-testid="space-grants-list">
                     {alignedGrants.map((g) => (
-                      <div key={g.grantId} className="oc-cred-item" data-testid={`grant-row-${g.principalId}`}>
+                      <div
+                        key={g.grantId}
+                        className="oc-cred-item"
+                        data-testid={`grant-row-${g.principalId}`}
+                        data-principal-id={g.principalId}
+                      >
                         <div className="oc-identity-row-top">
                           <div>
                             <strong>{formatPrincipal(g.principalId)}</strong>
-                            <div className="oc-mono-small">{g.principalId}</div>
+                            <div className="oc-meta-line">{formatUtc(g.grantedAtUtc)}</div>
                           </div>
                           <div className="oc-inline-actions">
                             <span
@@ -743,9 +773,15 @@ export function SpacesAndGrantsTab({
                             {g.canExport && <span className="oc-pill oc-pill-neutral">{t('memory.spaces.permExport')}</span>}
                           </div>
                         )}
-                        <div className="oc-mono-small">
-                          {g.grantId} · {formatUtc(g.grantedAtUtc)}
-                        </div>
+
+                        <TechnicalDetails
+                          compact
+                          testId={`grant-tech-details-${g.principalId}`}
+                          items={[
+                            { label: t('memory.tech.principalId'), value: g.principalId },
+                            { label: t('memory.tech.grantId'), value: g.grantId },
+                          ]}
+                        />
                       </div>
                     ))}
                   </div>
@@ -759,42 +795,58 @@ export function SpacesAndGrantsTab({
                   <p className="oc-muted">{t('memory.spaces.noAgentsHint')}</p>
                 )}
                 <form className="oc-form-full" onSubmit={(e) => void handleUpsertGrant(e)}>
-                  <div className="oc-form-grid-2">
-                    <label className="oc-field">
-                      <span className="oc-field-label">{t('memory.spaces.principalSelectLabel')}</span>
-                      <select
-                        className="oc-input"
-                        data-testid="grant-principal-select"
-                        disabled={busyAction !== null}
-                        value={grantForm.selectedPrincipalId}
-                        onChange={(e) =>
-                          setGrantForm((prev) => applyGrantDropdownPrincipal(prev, e.target.value))
+                  <label className="oc-field">
+                    <span className="oc-field-label">{t('memory.spaces.principalSelectLabel')}</span>
+                    <select
+                      className="oc-input"
+                      data-testid="grant-principal-select"
+                      disabled={busyAction !== null}
+                      value={grantForm.selectedPrincipalId}
+                      onChange={(e) => {
+                        setGrantForm((prev) => applyGrantDropdownPrincipal(prev, e.target.value));
+                        if (e.target.value) {
+                          setManualAdvancedOpen(false);
                         }
-                      >
-                        <option value="">--</option>
-                        {agentIdentities.map((a) => (
-                          <option key={a.principalId} value={a.principalId}>
-                            {a.displayName} ({a.principalId})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                      }}
+                    >
+                      <option value="">{t('memory.spaces.selectPrincipalPlaceholder')}</option>
+                      {agentIdentities.map((a) => (
+                        <option key={a.principalId} value={a.principalId}>
+                          {principalDisplayMap.get(a.principalId)?.label ?? a.displayName}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-                    <label className="oc-field">
-                      <span className="oc-field-label">{t('memory.spaces.principalManualLabel')}</span>
-                      <input
-                        type="text"
-                        className="oc-input"
-                        data-testid="grant-principal-manual-input"
-                        disabled={busyAction !== null}
-                        value={grantForm.manualPrincipalId}
-                        onChange={(e) =>
-                          setGrantForm((prev) => applyGrantManualPrincipal(prev, e.target.value))
-                        }
-                        placeholder="agt_..."
-                      />
-                    </label>
-                  </div>
+                  <details
+                    className="oc-tech-details"
+                    data-testid="grant-manual-advanced"
+                    open={manualAdvancedOpen || grantForm.manualPrincipalId.trim().length > 0}
+                    onToggle={(e) => {
+                      const isOpen = (e.currentTarget as HTMLDetailsElement).open;
+                      setManualAdvancedOpen(isOpen);
+                    }}
+                  >
+                    <summary className="oc-tech-summary">
+                      <span>{t('memory.spaces.advancedManualToggle')}</span>
+                    </summary>
+                    <div className="oc-tech-body">
+                      <label className="oc-field">
+                        <span className="oc-field-label">{t('memory.spaces.principalManualLabel')}</span>
+                        <input
+                          type="text"
+                          className="oc-input"
+                          data-testid="grant-principal-manual-input"
+                          disabled={busyAction !== null}
+                          value={grantForm.manualPrincipalId}
+                          onChange={(e) =>
+                            setGrantForm((prev) => applyGrantManualPrincipal(prev, e.target.value))
+                          }
+                          placeholder="agt_..."
+                        />
+                      </label>
+                    </div>
+                  </details>
 
                   {grantResolution.reason === 'ambiguous_principal' ? (
                     <div
@@ -812,20 +864,41 @@ export function SpacesAndGrantsTab({
                       data-principal-id={grantResolution.effectivePrincipalId}
                       data-principal-source={grantResolution.source}
                     >
-                      {t('memory.spaces.effectiveTargetLabel', {
-                        spaceName: selectedSpace.displayName,
-                        spaceId: selectedSpace.spaceId,
-                        principal: formatPrincipal(grantResolution.effectivePrincipalId),
-                        principalId: grantResolution.effectivePrincipalId,
-                        source:
-                          grantResolution.source === 'manual'
-                            ? t('memory.spaces.principalSourceManual')
-                            : t('memory.spaces.principalSourceSelect'),
-                      })}
+                      <div>
+                        {t('memory.spaces.effectiveTargetLabel', {
+                          spaceName: formatSpace(selectedSpace.spaceId),
+                          principal:
+                            grantResolution.source === 'manual' &&
+                            !principalDisplayMap.has(grantResolution.effectivePrincipalId)
+                              ? grantResolution.effectivePrincipalId
+                              : formatPrincipal(grantResolution.effectivePrincipalId),
+                          source:
+                            grantResolution.source === 'manual'
+                              ? t('memory.spaces.principalSourceManual')
+                              : t('memory.spaces.principalSourceSelect'),
+                        })}
+                      </div>
+                      {(spaceDisplayMap.get(selectedSpace.spaceId)?.isHomonym ||
+                        principalDisplayMap.get(grantResolution.effectivePrincipalId)?.isHomonym) && (
+                        <div className="oc-meta-line">{t('memory.spaces.homonymConfirmHint')}</div>
+                      )}
+                      <TechnicalDetails
+                        compact
+                        testId="grant-effective-tech-details"
+                        items={[
+                          { label: t('memory.tech.spaceId'), value: selectedSpace.spaceId },
+                          {
+                            label: t('memory.tech.principalId'),
+                            value: grantResolution.effectivePrincipalId,
+                          },
+                        ]}
+                      />
                     </div>
                   ) : (
                     <p className="oc-muted" data-testid="grant-effective-target-empty">
-                      {t('memory.spaces.effectiveTargetEmpty', { spaceName: selectedSpace.displayName })}
+                      {t('memory.spaces.effectiveTargetEmpty', {
+                        spaceName: formatSpace(selectedSpace.spaceId),
+                      })}
                     </p>
                   )}
 
@@ -960,7 +1033,7 @@ export function SpacesAndGrantsTab({
                         >
                           {agentIdentities.map((a) => (
                             <option key={a.principalId} value={a.principalId}>
-                              {a.displayName} ({a.principalId})
+                              {principalDisplayMap.get(a.principalId)?.label ?? a.displayName}
                             </option>
                           ))}
                         </select>

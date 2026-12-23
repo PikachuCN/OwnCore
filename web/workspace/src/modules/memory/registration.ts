@@ -1,5 +1,11 @@
 import { apiClient } from '../../shell/apiClient';
 import type { SystemCapabilitiesResponse } from '../../shell/contracts';
+import {
+  buildPrincipalDisplayMap,
+  buildSpaceDisplayMap,
+  formatPrincipalReference,
+  formatSpaceReference,
+} from '../../shell/displayLabels';
 import type {
   WorkspaceModuleOverviewSnapshot,
   WorkspaceModuleRegistration,
@@ -35,21 +41,25 @@ async function loadMemoryOverviewSnapshot(
       : Promise.resolve([]),
   ]);
 
-  const spaceNameMap = new Map(spaceList.map((s) => [s.spaceId, s.displayName]));
-  const identityNameMap = new Map(identityList.map((i) => [i.principalId, i.displayName]));
+  const locale = document.documentElement.lang === 'en-US' ? 'en-US' : 'zh-CN';
+  const principalMap = buildPrincipalDisplayMap(identityList, locale);
+  const spaceMap = buildSpaceDisplayMap(spaceList, principalMap, locale);
   const firstPending = pendingList && pendingList.length > 0 ? pendingList[0] : null;
 
-  const recentSpaces = spaceList.slice(0, 4).map((sp) => ({
-    id: sp.spaceId,
-    title: sp.displayName,
-    subtitle: sp.spaceId,
-    meta: sp.spaceKind,
-    routePath: capabilities.grantedCapabilities.includes('memory.space.manage')
-      ? '/memory/spaces'
-      : '/memory/current',
-    actionLabelKey: 'shell.openAction',
-    icon: 'memory' as const,
-  }));
+  const recentSpaces = spaceList.slice(0, 4).map((sp) => {
+    const disp = spaceMap.get(sp.spaceId);
+    return {
+      id: sp.spaceId,
+      title: disp?.label ?? sp.displayName,
+      subtitle: disp?.contextSummary ?? sp.spaceKind,
+      meta: sp.spaceKind,
+      routePath: capabilities.grantedCapabilities.includes('memory.space.manage')
+        ? '/memory/spaces'
+        : '/memory/current',
+      actionLabelKey: 'shell.openAction',
+      icon: 'memory' as const,
+    };
+  });
 
   return {
     pendingCount: pendingList ? pendingList.length : null,
@@ -57,7 +67,7 @@ async function loadMemoryOverviewSnapshot(
       ? {
           id: firstPending.proposalId,
           title: firstPending.statement,
-          subtitle: `${identityNameMap.get(firstPending.submittedByPrincipalId) ?? firstPending.submittedByPrincipalId} · ${spaceNameMap.get(firstPending.spaceId) ?? firstPending.spaceId}`,
+          subtitle: `${formatPrincipalReference(firstPending.submittedByPrincipalId, principalMap, locale)} · ${formatSpaceReference(firstPending.spaceId, spaceMap, locale)}`,
           routePath: '/memory/pending',
           actionLabelKey: 'shell.reviewAction',
           icon: 'inbox',

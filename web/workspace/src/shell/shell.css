@@ -62,12 +62,30 @@
   background: var(--oc-bg);
 }
 
-.oc-workbench-sidebar-collapsed {
-  grid-template-columns: minmax(0, 1fr);
+.oc-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(34, 45, 39, 0.26);
+  z-index: 45;
 }
 
-.oc-workbench-sidebar-collapsed .oc-sidebar {
-  display: none;
+@media (min-width: 1000px) {
+  .oc-drawer-backdrop {
+    display: none !important;
+  }
+
+  .oc-workbench-sidebar-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .oc-workbench-sidebar-collapsed .oc-sidebar {
+    display: none;
+  }
+}
+
+.oc-sidebar-hidden-focus {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .oc-sidebar {
@@ -75,6 +93,7 @@
   border-right: 1px solid var(--oc-sidebar-border);
   display: flex;
   flex-direction: column;
+  align-self: start;
   position: sticky;
   top: 0;
   height: 100vh;
@@ -1017,27 +1036,74 @@
   color: var(--oc-ink-secondary);
 }
 
+.oc-btn:focus-visible,
+.oc-subtab:focus-visible,
+.oc-tool-btn:focus-visible,
+.oc-icon-tool-btn:focus-visible,
+.oc-nav-link:focus-visible,
+.oc-nav-sublink:focus-visible,
+.oc-nav-chevron-btn:focus-visible,
+.oc-breadcrumb-link:focus-visible,
+.oc-text-link-btn:focus-visible,
+.oc-identity-row:focus-visible,
+.oc-mobile-tab:focus-visible,
+.oc-mobile-quick-tile:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(50, 96, 78, 0.24);
+}
+
+/* WS-05 统一原生表单控件（下拉、输入框、单选、复选、按钮与技术详情折叠框） */
 .oc-input,
 .oc-textarea {
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  padding: 9px 12px;
+  min-height: 40px;
+  padding: 8px 12px;
   border: 1px solid var(--oc-border-strong);
   border-radius: var(--oc-radius-sm);
   background: var(--oc-surface-warm);
   color: var(--oc-ink);
   font-size: 0.91rem;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
+  line-height: 1.45;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.oc-input:hover:not(:disabled),
+.oc-textarea:hover:not(:disabled) {
+  border-color: #9cb0a4;
+  background: var(--oc-surface);
 }
 
 select.oc-input {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%2332604e' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 15px 15px;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+select.oc-input:disabled {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%23919b94' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+}
+
+.oc-input:disabled,
+.oc-textarea:disabled {
+  background-color: var(--oc-surface-subtle);
+  color: var(--oc-ink-muted);
+  border-color: var(--oc-border);
+  cursor: not-allowed;
+  opacity: 0.85;
 }
 
 .oc-textarea {
   resize: vertical;
+  min-height: 76px;
   font-family: var(--oc-font-mono);
   font-size: 0.85rem;
 }
@@ -1049,10 +1115,26 @@ select.oc-input {
 }
 
 .oc-input:focus,
-.oc-textarea:focus {
-  outline: 2px solid var(--oc-accent-soft);
+.oc-textarea:focus,
+.oc-input:focus-visible,
+.oc-textarea:focus-visible {
+  outline: none;
   border-color: var(--oc-accent);
-  background: var(--oc-surface);
+  background-color: var(--oc-surface);
+  box-shadow: 0 0 0 3px rgba(50, 96, 78, 0.18);
+}
+
+.oc-input[aria-invalid="true"],
+.oc-textarea[aria-invalid="true"],
+.oc-input-error {
+  border-color: var(--oc-danger);
+  background-color: #fffafa;
+}
+
+.oc-input[aria-invalid="true"]:focus,
+.oc-textarea[aria-invalid="true"]:focus,
+.oc-input-error:focus {
+  box-shadow: 0 0 0 3px rgba(158, 61, 55, 0.16);
 }
 
 .oc-checkbox-group {
@@ -1063,14 +1145,206 @@ select.oc-input {
 
 .oc-checkbox-item {
   display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 11px;
+  align-items: flex-start;
+  gap: 9px;
+  min-height: 38px;
+  padding: 8px 12px;
   border: 1px solid var(--oc-border);
   border-radius: var(--oc-radius-sm);
   background: var(--oc-surface-warm);
-  font-size: 0.84rem;
+  font-size: 0.86rem;
+  color: var(--oc-ink);
   cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.oc-checkbox-item:hover {
+  border-color: #a4b7ab;
+  background: var(--oc-surface);
+}
+
+.oc-checkbox-item:has(input:checked) {
+  border-color: var(--oc-accent);
+  background: var(--oc-surface-sage);
+}
+
+.oc-checkbox-item:has(input:disabled) {
+  opacity: 0.64;
+  cursor: not-allowed;
+}
+
+.oc-checkbox-item input[type="checkbox"],
+.oc-checkbox-item input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0 0;
+  flex-shrink: 0;
+  border: 1.5px solid #9eaaa2;
+  background-color: var(--oc-surface);
+  cursor: inherit;
+  display: inline-grid;
+  place-content: center;
+  transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.oc-checkbox-item input[type="checkbox"] {
+  border-radius: 5px;
+}
+
+.oc-checkbox-item input[type="radio"] {
+  border-radius: 999px;
+}
+
+.oc-checkbox-item input[type="checkbox"]:checked {
+  background-color: var(--oc-accent);
+  border-color: var(--oc-accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.3 6.2l2.4 2.4 5-5.2'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.oc-checkbox-item input[type="radio"]:checked {
+  border-color: var(--oc-accent);
+  border-width: 5px;
+  background-color: #ffffff;
+}
+
+.oc-checkbox-item input[type="checkbox"]:focus-visible,
+.oc-checkbox-item input[type="radio"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(50, 96, 78, 0.22);
+}
+
+.oc-cap-option-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.oc-cap-option-title {
+  font-weight: 600;
+  color: var(--oc-ink-strong);
+  line-height: 1.38;
+}
+
+.oc-cap-option-sub {
+  font-size: 0.78rem;
+  color: var(--oc-ink-secondary);
+  line-height: 1.35;
+}
+
+/* WS-05 技术详情与高级手填折叠区 */
+.oc-tech-details {
+  margin-top: var(--oc-space-2);
+  border: 1px solid var(--oc-border);
+  border-radius: var(--oc-radius-sm);
+  background: var(--oc-surface-warm);
+}
+
+.oc-tech-details-compact {
+  margin-top: 6px;
+}
+
+.oc-tech-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 7px 12px;
+  font-size: 0.81rem;
+  font-weight: 500;
+  color: var(--oc-ink-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  user-select: none;
+  border-radius: var(--oc-radius-sm);
+}
+
+.oc-tech-summary::-webkit-details-marker {
+  display: none;
+}
+
+.oc-tech-summary::after {
+  content: '›';
+  font-size: 0.95rem;
+  color: var(--oc-ink-muted);
+  transition: transform 0.15s ease;
+}
+
+.oc-tech-details[open] > .oc-tech-summary::after {
+  transform: rotate(90deg);
+}
+
+.oc-tech-summary:hover {
+  color: var(--oc-accent);
+  background: var(--oc-surface-subtle);
+}
+
+.oc-tech-summary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(50, 96, 78, 0.2);
+}
+
+.oc-tech-body {
+  padding: 8px 12px 10px 12px;
+  border-top: 1px solid var(--oc-divider-color);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oc-tech-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.79rem;
+}
+
+.oc-tech-key {
+  color: var(--oc-ink-muted);
+  font-weight: 500;
+}
+
+.oc-tech-val-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.oc-tech-code {
+  font-family: var(--oc-font-mono);
+  font-size: 0.77rem;
+  color: var(--oc-ink);
+  background: var(--oc-surface);
+  border: 1px solid var(--oc-border);
+  padding: 2px 6px;
+  border-radius: 5px;
+  word-break: break-all;
+}
+
+.oc-tech-copy-btn {
+  appearance: none;
+  border: 1px solid var(--oc-border-strong);
+  background: var(--oc-surface);
+  color: var(--oc-accent);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.oc-tech-copy-btn:hover {
+  background: var(--oc-surface-sage);
+  border-color: var(--oc-accent);
 }
 
 .oc-inline-actions {
@@ -1566,13 +1840,6 @@ select.oc-input {
     display: inline;
   }
 
-  .oc-drawer-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(34, 45, 39, 0.26);
-    z-index: 45;
-  }
-
   .oc-sidebar {
     position: fixed;
     top: 0;
@@ -1582,13 +1849,15 @@ select.oc-input {
     max-width: 82vw;
     height: 100vh;
     transform: translateX(-104%);
-    transition: transform 0.2s ease;
+    visibility: hidden;
+    transition: transform 0.16s ease;
     pointer-events: none;
     z-index: 50;
   }
 
   .oc-sidebar-drawer-open {
     transform: translateX(0);
+    visibility: visible;
     pointer-events: auto;
     box-shadow: var(--oc-shadow-drawer);
   }
