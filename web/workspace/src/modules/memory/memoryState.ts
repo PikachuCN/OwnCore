@@ -8,11 +8,36 @@ import type {
   ProposalFullReviewResponse,
   ProposalQueueItemDto,
   RevisionChangeKind,
+  SpaceGrantViewDto,
   TimePrecision,
   MemoryPreviewAsPrincipalResponse,
 } from '../../shell/contracts';
 
 export type MemoryTab = 'pending' | 'current' | 'spaces';
+
+export interface SpaceFocusRequest {
+  readonly spaceId: string;
+  readonly nonce: number;
+}
+
+export interface BoundSpaceGrantsState {
+  readonly spaceId: string;
+  readonly grants: readonly SpaceGrantViewDto[];
+}
+
+export type BoundSpaceVerifyResult =
+  | {
+      readonly kind: 'allowed';
+      readonly spaceId: string;
+      readonly principalId: string;
+      readonly count: number;
+    }
+  | {
+      readonly kind: 'denied';
+      readonly spaceId: string;
+      readonly principalId: string;
+      readonly code: string;
+    };
 
 export interface ProposalReviewDraft {
   readonly proposalId: string;
@@ -308,6 +333,81 @@ export interface SourcePresentation {
   readonly safeExcerpt: string | null;
   readonly safeLocatorLabel: string | null;
   readonly shareMode: ExcerptShareMode;
+}
+
+export interface BoundProposalActionGuardInput {
+  readonly selectedProposalId: string | null;
+  readonly selectedProposalStatus: string | null;
+  readonly loadingDetail: boolean;
+  readonly fullReviewProposalId: string | null;
+  readonly fullReviewTicketId: string | null;
+  readonly draftProposalId: string | null;
+  readonly activeActionProposalId: string | null;
+}
+
+export interface BoundProposalActionEligibility {
+  readonly isDetailAligned: boolean;
+  readonly canPreview: boolean;
+  readonly canApprove: boolean;
+  readonly canReject: boolean;
+}
+
+/**
+ * R10-01 强不变量：选中提议、full-review 票据、编辑草稿三者 ID 必须完全一致且未处于加载或在途提交状态，
+ * 才允许执行预览、批准或否决，彻底杜绝跨提议串条写入错误正文。
+ */
+export function evaluateProposalActionEligibility(
+  input: BoundProposalActionGuardInput,
+): BoundProposalActionEligibility {
+  const hasSelected = Boolean(input.selectedProposalId) && input.selectedProposalStatus === 'pending';
+  const busy = input.activeActionProposalId !== null;
+  const draftAligned = hasSelected && input.draftProposalId === input.selectedProposalId;
+  const fullReviewAligned =
+    hasSelected &&
+    input.fullReviewProposalId === input.selectedProposalId &&
+    Boolean(input.fullReviewTicketId);
+  const isDetailAligned = !input.loadingDetail && draftAligned && fullReviewAligned;
+
+  return {
+    isDetailAligned,
+    canPreview: isDetailAligned && !busy,
+    canApprove: isDetailAligned && !busy,
+    canReject: !input.loadingDetail && draftAligned && fullReviewAligned && !busy,
+  };
+}
+
+/**
+ * R10-02 强不变量：授权列表必须与当前选中的 spaceId 完全一致且不在加载中，
+ * 未对齐时禁止展示旧行或触发撤销操作。
+ */
+export function isSpaceGrantsAligned(
+  selectedSpaceId: string | null,
+  grantsState: BoundSpaceGrantsState | null,
+  loadingGrants: boolean,
+): boolean {
+  return (
+    Boolean(selectedSpaceId) &&
+    !loadingGrants &&
+    grantsState !== null &&
+    grantsState.spaceId === selectedSpaceId
+  );
+}
+
+/**
+ * R10-02 强不变量：空间权限验证结果必须同时匹配当前 spaceId 与 verifyPrincipalId。
+ */
+export function isSpaceVerifyResultAligned(
+  result: BoundSpaceVerifyResult | null,
+  selectedSpaceId: string | null,
+  verifyPrincipalId: string,
+): boolean {
+  return (
+    result !== null &&
+    Boolean(selectedSpaceId) &&
+    Boolean(verifyPrincipalId) &&
+    result.spaceId === selectedSpaceId &&
+    result.principalId === verifyPrincipalId
+  );
 }
 
 /**

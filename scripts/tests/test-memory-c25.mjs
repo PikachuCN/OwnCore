@@ -342,6 +342,79 @@ await test('状态机：撤权清理旧详情（常规撤权清空预览/留痕/
   assert.equal(afterSelfLoss.proposalDraft, null);
 });
 
+await test('状态机：R10-01/R10-02 跨提议与跨空间/主体对齐门禁（不对齐或加载中严禁预览/批准/否决/撤销/显示）', () => {
+  const aligned = stateMod.evaluateProposalActionEligibility({
+    selectedProposalId: 'prop_2',
+    selectedProposalStatus: 'pending',
+    loadingDetail: false,
+    fullReviewProposalId: 'prop_2',
+    fullReviewTicketId: 'revt_2',
+    draftProposalId: 'prop_2',
+    activeActionProposalId: null,
+  });
+  assert.equal(aligned.isDetailAligned, true);
+  assert.equal(aligned.canPreview, true);
+  assert.equal(aligned.canApprove, true);
+  assert.equal(aligned.canReject, true);
+
+  const mismatchedTicket = stateMod.evaluateProposalActionEligibility({
+    selectedProposalId: 'prop_2',
+    selectedProposalStatus: 'pending',
+    loadingDetail: false,
+    fullReviewProposalId: 'prop_1',
+    fullReviewTicketId: 'revt_1',
+    draftProposalId: 'prop_2',
+    activeActionProposalId: null,
+  });
+  assert.equal(mismatchedTicket.isDetailAligned, false);
+  assert.equal(mismatchedTicket.canPreview, false);
+  assert.equal(mismatchedTicket.canApprove, false);
+  assert.equal(mismatchedTicket.canReject, false);
+
+  const mismatchedDraft = stateMod.evaluateProposalActionEligibility({
+    selectedProposalId: 'prop_2',
+    selectedProposalStatus: 'pending',
+    loadingDetail: false,
+    fullReviewProposalId: 'prop_2',
+    fullReviewTicketId: 'revt_2',
+    draftProposalId: 'prop_1',
+    activeActionProposalId: null,
+  });
+  assert.equal(mismatchedDraft.isDetailAligned, false);
+  assert.equal(mismatchedDraft.canApprove, false);
+
+  const whileLoading = stateMod.evaluateProposalActionEligibility({
+    selectedProposalId: 'prop_2',
+    selectedProposalStatus: 'pending',
+    loadingDetail: true,
+    fullReviewProposalId: 'prop_2',
+    fullReviewTicketId: 'revt_2',
+    draftProposalId: 'prop_2',
+    activeActionProposalId: null,
+  });
+  assert.equal(whileLoading.canPreview, false);
+  assert.equal(whileLoading.canApprove, false);
+  assert.equal(whileLoading.canReject, false);
+
+  assert.equal(
+    stateMod.isSpaceGrantsAligned('spc_orion', { spaceId: 'spc_apollo', grants: [] }, false),
+    false,
+  );
+  assert.equal(
+    stateMod.isSpaceGrantsAligned('spc_orion', { spaceId: 'spc_orion', grants: [] }, true),
+    false,
+  );
+  assert.equal(
+    stateMod.isSpaceGrantsAligned('spc_orion', { spaceId: 'spc_orion', grants: [] }, false),
+    true,
+  );
+
+  const verifyForA = { kind: 'allowed', spaceId: 'spc_apollo', principalId: 'agt_a', count: 1 };
+  assert.equal(stateMod.isSpaceVerifyResultAligned(verifyForA, 'spc_apollo', 'agt_a'), true);
+  assert.equal(stateMod.isSpaceVerifyResultAligned(verifyForA, 'spc_apollo', 'agt_b'), false);
+  assert.equal(stateMod.isSpaceVerifyResultAligned(verifyForA, 'spc_orion', 'agt_a'), false);
+});
+
 await test('状态机：来源可见性不变量（restricted / deleted 绝不暴露摘录或定位标签）与双语字典键完全对齐', async () => {
   const restricted = stateMod.resolveSourcePresentation({
     sourceId: 'src_1',

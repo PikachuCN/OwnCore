@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { OwnCoreApiError } from '../../../shell/apiClient';
 import type {
   HostIdentityItemDto,
@@ -13,6 +13,25 @@ interface PrincipalPreviewSectionProps {
   readonly agentIdentities: readonly HostIdentityItemDto[];
   readonly revocationEpoch: number;
   readonly onError: (detail: string) => void;
+}
+
+interface BoundPreviewState {
+  readonly memoryId: string;
+  readonly principalId: string;
+  readonly credentialId: string;
+  readonly data: MemoryPreviewAsPrincipalResponse;
+}
+
+interface BoundPreviewErrorState {
+  readonly memoryId: string;
+  readonly principalId: string;
+  readonly credentialId: string;
+  readonly message: string;
+}
+
+interface BoundRecallLogsState {
+  readonly memoryId: string;
+  readonly logs: readonly MemoryRecallLogQueryEntryDto[];
 }
 
 function formatUtc(iso: string | null | undefined): string {
@@ -36,6 +55,10 @@ function formatError(err: unknown): string {
   return String(err);
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
 export function PrincipalPreviewSection({
   memoryId,
   agentIdentities,
@@ -46,61 +69,179 @@ export function PrincipalPreviewSection({
 
   const [principalId, setPrincipalId] = useState('');
   const [credentialId, setCredentialId] = useState('');
-  const [previewResult, setPreviewResult] = useState<MemoryPreviewAsPrincipalResponse | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
-  const [recallLogs, setRecallLogs] = useState<readonly MemoryRecallLogQueryEntryDto[] | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [previewState, setPreviewState] = useState<BoundPreviewState | null>(null);
+  const [previewErrorState, setPreviewErrorState] = useState<BoundPreviewErrorState | null>(null);
+  const [logsState, setLogsState] = useState<BoundRecallLogsState | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+
+  const memoryIdRef = useRef(memoryId);
+  memoryIdRef.current = memoryId;
+  const principalIdRef = useRef(principalId);
+  principalIdRef.current = principalId;
+  const credentialIdRef = useRef(credentialId);
+  credentialIdRef.current = credentialId;
+
+  const previewReqGenRef = useRef(0);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const logsReqGenRef = useRef(0);
+  const logsAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      previewAbortRef.current?.abort();
+      logsAbortRef.current?.abort();
+    };
+  }, []);
+
+  const invalidatePreview = useCallback(() => {
+    previewReqGenRef.current += 1;
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    setPreviewState(null);
+    setPreviewErrorState(null);
+    setLoadingPreview(false);
+  }, []);
+
+  const invalidateLogs = useCallback(() => {
+    logsReqGenRef.current += 1;
+    logsAbortRef.current?.abort();
+    logsAbortRef.current = null;
+    setLogsState(null);
+    setLoadingLogs(false);
+  }, []);
 
   useEffect(() => {
     if (!principalId && agentIdentities.length > 0) {
-      setPrincipalId(agentIdentities[0]?.principalId ?? '');
+      const first = agentIdentities[0]?.principalId ?? '';
+      principalIdRef.current = first;
+      setPrincipalId(first);
     }
   }, [agentIdentities, principalId]);
 
-  // 切换记忆或发生撤权后立即清空旧模拟预览与留痕缓存
+  // 切换记忆或发生撤权后立即作废在途请求并清空旧模拟预览与留痕缓存
   useEffect(() => {
-    setPreviewResult(null);
-    setPreviewError(null);
-    setRecallLogs(null);
-  }, [memoryId, revocationEpoch]);
+    invalidatePreview();
+    invalidateLogs();
+  }, [memoryId, revocationEpoch, invalidatePreview, invalidateLogs]);
 
   const selectedAgent = useMemo(
     () => agentIdentities.find((a) => a.principalId === principalId) ?? null,
     [agentIdentities, principalId],
   );
 
+  const alignedPreviewResult =
+    previewState &&
+    previewState.memoryId === memoryId &&
+    previewState.principalId === principalId &&
+    previewState.credentialId === credentialId
+      ? previewState.data
+      : null;
+
+  const alignedPreviewError =
+    previewErrorState &&
+    previewErrorState.memoryId === memoryId &&
+    previewErrorState.principalId === principalId &&
+    previewErrorState.credentialId === credentialId
+      ? previewErrorState.message
+      : null;
+
+  const alignedRecallLogs =
+    logsState && logsState.memoryId === memoryId ? logsState.logs : null;
+
   async function handleRunPreview(): Promise<void> {
     if (!principalId) {
       return;
     }
-    setBusy('preview');
-    setPreviewError(null);
-    setPreviewResult(null);
+    const targetMemoryId = memoryId;
+    const targetPrincipalId = principalId;
+    const targetCredentialId = credentialId;
+    const gen = ++previewReqGenRef.current;
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+
+    setLoadingPreview(true);
+    setPreviewErrorState(null);
+    setPreviewState(null);
     try {
-      const res = await memoryApi.previewAsPrincipal({
-        targetPrincipalId: principalId,
-        targetCredentialId: credentialId || null,
-        memoryId,
-        includeSourceRefs: true,
-        limit: 10,
+      const res = await memoryApi.previewAsPrincipal(
+        {
+          targetPrincipalId,
+          targetCredentialId: targetCredentialId || null,
+          memoryId: targetMemoryId,
+          includeSourceRefs: true,
+          limit: 10,
+        },
+        controller.signal,
+      );
+      if (
+        gen !== previewReqGenRef.current ||
+        memoryIdRef.current !== targetMemoryId ||
+        principalIdRef.current !== targetPrincipalId ||
+        credentialIdRef.current !== targetCredentialId ||
+        res.targetPrincipalId !== targetPrincipalId
+      ) {
+        return;
+      }
+      setPreviewState({
+        memoryId: targetMemoryId,
+        principalId: targetPrincipalId,
+        credentialId: targetCredentialId,
+        data: res,
       });
-      setPreviewResult(res);
     } catch (err) {
-      setPreviewError(formatError(err));
+      if (
+        gen !== previewReqGenRef.current ||
+        memoryIdRef.current !== targetMemoryId ||
+        principalIdRef.current !== targetPrincipalId ||
+        credentialIdRef.current !== targetCredentialId ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      setPreviewErrorState({
+        memoryId: targetMemoryId,
+        principalId: targetPrincipalId,
+        credentialId: targetCredentialId,
+        message: formatError(err),
+      });
     } finally {
-      setBusy(null);
+      if (
+        gen === previewReqGenRef.current &&
+        memoryIdRef.current === targetMemoryId &&
+        principalIdRef.current === targetPrincipalId &&
+        credentialIdRef.current === targetCredentialId
+      ) {
+        setLoadingPreview(false);
+      }
     }
   }
 
   async function handleLoadLogs(): Promise<void> {
-    setBusy('logs');
+    const targetMemoryId = memoryId;
+    const gen = ++logsReqGenRef.current;
+    logsAbortRef.current?.abort();
+    const controller = new AbortController();
+    logsAbortRef.current = controller;
+
+    setLoadingLogs(true);
+    setLogsState(null);
     try {
-      const logs = await memoryApi.listRecallLogs({ memoryId, limit: 20 });
-      setRecallLogs(logs);
+      const logs = await memoryApi.listRecallLogs({ memoryId: targetMemoryId, limit: 20 }, controller.signal);
+      if (gen !== logsReqGenRef.current || memoryIdRef.current !== targetMemoryId) {
+        return;
+      }
+      setLogsState({ memoryId: targetMemoryId, logs });
     } catch (err) {
+      if (gen !== logsReqGenRef.current || memoryIdRef.current !== targetMemoryId || isAbortError(err)) {
+        return;
+      }
       onError(formatError(err));
     } finally {
-      setBusy(null);
+      if (gen === logsReqGenRef.current && memoryIdRef.current === targetMemoryId) {
+        setLoadingLogs(false);
+      }
     }
   }
 
@@ -121,10 +262,12 @@ export function PrincipalPreviewSection({
                 data-testid="preview-principal-select"
                 value={principalId}
                 onChange={(e) => {
-                  setPrincipalId(e.target.value);
+                  const nextPrincipal = e.target.value;
+                  principalIdRef.current = nextPrincipal;
+                  credentialIdRef.current = '';
+                  setPrincipalId(nextPrincipal);
                   setCredentialId('');
-                  setPreviewResult(null);
-                  setPreviewError(null);
+                  invalidatePreview();
                 }}
               >
                 {agentIdentities.map((a) => (
@@ -139,10 +282,13 @@ export function PrincipalPreviewSection({
               <span className="oc-field-label">{t('memory.current.previewSelectCred')}</span>
               <select
                 className="oc-input"
+                data-testid="preview-credential-select"
                 value={credentialId}
                 onChange={(e) => {
-                  setCredentialId(e.target.value);
-                  setPreviewResult(null);
+                  const nextCred = e.target.value;
+                  credentialIdRef.current = nextCred;
+                  setCredentialId(nextCred);
+                  invalidatePreview();
                 }}
               >
                 <option value="">{t('memory.current.previewCredCeiling')}</option>
@@ -162,32 +308,41 @@ export function PrincipalPreviewSection({
               type="button"
               className="oc-btn oc-btn-primary"
               data-testid="run-principal-preview-btn"
-              disabled={busy !== null || !principalId}
+              disabled={loadingPreview || !principalId}
               onClick={() => void handleRunPreview()}
             >
-              {busy === 'preview' ? t('memory.current.previewLoading') : t('memory.current.previewBtn')}
+              {loadingPreview ? t('memory.current.previewLoading') : t('memory.current.previewBtn')}
             </button>
           </div>
 
-          {previewError && <div className="oc-alert-error">{previewError}</div>}
+          {alignedPreviewError && (
+            <div className="oc-alert-error" role="alert" data-testid="principal-preview-error">
+              {alignedPreviewError}
+            </div>
+          )}
 
-          {previewResult && (
-            <div className="oc-detail-section oc-mt-4" data-testid="principal-preview-result">
+          {alignedPreviewResult && (
+            <div
+              className="oc-detail-section oc-mt-4"
+              data-testid="principal-preview-result"
+              data-memory-id={memoryId}
+              data-principal-id={alignedPreviewResult.targetPrincipalId}
+            >
               <div className="oc-meta-line">
                 {t('memory.current.previewScopeLabel', {
-                  principal: previewResult.targetPrincipalId,
-                  scope: previewResult.resolvedCredentialLabel ?? previewResult.previewScopeKind,
+                  principal: alignedPreviewResult.targetPrincipalId,
+                  scope: alignedPreviewResult.resolvedCredentialLabel ?? alignedPreviewResult.previewScopeKind,
                 })}
               </div>
-              {previewResult.items.length > 0 ? (
+              {alignedPreviewResult.items.length > 0 ? (
                 <>
-                  <span className="oc-pill oc-pill-success">
+                  <span className="oc-pill oc-pill-success" data-testid="principal-preview-visible-badge">
                     {t('memory.current.previewVisibleBadge', {
-                      rev: previewResult.items[0]?.revision ?? 0,
+                      rev: alignedPreviewResult.items[0]?.revision ?? 0,
                     })}
                   </span>
-                  <div className="oc-statement-box">{previewResult.items[0]?.statement}</div>
-                  {(previewResult.items[0]?.sources ?? []).map((src) => (
+                  <div className="oc-statement-box">{alignedPreviewResult.items[0]?.statement}</div>
+                  {(alignedPreviewResult.items[0]?.sources ?? []).map((src) => (
                     <div key={src.sourceId} className="oc-meta-line">
                       <code>{src.sourceId}</code>: {t(`memory.sourceAvail.${src.availability}`)} (
                       {t(`memory.shareMode.${src.excerptShareMode}`)})
@@ -196,7 +351,7 @@ export function PrincipalPreviewSection({
                 </>
               ) : (
                 <>
-                  <span className="oc-pill oc-pill-warn">
+                  <span className="oc-pill oc-pill-warn" data-testid="principal-preview-invisible-badge">
                     {t('memory.current.previewInvisibleBadge')}
                   </span>
                   <p className="oc-muted">{t('memory.current.previewInvisibleExplain')}</p>
@@ -215,17 +370,19 @@ export function PrincipalPreviewSection({
           type="button"
           className="oc-btn"
           data-testid="load-recall-logs-btn"
-          disabled={busy !== null}
+          disabled={loadingLogs}
           onClick={() => void handleLoadLogs()}
         >
           {t('memory.current.loadRecallLogsBtn')}
         </button>
       </div>
-      {recallLogs !== null &&
-        (recallLogs.length === 0 ? (
-          <p className="oc-muted oc-mt-4">{t('memory.current.recallLogsEmpty')}</p>
+      {alignedRecallLogs !== null &&
+        (alignedRecallLogs.length === 0 ? (
+          <p className="oc-muted oc-mt-4" data-testid="recall-logs-empty">
+            {t('memory.current.recallLogsEmpty')}
+          </p>
         ) : (
-          <table className="oc-log-table" data-testid="recall-logs-table">
+          <table className="oc-log-table" data-testid="recall-logs-table" data-memory-id={memoryId}>
             <thead>
               <tr>
                 <th>UTC</th>
@@ -237,7 +394,7 @@ export function PrincipalPreviewSection({
               </tr>
             </thead>
             <tbody>
-              {recallLogs.map((entry) => (
+              {alignedRecallLogs.map((entry) => (
                 <tr key={entry.log.logId}>
                   <td>{formatUtc(entry.log.calledAtUtc)}</td>
                   <td>{entry.log.principalId}</td>

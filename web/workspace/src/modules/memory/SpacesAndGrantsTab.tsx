@@ -10,19 +10,23 @@ import type {
 import { useI18n } from '../../shell/i18n';
 import { CreateSpaceCard } from './components/CreateSpaceCard';
 import { memoryApi } from './memoryApi';
-import { isAccessRevocationStatus } from './memoryState';
+import {
+  isAccessRevocationStatus,
+  isSpaceGrantsAligned,
+  isSpaceVerifyResultAligned,
+  type BoundSpaceGrantsState,
+  type BoundSpaceVerifyResult,
+  type SpaceFocusRequest,
+} from './memoryState';
 
 interface SpacesAndGrantsTabProps {
   readonly spaces: readonly MemorySpaceViewDto[];
   readonly identities: readonly HostIdentityItemDto[];
-  readonly initialSelectedSpaceId: string | null;
+  readonly pendingSpaceFocus: SpaceFocusRequest | null;
+  readonly onConsumeSpaceFocus: (nonce: number) => void;
   readonly onSpacesChanged: () => Promise<void>;
   readonly onGrantMutated: (spaceId: string, principalId: string) => void;
 }
-
-type VerifyResultState =
-  | { readonly kind: 'allowed'; readonly count: number; readonly principalId: string }
-  | { readonly kind: 'denied'; readonly code: string; readonly principalId: string };
 
 function formatUtc(iso: string | null | undefined): string {
   if (!iso) {
@@ -45,10 +49,15 @@ function formatError(err: unknown): string {
   return String(err);
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
 export function SpacesAndGrantsTab({
   spaces,
   identities,
-  initialSelectedSpaceId,
+  pendingSpaceFocus,
+  onConsumeSpaceFocus,
   onSpacesChanged,
   onGrantMutated,
 }: SpacesAndGrantsTabProps): React.JSX.Element {
@@ -56,11 +65,17 @@ export function SpacesAndGrantsTab({
   const tRef = useRef(t);
   tRef.current = t;
 
-  const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(
-    initialSelectedSpaceId ?? spaces[0]?.spaceId ?? null,
-  );
-  const [grants, setGrants] = useState<readonly SpaceGrantViewDto[]>([]);
+  const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(() => {
+    if (pendingSpaceFocus && spaces.some((s) => s.spaceId === pendingSpaceFocus.spaceId)) {
+      return pendingSpaceFocus.spaceId;
+    }
+    return spaces[0]?.spaceId ?? null;
+  });
+
+  // R10-02：授权明细与验证结果严格绑定 spaceId / principalId 与请求代次，杜绝跨对象串显示
+  const [grantsState, setGrantsState] = useState<BoundSpaceGrantsState | null>(null);
   const [loadingGrants, setLoadingGrants] = useState(false);
+  const [grantsError, setGrantsError] = useState<string | null>(null);
   const [copiedSpaceId, setCopiedSpaceId] = useState(false);
   const [editWritePolicy, setEditWritePolicy] = useState<SpaceWritePolicy>('manual_review');
 
@@ -74,11 +89,34 @@ export function SpacesAndGrantsTab({
   const [canExport, setCanExport] = useState(false);
 
   const [verifyPrincipalId, setVerifyPrincipalId] = useState('');
-  const [verifyResult, setVerifyResult] = useState<VerifyResultState | null>(null);
+  const [verifyResult, setVerifyResult] = useState<BoundSpaceVerifyResult | null>(null);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [verifyingAccess, setVerifyingAccess] = useState(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const selectedSpaceIdRef = useRef<string | null>(selectedSpaceId);
+  selectedSpaceIdRef.current = selectedSpaceId;
+  const verifyPrincipalIdRef = useRef<string>(verifyPrincipalId);
+  verifyPrincipalIdRef.current = verifyPrincipalId;
+
+  const consumedFocusNonceRef = useRef<number | null>(null);
+  const grantsReqGenRef = useRef(0);
+  const grantsAbortRef = useRef<AbortController | null>(null);
+  const verifyReqGenRef = useRef(0);
+  const verifyAbortRef = useRef<AbortController | null>(null);
+  const mutationReqGenRef = useRef(0);
+  const mutationAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      grantsAbortRef.current?.abort();
+      verifyAbortRef.current?.abort();
+      mutationAbortRef.current?.abort();
+    };
+  }, []);
 
   const agentIdentities = useMemo(
     () => identities.filter((i) => i.principalKind === 'Agent'),
@@ -93,20 +131,84 @@ export function SpacesAndGrantsTab({
     return map;
   }, [identities]);
 
+  const invalidateVerifyRequest = useCallback(() => {
+    verifyReqGenRef.current += 1;
+    verifyAbortRef.current?.abort();
+    verifyAbortRef.current = null;
+    setVerifyResult(null);
+    setVerifyError(null);
+    setVerifyingAccess(false);
+  }, []);
+
+  const selectSpace = useCallback(
+    (nextSpaceId: string | null) => {
+      grantsReqGenRef.current += 1;
+      grantsAbortRef.current?.abort();
+      grantsAbortRef.current = null;
+      mutationReqGenRef.current += 1;
+      mutationAbortRef.current?.abort();
+      mutationAbortRef.current = null;
+      invalidateVerifyRequest();
+
+      setGrantsState(null);
+      setLoadingGrants(false);
+      setGrantsError(null);
+      setBusyAction(null);
+      setCopiedSpaceId(false);
+      setStatusBanner(null);
+      setErrorBanner(null);
+      selectedSpaceIdRef.current = nextSpaceId;
+      setSelectedSpaceId(nextSpaceId);
+    },
+    [invalidateVerifyRequest],
+  );
+
+  // R10-03：一次性消费初始定位意图，绝不依赖 selectedSpaceId，避免手动切换后弹回原空间
   useEffect(() => {
-    if (initialSelectedSpaceId && spaces.some((s) => s.spaceId === initialSelectedSpaceId)) {
-      setSelectedSpaceId(initialSelectedSpaceId);
-    } else if (!selectedSpaceId && spaces.length > 0) {
-      setSelectedSpaceId(spaces[0]?.spaceId ?? null);
+    if (!pendingSpaceFocus) {
+      return;
     }
-  }, [initialSelectedSpaceId, spaces, selectedSpaceId]);
+    if (consumedFocusNonceRef.current === pendingSpaceFocus.nonce) {
+      return;
+    }
+    if (spaces.length === 0) {
+      return;
+    }
+    consumedFocusNonceRef.current = pendingSpaceFocus.nonce;
+    if (
+      spaces.some((s) => s.spaceId === pendingSpaceFocus.spaceId) &&
+      selectedSpaceIdRef.current !== pendingSpaceFocus.spaceId
+    ) {
+      selectSpace(pendingSpaceFocus.spaceId);
+    }
+    onConsumeSpaceFocus(pendingSpaceFocus.nonce);
+  }, [pendingSpaceFocus, spaces, onConsumeSpaceFocus, selectSpace]);
+
+  // 仅在无选中项或选中空间已从列表移除时补选首项
+  useEffect(() => {
+    if (spaces.length === 0) {
+      return;
+    }
+    if (
+      pendingSpaceFocus &&
+      consumedFocusNonceRef.current !== pendingSpaceFocus.nonce &&
+      spaces.some((s) => s.spaceId === pendingSpaceFocus.spaceId)
+    ) {
+      return;
+    }
+    if (!selectedSpaceId || !spaces.some((s) => s.spaceId === selectedSpaceId)) {
+      selectSpace(spaces[0]?.spaceId ?? null);
+    }
+  }, [spaces, selectedSpaceId, pendingSpaceFocus, selectSpace]);
 
   useEffect(() => {
     if (!grantPrincipalId && agentIdentities.length > 0) {
       setGrantPrincipalId(agentIdentities[0]?.principalId ?? '');
     }
     if (!verifyPrincipalId && agentIdentities.length > 0) {
-      setVerifyPrincipalId(agentIdentities[0]?.principalId ?? '');
+      const firstId = agentIdentities[0]?.principalId ?? '';
+      verifyPrincipalIdRef.current = firstId;
+      setVerifyPrincipalId(firstId);
     }
   }, [agentIdentities, grantPrincipalId, verifyPrincipalId]);
 
@@ -122,33 +224,76 @@ export function SpacesAndGrantsTab({
   }, [selectedSpace]);
 
   const loadGrants = useCallback(async (spaceId: string) => {
+    const gen = ++grantsReqGenRef.current;
+    grantsAbortRef.current?.abort();
+    const controller = new AbortController();
+    grantsAbortRef.current = controller;
+
+    // 切换或重载先清空旧授权行，杜绝旧空间授权短暂残留或误点撤销
+    setGrantsState(null);
+    setGrantsError(null);
     setLoadingGrants(true);
-    setErrorBanner(null);
     try {
-      const list = await memoryApi.listSpaceGrants(spaceId);
-      setGrants(list);
+      const list = await memoryApi.listSpaceGrants(spaceId, controller.signal);
+      if (gen !== grantsReqGenRef.current || selectedSpaceIdRef.current !== spaceId) {
+        return;
+      }
+      if (list.some((g) => g.spaceId !== spaceId)) {
+        return;
+      }
+      setGrantsState({ spaceId, grants: list });
     } catch (err) {
+      if (
+        gen !== grantsReqGenRef.current ||
+        selectedSpaceIdRef.current !== spaceId ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      setGrantsState(null);
       if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
-        setGrants([]);
         setVerifyResult(null);
-        setErrorBanner(tRef.current('memory.accessClearedNotice'));
+        setGrantsError(tRef.current('memory.accessClearedNotice'));
       } else {
-        setErrorBanner(tRef.current('memory.loadFailed', { detail: formatError(err) }));
+        setGrantsError(tRef.current('memory.loadFailed', { detail: formatError(err) }));
       }
     } finally {
-      setLoadingGrants(false);
+      if (gen === grantsReqGenRef.current && selectedSpaceIdRef.current === spaceId) {
+        setLoadingGrants(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     if (!selectedSpaceId) {
-      setGrants([]);
+      grantsReqGenRef.current += 1;
+      grantsAbortRef.current?.abort();
+      grantsAbortRef.current = null;
+      setGrantsState(null);
+      setGrantsError(null);
+      setLoadingGrants(false);
       return;
     }
-    setVerifyResult(null);
+    invalidateVerifyRequest();
     setCopiedSpaceId(false);
     void loadGrants(selectedSpaceId);
-  }, [selectedSpaceId, loadGrants]);
+  }, [selectedSpaceId, loadGrants, invalidateVerifyRequest]);
+
+  const isGrantsAligned = isSpaceGrantsAligned(
+    selectedSpace?.spaceId ?? null,
+    grantsState,
+    loadingGrants,
+  );
+  const alignedGrants: readonly SpaceGrantViewDto[] =
+    isGrantsAligned && grantsState ? grantsState.grants : [];
+
+  const alignedVerifyResult = isSpaceVerifyResultAligned(
+    verifyResult,
+    selectedSpace?.spaceId ?? null,
+    verifyPrincipalId,
+  )
+    ? verifyResult
+    : null;
 
   function formatPrincipal(principalId: string): string {
     const hit = identityMap.get(principalId);
@@ -160,7 +305,7 @@ export function SpacesAndGrantsTab({
 
   async function handleSpaceCreated(created: MemorySpaceViewDto): Promise<void> {
     await onSpacesChanged();
-    setSelectedSpaceId(created.spaceId);
+    selectSpace(created.spaceId);
     setStatusBanner(t('memory.spaces.createdSuccess', { name: created.displayName, id: created.spaceId }));
   }
 
@@ -168,17 +313,35 @@ export function SpacesAndGrantsTab({
     if (!selectedSpace) {
       return;
     }
+    const targetSpaceId = selectedSpace.spaceId;
+    const gen = ++mutationReqGenRef.current;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+
     setBusyAction('update-policy');
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      await memoryApi.updateSpace(selectedSpace.spaceId, { writePolicy: editWritePolicy });
+      await memoryApi.updateSpace(targetSpaceId, { writePolicy: editWritePolicy }, controller.signal);
       await onSpacesChanged();
-      setStatusBanner(t('memory.spaces.policySaved'));
+      if (gen !== mutationReqGenRef.current || selectedSpaceIdRef.current !== targetSpaceId) {
+        return;
+      }
+      setStatusBanner(tRef.current('memory.spaces.policySaved'));
     } catch (err) {
-      setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
+      if (
+        gen !== mutationReqGenRef.current ||
+        selectedSpaceIdRef.current !== targetSpaceId ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
     } finally {
-      setBusyAction(null);
+      if (gen === mutationReqGenRef.current && selectedSpaceIdRef.current === targetSpaceId) {
+        setBusyAction(null);
+      }
     }
   }
 
@@ -187,55 +350,110 @@ export function SpacesAndGrantsTab({
     if (!selectedSpace) {
       return;
     }
+    const targetSpaceId = selectedSpace.spaceId;
     const targetPrincipal = grantManualPrincipalId.trim() || grantPrincipalId.trim();
     if (!targetPrincipal) {
       return;
     }
+
+    const gen = ++mutationReqGenRef.current;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+    invalidateVerifyRequest();
 
     setBusyAction('upsert-grant');
     setErrorBanner(null);
     setStatusBanner(null);
     try {
       const isDeny = grantEffect === 'deny';
-      await memoryApi.upsertSpaceGrant(selectedSpace.spaceId, {
-        principalId: targetPrincipal,
-        accessEffect: grantEffect,
-        canRead: isDeny ? false : canRead,
-        canPropose: isDeny ? false : canPropose,
-        canReadHistory: isDeny ? false : canReadHistory,
-        canReadSource: isDeny ? false : canReadSource,
-        canExport: isDeny ? false : canExport,
-      });
+      await memoryApi.upsertSpaceGrant(
+        targetSpaceId,
+        {
+          principalId: targetPrincipal,
+          accessEffect: grantEffect,
+          canRead: isDeny ? false : canRead,
+          canPropose: isDeny ? false : canPropose,
+          canReadHistory: isDeny ? false : canReadHistory,
+          canReadSource: isDeny ? false : canReadSource,
+          canExport: isDeny ? false : canExport,
+        },
+        controller.signal,
+      );
 
-      setVerifyResult(null);
+      onGrantMutated(targetSpaceId, targetPrincipal);
+      if (gen !== mutationReqGenRef.current || selectedSpaceIdRef.current !== targetSpaceId) {
+        return;
+      }
+
       setGrantManualPrincipalId('');
-      await loadGrants(selectedSpace.spaceId);
-      onGrantMutated(selectedSpace.spaceId, targetPrincipal);
-      setStatusBanner(t('memory.spaces.grantSavedSuccess', { principal: formatPrincipal(targetPrincipal) }));
+      await loadGrants(targetSpaceId);
+      if (gen !== mutationReqGenRef.current || selectedSpaceIdRef.current !== targetSpaceId) {
+        return;
+      }
+      setStatusBanner(
+        tRef.current('memory.spaces.grantSavedSuccess', { principal: formatPrincipal(targetPrincipal) }),
+      );
     } catch (err) {
-      setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
+      if (
+        gen !== mutationReqGenRef.current ||
+        selectedSpaceIdRef.current !== targetSpaceId ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
     } finally {
-      setBusyAction(null);
+      if (gen === mutationReqGenRef.current && selectedSpaceIdRef.current === targetSpaceId) {
+        setBusyAction(null);
+      }
     }
   }
 
-  async function handleRevokeGrant(principalId: string): Promise<void> {
-    if (!selectedSpace) {
+  async function handleRevokeGrant(grant: SpaceGrantViewDto): Promise<void> {
+    if (!selectedSpace || !isGrantsAligned) {
       return;
     }
-    setBusyAction(`revoke-${principalId}`);
+    const targetSpaceId = selectedSpace.spaceId;
+    if (grant.spaceId !== targetSpaceId || selectedSpaceIdRef.current !== targetSpaceId) {
+      return;
+    }
+
+    const gen = ++mutationReqGenRef.current;
+    mutationAbortRef.current?.abort();
+    const controller = new AbortController();
+    mutationAbortRef.current = controller;
+    invalidateVerifyRequest();
+
+    setBusyAction(`revoke-${grant.principalId}`);
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      await memoryApi.revokeSpaceGrant(selectedSpace.spaceId, principalId);
-      setVerifyResult(null);
-      await loadGrants(selectedSpace.spaceId);
-      onGrantMutated(selectedSpace.spaceId, principalId);
-      setStatusBanner(t('memory.spaces.revokedSuccess', { principal: formatPrincipal(principalId) }));
+      await memoryApi.revokeSpaceGrant(targetSpaceId, grant.principalId, controller.signal);
+      onGrantMutated(targetSpaceId, grant.principalId);
+      if (gen !== mutationReqGenRef.current || selectedSpaceIdRef.current !== targetSpaceId) {
+        return;
+      }
+      await loadGrants(targetSpaceId);
+      if (gen !== mutationReqGenRef.current || selectedSpaceIdRef.current !== targetSpaceId) {
+        return;
+      }
+      setStatusBanner(
+        tRef.current('memory.spaces.revokedSuccess', { principal: formatPrincipal(grant.principalId) }),
+      );
     } catch (err) {
-      setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
+      if (
+        gen !== mutationReqGenRef.current ||
+        selectedSpaceIdRef.current !== targetSpaceId ||
+        isAbortError(err)
+      ) {
+        return;
+      }
+      setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
     } finally {
-      setBusyAction(null);
+      if (gen === mutationReqGenRef.current && selectedSpaceIdRef.current === targetSpaceId) {
+        setBusyAction(null);
+      }
     }
   }
 
@@ -243,29 +461,67 @@ export function SpacesAndGrantsTab({
     if (!selectedSpace || !verifyPrincipalId) {
       return;
     }
-    setBusyAction('verify-access');
-    setErrorBanner(null);
+    const targetSpaceId = selectedSpace.spaceId;
+    const targetPrincipalId = verifyPrincipalId;
+    const gen = ++verifyReqGenRef.current;
+    verifyAbortRef.current?.abort();
+    const controller = new AbortController();
+    verifyAbortRef.current = controller;
+
+    setVerifyingAccess(true);
+    setVerifyError(null);
     setVerifyResult(null);
     try {
-      const res = await memoryApi.previewAsPrincipal({
-        targetPrincipalId: verifyPrincipalId,
-        spaceIds: [selectedSpace.spaceId],
-        includeSourceRefs: true,
-        limit: 20,
+      const res = await memoryApi.previewAsPrincipal(
+        {
+          targetPrincipalId,
+          spaceIds: [targetSpaceId],
+          includeSourceRefs: true,
+          limit: 20,
+        },
+        controller.signal,
+      );
+      if (
+        gen !== verifyReqGenRef.current ||
+        selectedSpaceIdRef.current !== targetSpaceId ||
+        verifyPrincipalIdRef.current !== targetPrincipalId ||
+        res.targetPrincipalId !== targetPrincipalId
+      ) {
+        return;
+      }
+      setVerifyResult({
+        kind: 'allowed',
+        spaceId: targetSpaceId,
+        principalId: targetPrincipalId,
+        count: res.totalCount,
       });
-      setVerifyResult({ kind: 'allowed', count: res.totalCount, principalId: verifyPrincipalId });
     } catch (err) {
+      if (
+        gen !== verifyReqGenRef.current ||
+        selectedSpaceIdRef.current !== targetSpaceId ||
+        verifyPrincipalIdRef.current !== targetPrincipalId ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       if (err instanceof OwnCoreApiError && (err.status === 403 || err.status === 409)) {
         setVerifyResult({
           kind: 'denied',
+          spaceId: targetSpaceId,
+          principalId: targetPrincipalId,
           code: `${err.status} ${err.errorCode}`,
-          principalId: verifyPrincipalId,
         });
       } else {
-        setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
+        setVerifyError(tRef.current('memory.actionFailed', { detail: formatError(err) }));
       }
     } finally {
-      setBusyAction(null);
+      if (
+        gen === verifyReqGenRef.current &&
+        selectedSpaceIdRef.current === targetSpaceId &&
+        verifyPrincipalIdRef.current === targetPrincipalId
+      ) {
+        setVerifyingAccess(false);
+      }
     }
   }
 
@@ -292,7 +548,7 @@ export function SpacesAndGrantsTab({
         <h2 className="oc-section-title">{t('memory.spaces.heading')}</h2>
         <p className="oc-muted">{t('memory.spaces.desc')}</p>
         {errorBanner && (
-          <div className="oc-alert-error" role="alert">
+          <div className="oc-alert-error" role="alert" data-testid="spaces-error-banner">
             {errorBanner}
           </div>
         )}
@@ -319,9 +575,9 @@ export function SpacesAndGrantsTab({
                     data-testid={`space-row-${s.spaceId}`}
                     className={isSelected ? 'oc-identity-row oc-identity-row-active' : 'oc-identity-row'}
                     onClick={() => {
-                      setSelectedSpaceId(s.spaceId);
-                      setStatusBanner(null);
-                      setErrorBanner(null);
+                      if (s.spaceId !== selectedSpaceId) {
+                        selectSpace(s.spaceId);
+                      }
                     }}
                   >
                     <div className="oc-identity-row-top">
@@ -366,7 +622,9 @@ export function SpacesAndGrantsTab({
               <section className="oc-card" data-testid="space-detail-card">
                 <div className="oc-card-header-row">
                   <div>
-                    <h3 className="oc-section-title">{selectedSpace.displayName}</h3>
+                    <h3 className="oc-section-title" data-testid="selected-space-name">
+                      {selectedSpace.displayName}
+                    </h3>
                     <div className="oc-mono-small" data-testid="selected-space-id">
                       {selectedSpace.spaceId}
                     </div>
@@ -415,16 +673,24 @@ export function SpacesAndGrantsTab({
 
                 <div className="oc-divider" />
 
-                <h4 className="oc-subsection-title">
-                  {t('memory.spaces.grantsHeading', { count: grants.length })}
+                <h4 className="oc-subsection-title" data-testid="space-grants-heading">
+                  {t('memory.spaces.grantsHeading', { count: alignedGrants.length })}
                 </h4>
                 {loadingGrants ? (
-                  <p className="oc-muted">{t('shell.loading')}</p>
-                ) : grants.length === 0 ? (
-                  <div className="oc-empty-state">{t('memory.spaces.grantsEmpty')}</div>
+                  <p className="oc-muted" data-testid="space-grants-loading">
+                    {t('shell.loading')}
+                  </p>
+                ) : grantsError ? (
+                  <div className="oc-alert-error" role="alert" data-testid="space-grants-error">
+                    {grantsError}
+                  </div>
+                ) : !isGrantsAligned || alignedGrants.length === 0 ? (
+                  <div className="oc-empty-state" data-testid="space-grants-empty">
+                    {t('memory.spaces.grantsEmpty')}
+                  </div>
                 ) : (
-                  <div className="oc-cred-list">
-                    {grants.map((g) => (
+                  <div className="oc-cred-list" data-testid="space-grants-list">
+                    {alignedGrants.map((g) => (
                       <div key={g.grantId} className="oc-cred-item" data-testid={`grant-row-${g.principalId}`}>
                         <div className="oc-identity-row-top">
                           <div>
@@ -445,8 +711,10 @@ export function SpacesAndGrantsTab({
                               type="button"
                               className="oc-btn oc-btn-danger"
                               data-testid={`revoke-grant-btn-${g.principalId}`}
-                              disabled={busyAction !== null}
-                              onClick={() => void handleRevokeGrant(g.principalId)}
+                              disabled={
+                                busyAction !== null || !isGrantsAligned || g.spaceId !== selectedSpace.spaceId
+                              }
+                              onClick={() => void handleRevokeGrant(g)}
                             >
                               {busyAction === `revoke-${g.principalId}`
                                 ? t('memory.spaces.revoking')
@@ -588,8 +856,10 @@ export function SpacesAndGrantsTab({
                           data-testid="verify-space-principal-select"
                           value={verifyPrincipalId}
                           onChange={(e) => {
-                            setVerifyPrincipalId(e.target.value);
-                            setVerifyResult(null);
+                            const nextPrincipal = e.target.value;
+                            verifyPrincipalIdRef.current = nextPrincipal;
+                            setVerifyPrincipalId(nextPrincipal);
+                            invalidateVerifyRequest();
                           }}
                         >
                           {agentIdentities.map((a) => (
@@ -603,21 +873,29 @@ export function SpacesAndGrantsTab({
                         type="button"
                         className="oc-btn oc-btn-primary"
                         data-testid="verify-space-access-btn"
-                        disabled={busyAction !== null || !verifyPrincipalId}
+                        disabled={verifyingAccess || busyAction !== null || !verifyPrincipalId}
                         onClick={() => void handleVerifySpaceAccess()}
                       >
                         {t('memory.spaces.verifyBtn')}
                       </button>
                     </div>
 
-                    {verifyResult && (
+                    {verifyError && (
+                      <div className="oc-alert-error" role="alert" data-testid="space-verify-error">
+                        {verifyError}
+                      </div>
+                    )}
+
+                    {alignedVerifyResult && (
                       <div
-                        className={verifyResult.kind === 'denied' ? 'oc-alert-warn' : 'oc-alert-success'}
+                        className={alignedVerifyResult.kind === 'denied' ? 'oc-alert-warn' : 'oc-alert-success'}
                         data-testid="space-verify-result"
+                        data-space-id={alignedVerifyResult.spaceId}
+                        data-principal-id={alignedVerifyResult.principalId}
                       >
-                        {verifyResult.kind === 'denied'
-                          ? t('memory.spaces.verifyDeniedResult', { code: verifyResult.code })
-                          : t('memory.spaces.verifyAllowedResult', { count: verifyResult.count })}
+                        {alignedVerifyResult.kind === 'denied'
+                          ? t('memory.spaces.verifyDeniedResult', { code: alignedVerifyResult.code })
+                          : t('memory.spaces.verifyAllowedResult', { count: alignedVerifyResult.count })}
                       </div>
                     )}
                   </>

@@ -16,6 +16,9 @@ interface ProposalEditFormProps {
   readonly isDirty: boolean;
   readonly conflictNotice: ConflictNotice | null;
   readonly busyAction: string | null;
+  readonly canPreview: boolean;
+  readonly canApprove: boolean;
+  readonly canReject: boolean;
   readonly formatUtc: (iso: string | null | undefined) => string;
   readonly onDraftChange: (patch: Partial<ProposalReviewDraft>) => void;
   readonly onRefreshPreview: () => Promise<void>;
@@ -30,6 +33,9 @@ export function ProposalEditForm({
   isDirty,
   conflictNotice,
   busyAction,
+  canPreview,
+  canApprove,
+  canReject,
   formatUtc,
   onDraftChange,
   onRefreshPreview,
@@ -37,6 +43,7 @@ export function ProposalEditForm({
   onReject,
 }: ProposalEditFormProps): React.JSX.Element {
   const { t } = useI18n();
+  const fieldsLocked = busyAction !== null;
 
   return (
     <div className="oc-form-full">
@@ -47,6 +54,7 @@ export function ProposalEditForm({
           <span className="oc-field-label">{t('memory.pending.changeKindLabel')}</span>
           <select
             className="oc-input"
+            disabled={fieldsLocked}
             value={draft.changeKind}
             onChange={(e) => onDraftChange({ changeKind: e.target.value as RevisionChangeKind })}
           >
@@ -62,7 +70,7 @@ export function ProposalEditForm({
           <span className="oc-field-label">{t('memory.pending.excerptShareModeLabel')}</span>
           <select
             className="oc-input"
-            disabled={draft.changeKind === 'wording_fix'}
+            disabled={fieldsLocked || draft.changeKind === 'wording_fix'}
             value={draft.excerptShareMode}
             onChange={(e) => onDraftChange({ excerptShareMode: e.target.value as ExcerptShareMode })}
           >
@@ -82,6 +90,7 @@ export function ProposalEditForm({
           className="oc-textarea oc-textarea-prose"
           data-testid="proposal-edit-statement"
           rows={3}
+          disabled={fieldsLocked}
           value={draft.editedStatement}
           onChange={(e) => onDraftChange({ editedStatement: e.target.value })}
           required
@@ -93,6 +102,7 @@ export function ProposalEditForm({
         <textarea
           className="oc-textarea oc-textarea-prose"
           rows={2}
+          disabled={fieldsLocked}
           value={draft.editedDetails}
           onChange={(e) => onDraftChange({ editedDetails: e.target.value })}
         />
@@ -103,7 +113,7 @@ export function ProposalEditForm({
           <span className="oc-field-label">{t('memory.pending.validFromPrecisionLabel')}</span>
           <select
             className="oc-input"
-            disabled={draft.changeKind === 'wording_fix'}
+            disabled={fieldsLocked || draft.changeKind === 'wording_fix'}
             value={draft.validFromPrecision}
             onChange={(e) => onDraftChange({ validFromPrecision: e.target.value as TimePrecision })}
           >
@@ -120,7 +130,7 @@ export function ProposalEditForm({
           <input
             type="text"
             className="oc-input"
-            disabled={draft.changeKind === 'wording_fix' || draft.validFromPrecision === 'unknown'}
+            disabled={fieldsLocked || draft.changeKind === 'wording_fix' || draft.validFromPrecision === 'unknown'}
             value={draft.validFromPrecision === 'unknown' ? '' : draft.validFromRaw}
             onChange={(e) => onDraftChange({ validFromRaw: e.target.value })}
             placeholder="2026-12-23"
@@ -132,7 +142,7 @@ export function ProposalEditForm({
         <span className="oc-field-label">{t('memory.pending.derivationModeLabel')}</span>
         <select
           className="oc-input"
-          disabled={draft.changeKind === 'wording_fix'}
+          disabled={fieldsLocked || draft.changeKind === 'wording_fix'}
           value={draft.derivationMode}
           onChange={(e) => onDraftChange({ derivationMode: e.target.value as DerivationMode })}
         >
@@ -151,6 +161,7 @@ export function ProposalEditForm({
           type="text"
           className="oc-input"
           data-testid="proposal-review-note"
+          disabled={fieldsLocked}
           value={draft.reviewNote}
           onChange={(e) => onDraftChange({ reviewNote: e.target.value })}
         />
@@ -191,7 +202,7 @@ export function ProposalEditForm({
               type="button"
               className="oc-btn oc-btn-primary"
               data-testid="proposal-conflict-refresh-btn"
-              disabled={busyAction !== null}
+              disabled={!canPreview}
               onClick={() => void onRefreshPreview()}
             >
               {busyAction === 'preview'
@@ -220,7 +231,7 @@ export function ProposalEditForm({
           type="button"
           className={isDirty ? 'oc-btn oc-btn-primary' : 'oc-btn'}
           data-testid="proposal-preview-btn"
-          disabled={busyAction !== null}
+          disabled={!canPreview}
           onClick={() => void onRefreshPreview()}
         >
           {busyAction === 'preview' ? t('memory.pending.previewing') : t('memory.pending.previewBtn')}
@@ -230,7 +241,7 @@ export function ProposalEditForm({
           type="button"
           className={isDirty ? 'oc-btn' : 'oc-btn oc-btn-primary'}
           data-testid="proposal-approve-btn"
-          disabled={busyAction !== null}
+          disabled={!canApprove}
           onClick={() => void onApprove()}
         >
           {busyAction === 'approve' ? t('memory.pending.approving') : t('memory.pending.approveBtn')}
@@ -240,7 +251,7 @@ export function ProposalEditForm({
           type="button"
           className="oc-btn oc-btn-danger"
           data-testid="proposal-reject-btn"
-          disabled={busyAction !== null}
+          disabled={!canReject}
           onClick={() => void onReject()}
         >
           {busyAction === 'reject' ? t('memory.pending.rejecting') : t('memory.pending.rejectBtn')}

@@ -16,6 +16,7 @@ import { ProposalEditForm } from './components/ProposalEditForm';
 import { memoryApi } from './memoryApi';
 import {
   createProposalReviewDraft,
+  evaluateProposalActionEligibility,
   isAccessRevocationStatus,
   isReviewDraftDirtyAgainstPreview,
   preserveProposalDraftOnConflict,
@@ -29,6 +30,12 @@ interface PendingReviewTabProps {
   readonly revocationEpoch: number;
   readonly onProposalsChanged: () => void;
   readonly onMemoryMutated: () => void;
+}
+
+interface ActiveProposalAction {
+  readonly proposalId: string;
+  readonly gen: number;
+  readonly kind: 'preview' | 'approve' | 'card-approve' | 'reject';
 }
 
 function formatUtc(iso: string | null | undefined): string {
@@ -50,6 +57,10 @@ function formatError(err: unknown): string {
     return err.message;
   }
   return String(err);
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
 }
 
 function buildValidFromDto(precision: TimePrecision, raw: string): FuzzyTimeValueDto {
@@ -78,12 +89,38 @@ export function PendingReviewTab({
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [fullReview, setFullReview] = useState<ProposalFullReviewResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [draft, setDraft] = useState<ProposalReviewDraft | null>(null);
+
+  // R10-01：草稿与 409 冲突严格按 proposalId 隔离，切换提议绝不串写或丢失同条 409 草稿
+  const [draftsByProposalId, setDraftsByProposalId] = useState<
+    Readonly<Record<string, ProposalReviewDraft>>
+  >({});
+  const [conflictsByProposalId, setConflictsByProposalId] = useState<
+    Readonly<Record<string, ConflictNotice>>
+  >({});
+
   const [expandedSourceIds, setExpandedSourceIds] = useState<readonly string[]>([]);
-  const [conflictNotice, setConflictNotice] = useState<ConflictNotice | null>(null);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [activeAction, setActiveAction] = useState<ActiveProposalAction | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [detailReloadToken, setDetailReloadToken] = useState(0);
+
+  // 同步最新选中项与请求代次，彻底拦截迟到响应、异常与 finally 回填
+  const selectedProposalIdRef = useRef<string | null>(null);
+  selectedProposalIdRef.current = selectedProposalId;
+  const listReqGenRef = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const detailReqGenRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const actionReqGenRef = useRef(0);
+  const actionAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      listAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
+      actionAbortRef.current?.abort();
+    };
+  }, []);
 
   const spaceMap = useMemo(() => {
     const map = new Map<string, MemorySpaceViewDto>();
@@ -119,38 +156,79 @@ export function PendingReviewTab({
     [spaceMap],
   );
 
-  const wipeSensitiveReviewState = useCallback((clearList: boolean) => {
+  const invalidateInFlightDetailAndAction = useCallback(() => {
+    detailReqGenRef.current += 1;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+    actionReqGenRef.current += 1;
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = null;
     setFullReview(null);
+    setLoadingDetail(false);
     setExpandedSourceIds([]);
-    setConflictNotice(null);
-    if (clearList) {
-      setProposals([]);
-      setSelectedProposalId(null);
-      setDraft(null);
-    }
+    setActiveAction(null);
   }, []);
+
+  const wipeSensitiveReviewState = useCallback(
+    (clearList: boolean) => {
+      invalidateInFlightDetailAndAction();
+      if (clearList) {
+        listReqGenRef.current += 1;
+        listAbortRef.current?.abort();
+        listAbortRef.current = null;
+        setLoadingList(false);
+        setProposals([]);
+        selectedProposalIdRef.current = null;
+        setSelectedProposalId(null);
+        setDraftsByProposalId({});
+        setConflictsByProposalId({});
+      }
+    },
+    [invalidateInFlightDetailAndAction],
+  );
 
   const loadProposals = useCallback(
     async (preserveSelectionId?: string | null) => {
+      const gen = ++listReqGenRef.current;
+      listAbortRef.current?.abort();
+      const controller = new AbortController();
+      listAbortRef.current = controller;
+
       setLoadingList(true);
       setErrorBanner(null);
       try {
-        const list = await memoryApi.listProposals({
-          spaceId: spaceFilter || undefined,
-          status: statusFilter || undefined,
-        });
+        const list = await memoryApi.listProposals(
+          {
+            spaceId: spaceFilter || undefined,
+            status: statusFilter || undefined,
+          },
+          controller.signal,
+        );
+        if (gen !== listReqGenRef.current) {
+          return;
+        }
         setProposals(list);
 
-        const targetId = preserveSelectionId ?? selectedProposalId;
+        const targetId =
+          preserveSelectionId !== undefined ? preserveSelectionId : selectedProposalIdRef.current;
         const stillExists = targetId ? list.some((p) => p.proposalId === targetId) : false;
         const nextId = stillExists ? targetId : list[0]?.proposalId ?? null;
-        setSelectedProposalId(nextId);
-        if (!nextId) {
-          setFullReview(null);
-          setDraft(null);
-          setConflictNotice(null);
+        const selectionChanged = nextId !== selectedProposalIdRef.current;
+
+        if (selectionChanged) {
+          invalidateInFlightDetailAndAction();
+          selectedProposalIdRef.current = nextId;
+          setSelectedProposalId(nextId);
+        } else if (nextId) {
+          // 列表手动刷新或撤权后强制重新校验当前选中项详情与票据
+          setDetailReloadToken((n) => n + 1);
+        } else {
+          invalidateInFlightDetailAndAction();
         }
       } catch (err) {
+        if (gen !== listReqGenRef.current || isAbortError(err)) {
+          return;
+        }
         if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
           wipeSensitiveReviewState(true);
           setErrorBanner(tRef.current('memory.accessClearedNotice'));
@@ -158,10 +236,12 @@ export function PendingReviewTab({
           setErrorBanner(tRef.current('memory.loadFailed', { detail: formatError(err) }));
         }
       } finally {
-        setLoadingList(false);
+        if (gen === listReqGenRef.current) {
+          setLoadingList(false);
+        }
       }
     },
-    [spaceFilter, statusFilter, selectedProposalId, wipeSensitiveReviewState],
+    [spaceFilter, statusFilter, invalidateInFlightDetailAndAction, wipeSensitiveReviewState],
   );
 
   useEffect(() => {
@@ -172,7 +252,7 @@ export function PendingReviewTab({
   useEffect(() => {
     if (revocationEpoch > 0) {
       wipeSensitiveReviewState(false);
-      void loadProposals(selectedProposalId);
+      void loadProposals(selectedProposalIdRef.current);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revocationEpoch]);
@@ -181,52 +261,128 @@ export function PendingReviewTab({
     () => proposals.find((p) => p.proposalId === selectedProposalId) ?? null,
     [proposals, selectedProposalId],
   );
+  const selectedProposalRef = useRef<ProposalQueueItemDto | null>(null);
+  selectedProposalRef.current = selectedProposal;
 
-  const loadFullReview = useCallback(
-    async (proposal: ProposalQueueItemDto, keepExistingDraft: boolean) => {
-      if (proposal.status !== 'pending') {
-        setFullReview(null);
-        setDraft(createProposalReviewDraft(proposal, null));
-        setConflictNotice(null);
-        return;
-      }
+  const selectedProposalStatus = selectedProposal?.status ?? null;
 
-      setLoadingDetail(true);
-      setErrorBanner(null);
-      try {
-        const detail = await memoryApi.getProposalFullReview(proposal.proposalId);
+  useEffect(() => {
+    const target = selectedProposalRef.current;
+    if (!selectedProposalId || !target || target.proposalId !== selectedProposalId) {
+      invalidateInFlightDetailAndAction();
+      return;
+    }
+
+    const targetId = target.proposalId;
+    if (target.status !== 'pending') {
+      invalidateInFlightDetailAndAction();
+      setDraftsByProposalId((prev) =>
+        prev[targetId] ? prev : { ...prev, [targetId]: createProposalReviewDraft(target, null) },
+      );
+      return;
+    }
+
+    const gen = ++detailReqGenRef.current;
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+
+    // 切换或重载先立即清离旧详情、来源与票据，防止旧提议内容短暂残留
+    setFullReview(null);
+    setExpandedSourceIds([]);
+    setLoadingDetail(true);
+    setErrorBanner(null);
+
+    void memoryApi
+      .getProposalFullReview(targetId, controller.signal)
+      .then((detail) => {
+        if (
+          gen !== detailReqGenRef.current ||
+          selectedProposalIdRef.current !== targetId ||
+          detail.proposalId !== targetId
+        ) {
+          return;
+        }
         setFullReview(detail);
         setExpandedSourceIds([]);
-        setDraft((prev) => {
-          if (keepExistingDraft && prev && prev.proposalId === proposal.proposalId) {
+        setDraftsByProposalId((prev) => {
+          const existing = prev[targetId];
+          if (existing && existing.proposalId === targetId) {
             return prev;
           }
-          return createProposalReviewDraft(proposal, detail);
+          return {
+            ...prev,
+            [targetId]: createProposalReviewDraft(target, detail),
+          };
         });
-      } catch (err) {
+      })
+      .catch((err: unknown) => {
+        if (
+          gen !== detailReqGenRef.current ||
+          selectedProposalIdRef.current !== targetId ||
+          isAbortError(err)
+        ) {
+          return;
+        }
         if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
           wipeSensitiveReviewState(true);
           setErrorBanner(tRef.current('memory.accessClearedNotice'));
         } else {
           setErrorBanner(tRef.current('memory.loadFailed', { detail: formatError(err) }));
         }
-      } finally {
-        setLoadingDetail(false);
-      }
-    },
-    [wipeSensitiveReviewState],
+      })
+      .finally(() => {
+        if (gen === detailReqGenRef.current && selectedProposalIdRef.current === targetId) {
+          setLoadingDetail(false);
+        }
+      });
+  }, [selectedProposalId, selectedProposalStatus, detailReloadToken, invalidateInFlightDetailAndAction, wipeSensitiveReviewState]);
+
+  const alignedFullReview = useMemo(
+    () =>
+      selectedProposalId && fullReview && fullReview.proposalId === selectedProposalId
+        ? fullReview
+        : null,
+    [selectedProposalId, fullReview],
   );
 
-  useEffect(() => {
-    if (!selectedProposal) {
-      return;
+  const activeDraft = useMemo(() => {
+    if (!selectedProposalId) {
+      return null;
     }
-    void loadFullReview(selectedProposal, false);
-  }, [selectedProposal, loadFullReview]);
+    const hit = draftsByProposalId[selectedProposalId];
+    return hit && hit.proposalId === selectedProposalId ? hit : null;
+  }, [selectedProposalId, draftsByProposalId]);
+
+  const activeConflict = useMemo(() => {
+    if (!selectedProposalId) {
+      return null;
+    }
+    return conflictsByProposalId[selectedProposalId] ?? null;
+  }, [selectedProposalId, conflictsByProposalId]);
+
+  const activeBusyAction =
+    activeAction && selectedProposalId && activeAction.proposalId === selectedProposalId
+      ? activeAction.kind
+      : null;
 
   const isDirty = useMemo(
-    () => isReviewDraftDirtyAgainstPreview(draft, fullReview),
-    [draft, fullReview],
+    () => isReviewDraftDirtyAgainstPreview(activeDraft, alignedFullReview),
+    [activeDraft, alignedFullReview],
+  );
+
+  const eligibility = useMemo(
+    () =>
+      evaluateProposalActionEligibility({
+        selectedProposalId,
+        selectedProposalStatus: selectedProposal?.status ?? null,
+        loadingDetail,
+        fullReviewProposalId: alignedFullReview?.proposalId ?? null,
+        fullReviewTicketId: alignedFullReview?.reviewTicketId ?? null,
+        draftProposalId: activeDraft?.proposalId ?? null,
+        activeActionProposalId: activeAction?.proposalId ?? null,
+      }),
+    [selectedProposalId, selectedProposal, loadingDetail, alignedFullReview, activeDraft, activeAction],
   );
 
   const highRiskProposals = useMemo(
@@ -242,11 +398,28 @@ export function PendingReviewTab({
     if (proposal.proposalId === selectedProposalId) {
       return;
     }
-    setSelectedProposalId(proposal.proposalId);
-    setConflictNotice(null);
+    // R10-01：切换先清离旧详情、来源、票据与在途操作资格；保留各自按 proposalId 隔离的草稿
+    invalidateInFlightDetailAndAction();
     setStatusBanner(null);
     setErrorBanner(null);
-    setExpandedSourceIds([]);
+    selectedProposalIdRef.current = proposal.proposalId;
+    setSelectedProposalId(proposal.proposalId);
+  }
+
+  function handleDraftPatch(patch: Partial<ProposalReviewDraft>): void {
+    if (!selectedProposalId) {
+      return;
+    }
+    setDraftsByProposalId((prev) => {
+      const current = prev[selectedProposalId];
+      if (!current || current.proposalId !== selectedProposalId) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [selectedProposalId]: { ...current, ...patch, proposalId: selectedProposalId },
+      };
+    });
   }
 
   function toggleSourceExcerpt(sourceId: string): void {
@@ -256,133 +429,269 @@ export function PendingReviewTab({
   }
 
   async function handleRefreshPreviewWithDraft(): Promise<void> {
-    if (!selectedProposal || !draft) {
+    if (!selectedProposal || !activeDraft || !eligibility.canPreview) {
       return;
     }
-    setBusyAction('preview');
+    const targetId = selectedProposal.proposalId;
+    if (activeDraft.proposalId !== targetId || alignedFullReview?.proposalId !== targetId) {
+      return;
+    }
+
+    const gen = ++actionReqGenRef.current;
+    actionAbortRef.current?.abort();
+    const controller = new AbortController();
+    actionAbortRef.current = controller;
+
+    setActiveAction({ proposalId: targetId, gen, kind: 'preview' });
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      const previewed = await memoryApi.previewProposalReview(selectedProposal.proposalId, {
-        changeKind: draft.changeKind,
-        editedStatement: draft.editedStatement,
-        editedDetails: draft.editedDetails.trim() ? draft.editedDetails : null,
-        validFrom:
-          draft.changeKind === 'wording_fix'
-            ? null
-            : buildValidFromDto(draft.validFromPrecision, draft.validFromRaw),
-        derivationMode: draft.derivationMode,
-        excerptShareMode: draft.excerptShareMode,
-        reviewNote: draft.reviewNote.trim() ? draft.reviewNote : null,
-      });
+      const previewed = await memoryApi.previewProposalReview(
+        targetId,
+        {
+          changeKind: activeDraft.changeKind,
+          editedStatement: activeDraft.editedStatement,
+          editedDetails: activeDraft.editedDetails.trim() ? activeDraft.editedDetails : null,
+          validFrom:
+            activeDraft.changeKind === 'wording_fix'
+              ? null
+              : buildValidFromDto(activeDraft.validFromPrecision, activeDraft.validFromRaw),
+          derivationMode: activeDraft.derivationMode,
+          excerptShareMode: activeDraft.excerptShareMode,
+          reviewNote: activeDraft.reviewNote.trim() ? activeDraft.reviewNote : null,
+        },
+        controller.signal,
+      );
+      if (
+        gen !== actionReqGenRef.current ||
+        selectedProposalIdRef.current !== targetId ||
+        previewed.proposalId !== targetId
+      ) {
+        return;
+      }
       setFullReview(previewed);
-      setConflictNotice(null);
-      setStatusBanner(t('memory.pending.previewRefreshed'));
+      setConflictsByProposalId((prev) => {
+        if (!(targetId in prev)) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+      setStatusBanner(tRef.current('memory.pending.previewRefreshed'));
     } catch (err) {
+      if (
+        gen !== actionReqGenRef.current ||
+        selectedProposalIdRef.current !== targetId ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
         wipeSensitiveReviewState(true);
-        setErrorBanner(t('memory.accessClearedNotice'));
+        setErrorBanner(tRef.current('memory.accessClearedNotice'));
       } else {
-        setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
+        setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
       }
     } finally {
-      setBusyAction(null);
+      if (gen === actionReqGenRef.current) {
+        setActiveAction((prev) => (prev && prev.gen === gen ? null : prev));
+      }
     }
   }
 
   async function handleApprove(useCardTicket: boolean): Promise<void> {
-    if (!selectedProposal || !draft) {
+    if (!selectedProposal || !activeDraft) {
       return;
     }
+    const targetId = selectedProposal.proposalId;
+    if (activeDraft.proposalId !== targetId) {
+      return;
+    }
+    if (useCardTicket) {
+      if (
+        loadingDetail ||
+        !eligibility.isDetailAligned ||
+        selectedProposal.requiresExpandedReview ||
+        !selectedProposal.cardReviewTicketId ||
+        isDirty ||
+        activeAction !== null
+      ) {
+        return;
+      }
+    } else if (!eligibility.canApprove || !alignedFullReview || alignedFullReview.proposalId !== targetId) {
+      return;
+    }
+
     const ticketId = useCardTicket
       ? selectedProposal.cardReviewTicketId
-      : fullReview?.reviewTicketId ?? selectedProposal.cardReviewTicketId;
+      : alignedFullReview?.reviewTicketId ?? null;
     if (!ticketId) {
       setErrorBanner(t('memory.pending.dirtyPreviewNotice'));
       return;
     }
 
-    setBusyAction(useCardTicket ? 'card-approve' : 'approve');
+    const submittedDraft = { ...activeDraft };
+    const gen = ++actionReqGenRef.current;
+    actionAbortRef.current?.abort();
+    const controller = new AbortController();
+    actionAbortRef.current = controller;
+
+    setActiveAction({
+      proposalId: targetId,
+      gen,
+      kind: useCardTicket ? 'card-approve' : 'approve',
+    });
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      const expectedLatestRevision = fullReview?.targetLatestRevision ?? selectedProposal.baseRevision ?? null;
-      const approved = await memoryApi.approveProposal(selectedProposal.proposalId, {
-        reviewTicketId: ticketId,
-        expectedLatestRevision,
-        changeKind: draft.changeKind,
-        editedStatement: draft.editedStatement,
-        editedDetails: draft.editedDetails.trim() ? draft.editedDetails : null,
-        validFrom:
-          draft.changeKind === 'wording_fix'
-            ? null
-            : buildValidFromDto(draft.validFromPrecision, draft.validFromRaw),
-        derivationMode: draft.derivationMode,
-        excerptShareMode: draft.excerptShareMode,
-        reviewNote: draft.reviewNote.trim() ? draft.reviewNote : null,
-      });
+      const expectedLatestRevision = alignedFullReview?.targetLatestRevision ?? selectedProposal.baseRevision ?? null;
+      const approved = await memoryApi.approveProposal(
+        targetId,
+        {
+          reviewTicketId: ticketId,
+          expectedLatestRevision,
+          changeKind: submittedDraft.changeKind,
+          editedStatement: submittedDraft.editedStatement,
+          editedDetails: submittedDraft.editedDetails.trim() ? submittedDraft.editedDetails : null,
+          validFrom:
+            submittedDraft.changeKind === 'wording_fix'
+              ? null
+              : buildValidFromDto(submittedDraft.validFromPrecision, submittedDraft.validFromRaw),
+          derivationMode: submittedDraft.derivationMode,
+          excerptShareMode: submittedDraft.excerptShareMode,
+          reviewNote: submittedDraft.reviewNote.trim() ? submittedDraft.reviewNote : null,
+        },
+        controller.signal,
+      );
 
-      setConflictNotice(null);
+      // 服务端已写入：清理该条草稿/冲突并通知上层刷新计数与当前记忆
+      setDraftsByProposalId((prev) => {
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+      setConflictsByProposalId((prev) => {
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+      onProposalsChanged();
+      onMemoryMutated();
+
+      if (gen !== actionReqGenRef.current || selectedProposalIdRef.current !== targetId) {
+        return;
+      }
+
       setFullReview(null);
-      setDraft(null);
       setStatusBanner(
-        t('memory.pending.approvedSuccess', {
+        tRef.current('memory.pending.approvedSuccess', {
           proposalId: approved.proposalId,
           memoryId: approved.memoryId,
           revision: approved.revision,
         }),
       );
-      onProposalsChanged();
-      onMemoryMutated();
       await loadProposals(null);
     } catch (err) {
+      if (
+        gen !== actionReqGenRef.current ||
+        selectedProposalIdRef.current !== targetId ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       if (err instanceof OwnCoreApiError && err.status === 409) {
         const preserved = preserveProposalDraftOnConflict(
-          draft,
+          submittedDraft,
           err.status,
           err.errorCode,
           err.message,
           err.payload,
         );
-        setDraft(preserved.preservedDraft);
-        setConflictNotice(preserved.conflict);
+        setDraftsByProposalId((prev) => ({
+          ...prev,
+          [targetId]: preserved.preservedDraft,
+        }));
+        setConflictsByProposalId((prev) => ({
+          ...prev,
+          [targetId]: preserved.conflict,
+        }));
       } else if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
         wipeSensitiveReviewState(true);
-        setErrorBanner(t('memory.accessClearedNotice'));
+        setErrorBanner(tRef.current('memory.accessClearedNotice'));
       } else {
-        setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
+        setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
       }
     } finally {
-      setBusyAction(null);
+      if (gen === actionReqGenRef.current) {
+        setActiveAction((prev) => (prev && prev.gen === gen ? null : prev));
+      }
     }
   }
 
   async function handleReject(): Promise<void> {
-    if (!selectedProposal || !draft) {
+    if (!selectedProposal || !activeDraft || !eligibility.canReject) {
       return;
     }
-    setBusyAction('reject');
+    const targetId = selectedProposal.proposalId;
+    if (activeDraft.proposalId !== targetId) {
+      return;
+    }
+
+    const gen = ++actionReqGenRef.current;
+    actionAbortRef.current?.abort();
+    const controller = new AbortController();
+    actionAbortRef.current = controller;
+
+    setActiveAction({ proposalId: targetId, gen, kind: 'reject' });
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      const rejected = await memoryApi.rejectProposal(selectedProposal.proposalId, {
-        reviewNote: draft.reviewNote.trim() ? draft.reviewNote.trim() : null,
+      const rejected = await memoryApi.rejectProposal(
+        targetId,
+        {
+          reviewNote: activeDraft.reviewNote.trim() ? activeDraft.reviewNote.trim() : null,
+        },
+        controller.signal,
+      );
+
+      setDraftsByProposalId((prev) => {
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
       });
-      setConflictNotice(null);
-      setFullReview(null);
-      setDraft(null);
-      setStatusBanner(t('memory.pending.rejectedSuccess', { proposalId: rejected.proposalId }));
+      setConflictsByProposalId((prev) => {
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
       onProposalsChanged();
+
+      if (gen !== actionReqGenRef.current || selectedProposalIdRef.current !== targetId) {
+        return;
+      }
+
+      setFullReview(null);
+      setStatusBanner(tRef.current('memory.pending.rejectedSuccess', { proposalId: rejected.proposalId }));
       await loadProposals(null);
     } catch (err) {
+      if (
+        gen !== actionReqGenRef.current ||
+        selectedProposalIdRef.current !== targetId ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
         wipeSensitiveReviewState(true);
-        setErrorBanner(t('memory.accessClearedNotice'));
+        setErrorBanner(tRef.current('memory.accessClearedNotice'));
       } else {
-        setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
+        setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
       }
     } finally {
-      setBusyAction(null);
+      if (gen === actionReqGenRef.current) {
+        setActiveAction((prev) => (prev && prev.gen === gen ? null : prev));
+      }
     }
   }
 
@@ -425,6 +734,15 @@ export function PendingReviewTab({
 
   const allowedChangeKinds: readonly RevisionChangeKind[] =
     selectedProposal?.targetMemoryId ? ['fact_change', 'correction', 'wording_fix'] : ['initial'];
+
+  const canCardDirectApprove =
+    selectedProposal !== null &&
+    selectedProposal.status === 'pending' &&
+    !selectedProposal.requiresExpandedReview &&
+    Boolean(selectedProposal.cardReviewTicketId) &&
+    eligibility.isDetailAligned &&
+    !isDirty &&
+    activeBusyAction === null;
 
   return (
     <div className="oc-page-stack" data-testid="memory-pending-tab">
@@ -477,12 +795,12 @@ export function PendingReviewTab({
         </div>
 
         {errorBanner && (
-          <div className="oc-alert-error" role="alert">
+          <div className="oc-alert-error" role="alert" data-testid="pending-error-banner">
             {errorBanner}
           </div>
         )}
         {statusBanner && (
-          <div className="oc-alert-success" role="status">
+          <div className="oc-alert-success" role="status" data-testid="pending-status-banner">
             {statusBanner}
           </div>
         )}
@@ -524,7 +842,7 @@ export function PendingReviewTab({
         </div>
 
         <div className="oc-workspace-detail">
-          {!selectedProposal || !draft ? (
+          {!selectedProposal ? (
             <section className="oc-card">
               <div className="oc-empty-state">{t('memory.pending.selectPrompt')}</div>
             </section>
@@ -535,7 +853,9 @@ export function PendingReviewTab({
                   <h3 className="oc-section-title" data-testid="proposal-detail-statement">
                     {selectedProposal.statement}
                   </h3>
-                  <div className="oc-mono-small">{selectedProposal.proposalId}</div>
+                  <div className="oc-mono-small" data-testid="proposal-detail-id">
+                    {selectedProposal.proposalId}
+                  </div>
                 </div>
                 <span className="oc-pill oc-pill-info">{t(`memory.status.${selectedProposal.status}`)}</span>
               </div>
@@ -552,11 +872,11 @@ export function PendingReviewTab({
                 <div className="oc-kv-item">
                   <div className="oc-status-label">{t('memory.pending.targetSpace')}</div>
                   <div>
-                    {fullReview?.spaceDisplayName ?? formatSpaceName(selectedProposal.spaceId)}
-                    {fullReview && (
+                    {alignedFullReview?.spaceDisplayName ?? formatSpaceName(selectedProposal.spaceId)}
+                    {alignedFullReview && (
                       <div className="oc-muted">
-                        {t(`memory.audience.${fullReview.sharedAudienceMode}`)} ·{' '}
-                        {t('memory.pending.activeGrantSummary', { count: fullReview.activeGrantCount })}
+                        {t(`memory.audience.${alignedFullReview.sharedAudienceMode}`)} ·{' '}
+                        {t('memory.pending.activeGrantSummary', { count: alignedFullReview.activeGrantCount })}
                       </div>
                     )}
                   </div>
@@ -577,53 +897,67 @@ export function PendingReviewTab({
                     status: t(`memory.status.${selectedProposal.status}`),
                   })}
                 </div>
-              ) : loadingDetail && !fullReview ? (
-                <p className="oc-muted oc-mt-4">{t('shell.loading')}</p>
+              ) : loadingDetail ? (
+                <p className="oc-muted oc-mt-4" data-testid="proposal-detail-loading">
+                  {t('shell.loading')}
+                </p>
+              ) : !alignedFullReview || !activeDraft ? (
+                <div className="oc-empty-state oc-mt-4" data-testid="proposal-detail-unavailable">
+                  <div>{t('memory.pending.selectPrompt')}</div>
+                  <div className="oc-inline-actions oc-mt-4">
+                    <button
+                      type="button"
+                      className="oc-btn"
+                      data-testid="proposal-detail-retry-btn"
+                      onClick={() => setDetailReloadToken((n) => n + 1)}
+                    >
+                      {t('memory.refreshAll')}
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <>
-                  {(fullReview?.mandatoryExpandReasons ?? selectedProposal.mandatoryExpandReasons).length > 0 && (
+                  {alignedFullReview.mandatoryExpandReasons.length > 0 && (
                     <div className="oc-alert-warn" data-testid="proposal-expand-reasons">
                       <strong>{t('memory.pending.expandReasonsTitle')}:</strong>
                       <ul className="oc-widening-list">
-                        {(fullReview?.mandatoryExpandReasons ?? selectedProposal.mandatoryExpandReasons).map((r) => (
+                        {alignedFullReview.mandatoryExpandReasons.map((r) => (
                           <li key={r}>{translateExpandReason(r)}</li>
                         ))}
                       </ul>
                     </div>
                   )}
 
-                  {!selectedProposal.requiresExpandedReview &&
-                    selectedProposal.cardReviewTicketId &&
-                    !isDirty && (
-                      <div className="oc-alert-success">
-                        <div>{t('memory.pending.cardDirectHint')}</div>
-                        <div className="oc-inline-actions oc-mt-4">
-                          <button
-                            type="button"
-                            className="oc-btn oc-btn-primary"
-                            data-testid="card-direct-approve-btn"
-                            disabled={busyAction !== null}
-                            onClick={() => void handleApprove(true)}
-                          >
-                            {busyAction === 'card-approve'
-                              ? t('memory.pending.approving')
-                              : t('memory.pending.cardDirectApproveBtn')}
-                          </button>
-                        </div>
+                  {canCardDirectApprove && (
+                    <div className="oc-alert-success">
+                      <div>{t('memory.pending.cardDirectHint')}</div>
+                      <div className="oc-inline-actions oc-mt-4">
+                        <button
+                          type="button"
+                          className="oc-btn oc-btn-primary"
+                          data-testid="card-direct-approve-btn"
+                          disabled={activeBusyAction !== null}
+                          onClick={() => void handleApprove(true)}
+                        >
+                          {activeBusyAction === 'card-approve'
+                            ? t('memory.pending.approving')
+                            : t('memory.pending.cardDirectApproveBtn')}
+                        </button>
                       </div>
-                    )}
+                    </div>
+                  )}
 
-                  {fullReview?.targetMemoryId && (
+                  {alignedFullReview.targetMemoryId && (
                     <div className="oc-mt-4">
                       <h4 className="oc-subsection-title">{t('memory.pending.targetCompareHeading')}</h4>
                       <div className="oc-compare-grid">
                         <div className="oc-compare-pane">
                           <span className="oc-field-label">
                             {t('memory.pending.currentConfirmedLabel', {
-                              rev: fullReview.targetLatestRevision ?? 0,
+                              rev: alignedFullReview.targetLatestRevision ?? 0,
                             })}
                           </span>
-                          <div>{fullReview.targetCurrentStatement ?? '-'}</div>
+                          <div>{alignedFullReview.targetCurrentStatement ?? '-'}</div>
                         </div>
                         <div className="oc-compare-pane">
                           <span className="oc-field-label">{t('memory.pending.proposedContentLabel')}</span>
@@ -633,11 +967,11 @@ export function PendingReviewTab({
                     </div>
                   )}
 
-                  {fullReview && fullReview.competingProposalIds.length > 0 && (
+                  {alignedFullReview.competingProposalIds.length > 0 && (
                     <div className="oc-alert-warn">
                       {t('memory.pending.competingNotice', {
-                        count: fullReview.competingProposalIds.length,
-                        ids: fullReview.competingProposalIds.join(', '),
+                        count: alignedFullReview.competingProposalIds.length,
+                        ids: alignedFullReview.competingProposalIds.join(', '),
                       })}
                     </div>
                   )}
@@ -646,10 +980,10 @@ export function PendingReviewTab({
 
                   <div data-testid="proposal-sources-section">
                     <h4 className="oc-subsection-title">
-                      {t('memory.pending.sourcesHeading', { count: fullReview?.sources.length ?? 0 })}
+                      {t('memory.pending.sourcesHeading', { count: alignedFullReview.sources.length })}
                     </h4>
                     <MemorySourceList
-                      sources={fullReview?.sources ?? []}
+                      sources={alignedFullReview.sources}
                       expandedSourceIds={expandedSourceIds}
                       onToggleExcerpt={toggleSourceExcerpt}
                       testIdPrefix="proposal"
@@ -660,14 +994,17 @@ export function PendingReviewTab({
                   <div className="oc-divider" />
 
                   <ProposalEditForm
-                    draft={draft}
-                    fullReview={fullReview}
+                    draft={activeDraft}
+                    fullReview={alignedFullReview}
                     allowedChangeKinds={allowedChangeKinds}
                     isDirty={isDirty}
-                    conflictNotice={conflictNotice}
-                    busyAction={busyAction}
+                    conflictNotice={activeConflict}
+                    busyAction={activeBusyAction}
+                    canPreview={eligibility.canPreview}
+                    canApprove={eligibility.canApprove}
+                    canReject={eligibility.canReject}
                     formatUtc={formatUtc}
-                    onDraftChange={(patch) => setDraft((prev) => (prev ? { ...prev, ...patch } : prev))}
+                    onDraftChange={handleDraftPatch}
                     onRefreshPreview={handleRefreshPreviewWithDraft}
                     onApprove={() => handleApprove(false)}
                     onReject={handleReject}

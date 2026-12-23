@@ -55,6 +55,10 @@ function formatError(err: unknown): string {
   return String(err);
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
 function formatFuzzyTime(ft: FuzzyTimeValueDto | null | undefined, unknownLabel: string): string {
   if (!ft || ft.precision === 'unknown' || !ft.raw) {
     return unknownLabel;
@@ -95,6 +99,17 @@ export function CurrentMemoriesTab({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
+  const selectedMemoryIdRef = useRef<string | null>(selectedMemoryId);
+  selectedMemoryIdRef.current = selectedMemoryId;
+  const searchReqGenRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      searchAbortRef.current?.abort();
+    };
+  }, []);
+
   const spaceMap = useMemo(() => {
     const map = new Map<string, MemorySpaceViewDto>();
     for (const s of spaces) {
@@ -127,6 +142,11 @@ export function CurrentMemoriesTab({
       readonly onlyOwnerConfirmed?: boolean;
       readonly selectMemoryId?: string | null;
     }) => {
+      const gen = ++searchReqGenRef.current;
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+
       setLoadingList(true);
       setErrorBanner(null);
 
@@ -136,29 +156,40 @@ export function CurrentMemoriesTab({
       const oc = overrides?.onlyOwnerConfirmed !== undefined ? overrides.onlyOwnerConfirmed : onlyConfirmed;
 
       try {
-        const res = await memoryApi.recall({
-          query: q.trim() || null,
-          spaceIds: sp ? [sp] : null,
-          lifecycle: lc || null,
-          onlyOwnerConfirmed: oc,
-          includeSourceRefs: true,
-          limit: 50,
-          offset: 0,
-        });
+        const res = await memoryApi.recall(
+          {
+            query: q.trim() || null,
+            spaceIds: sp ? [sp] : null,
+            lifecycle: lc || null,
+            onlyOwnerConfirmed: oc,
+            includeSourceRefs: true,
+            limit: 50,
+            offset: 0,
+          },
+          controller.signal,
+        );
+        if (gen !== searchReqGenRef.current) {
+          return;
+        }
         setTotalCount(res.totalCount);
         setItems(res.items);
 
-        const preferredId = overrides?.selectMemoryId !== undefined ? overrides.selectMemoryId : selectedMemoryId;
+        const preferredId =
+          overrides?.selectMemoryId !== undefined ? overrides.selectMemoryId : selectedMemoryIdRef.current;
         const nextId =
           preferredId && res.items.some((i) => i.memoryId === preferredId)
             ? preferredId
             : res.items[0]?.memoryId ?? null;
+        selectedMemoryIdRef.current = nextId;
         setSelectedMemoryId(nextId);
         if (!nextId) {
           setEditDraft(null);
           setEditConflict(null);
         }
       } catch (err) {
+        if (gen !== searchReqGenRef.current || isAbortError(err)) {
+          return;
+        }
         if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
           wipeSensitiveDetails(true);
           setErrorBanner(tRef.current('memory.accessClearedNotice'));
@@ -166,10 +197,12 @@ export function CurrentMemoriesTab({
           setErrorBanner(tRef.current('memory.loadFailed', { detail: formatError(err) }));
         }
       } finally {
-        setLoadingList(false);
+        if (gen === searchReqGenRef.current) {
+          setLoadingList(false);
+        }
       }
     },
-    [queryText, spaceFilter, lifecycleFilter, onlyConfirmed, selectedMemoryId, wipeSensitiveDetails],
+    [queryText, spaceFilter, lifecycleFilter, onlyConfirmed, wipeSensitiveDetails],
   );
 
   useEffect(() => {

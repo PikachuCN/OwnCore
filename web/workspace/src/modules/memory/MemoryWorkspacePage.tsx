@@ -14,6 +14,7 @@ import {
   formatMemoryTabRoute,
   parseMemorySubRoute,
   type MemoryTab,
+  type SpaceFocusRequest,
 } from './memoryState';
 import { PendingReviewTab } from './PendingReviewTab';
 import { SpacesAndGrantsTab } from './SpacesAndGrantsTab';
@@ -29,7 +30,7 @@ export default function MemoryWorkspacePage({
   const tRef = useRef(t);
   tRef.current = t;
   const { route, navigate } = useHashRoute();
-  const { intent, setIntent, clearIntent } = useNavigationIntent();
+  const { intent, clearIntent } = useNavigationIntent();
 
   const canReview = Boolean(capabilities?.grantedCapabilities.includes('memory.review'));
   const canManageSpaces = Boolean(capabilities?.grantedCapabilities.includes('memory.space.manage'));
@@ -42,10 +43,21 @@ export default function MemoryWorkspacePage({
   const [spaces, setSpaces] = useState<readonly MemorySpaceViewDto[]>([]);
   const [identities, setIdentities] = useState<readonly HostIdentityItemDto[]>([]);
   const [pendingCount, setPendingCount] = useState<number>(0);
-  const [focusedSpaceId, setFocusedSpaceId] = useState<string | null>(null);
+  // R10-03：一次性可消费的空间定位意图，绝不在用户手动切换空间后重新施加
+  const [pendingSpaceFocus, setPendingSpaceFocus] = useState<SpaceFocusRequest | null>(null);
+  const spaceFocusNonceRef = useRef(0);
   const [revocationEpoch, setRevocationEpoch] = useState(0);
   const [memoryMutationEpoch, setMemoryMutationEpoch] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const requestSpaceFocus = useCallback((spaceId: string) => {
+    spaceFocusNonceRef.current += 1;
+    setPendingSpaceFocus({ spaceId, nonce: spaceFocusNonceRef.current });
+  }, []);
+
+  const handleConsumeSpaceFocus = useCallback((nonce: number) => {
+    setPendingSpaceFocus((prev) => (prev && prev.nonce === nonce ? null : prev));
+  }, []);
 
   const loadSharedData = useCallback(async () => {
     setLoadError(null);
@@ -76,13 +88,13 @@ export default function MemoryWorkspacePage({
   // 消费来自壳层或跨视图的 ID-only 导航意图（仅传递 spaceId，严禁传递记忆正文或凭据）
   useEffect(() => {
     if (intent.kind === 'memory-space-access') {
-      setFocusedSpaceId(intent.payload.spaceId);
+      requestSpaceFocus(intent.payload.spaceId);
       clearIntent();
       if (canManageSpaces && activeTab !== 'spaces') {
         navigate(formatMemoryTabRoute('spaces'));
       }
     }
-  }, [intent, clearIntent, canManageSpaces, activeTab, navigate]);
+  }, [intent, clearIntent, canManageSpaces, activeTab, navigate, requestSpaceFocus]);
 
   const handleRefreshPendingCount = useCallback(() => {
     if (!canReview) {
@@ -98,11 +110,12 @@ export default function MemoryWorkspacePage({
 
   const handleOpenSpaceGrants = useCallback(
     (spaceId: string) => {
-      setIntent({ kind: 'memory-space-access', payload: { spaceId } });
-      setFocusedSpaceId(spaceId);
+      // 仅生成一次可消费定位令牌并清理导航上下文，避免二次施加或锁死空间切换
+      clearIntent();
+      requestSpaceFocus(spaceId);
       navigate(formatMemoryTabRoute('spaces'));
     },
-    [navigate, setIntent],
+    [clearIntent, navigate, requestSpaceFocus],
   );
 
   const handleGrantMutated = useCallback((_spaceId: string, _principalId: string) => {
@@ -207,7 +220,8 @@ export default function MemoryWorkspacePage({
         <SpacesAndGrantsTab
           spaces={spaces}
           identities={identities}
-          initialSelectedSpaceId={focusedSpaceId}
+          pendingSpaceFocus={pendingSpaceFocus}
+          onConsumeSpaceFocus={handleConsumeSpaceFocus}
           onSpacesChanged={loadSharedData}
           onGrantMutated={handleGrantMutated}
         />
