@@ -1,50 +1,87 @@
-/* OwnCore Design Tokens — 轻量、暖色、克制、零外部字体 CDN */
+/* OwnCore Workspace Design Tokens — 唯一视觉基准：暖白松绿（Warm White & Pine Green）
+ * 暖白 #fcfbf7 · 侧栏 #f2efe7 · 正文 #323e38 · 松绿 #32604e · 选中 #dce6da
+ * 零外部字体 CDN、零暖黄色备选皮肤、零皮肤切换器
+ */
 :root {
-  --oc-bg: #f8f5ef;
-  --oc-surface: #fffdf9;
-  --oc-surface-subtle: #f1ece3;
-  --oc-border: #e5ddd0;
-  --oc-border-strong: #d3c7b4;
+  /* 核心画布与层级表面 */
+  --oc-bg: #fcfbf7;
+  --oc-sidebar-bg: #f2efe7;
+  --oc-sidebar-border: #e6e2d7;
+  --oc-surface: #ffffff;
+  --oc-surface-warm: #f8f6ef;
+  --oc-surface-subtle: #f1eee5;
+  --oc-surface-sage: #ebf1e9;
+  --oc-hero-bg: #ede7d9;
+  --oc-notice-warm-bg: #f7e8dc;
+  --oc-notice-warm-border: #ead3c1;
+  --oc-notice-warm-ink: #7d4a2f;
 
-  --oc-ink: #2b2622;
-  --oc-ink-secondary: #685f56;
-  --oc-ink-muted: #8f8478;
+  /* 边框与分割线 */
+  --oc-border: #e7e3d8;
+  --oc-border-strong: #d4cfc1;
+  --oc-divider-color: #ece8de;
 
-  --oc-accent: #b35a38;
-  --oc-accent-hover: #99492a;
-  --oc-accent-soft: #f4e6de;
+  /* 文字色阶 */
+  --oc-ink: #323e38;
+  --oc-ink-strong: #232e29;
+  --oc-ink-secondary: #5d6a62;
+  --oc-ink-muted: #838f87;
 
-  --oc-danger: #a63d3d;
-  --oc-danger-soft: #f9e8e8;
-  --oc-warn: #8c5a14;
-  --oc-warn-soft: #fbf0db;
-  --oc-success: #3f6f52;
-  --oc-success-soft: #e7f2eb;
+  /* 主强调色：松绿与柔和鼠尾草选中态 */
+  --oc-accent: #32604e;
+  --oc-accent-hover: #274d3e;
+  --oc-accent-active: #1f3f33;
+  --oc-accent-soft: #dce6da;
+  --oc-accent-soft-hover: #d0ddd0;
+  --oc-accent-border: #bdd0bc;
 
+  /* 状态语义色（保持清晰可辨的权限允许/受限/拒绝/警告对比） */
+  --oc-success: #2e5f4b;
+  --oc-success-soft: #dce8de;
+  --oc-warn: #7c5b27;
+  --oc-warn-soft: #f2ead9;
+  --oc-danger: #9e3d37;
+  --oc-danger-soft: #f7e5e3;
+  --oc-neutral-pill-bg: #efefea;
+  --oc-neutral-pill-ink: #6d7670;
+
+  /* 字体族：标题衬线传递书房温馨感，正文无衬线清晰耐读 */
   --oc-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --oc-font-serif: "Songti SC", "Noto Serif SC", Georgia, serif;
+  --oc-font-serif: "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC", Georgia, serif;
   --oc-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
+  /* 留白尺度 */
   --oc-space-1: 4px;
   --oc-space-2: 8px;
   --oc-space-3: 12px;
   --oc-space-4: 16px;
-  --oc-space-5: 24px;
-  --oc-space-6: 32px;
+  --oc-space-5: 22px;
+  --oc-space-6: 30px;
+  --oc-space-7: 40px;
 
-  --oc-radius-sm: 6px;
-  --oc-radius-md: 10px;
-  --oc-radius-lg: 14px;
+  /* 圆角与柔和阴影 */
+  --oc-radius-xs: 6px;
+  --oc-radius-sm: 10px;
+  --oc-radius-md: 14px;
+  --oc-radius-lg: 18px;
+  --oc-radius-xl: 22px;
 
-  --oc-shadow-sm: 0 1px 2px rgba(43, 38, 34, 0.05);
-  --oc-shadow-md: 0 8px 24px rgba(43, 38, 34, 0.06);
+  --oc-shadow-sm: 0 1px 3px rgba(36, 48, 42, 0.04);
+  --oc-shadow-md: 0 6px 22px rgba(36, 48, 42, 0.045);
+  --oc-shadow-drawer: 0 18px 44px rgba(28, 38, 33, 0.16);
 
-  /* 语义宽屏响应 Token（表单 / 普通内容 / 双栏工作区 / 并排对比） */
-  --oc-width-form: 560px;
-  --oc-width-content: 960px;
-  --oc-width-workspace: 1180px;
-  --oc-width-diff: 1280px;
-  --oc-max-width: var(--oc-width-content);
+  /* 布局尺寸变量 */
+  --oc-sidebar-width: 244px;
+  --oc-sidebar-compact-width: 224px;
+  --oc-topbar-height: 56px;
+  --oc-mobile-tabbar-height: 62px;
+
+  /* 内容区最大宽度分层 */
+  --oc-width-form: 520px;
+  --oc-width-content: 1080px;
+  --oc-width-workspace: 1560px;
+  --oc-width-diff: 1560px;
+  --oc-max-width: var(--oc-width-workspace);
 }
 
 *,
@@ -60,6 +97,14 @@ body {
   background-color: var(--oc-bg);
   color: var(--oc-ink);
   font-family: var(--oc-font-sans);
-  line-height: 1.65;
+  line-height: 1.62;
   -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
 }

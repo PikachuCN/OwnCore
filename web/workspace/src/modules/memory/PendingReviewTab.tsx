@@ -978,37 +978,39 @@ export function PendingReviewTab({
 
                   <div className="oc-divider" />
 
-                  <div data-testid="proposal-sources-section">
-                    <h4 className="oc-subsection-title">
-                      {t('memory.pending.sourcesHeading', { count: alignedFullReview.sources.length })}
-                    </h4>
-                    <MemorySourceList
-                      sources={alignedFullReview.sources}
-                      expandedSourceIds={expandedSourceIds}
-                      onToggleExcerpt={toggleSourceExcerpt}
-                      testIdPrefix="proposal"
-                      emptyMessage={t('memory.pending.noSources')}
-                    />
+                  <div className="oc-detail-inner-wide">
+                    <div>
+                      <ProposalEditForm
+                        draft={activeDraft}
+                        fullReview={alignedFullReview}
+                        allowedChangeKinds={allowedChangeKinds}
+                        isDirty={isDirty}
+                        conflictNotice={activeConflict}
+                        busyAction={activeBusyAction}
+                        canPreview={eligibility.canPreview}
+                        canApprove={eligibility.canApprove}
+                        canReject={eligibility.canReject}
+                        formatUtc={formatUtc}
+                        onDraftChange={handleDraftPatch}
+                        onRefreshPreview={handleRefreshPreviewWithDraft}
+                        onApprove={() => handleApprove(false)}
+                        onReject={handleReject}
+                      />
+                    </div>
+
+                    <div data-testid="proposal-sources-section">
+                      <h4 className="oc-subsection-title">
+                        {t('memory.pending.sourcesHeading', { count: alignedFullReview.sources.length })}
+                      </h4>
+                      <MemorySourceList
+                        sources={alignedFullReview.sources}
+                        expandedSourceIds={expandedSourceIds}
+                        onToggleExcerpt={toggleSourceExcerpt}
+                        testIdPrefix="proposal"
+                        emptyMessage={t('memory.pending.noSources')}
+                      />
+                    </div>
                   </div>
-
-                  <div className="oc-divider" />
-
-                  <ProposalEditForm
-                    draft={activeDraft}
-                    fullReview={alignedFullReview}
-                    allowedChangeKinds={allowedChangeKinds}
-                    isDirty={isDirty}
-                    conflictNotice={activeConflict}
-                    busyAction={activeBusyAction}
-                    canPreview={eligibility.canPreview}
-                    canApprove={eligibility.canApprove}
-                    canReject={eligibility.canReject}
-                    formatUtc={formatUtc}
-                    onDraftChange={handleDraftPatch}
-                    onRefreshPreview={handleRefreshPreviewWithDraft}
-                    onApprove={() => handleApprove(false)}
-                    onReject={handleReject}
-                  />
                 </>
               )}
             </section>

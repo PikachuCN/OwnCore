@@ -8,6 +8,7 @@ import type {
 import { useHashRoute } from '../../shell/hashRouter';
 import { useI18n } from '../../shell/i18n';
 import { useNavigationIntent } from '../../shell/navigationIntents';
+import { WorkspaceHeroArtwork } from '../../shell/WorkspaceIcons';
 import { CurrentMemoriesTab } from './CurrentMemoriesTab';
 import { memoryApi } from './memoryApi';
 import {
@@ -42,10 +43,12 @@ export default function MemoryWorkspacePage({
 
   const [spaces, setSpaces] = useState<readonly MemorySpaceViewDto[]>([]);
   const [identities, setIdentities] = useState<readonly HostIdentityItemDto[]>([]);
-  const [pendingCount, setPendingCount] = useState<number>(0);
+  const [pendingCount, setPendingCount] = useState<number | null>(null);
   // R10-03：一次性可消费的空间定位意图，绝不在用户手动切换空间后重新施加
   const [pendingSpaceFocus, setPendingSpaceFocus] = useState<SpaceFocusRequest | null>(null);
   const spaceFocusNonceRef = useRef(0);
+  const [manualRecordNonce, setManualRecordNonce] = useState(0);
+  const [searchFocusNonce, setSearchFocusNonce] = useState(0);
   const [revocationEpoch, setRevocationEpoch] = useState(0);
   const [memoryMutationEpoch, setMemoryMutationEpoch] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -65,11 +68,11 @@ export default function MemoryWorkspacePage({
       const [spaceList, identityList, pendingList] = await Promise.all([
         memoryApi.listSpaces(false),
         canManageIdentities ? apiClient.listHostIdentities().then((r) => r.identities) : Promise.resolve([]),
-        canReview ? memoryApi.listProposals({ status: 'pending' }) : Promise.resolve([]),
+        canReview ? memoryApi.listProposals({ status: 'pending' }) : Promise.resolve(null),
       ]);
       setSpaces(spaceList);
       setIdentities(identityList);
-      setPendingCount(pendingList.length);
+      setPendingCount(pendingList ? pendingList.length : null);
     } catch (err) {
       const detail =
         err instanceof OwnCoreApiError
@@ -77,6 +80,7 @@ export default function MemoryWorkspacePage({
           : err instanceof Error
             ? err.message
             : String(err);
+      setPendingCount(null);
       setLoadError(tRef.current('memory.loadFailed', { detail }));
     }
   }, [canManageIdentities, canReview]);
@@ -85,13 +89,25 @@ export default function MemoryWorkspacePage({
     void loadSharedData();
   }, [loadSharedData]);
 
-  // 消费来自壳层或跨视图的 ID-only 导航意图（仅传递 spaceId，严禁传递记忆正文或凭据）
+  // 消费来自壳层或跨视图的安全导航意图（严禁传递记忆正文或凭据）
   useEffect(() => {
     if (intent.kind === 'memory-space-access') {
       requestSpaceFocus(intent.payload.spaceId);
       clearIntent();
       if (canManageSpaces && activeTab !== 'spaces') {
         navigate(formatMemoryTabRoute('spaces'));
+      }
+    } else if (intent.kind === 'memory-open-manual-entry') {
+      clearIntent();
+      setManualRecordNonce((n) => n + 1);
+      if (activeTab !== 'current') {
+        navigate(formatMemoryTabRoute('current'));
+      }
+    } else if (intent.kind === 'memory-focus-search') {
+      clearIntent();
+      setSearchFocusNonce((n) => n + 1);
+      if (activeTab !== 'current') {
+        navigate(formatMemoryTabRoute('current'));
       }
     }
   }, [intent, clearIntent, canManageSpaces, activeTab, navigate, requestSpaceFocus]);
@@ -104,13 +120,12 @@ export default function MemoryWorkspacePage({
       .listProposals({ status: 'pending' })
       .then((list) => setPendingCount(list.length))
       .catch(() => {
-        // 保持当前计数，不掩盖子页错误提示
+        setPendingCount(null);
       });
   }, [canReview]);
 
   const handleOpenSpaceGrants = useCallback(
     (spaceId: string) => {
-      // 仅生成一次可消费定位令牌并清理导航上下文，避免二次施加或锁死空间切换
       clearIntent();
       requestSpaceFocus(spaceId);
       navigate(formatMemoryTabRoute('spaces'));
@@ -118,10 +133,13 @@ export default function MemoryWorkspacePage({
     [clearIntent, navigate, requestSpaceFocus],
   );
 
-  const handleGrantMutated = useCallback((_spaceId: string, _principalId: string) => {
-    setRevocationEpoch((prev) => prev + 1);
-    handleRefreshPendingCount();
-  }, [handleRefreshPendingCount]);
+  const handleGrantMutated = useCallback(
+    (_spaceId: string, _principalId: string) => {
+      setRevocationEpoch((prev) => prev + 1);
+      handleRefreshPendingCount();
+    },
+    [handleRefreshPendingCount],
+  );
 
   const handleMemoryMutated = useCallback(() => {
     setMemoryMutationEpoch((prev) => prev + 1);
@@ -133,65 +151,101 @@ export default function MemoryWorkspacePage({
 
   return (
     <div className="oc-page-stack" data-testid="memory-workspace-page">
-      <section className="oc-card">
-        <div className="oc-card-header-row">
-          <div>
-            <h1 className="oc-card-title">{t('memory.title')}</h1>
-            <p className="oc-muted">{t('memory.subtitle')}</p>
-          </div>
+      <div className="oc-page-heading-row">
+        <div>
+          <h1 className="oc-page-serif-title">{t('memory.title')}</h1>
+        </div>
+        <div className="oc-inline-actions">
           <button type="button" className="oc-btn" onClick={() => void loadSharedData()}>
             {t('memory.refreshAll')}
           </button>
+          {activeTab === 'spaces' && canManageSpaces ? (
+            <button
+              type="button"
+              className="oc-btn oc-btn-primary"
+              onClick={() => {
+                const el = document.querySelector<HTMLInputElement>(
+                  '[data-testid="create-space-name"]',
+                );
+                el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                el?.focus();
+              }}
+            >
+              {t('memory.headerNewSpaceBtn')}
+            </button>
+          ) : canReview ? (
+            <button
+              type="button"
+              className="oc-btn oc-btn-primary"
+              onClick={() => {
+                setManualRecordNonce((n) => n + 1);
+                if (activeTab !== 'current') {
+                  navigate(formatMemoryTabRoute('current'));
+                }
+              }}
+            >
+              {t('memory.headerNewMemoryBtn')}
+            </button>
+          ) : null}
         </div>
+      </div>
 
-        <div className="oc-subnav" role="tablist" aria-label="Memory Center Sections">
-          {canReview && (
+      <section className="oc-hero-banner">
+        <div className="oc-hero-copy">
+          <h2 className="oc-hero-serif-heading">{t('memory.bannerHeading')}</h2>
+          <p className="oc-hero-desc">{t('memory.bannerDesc')}</p>
+          <div className="oc-subnav oc-mt-0-subnav oc-mt-3" role="tablist" aria-label="Memory Center Sections">
+            {canReview && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'pending'}
+                data-testid="memory-tab-pending"
+                className={activeTab === 'pending' ? 'oc-subtab oc-subtab-active' : 'oc-subtab'}
+                onClick={() => switchTab('pending')}
+              >
+                <span>{t('memory.tabPending')}</span>
+                {pendingCount !== null && (
+                  <span className="oc-badge-count" data-testid="memory-pending-badge">
+                    {pendingCount}
+                  </span>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === 'pending'}
-              data-testid="memory-tab-pending"
-              className={activeTab === 'pending' ? 'oc-subtab oc-subtab-active' : 'oc-subtab'}
-              onClick={() => switchTab('pending')}
+              aria-selected={activeTab === 'current'}
+              data-testid="memory-tab-current"
+              className={activeTab === 'current' ? 'oc-subtab oc-subtab-active' : 'oc-subtab'}
+              onClick={() => switchTab('current')}
             >
-              <span>{t('memory.tabPending')}</span>
-              <span className="oc-badge-count" data-testid="memory-pending-badge">
-                {pendingCount}
-              </span>
+              <span>{t('memory.tabCurrent')}</span>
             </button>
-          )}
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'current'}
-            data-testid="memory-tab-current"
-            className={activeTab === 'current' ? 'oc-subtab oc-subtab-active' : 'oc-subtab'}
-            onClick={() => switchTab('current')}
-          >
-            <span>{t('memory.tabCurrent')}</span>
-          </button>
-
-          {canManageSpaces && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'spaces'}
-              data-testid="memory-tab-spaces"
-              className={activeTab === 'spaces' ? 'oc-subtab oc-subtab-active' : 'oc-subtab'}
-              onClick={() => switchTab('spaces')}
-            >
-              <span>{t('memory.tabSpaces')}</span>
-            </button>
-          )}
-        </div>
-
-        {loadError && (
-          <div className="oc-alert-error" role="alert">
-            {loadError}
+            {canManageSpaces && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'spaces'}
+                data-testid="memory-tab-spaces"
+                className={activeTab === 'spaces' ? 'oc-subtab oc-subtab-active' : 'oc-subtab'}
+                onClick={() => switchTab('spaces')}
+              >
+                <span>{t('memory.tabSpaces')}</span>
+              </button>
+            )}
           </div>
-        )}
+        </div>
+        <WorkspaceHeroArtwork />
       </section>
+
+      {loadError && (
+        <div className="oc-alert-error" role="alert">
+          {loadError}
+        </div>
+      )}
 
       {activeTab === 'pending' && canReview && (
         <PendingReviewTab
@@ -211,6 +265,8 @@ export default function MemoryWorkspacePage({
           canManageSpaces={canManageSpaces}
           revocationEpoch={revocationEpoch}
           memoryMutationEpoch={memoryMutationEpoch}
+          manualRecordNonce={manualRecordNonce}
+          searchFocusNonce={searchFocusNonce}
           onOpenSpaceGrants={handleOpenSpaceGrants}
           onMemoryMutated={handleMemoryMutated}
         />

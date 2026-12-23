@@ -1,5 +1,9 @@
+import { apiClient } from '../../shell/apiClient';
 import type { SystemCapabilitiesResponse } from '../../shell/contracts';
-import type { WorkspaceModuleRegistration } from '../../shell/moduleRegistry';
+import type {
+  WorkspaceModuleOverviewSnapshot,
+  WorkspaceModuleRegistration,
+} from '../../shell/moduleRegistry';
 import { memoryApi } from './memoryApi';
 import { loadMemoryMessages } from './messages';
 
@@ -13,6 +17,56 @@ async function loadMemoryPendingCount(
   return pending.length;
 }
 
+async function loadMemoryOverviewSnapshot(
+  capabilities: SystemCapabilitiesResponse,
+): Promise<WorkspaceModuleOverviewSnapshot> {
+  const canReview = capabilities.grantedCapabilities.includes('memory.review');
+  const canRead = capabilities.grantedCapabilities.includes('memory.read');
+  const canManageIdentities = capabilities.grantedCapabilities.includes('system.identities.manage');
+
+  const [pendingList, spaceList, identityList] = await Promise.all([
+    canReview ? memoryApi.listProposals({ status: 'pending' }) : Promise.resolve(null),
+    canRead ? memoryApi.listSpaces(false).catch(() => []) : Promise.resolve([]),
+    canManageIdentities
+      ? apiClient
+          .listHostIdentities()
+          .then((r) => r.identities)
+          .catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  const spaceNameMap = new Map(spaceList.map((s) => [s.spaceId, s.displayName]));
+  const identityNameMap = new Map(identityList.map((i) => [i.principalId, i.displayName]));
+  const firstPending = pendingList && pendingList.length > 0 ? pendingList[0] : null;
+
+  const recentSpaces = spaceList.slice(0, 4).map((sp) => ({
+    id: sp.spaceId,
+    title: sp.displayName,
+    subtitle: sp.spaceId,
+    meta: sp.spaceKind,
+    routePath: capabilities.grantedCapabilities.includes('memory.space.manage')
+      ? '/memory/spaces'
+      : '/memory/current',
+    actionLabelKey: 'shell.openAction',
+    icon: 'memory' as const,
+  }));
+
+  return {
+    pendingCount: pendingList ? pendingList.length : null,
+    topPendingItem: firstPending
+      ? {
+          id: firstPending.proposalId,
+          title: firstPending.statement,
+          subtitle: `${identityNameMap.get(firstPending.submittedByPrincipalId) ?? firstPending.submittedByPrincipalId} · ${spaceNameMap.get(firstPending.spaceId) ?? firstPending.spaceId}`,
+          routePath: '/memory/pending',
+          actionLabelKey: 'shell.reviewAction',
+          icon: 'inbox',
+        }
+      : null,
+    recentItems: recentSpaces,
+  };
+}
+
 /**
  * OwnCore.Memory 工作台模块极薄注册定义。
  * 仅在后端真实启用 memory 模块、激活 memory.core 特性且当前主体具备 memory.read 时由 Shell 显示。
@@ -21,14 +75,39 @@ export const memoryModuleRegistration: WorkspaceModuleRegistration = {
   moduleId: 'memory',
   navLabelKey: 'memory.navLabel',
   routePath: '/memory',
+  navSection: 'my-space',
+  extensionSlot: 'memory-governance',
+  icon: 'memory',
   widthTier: 'workspace',
   requiredFeatures: ['memory.core'],
   requiredCapabilities: ['memory.read'],
+  navChildren: [
+    {
+      id: 'memory-pending',
+      labelKey: 'memory.tabPendingNav',
+      routePath: '/memory/pending',
+      badgeKind: 'memory-pending',
+      requiredCapabilities: ['memory.review'],
+    },
+    {
+      id: 'memory-current',
+      labelKey: 'memory.tabCurrentNav',
+      routePath: '/memory/current',
+      requiredCapabilities: ['memory.read'],
+    },
+    {
+      id: 'memory-spaces',
+      labelKey: 'memory.tabSpacesNav',
+      routePath: '/memory/spaces',
+      requiredCapabilities: ['memory.space.manage'],
+    },
+  ],
   loadMessages: loadMemoryMessages,
   loadPage: () => import('./MemoryWorkspacePage'),
   overviewEntry: {
     descriptionKey: 'memory.overviewDesc',
     loadPendingCount: loadMemoryPendingCount,
+    loadOverviewSnapshot: loadMemoryOverviewSnapshot,
     quickLinks: [
       {
         labelKey: 'memory.quickPending',

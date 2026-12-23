@@ -396,12 +396,12 @@ export function PrincipalPreviewSection({
             <tbody>
               {alignedRecallLogs.map((entry) => (
                 <tr key={entry.log.logId}>
-                  <td>{formatUtc(entry.log.calledAtUtc)}</td>
-                  <td>{entry.log.principalId}</td>
-                  <td>{entry.log.credentialId ?? '-'}</td>
-                  <td>v{entry.log.revision}</td>
-                  <td>{entry.log.deliveryOutcome}</td>
-                  <td>{entry.effectiveTraceabilityLevel}</td>
+                  <td data-label="UTC">{formatUtc(entry.log.calledAtUtc)}</td>
+                  <td data-label="Principal">{entry.log.principalId}</td>
+                  <td data-label="Credential">{entry.log.credentialId ?? '-'}</td>
+                  <td data-label="Rev">v{entry.log.revision}</td>
+                  <td data-label="Outcome">{entry.log.deliveryOutcome}</td>
+                  <td data-label="Trace">{entry.effectiveTraceabilityLevel}</td>
                 </tr>
               ))}
             </tbody>

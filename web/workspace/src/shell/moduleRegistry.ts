@@ -2,6 +2,13 @@ import type React from 'react';
 import { memoryModuleRegistration } from '../modules/memory/registration';
 import type { LocaleCode, SystemCapabilitiesResponse } from './contracts';
 import { loadHostIdentitiesMessages } from './identities/messages';
+import type {
+  WorkspaceExtensionSlot,
+  WorkspaceNavChildDeclaration,
+  WorkspaceNavIconId,
+  WorkspaceNavModuleDescriptor,
+  WorkspaceNavSectionId,
+} from './navigationTree';
 
 export type WorkspaceWidthTier = 'form' | 'content' | 'workspace' | 'diff';
 
@@ -17,20 +24,44 @@ export interface WorkspaceOverviewQuickLink {
   readonly primary?: boolean;
 }
 
+export interface WorkspaceOverviewHighlightItem {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly meta?: string;
+  readonly routePath: string;
+  readonly actionLabelKey: string;
+  readonly icon?: WorkspaceNavIconId;
+}
+
+export interface WorkspaceModuleOverviewSnapshot {
+  readonly pendingCount: number | null;
+  readonly topPendingItem?: WorkspaceOverviewHighlightItem | null;
+  readonly recentItems?: readonly WorkspaceOverviewHighlightItem[];
+}
+
 export interface WorkspaceOverviewEntry {
   readonly descriptionKey: string;
   readonly quickLinks: readonly WorkspaceOverviewQuickLink[];
   readonly loadPendingCount?: (capabilities: SystemCapabilitiesResponse) => Promise<number | null>;
+  readonly loadOverviewSnapshot?: (
+    capabilities: SystemCapabilitiesResponse,
+  ) => Promise<WorkspaceModuleOverviewSnapshot>;
 }
 
 /**
  * 极薄前端模块编译期注册契约。
  * 工作台依据此清单与后端 /api/system/capabilities 决定导航与页面显隐（前端显隐绝不替代服务端授权）。
  */
-export interface WorkspaceModuleRegistration {
+export interface WorkspaceModuleRegistration extends WorkspaceNavModuleDescriptor {
   readonly moduleId: string;
   readonly navLabelKey: string;
   readonly routePath: string;
+  readonly legacyRouteAliases?: readonly string[];
+  readonly navSection?: WorkspaceNavSectionId;
+  readonly extensionSlot?: WorkspaceExtensionSlot;
+  readonly icon?: WorkspaceNavIconId;
+  readonly navChildren?: readonly WorkspaceNavChildDeclaration[];
   readonly widthTier?: WorkspaceWidthTier;
   readonly requiredFeatures: readonly string[];
   readonly requiredCapabilities: readonly string[];
@@ -40,14 +71,18 @@ export interface WorkspaceModuleRegistration {
 }
 
 /**
- * 宿主内置工作台页面（独立于任意业务模块开关，仅受宿主真实能力控制）。
- * 即使禁用 Memory 等全部业务模块，具备 system.identities.manage 的 Owner 仍可管理身份与凭据。
+ * 宿主内置工作台设置页面（归入左侧底部「空间设置」多层导航，并完整兼容旧 #/identities 深链）。
+ * 即使禁用 Memory 等全部业务模块，具备相应能力的 Owner 仍可正常访问与管理。
  */
 export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
   {
     moduleId: 'host-identities',
-    navLabelKey: 'identities.navLabel',
-    routePath: '/identities',
+    navLabelKey: 'shell.navAccessSecurity',
+    routePath: '/settings/access',
+    legacyRouteAliases: ['/identities'],
+    navSection: 'settings',
+    extensionSlot: 'host-settings',
+    icon: 'shield',
     widthTier: 'workspace',
     requiredFeatures: [],
     requiredCapabilities: ['system.identities.manage'],
@@ -58,11 +93,24 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
       quickLinks: [
         {
           labelKey: 'shell.openIdentities',
-          routePath: '/identities',
+          routePath: '/settings/access',
           requiredCapabilities: ['system.identities.manage'],
         },
       ],
     },
+  },
+  {
+    moduleId: 'host-about',
+    navLabelKey: 'shell.navAboutSpace',
+    routePath: '/settings/about',
+    navSection: 'settings',
+    extensionSlot: 'host-settings',
+    icon: 'info',
+    widthTier: 'workspace',
+    requiredFeatures: [],
+    requiredCapabilities: ['system.capabilities.read'],
+    loadMessages: async () => ({}),
+    loadPage: () => import('./SettingsAboutPage'),
   },
 ];
 
@@ -73,11 +121,23 @@ export const REGISTERED_WORKSPACE_MODULES: readonly WorkspaceModuleRegistration[
   memoryModuleRegistration,
 ];
 
+function pathMatchesPrefix(prefix: string, currentRoute: string): boolean {
+  return currentRoute === prefix || currentRoute.startsWith(`${prefix}/`);
+}
+
 export function matchesModuleRoute(
   registration: WorkspaceModuleRegistration,
   routePath: string,
 ): boolean {
-  return routePath === registration.routePath || routePath.startsWith(`${registration.routePath}/`);
+  if (pathMatchesPrefix(registration.routePath, routePath)) {
+    return true;
+  }
+  for (const alias of registration.legacyRouteAliases ?? []) {
+    if (pathMatchesPrefix(alias, routePath)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function getVisibleHostRoutes(

@@ -553,9 +553,11 @@ export function SpacesAndGrantsTab({
 
   return (
     <div className="oc-page-stack" data-testid="memory-spaces-tab">
-      <section className="oc-card">
-        <h2 className="oc-section-title">{t('memory.spaces.heading')}</h2>
-        <p className="oc-muted">{t('memory.spaces.desc')}</p>
+      <section className="oc-compact-intro-bar">
+        <div>
+          <strong>{t('memory.spaces.heading')}：</strong>
+          <span>{t('memory.spaces.desc')}</span>
+        </div>
         {errorBanner && (
           <div className="oc-alert-error" role="alert" data-testid="spaces-error-banner">
             {errorBanner}
@@ -568,7 +570,7 @@ export function SpacesAndGrantsTab({
         )}
       </section>
 
-      <div className="oc-workspace-split">
+      <div className="oc-workspace-tri">
         <div className="oc-workspace-sidebar">
           <section className="oc-card">
             <h3 className="oc-subsection-title">
@@ -927,7 +929,13 @@ export function SpacesAndGrantsTab({
                   </div>
                 </form>
               </section>
+            </>
+          )}
+        </div>
 
+        <div className="oc-workspace-inspector">
+          {selectedSpace && (
+            <>
               <section className="oc-card" data-testid="space-verify-card">
                 <h4 className="oc-subsection-title">{t('memory.spaces.verifyHeading')}</h4>
                 <p className="oc-muted">{t('memory.spaces.verifyDesc')}</p>
@@ -988,6 +996,11 @@ export function SpacesAndGrantsTab({
                     )}
                   </>
                 )}
+              </section>
+
+              <section className="oc-card oc-warm-notice-card" data-testid="space-boundary-card">
+                <h4 className="oc-subsection-title">{t('memory.spaces.boundaryHeading')}</h4>
+                <p className="oc-muted">{t('memory.spaces.boundaryDesc')}</p>
               </section>
             </>
           )}

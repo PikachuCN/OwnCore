@@ -390,6 +390,7 @@ export interface SystemCapabilitiesResponse {
   readonly principalId?: string;
   readonly principalKind: string;
   readonly credentialId?: string | null;
+  readonly workspaceDisplayName?: string | null;
   readonly resourceScopeMode?: HostResourceRestrictionMode;
   readonly allowAllOwnedResources?: boolean;
   readonly allowedResourceIds?: readonly string[];

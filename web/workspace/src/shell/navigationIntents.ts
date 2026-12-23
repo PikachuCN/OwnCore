@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useMemo, useState } from
 
 /**
  * 跨模块导航意图契约（由工作台 shell 唯一维护）。
- * 严禁跨模块传递整篇记忆记录、正文摘录或认证凭据；仅允许传递无害资源定位标识，
+ * 严禁跨模块传递整篇记忆记录、正文摘录或认证凭据；仅允许传递无害资源定位标识或纯界面聚焦动作，
  * 真实内容与权限校验完全由服务端可信边界执行。
  */
 export interface MemorySpaceAccessIntent {
@@ -12,7 +12,9 @@ export interface MemorySpaceAccessIntent {
 
 export type WorkspaceNavigationIntent =
   | { readonly kind: 'none' }
-  | { readonly kind: 'memory-space-access'; readonly payload: MemorySpaceAccessIntent };
+  | { readonly kind: 'memory-space-access'; readonly payload: MemorySpaceAccessIntent }
+  | { readonly kind: 'memory-open-manual-entry' }
+  | { readonly kind: 'memory-focus-search' };
 
 interface NavigationIntentContextValue {
   readonly intent: WorkspaceNavigationIntent;

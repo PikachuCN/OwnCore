@@ -30,6 +30,8 @@ interface CurrentMemoriesTabProps {
   readonly canManageSpaces: boolean;
   readonly revocationEpoch: number;
   readonly memoryMutationEpoch: number;
+  readonly manualRecordNonce?: number;
+  readonly searchFocusNonce?: number;
   readonly onOpenSpaceGrants: (spaceId: string) => void;
   readonly onMemoryMutated: () => void;
 }
@@ -73,6 +75,8 @@ export function CurrentMemoriesTab({
   canManageSpaces,
   revocationEpoch,
   memoryMutationEpoch,
+  manualRecordNonce = 0,
+  searchFocusNonce = 0,
   onOpenSpaceGrants,
   onMemoryMutated,
 }: CurrentMemoriesTabProps): React.JSX.Element {
@@ -103,6 +107,27 @@ export function CurrentMemoriesTab({
   selectedMemoryIdRef.current = selectedMemoryId;
   const searchReqGenRef = useRef(0);
   const searchAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (manualRecordNonce > 0 && canReview) {
+      setShowManualForm(true);
+      window.requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLTextAreaElement>(
+          '[data-testid="manual-statement-input"]',
+        );
+        el?.focus();
+      });
+    }
+  }, [manualRecordNonce, canReview]);
+
+  useEffect(() => {
+    if (searchFocusNonce > 0) {
+      window.requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLInputElement>('[data-testid="memory-search-input"]');
+        el?.focus();
+      });
+    }
+  }, [searchFocusNonce]);
 
   useEffect(() => {
     return () => {
@@ -477,7 +502,7 @@ export function CurrentMemoriesTab({
         />
       )}
 
-      <div className="oc-workspace-split">
+      <div className="oc-workspace-tri">
         <div className="oc-workspace-sidebar">
           <section className="oc-card">
             <h3 className="oc-subsection-title">
@@ -812,16 +837,18 @@ export function CurrentMemoriesTab({
                   />
                 </div>
               </section>
-
-              {canReview && (
-                <PrincipalPreviewSection
-                  memoryId={selectedItem.memoryId}
-                  agentIdentities={agentIdentities}
-                  revocationEpoch={revocationEpoch}
-                  onError={(detail) => setErrorBanner(t('memory.actionFailed', { detail }))}
-                />
-              )}
             </>
+          )}
+        </div>
+
+        <div className="oc-workspace-inspector">
+          {selectedItem && canReview && (
+            <PrincipalPreviewSection
+              memoryId={selectedItem.memoryId}
+              agentIdentities={agentIdentities}
+              revocationEpoch={revocationEpoch}
+              onError={(detail) => setErrorBanner(t('memory.actionFailed', { detail }))}
+            />
           )}
         </div>
       </div>
