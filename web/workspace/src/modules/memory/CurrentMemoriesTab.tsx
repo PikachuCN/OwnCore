@@ -7,7 +7,6 @@ import type {
   MemoryRecallItemDto,
   MemorySpaceViewDto,
   OwnerMemoryItemResponse,
-  TimePrecision,
 } from '../../shell/contracts';
 import {
   buildPrincipalDisplayMap,
@@ -16,16 +15,23 @@ import {
 } from '../../shell/displayLabels';
 import { useI18n } from '../../shell/i18n';
 import { TechnicalDetails, type TechnicalDetailItem } from '../../shell/TechnicalDetails';
+import { ThumbnailCell } from '../../shell/ui/ThumbnailCell';
+import {
+  WorkspaceDataList,
+  type WorkspaceListColumn,
+} from '../../shell/ui/WorkspaceDataList';
 import { ManualEntryCard } from './components/ManualEntryCard';
+import { MemoryEditModal } from './components/MemoryEditModal';
 import { MemorySourceList } from './components/MemorySourceList';
 import { PrincipalPreviewSection } from './components/PrincipalPreviewSection';
 import { memoryApi } from './memoryApi';
 import {
   createItemEditDraft,
+  evaluateMemoryInlineQuickEditEligibility,
   isAccessRevocationStatus,
   preserveItemEditDraftOnConflict,
-  rebaseItemEditDraftToRevision,
   type ConflictNotice,
+  type ControlledMemoryQueryState,
   type MemoryItemEditDraft,
 } from './memoryState';
 
@@ -34,11 +40,15 @@ interface CurrentMemoriesTabProps {
   readonly identities: readonly HostIdentityItemDto[];
   readonly canReview: boolean;
   readonly canManageSpaces: boolean;
+  readonly isSyntheticDemoInstance?: boolean;
+  readonly queryState: ControlledMemoryQueryState;
+  readonly onQueryStateChange: (patch: Partial<ControlledMemoryQueryState>) => void;
   readonly revocationEpoch: number;
   readonly memoryMutationEpoch: number;
   readonly manualRecordNonce?: number;
   readonly searchFocusNonce?: number;
   readonly onOpenSpaceGrants: (spaceId: string) => void;
+  readonly onBackToSpacesList?: () => void;
   readonly onMemoryMutated: () => void;
 }
 
@@ -51,6 +61,22 @@ function formatUtc(iso: string | null | undefined): string {
     return iso;
   }
   return dt.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+}
+
+function formatCompactDate(iso: string | null | undefined, locale: string): string {
+  if (!iso) {
+    return '-';
+  }
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) {
+    return iso;
+  }
+  const month = dt.getUTCMonth() + 1;
+  const day = dt.getUTCDate();
+  if (locale === 'zh-CN') {
+    return `${month} 月 ${day} 日`;
+  }
+  return dt.toISOString().slice(0, 10);
 }
 
 function formatError(err: unknown): string {
@@ -79,6 +105,8 @@ function formatFuzzyTime(
 
 interface CurrentStatusBannerState {
   readonly text: string;
+  readonly movedOutMemoryId?: string;
+  readonly movedOutSpaceId?: string;
   readonly techItems?: readonly TechnicalDetailItem[];
 }
 
@@ -87,50 +115,67 @@ export function CurrentMemoriesTab({
   identities,
   canReview,
   canManageSpaces,
+  isSyntheticDemoInstance = false,
+  queryState,
+  onQueryStateChange,
   revocationEpoch,
   memoryMutationEpoch,
   manualRecordNonce = 0,
   searchFocusNonce = 0,
   onOpenSpaceGrants,
+  onBackToSpacesList,
   onMemoryMutated,
 }: CurrentMemoriesTabProps): React.JSX.Element {
   const { t, locale } = useI18n();
+  const isZh = locale === 'zh-CN';
   const tRef = useRef(t);
   tRef.current = t;
 
-  const [queryText, setQueryText] = useState('');
-  const [spaceFilter, setSpaceFilter] = useState('');
-  const [lifecycleFilter, setLifecycleFilter] = useState<MemoryLifecycle | ''>('');
-  const [onlyConfirmed, setOnlyConfirmed] = useState(false);
+  const [draftQueryInput, setDraftQueryInput] = useState(queryState.queryText);
+  useEffect(() => {
+    setDraftQueryInput(queryState.queryText);
+  }, [queryState.queryText]);
 
   const [totalCount, setTotalCount] = useState(0);
   const [items, setItems] = useState<readonly MemoryRecallItemDto[]>([]);
   const [loadingList, setLoadingList] = useState(true);
-  const [selectedMemoryId, setSelectedMemoryId] = useState<string | null>(null);
+  const [listLoadError, setListLoadError] = useState<string | null>(null);
   const [expandedSourceIds, setExpandedSourceIds] = useState<readonly string[]>([]);
-  const [showManualForm, setShowManualForm] = useState(false);
+  const [inspectionCollapsed, setInspectionCollapsed] = useState(false);
 
+  // 手动录入弹窗
+  const [showManualModal, setShowManualModal] = useState(false);
+
+  // 行内快改状态（仅限安全单行已核实正文）
+  const [inlineRowId, setInlineRowId] = useState<string | null>(null);
+  const [inlineInitialText, setInlineInitialText] = useState('');
+  const [inlineDraftText, setInlineDraftText] = useState('');
+  const [inlineBaseRevision, setInlineBaseRevision] = useState<number>(1);
+  const [inlineSaving, setInlineSaving] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+
+  // 分层编辑弹窗状态（支持长文、复杂变更与 409 冲突保护）
+  const [modalTargetItem, setModalTargetItem] = useState<MemoryRecallItemDto | null>(null);
   const [editDraft, setEditDraft] = useState<MemoryItemEditDraft | null>(null);
   const [editConflict, setEditConflict] = useState<ConflictNotice | null>(null);
+  const [modalSaveError, setModalSaveError] = useState<string | null>(null);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<CurrentStatusBannerState | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  const selectedMemoryIdRef = useRef<string | null>(selectedMemoryId);
-  selectedMemoryIdRef.current = selectedMemoryId;
+  const queryStateRef = useRef(queryState);
+  queryStateRef.current = queryState;
   const searchReqGenRef = useRef(0);
   const searchAbortRef = useRef<AbortController | null>(null);
+  const handledManualNonceRef = useRef(0);
+  const selfMutatingCountRef = useRef(0);
+  const pendingSelectMemoryIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (manualRecordNonce > 0 && canReview) {
-      setShowManualForm(true);
-      window.requestAnimationFrame(() => {
-        const el = document.querySelector<HTMLTextAreaElement>(
-          '[data-testid="manual-statement-input"]',
-        );
-        el?.focus();
-      });
+    if (manualRecordNonce > 0 && manualRecordNonce !== handledManualNonceRef.current && canReview) {
+      handledManualNonceRef.current = manualRecordNonce;
+      setShowManualModal(true);
     }
   }, [manualRecordNonce, canReview]);
 
@@ -164,24 +209,38 @@ export function CurrentMemoriesTab({
     [identities],
   );
 
-  const wipeSensitiveDetails = useCallback((clearList: boolean) => {
-    setExpandedSourceIds([]);
-    if (clearList) {
-      setItems([]);
-      setTotalCount(0);
-      setSelectedMemoryId(null);
-      setEditDraft(null);
-      setEditConflict(null);
-    }
-  }, []);
+  const wipeSensitiveDetails = useCallback(
+    (clearList: boolean) => {
+      setExpandedSourceIds([]);
+      setInlineRowId(null);
+      setInlineDraftText('');
+      setInlineError(null);
+      if (clearList) {
+        setItems([]);
+        setTotalCount(0);
+        onQueryStateChange({ selectedMemoryId: null });
+        setModalTargetItem(null);
+        setEditDraft(null);
+        setEditConflict(null);
+        setModalSaveError(null);
+      }
+    },
+    [onQueryStateChange],
+  );
 
   const runSearch = useCallback(
     async (overrides?: {
-      readonly query?: string;
-      readonly spaceId?: string;
-      readonly lifecycle?: MemoryLifecycle | '';
-      readonly onlyOwnerConfirmed?: boolean;
+      readonly queryText?: string;
+      readonly spaceFilter?: string;
+      readonly lifecycleFilter?: MemoryLifecycle | '';
+      readonly onlyConfirmed?: boolean;
+      readonly pageIndex?: number;
+      readonly pageSize?: number;
       readonly selectMemoryId?: string | null;
+      readonly expectEditedMemoryId?: string;
+      readonly expectEditedSpaceId?: string;
+      readonly editedRevision?: number;
+      readonly editedKindLabel?: string;
     }) => {
       const gen = ++searchReqGenRef.current;
       searchAbortRef.current?.abort();
@@ -189,43 +248,119 @@ export function CurrentMemoriesTab({
       searchAbortRef.current = controller;
 
       setLoadingList(true);
+      setListLoadError(null);
       setErrorBanner(null);
 
-      const q = overrides?.query !== undefined ? overrides.query : queryText;
-      const sp = overrides?.spaceId !== undefined ? overrides.spaceId : spaceFilter;
-      const lc = overrides?.lifecycle !== undefined ? overrides.lifecycle : lifecycleFilter;
-      const oc = overrides?.onlyOwnerConfirmed !== undefined ? overrides.onlyOwnerConfirmed : onlyConfirmed;
+      const cur = queryStateRef.current;
+      const q = overrides?.queryText !== undefined ? overrides.queryText : cur.queryText;
+      const sp = overrides?.spaceFilter !== undefined ? overrides.spaceFilter : cur.spaceFilter;
+      const lc =
+        overrides?.lifecycleFilter !== undefined
+          ? overrides.lifecycleFilter
+          : cur.lifecycleFilter;
+      const oc =
+        overrides?.onlyConfirmed !== undefined ? overrides.onlyConfirmed : cur.onlyConfirmed;
+      const pSize = Math.max(
+        1,
+        Math.min(200, overrides?.pageSize !== undefined ? overrides.pageSize : cur.pageSize),
+      );
+      let pIdx = Math.max(
+        0,
+        overrides?.pageIndex !== undefined ? overrides.pageIndex : cur.pageIndex,
+      );
 
       try {
-        const res = await memoryApi.recall(
+        let res = await memoryApi.recall(
           {
             query: q.trim() || null,
             spaceIds: sp ? [sp] : null,
             lifecycle: lc || null,
             onlyOwnerConfirmed: oc,
             includeSourceRefs: true,
-            limit: 50,
-            offset: 0,
+            limit: pSize,
+            offset: pIdx * pSize,
           },
           controller.signal,
         );
+
+        // 若因过滤收窄或记录移出导致当前页超出总页数，自动安全回退到最后一页重读
+        if (res.totalCount > 0 && res.items.length === 0 && pIdx > 0) {
+          const lastValidPage = Math.max(0, Math.ceil(res.totalCount / pSize) - 1);
+          if (lastValidPage !== pIdx) {
+            pIdx = lastValidPage;
+            res = await memoryApi.recall(
+              {
+                query: q.trim() || null,
+                spaceIds: sp ? [sp] : null,
+                lifecycle: lc || null,
+                onlyOwnerConfirmed: oc,
+                includeSourceRefs: true,
+                limit: pSize,
+                offset: pIdx * pSize,
+              },
+              controller.signal,
+            );
+          }
+        }
+
         if (gen !== searchReqGenRef.current) {
           return;
         }
+
         setTotalCount(res.totalCount);
         setItems(res.items);
 
-        const preferredId =
-          overrides?.selectMemoryId !== undefined ? overrides.selectMemoryId : selectedMemoryIdRef.current;
-        const nextId =
-          preferredId && res.items.some((i) => i.memoryId === preferredId)
-            ? preferredId
-            : res.items[0]?.memoryId ?? null;
-        selectedMemoryIdRef.current = nextId;
-        setSelectedMemoryId(nextId);
-        if (!nextId) {
-          setEditDraft(null);
-          setEditConflict(null);
+        const explicitPreferred =
+          overrides?.selectMemoryId !== undefined
+            ? overrides.selectMemoryId
+            : pendingSelectMemoryIdRef.current;
+        if (pendingSelectMemoryIdRef.current) {
+          pendingSelectMemoryIdRef.current = null;
+        }
+        const preferredId = explicitPreferred ?? queryStateRef.current.selectedMemoryId;
+        const stillInPage = Boolean(
+          preferredId && res.items.some((i) => i.memoryId === preferredId),
+        );
+        const nextSelectedId = stillInPage ? preferredId : res.items[0]?.memoryId ?? null;
+
+        onQueryStateChange({
+          queryText: q,
+          spaceFilter: sp,
+          lifecycleFilter: lc,
+          onlyConfirmed: oc,
+          pageIndex: pIdx,
+          pageSize: pSize,
+          selectedMemoryId: nextSelectedId,
+        });
+
+        // 若刚保存编辑的记忆不再命中当前筛选结果（或移动到其他页），向用户明确解释原因！
+        if (overrides?.expectEditedMemoryId) {
+          const editedId = overrides.expectEditedMemoryId;
+          const onCurrentPage = res.items.some((i) => i.memoryId === editedId);
+          if (!onCurrentPage) {
+            setStatusBanner({
+              text: isZh
+                ? `已保存修改（版本 v${overrides.editedRevision ?? ''}）。该记忆更新后不再符合当前筛选条件（或已移至其他页），因此已离开当前列表视图。`
+                : `Saved revision v${overrides.editedRevision ?? ''}. Because the updated item no longer matches the current filter (or moved to another page), it left the current view.`,
+              movedOutMemoryId: editedId,
+              movedOutSpaceId: overrides.expectEditedSpaceId,
+              techItems: [{ label: tRef.current('memory.tech.memoryId'), value: editedId }],
+            });
+          } else {
+            setStatusBanner({
+              text: tRef.current('memory.current.editSuccess', {
+                revision: overrides.editedRevision ?? '',
+                changeKind: overrides.editedKindLabel ?? '',
+              }),
+              techItems: [{ label: tRef.current('memory.tech.memoryId'), value: editedId }],
+            });
+            window.requestAnimationFrame(() => {
+              const rowEl = document.querySelector<HTMLElement>(
+                `[data-testid="memory-row-${editedId}"]`,
+              );
+              rowEl?.scrollIntoView({ block: 'nearest' });
+            });
+          }
         }
       } catch (err) {
         if (gen !== searchReqGenRef.current || isAbortError(err)) {
@@ -233,9 +368,13 @@ export function CurrentMemoriesTab({
         }
         if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
           wipeSensitiveDetails(true);
-          setErrorBanner(tRef.current('memory.accessClearedNotice'));
+          const msg = tRef.current('memory.accessClearedNotice');
+          setListLoadError(msg);
+          setErrorBanner(msg);
         } else {
-          setErrorBanner(tRef.current('memory.loadFailed', { detail: formatError(err) }));
+          const msg = tRef.current('memory.loadFailed', { detail: formatError(err) });
+          setListLoadError(msg);
+          setErrorBanner(msg);
         }
       } finally {
         if (gen === searchReqGenRef.current) {
@@ -243,13 +382,29 @@ export function CurrentMemoriesTab({
         }
       }
     },
-    [queryText, spaceFilter, lifecycleFilter, onlyConfirmed, wipeSensitiveDetails],
+    [isZh, onQueryStateChange, wipeSensitiveDetails],
   );
 
+  // 外部记忆变更（如待我确认页批准新提议）时自动刷新；本组件内部保存动作自行带上下文调用 runSearch，跳过重复竞争取消
+  const lastSeenMutationEpochRef = useRef(memoryMutationEpoch);
   useEffect(() => {
+    if (lastSeenMutationEpochRef.current !== memoryMutationEpoch) {
+      lastSeenMutationEpochRef.current = memoryMutationEpoch;
+      if (selfMutatingCountRef.current > 0) {
+        selfMutatingCountRef.current -= 1;
+        return;
+      }
+    }
     void runSearch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [memoryMutationEpoch]);
+  }, [
+    memoryMutationEpoch,
+    queryState.spaceFilter,
+    queryState.lifecycleFilter,
+    queryState.onlyConfirmed,
+    queryState.pageIndex,
+    queryState.pageSize,
+  ]);
 
   useEffect(() => {
     if (revocationEpoch > 0) {
@@ -260,42 +415,172 @@ export function CurrentMemoriesTab({
   }, [revocationEpoch]);
 
   const selectedItem = useMemo(
-    () => items.find((i) => i.memoryId === selectedMemoryId) ?? null,
-    [items, selectedMemoryId],
+    () => items.find((i) => i.memoryId === queryState.selectedMemoryId) ?? null,
+    [items, queryState.selectedMemoryId],
+  );
+
+  const activeFilteredSpace = useMemo(
+    () => (queryState.spaceFilter ? spaces.find((s) => s.spaceId === queryState.spaceFilter) ?? null : null),
+    [spaces, queryState.spaceFilter],
   );
 
   function handleSelectMemory(item: MemoryRecallItemDto): void {
-    if (item.memoryId === selectedMemoryId) {
+    if (item.memoryId === queryState.selectedMemoryId) {
       return;
     }
-    setSelectedMemoryId(item.memoryId);
+    onQueryStateChange({ selectedMemoryId: item.memoryId });
     setExpandedSourceIds([]);
-    setEditDraft(null);
-    setEditConflict(null);
     setStatusBanner(null);
     setErrorBanner(null);
   }
 
-  function handleResetFilters(): void {
-    setQueryText('');
-    setSpaceFilter('');
-    setLifecycleFilter('');
-    setOnlyConfirmed(false);
-    void runSearch({ query: '', spaceId: '', lifecycle: '', onlyOwnerConfirmed: false });
+  function handleResetFilters(selectMemoryId?: string | null, scopeSpaceId = ''): void {
+    setDraftQueryInput('');
+    const nextPageSize = selectMemoryId ? Math.max(queryState.pageSize, 20) : queryState.pageSize;
+    if (selectMemoryId) {
+      pendingSelectMemoryIdRef.current = selectMemoryId;
+      setStatusBanner(null);
+    }
+    onQueryStateChange({
+      queryText: '',
+      spaceFilter: scopeSpaceId,
+      lifecycleFilter: '',
+      onlyConfirmed: false,
+      pageIndex: 0,
+      pageSize: nextPageSize,
+    });
+    void runSearch({
+      queryText: '',
+      spaceFilter: scopeSpaceId,
+      lifecycleFilter: '',
+      onlyConfirmed: false,
+      pageIndex: 0,
+      pageSize: nextPageSize,
+      selectMemoryId,
+    });
+  }
+
+  function openEditModalForItem(item: MemoryRecallItemDto, presetDraft?: MemoryItemEditDraft, presetConflict?: ConflictNotice | null): void {
+    setInlineRowId(null);
+    setInlineError(null);
+    onQueryStateChange({ selectedMemoryId: item.memoryId });
+    setModalTargetItem(item);
+    setEditDraft(presetDraft ?? createItemEditDraft(item));
+    setEditConflict(presetConflict ?? null);
+    setModalSaveError(null);
+  }
+
+  function startInlineQuickEdit(item: MemoryRecallItemDto): void {
+    const eligibility = evaluateMemoryInlineQuickEditEligibility(item, canReview);
+    if (!eligibility.allowed) {
+      if (canReview) {
+        openEditModalForItem(item);
+      }
+      return;
+    }
+    onQueryStateChange({ selectedMemoryId: item.memoryId });
+    setInlineRowId(item.memoryId);
+    setInlineInitialText(item.statement);
+    setInlineDraftText(item.statement);
+    setInlineBaseRevision(item.revision);
+    setInlineError(null);
+    setStatusBanner(null);
+    setErrorBanner(null);
+  }
+
+  async function commitInlineQuickEdit(): Promise<void> {
+    if (!inlineRowId || inlineSaving) {
+      return;
+    }
+    const targetId = inlineRowId;
+    const trimmed = inlineDraftText.trim();
+    if (!trimmed) {
+      return;
+    }
+    if (trimmed === inlineInitialText.trim()) {
+      setInlineRowId(null);
+      setInlineError(null);
+      return;
+    }
+
+    setInlineSaving(true);
+    setInlineError(null);
+    setErrorBanner(null);
+    setStatusBanner(null);
+    try {
+      const updated = await memoryApi.appendRevision(targetId, {
+        expectedLatestRevision: inlineBaseRevision,
+        changeKind: 'wording_fix',
+        statement: trimmed,
+        details: null,
+        reason: isZh ? '工作台列表行内快改表述' : 'Workspace list inline wording quick-edit',
+        validFrom: null,
+      });
+
+      const editedSpaceId = items.find((i) => i.memoryId === targetId)?.spaceId ?? '';
+      setInlineRowId(null);
+      setInlineDraftText('');
+      setInlineError(null);
+      selfMutatingCountRef.current += 1;
+      onMemoryMutated();
+      await runSearch({
+        selectMemoryId: targetId,
+        expectEditedMemoryId: targetId,
+        expectEditedSpaceId: editedSpaceId,
+        editedRevision: updated.revision,
+        editedKindLabel: t(`memory.changeKind.${updated.changeKind}`),
+      });
+    } catch (err) {
+      if (err instanceof OwnCoreApiError && err.status === 409) {
+        // 409 并发冲突：不丢行内草稿，直接升级到分层编辑弹窗展示服务端最新正文与一键变基按钮！
+        const rowItem = items.find((i) => i.memoryId === targetId);
+        if (rowItem) {
+          const baseDraft: MemoryItemEditDraft = {
+            ...createItemEditDraft(rowItem),
+            baseRevision: inlineBaseRevision,
+            changeKind: 'wording_fix',
+            statement: trimmed,
+            reason: isZh ? '工作台列表行内快改表述' : 'Workspace list inline wording quick-edit',
+          };
+          const preserved = preserveItemEditDraftOnConflict(
+            baseDraft,
+            err.status,
+            err.errorCode,
+            err.message,
+            err.payload,
+          );
+          openEditModalForItem(rowItem, preserved.preservedDraft, preserved.conflict);
+        } else {
+          setInlineError(`${err.errorCode}: ${err.message}`);
+        }
+      } else if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
+        wipeSensitiveDetails(true);
+        setErrorBanner(t('memory.accessClearedNotice'));
+      } else {
+        setInlineError(t('memory.actionFailed', { detail: formatError(err) }));
+      }
+    } finally {
+      setInlineSaving(false);
+    }
   }
 
   async function handleManualCreated(created: OwnerMemoryItemResponse): Promise<void> {
-    setShowManualForm(false);
+    setShowManualModal(false);
     setStatusBanner({
       text: t('memory.current.createdSuccess', { revision: created.revision }),
       techItems: [{ label: t('memory.tech.memoryId'), value: created.memoryId }],
     });
+    selfMutatingCountRef.current += 1;
     onMemoryMutated();
-    await runSearch({ selectMemoryId: created.memoryId });
+    await runSearch({ pageIndex: 0, selectMemoryId: created.memoryId });
   }
 
-  async function submitItemRevision(draftToSubmit: MemoryItemEditDraft): Promise<void> {
+  async function submitModalItemRevision(draftToSubmit: MemoryItemEditDraft): Promise<void> {
+    if (busyAction === 'append-revision') {
+      return;
+    }
     setBusyAction('append-revision');
+    setModalSaveError(null);
     setErrorBanner(null);
     setStatusBanner(null);
     try {
@@ -305,7 +590,10 @@ export function CurrentMemoriesTab({
           : draftToSubmit.validFromPrecision === 'unknown'
             ? { raw: null, precision: 'unknown' }
             : draftToSubmit.validFromRaw.trim()
-              ? { raw: draftToSubmit.validFromRaw.trim(), precision: draftToSubmit.validFromPrecision }
+              ? {
+                  raw: draftToSubmit.validFromRaw.trim(),
+                  precision: draftToSubmit.validFromPrecision,
+                }
               : null;
 
       const updated = await memoryApi.appendRevision(draftToSubmit.memoryId, {
@@ -313,21 +601,30 @@ export function CurrentMemoriesTab({
         changeKind: draftToSubmit.changeKind,
         statement: draftToSubmit.statement.trim(),
         details: draftToSubmit.details.trim() ? draftToSubmit.details.trim() : null,
-        reason: draftToSubmit.reason.trim() ? draftToSubmit.reason.trim() : null,
+        reason: draftToSubmit.reason.trim()
+          ? draftToSubmit.reason.trim()
+          : draftToSubmit.changeKind === 'wording_fix'
+            ? isZh
+              ? '润色文字表述'
+              : 'Wording polish'
+            : null,
         validFrom,
       });
 
+      const editedSpaceId = modalTargetItem?.spaceId ?? '';
+      setModalTargetItem(null);
       setEditDraft(null);
       setEditConflict(null);
-      setStatusBanner({
-        text: t('memory.current.editSuccess', {
-          revision: updated.revision,
-          changeKind: t(`memory.changeKind.${updated.changeKind}`),
-        }),
-        techItems: [{ label: t('memory.tech.memoryId'), value: draftToSubmit.memoryId }],
-      });
+      setModalSaveError(null);
+      selfMutatingCountRef.current += 1;
       onMemoryMutated();
-      await runSearch({ selectMemoryId: draftToSubmit.memoryId });
+      await runSearch({
+        selectMemoryId: draftToSubmit.memoryId,
+        expectEditedMemoryId: draftToSubmit.memoryId,
+        expectEditedSpaceId: editedSpaceId,
+        editedRevision: updated.revision,
+        editedKindLabel: t(`memory.changeKind.${updated.changeKind}`),
+      });
     } catch (err) {
       if (err instanceof OwnCoreApiError && err.status === 409) {
         const preserved = preserveItemEditDraftOnConflict(
@@ -343,7 +640,7 @@ export function CurrentMemoriesTab({
         wipeSensitiveDetails(true);
         setErrorBanner(t('memory.accessClearedNotice'));
       } else {
-        setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
+        setModalSaveError(t('memory.actionFailed', { detail: formatError(err) }));
       }
     } finally {
       setBusyAction(null);
@@ -363,6 +660,7 @@ export function CurrentMemoriesTab({
         text: t('memory.current.verifiedSuccess', { revision: res.revision }),
         techItems: [{ label: t('memory.tech.memoryId'), value: res.memoryId }],
       });
+      selfMutatingCountRef.current += 1;
       onMemoryMutated();
       await runSearch({ selectMemoryId: selectedItem.memoryId });
     } catch (err) {
@@ -383,7 +681,7 @@ export function CurrentMemoriesTab({
         text: t('memory.current.sourceSoftDeletedSuccess', { label: humanLabel }),
         techItems: [{ label: t('memory.tech.sourceId'), value: sourceId }],
       });
-      await runSearch({ selectMemoryId: selectedMemoryId });
+      await runSearch({ selectMemoryId: queryState.selectedMemoryId });
     } catch (err) {
       setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
     } finally {
@@ -397,57 +695,232 @@ export function CurrentMemoriesTab({
     );
   }
 
-  return (
-    <div className="oc-page-stack" data-testid="memory-current-tab">
-      <section className="oc-card">
-        <div className="oc-card-header-row">
-          <div>
-            <h2 className="oc-section-title">{t('memory.current.heading')}</h2>
-            <p className="oc-muted">{t('memory.current.desc')}</p>
+  const columns: readonly WorkspaceListColumn<MemoryRecallItemDto>[] = useMemo(
+    () => [
+      {
+        key: 'statement',
+        title: isZh ? '记忆内容' : 'Memory Content',
+        mobileRole: 'primary',
+        headerClassName: 'min-w-[260px]',
+        renderCell: (item) => (
+          <div className="flex items-start gap-3">
+            <ThumbnailCell rowKey={item.memoryId} src={null} alt={item.statement} />
+            <div className="min-w-0 flex-1">
+              <div className="break-words font-medium leading-relaxed text-oc-ink-strong">
+                {item.statement}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-oc-ink-muted">
+                <span>v{item.revision}</span>
+                <span>· {t(`memory.kind.${item.memoryKind}`)}</span>
+                {item.sources.length > 0 && (
+                  <span>· {t('memory.current.sourceCountTag', { count: item.sources.length })}</span>
+                )}
+                {item.verificationState !== 'owner_confirmed' && (
+                  <span className="oc-pill oc-pill-warn">
+                    {t(`memory.verification.${item.verificationState}`)}
+                  </span>
+                )}
+                {item.hasScheduledUpdate && (
+                  <span className="oc-pill oc-pill-info">{t('memory.current.badgeScheduled')}</span>
+                )}
+                {item.hasPendingCompetingProposal && (
+                  <span className="oc-pill oc-pill-warn">
+                    {t('memory.current.badgePendingConflict')}
+                  </span>
+                )}
+                {item.hasConfirmedFactConflict && (
+                  <span className="oc-pill oc-pill-danger">
+                    {t('memory.current.badgeConfirmedConflict')}
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
+        ),
+      },
+      {
+        key: 'space',
+        title: isZh ? '所在空间' : 'Space',
+        mobileRole: 'meta',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap text-oc-ink-secondary',
+        renderCell: (item) => (
+          <span>{formatSpaceReference(item.spaceId, spaceDisplayMap, locale)}</span>
+        ),
+      },
+      {
+        key: 'lifecycle',
+        title: isZh ? '保留时间' : 'Retention',
+        mobileRole: 'badge',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap',
+        renderCell: (item) => (
+          <span
+            className={
+              item.lifecycle === 'long_term' ? 'oc-pill oc-pill-success' : 'oc-pill oc-pill-warn'
+            }
+          >
+            {t(`memory.lifecycle.${item.lifecycle}`)}
+          </span>
+        ),
+      },
+      {
+        key: 'recordedAt',
+        title: isZh ? '记录日期' : 'Recorded',
+        mobileRole: 'date',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap text-oc-ink-secondary',
+        renderCell: (item) => <span>{formatCompactDate(item.recordedAtUtc, locale)}</span>,
+      },
+      {
+        key: 'actions',
+        title: isZh ? '操作' : 'Actions',
+        mobileRole: 'actions',
+        headerClassName: 'whitespace-nowrap text-right',
+        cellClassName: 'whitespace-nowrap text-right',
+        renderCell: (item) => {
+          if (!canReview) {
+            return (
+              <span
+                className="text-xs text-oc-ink-muted"
+                data-testid={`memory-readonly-tag-${item.memoryId}`}
+              >
+                {isZh ? '只读' : 'Read-only'}
+              </span>
+            );
+          }
+
+          const eligibility = evaluateMemoryInlineQuickEditEligibility(item, canReview);
+          const disableQuickTitle =
+            eligibility.reason === 'long_or_multiline_text'
+              ? isZh
+                ? '长文或多行内容请点击右侧「编辑」弹窗完整核对'
+                : 'Long or multiline text requires the Edit dialog'
+              : eligibility.reason === 'requires_modal_confirmation'
+                ? isZh
+                  ? '存在待确认状态、冲突或计划变更，请使用「编辑」弹窗'
+                  : 'Item requires full modal confirmation'
+                : undefined;
+
+          return (
+            <div className="inline-flex items-center gap-3">
+              <button
+                type="button"
+                data-testid={`memory-quick-edit-${item.memoryId}`}
+                disabled={!eligibility.allowed}
+                title={disableQuickTitle}
+                className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline disabled:cursor-not-allowed disabled:text-oc-ink-muted disabled:no-underline"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  startInlineQuickEdit(item);
+                }}
+              >
+                {isZh ? '快改' : 'Quick Edit'}
+              </button>
+              <button
+                type="button"
+                data-testid={`memory-modal-edit-${item.memoryId}`}
+                className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openEditModalForItem(item);
+                }}
+              >
+                {isZh ? '编辑' : 'Edit'}
+              </button>
+            </div>
+          );
+        },
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [canReview, isZh, locale, spaceDisplayMap, t],
+  );
+
+  const modalSpaceObj = useMemo(
+    () => (modalTargetItem ? spaces.find((s) => s.spaceId === modalTargetItem.spaceId) ?? null : null),
+    [modalTargetItem, spaces],
+  );
+  const modalSpaceLabel = modalTargetItem
+    ? formatSpaceReference(modalTargetItem.spaceId, spaceDisplayMap, locale)
+    : '';
+  const modalAudienceHint = modalSpaceObj
+    ? `${isZh ? '空间范围' : 'Space Scope'}：${modalSpaceLabel} · ${t(`memory.audience.${modalSpaceObj.sharedAudienceMode}`)}`
+    : '';
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="memory-current-tab">
+      {/* 顶部紧凑查询筛选栏（列表优先，不在首屏堆叠录入长表单） */}
+      <section className="rounded-oc-lg border border-oc-border bg-oc-surface p-4 shadow-oc-sm tablet:px-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="m-0 font-serif text-lg font-bold text-oc-ink-strong">
+              {activeFilteredSpace
+                ? `${isZh ? '空间记忆' : 'Space Memories'} · ${formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)}`
+                : isZh
+                  ? '全部记忆'
+                  : 'All Memories'}
+            </h2>
+            {activeFilteredSpace && onBackToSpacesList && (
+              <button
+                type="button"
+                className="oc-btn py-1 text-xs"
+                data-testid="back-to-spaces-from-filter-btn"
+                onClick={onBackToSpacesList}
+              >
+                {isZh ? '← 返回记忆空间' : '← Back to Spaces'}
+              </button>
+            )}
+          </div>
+
           {canReview && (
             <button
               type="button"
-              className={showManualForm ? 'oc-btn' : 'oc-btn oc-btn-primary'}
+              className="oc-btn oc-btn-primary"
               data-testid="toggle-manual-entry-btn"
-              onClick={() => setShowManualForm((prev) => !prev)}
+              onClick={() => setShowManualModal(true)}
             >
-              {showManualForm ? t('memory.current.closeManualBtn') : t('memory.current.toggleManualBtn')}
+              {isZh ? '+ 记一条' : '+ Record Memory'}
             </button>
           )}
         </div>
 
         <form
-          className="oc-filter-bar"
+          className="flex flex-wrap items-end gap-2.5"
           onSubmit={(e) => {
             e.preventDefault();
-            void runSearch();
+            onQueryStateChange({ queryText: draftQueryInput, pageIndex: 0 });
+            void runSearch({ queryText: draftQueryInput, pageIndex: 0 });
           }}
         >
-          <label className="oc-field oc-filter-grow">
-            <span className="oc-field-label">{t('memory.current.searchBtn')}</span>
+          <label className="flex min-w-[200px] flex-1 flex-col gap-1">
+            <span className="sr-only">{t('memory.current.searchBtn')}</span>
             <input
               type="text"
               className="oc-input"
               data-testid="memory-search-input"
-              value={queryText}
-              onChange={(e) => setQueryText(e.target.value)}
-              placeholder={t('memory.current.searchPlaceholder')}
+              value={draftQueryInput}
+              onChange={(e) => setDraftQueryInput(e.target.value)}
+              placeholder={isZh ? '搜索记忆内容' : t('memory.current.searchPlaceholder')}
             />
           </label>
 
-          <label className="oc-field">
-            <span className="oc-field-label">{t('memory.pending.filterSpace')}</span>
+          <label className="flex flex-col gap-1">
+            <span className="sr-only">{t('memory.pending.filterSpace')}</span>
             <select
-              className="oc-input"
+              className="oc-input w-auto min-w-[148px]"
               data-testid="memory-space-filter"
-              value={spaceFilter}
+              value={queryState.spaceFilter}
               onChange={(e) => {
-                setSpaceFilter(e.target.value);
-                void runSearch({ spaceId: e.target.value });
+                const nextSp = e.target.value;
+                onQueryStateChange({
+                  queryText: draftQueryInput,
+                  spaceFilter: nextSp,
+                  pageIndex: 0,
+                });
               }}
             >
-              <option value="">{t('memory.pending.allSpaces')}</option>
+              <option value="">{isZh ? '所有空间' : t('memory.pending.allSpaces')}</option>
               {spaces.map((s) => (
                 <option key={s.spaceId} value={s.spaceId}>
                   {spaceDisplayMap.get(s.spaceId)?.optionLabel ??
@@ -457,139 +930,324 @@ export function CurrentMemoriesTab({
             </select>
           </label>
 
-          <label className="oc-field">
-            <span className="oc-field-label">{t('memory.current.lifecycleLabel')}</span>
+          <label className="flex flex-col gap-1">
+            <span className="sr-only">{t('memory.current.lifecycleLabel')}</span>
             <select
-              className="oc-input"
-              value={lifecycleFilter}
+              className="oc-input w-auto min-w-[132px]"
+              data-testid="memory-lifecycle-filter"
+              value={queryState.lifecycleFilter}
               onChange={(e) => {
-                const next = e.target.value as MemoryLifecycle | '';
-                setLifecycleFilter(next);
-                void runSearch({ lifecycle: next });
+                const nextLc = e.target.value as MemoryLifecycle | '';
+                onQueryStateChange({
+                  queryText: draftQueryInput,
+                  lifecycleFilter: nextLc,
+                  pageIndex: 0,
+                });
               }}
             >
-              <option value="">{t('memory.current.allLifecycles')}</option>
+              <option value="">{isZh ? '长期和短期' : t('memory.current.allLifecycles')}</option>
               <option value="long_term">{t('memory.lifecycle.long_term')}</option>
               <option value="short_term">{t('memory.lifecycle.short_term')}</option>
             </select>
           </label>
 
-          <label className="oc-checkbox-item">
+          <label className="oc-checkbox-item py-1.5">
             <input
               type="checkbox"
-              checked={onlyConfirmed}
+              data-testid="memory-only-confirmed-checkbox"
+              checked={queryState.onlyConfirmed}
               onChange={(e) => {
-                setOnlyConfirmed(e.target.checked);
-                void runSearch({ onlyOwnerConfirmed: e.target.checked });
+                onQueryStateChange({
+                  queryText: draftQueryInput,
+                  onlyConfirmed: e.target.checked,
+                  pageIndex: 0,
+                });
               }}
             />
-            <span>{t('memory.current.onlyConfirmed')}</span>
+            <span className="text-xs">{t('memory.current.onlyConfirmed')}</span>
           </label>
 
-          <div className="oc-inline-actions">
-            <button type="submit" className="oc-btn oc-btn-primary" data-testid="memory-search-submit">
-              {t('memory.current.searchBtn')}
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              className="oc-btn oc-btn-primary"
+              data-testid="memory-search-submit"
+            >
+              {isZh ? '查询' : t('memory.current.searchBtn')}
             </button>
-            <button type="button" className="oc-btn" onClick={handleResetFilters}>
-              {t('memory.current.resetSearchBtn')}
+            <button
+              type="button"
+              className="oc-btn"
+              data-testid="memory-reset-filters"
+              onClick={() => handleResetFilters()}
+            >
+              {isZh ? '清空筛选' : t('memory.current.resetSearchBtn')}
             </button>
           </div>
         </form>
 
-        {errorBanner && (
-          <div className="oc-alert-error" role="alert">
-            {errorBanner}
-          </div>
-        )}
         {statusBanner && (
-          <div className="oc-alert-success" role="status">
-            <div>{statusBanner.text}</div>
+          <div
+            className="oc-alert-success mt-3"
+            role="status"
+            data-testid={
+              statusBanner.movedOutMemoryId ? 'memory-moved-out-notice' : 'memory-status-banner'
+            }
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{statusBanner.text}</span>
+              {statusBanner.movedOutMemoryId && (
+                <button
+                  type="button"
+                  className="oc-btn py-1 text-xs"
+                  data-testid="memory-locate-moved-out-btn"
+                  onClick={() =>
+                    handleResetFilters(
+                      statusBanner.movedOutMemoryId!,
+                      statusBanner.movedOutSpaceId ?? '',
+                    )
+                  }
+                >
+                  {isZh ? '清空筛选查看该条' : 'Clear Filters & Locate'}
+                </button>
+              )}
+            </div>
             {statusBanner.techItems && statusBanner.techItems.length > 0 && (
               <TechnicalDetails compact items={statusBanner.techItems} />
             )}
           </div>
         )}
+
+        {errorBanner && !listLoadError && (
+          <div className="oc-alert-error mt-3" role="alert">
+            {errorBanner}
+          </div>
+        )}
       </section>
 
-      {showManualForm && canReview && (
-        <ManualEntryCard
-          spaces={spaces}
-          identities={identities}
-          busy={busyAction !== null}
-          onBusyChange={setBusyAction}
-          onCreated={handleManualCreated}
-          onError={(err) => {
-            if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
-              wipeSensitiveDetails(true);
-              setErrorBanner(t('memory.accessClearedNotice'));
-            } else {
-              setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
-            }
-          }}
-        />
+      {/* 主区域：全宽受控分页查询表格（消除 limit 50 / offset 0 单页限制，不把局部排序伪装成全局） */}
+      <WorkspaceDataList
+        testIdPrefix="memory-list"
+        items={items}
+        totalCount={totalCount}
+        getRowKey={(item) => item.memoryId}
+        getRowTestId={(item) => `memory-row-${item.memoryId}`}
+        columns={columns}
+        selectedRowKey={queryState.selectedMemoryId}
+        onSelectRow={(item) => handleSelectMemory(item)}
+        loading={loadingList}
+        loadError={listLoadError}
+        onRetryLoad={() => void runSearch()}
+        pageIndex={queryState.pageIndex}
+        pageSize={queryState.pageSize}
+        pageSizeOptions={[10, 20, 50]}
+        onPageChange={(nextPage) => onQueryStateChange({ pageIndex: nextPage })}
+        onPageSizeChange={(nextSize) =>
+          onQueryStateChange({ pageSize: nextSize, pageIndex: 0 })
+        }
+        inlineEdit={{
+          activeRowKey: inlineRowId,
+          initialText: inlineInitialText,
+          draftText: inlineDraftText,
+          isSaving: inlineSaving,
+          errorMessage: inlineError,
+          onChangeDraft: setInlineDraftText,
+          onSave: () => void commitInlineQuickEdit(),
+          onCancelConfirmed: () => {
+            setInlineRowId(null);
+            setInlineDraftText('');
+            setInlineError(null);
+          },
+        }}
+        emptyAction={
+          <div className="flex flex-wrap items-center justify-center gap-2" data-testid="current-memories-empty">
+            {queryState.spaceFilter || queryState.queryText || queryState.lifecycleFilter ? (
+              <button
+                type="button"
+                className="oc-btn"
+                onClick={() => handleResetFilters()}
+              >
+                {isZh ? '查看全部空间记忆' : 'View All Memories'}
+              </button>
+            ) : null}
+            {canReview && (
+              <button
+                type="button"
+                className="oc-btn oc-btn-primary"
+                onClick={() => setShowManualModal(true)}
+              >
+                {isZh ? '+ 记一条' : '+ Record Memory'}
+              </button>
+            )}
+          </div>
+        }
+        labels={{
+          totalSummary: isZh
+            ? `共 ${totalCount} 条记忆`
+            : t('memory.current.resultCount', { count: totalCount }),
+          sortFieldAriaLabel: isZh ? '排序方式' : 'Sort order',
+          sortAscLabel: isZh ? '↑ 升序' : '↑ Asc',
+          sortDescLabel: isZh ? '↓ 降序' : '↓ Desc',
+          serverFixedSortLabel: isZh
+            ? '服务端稳定排序：关联度 → 权威层级 → 记录时间 ↓'
+            : 'Server Stable Order: Relevance → Authority → Recorded ↓',
+          loadingLabel: t('shell.loading'),
+          emptyLabel: activeFilteredSpace
+            ? isZh
+              ? `空间「${formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)}」当前筛选条件下暂无记忆（0 条）。`
+              : `No memories in space "${formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)}" under current filters.`
+            : t('memory.current.empty'),
+          retryLoadLabel: isZh ? '重试加载' : 'Retry',
+          pageSummary: (cur, tot) =>
+            isZh ? `第 ${cur} / ${tot} 页` : `Page ${cur} / ${tot}`,
+          pageSizeLabel: (sz) => (isZh ? `每页 ${sz} 条` : `${sz} / page`),
+          prevPageLabel: isZh ? '上一页' : 'Prev',
+          nextPageLabel: isZh ? '下一页' : 'Next',
+          inlineSaveLabel: isZh ? '保存' : 'Save',
+          inlineSavingLabel: isZh ? '保存中…' : 'Saving…',
+          inlineCancelLabel: isZh ? '取消' : 'Cancel',
+          inlineDiscardPrompt: isZh
+            ? '本行快改内容尚未保存，是否放弃修改？'
+            : 'Discard unsaved inline quick-edit?',
+          inlineKeepEditingLabel: isZh ? '继续修改' : 'Keep Editing',
+          inlineConfirmDiscardLabel: isZh ? '放弃修改' : 'Discard',
+          cellErrorLabel: isZh ? '单元格加载异常' : 'Cell load failed',
+          cellRetryLabel: isZh ? '重试' : 'Retry',
+        }}
+      />
+
+      {/* 仅在独立合成演示实例中展示：对账核对表与一键验证入口 */}
+      {isSyntheticDemoInstance && (
+        <details
+          className="rounded-oc-md border border-oc-border bg-oc-surface-warm/80 px-4 py-3 text-xs text-oc-ink-secondary"
+          data-testid="synthetic-demo-checklist"
+        >
+          <summary className="cursor-pointer font-semibold text-oc-ink-strong">
+            {isZh
+              ? '核对演示数据 · 初始答案与一键验证（独立合成实例真实 SQLite 读写）'
+              : 'Verify Synthetic Demo Dataset · Expected Answers'}
+          </summary>
+          <div className="mt-2.5 flex flex-col gap-2">
+            <div>
+              {isZh
+                ? '初始标准答案：总计 120 条有效记忆 · 6 个非空空间各 20 条（另含空空间「空白备用空间」0 条及同名空间） · 长期 60 条 / 短期 60 条 · 搜索“直飞”命中 10 条 · 搜索“直飞”叠加“短期”命中 0 条 · 第 5→6 页跨越第 50 条边界。'
+                : 'Initial baseline: 120 total memories · 6 non-empty spaces × 20 items (+ empty space & homonym spaces) · 60 long-term / 60 short-term · query "直飞" = 10 items · "直飞" + short_term = 0 items.'}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="oc-btn py-1 text-xs"
+                data-testid="demo-shortcut-all-120"
+                onClick={() => handleResetFilters()}
+              >
+                {isZh ? '查看全部（初始 120 条）' : 'All (120)'}
+              </button>
+              <button
+                type="button"
+                className="oc-btn py-1 text-xs"
+                data-testid="demo-shortcut-direct-flight"
+                onClick={() => {
+                  setDraftQueryInput('直飞');
+                  onQueryStateChange({
+                    queryText: '直飞',
+                    spaceFilter: '',
+                    lifecycleFilter: '',
+                    onlyConfirmed: false,
+                    pageIndex: 0,
+                  });
+                  void runSearch({
+                    queryText: '直飞',
+                    spaceFilter: '',
+                    lifecycleFilter: '',
+                    onlyConfirmed: false,
+                    pageIndex: 0,
+                  });
+                }}
+              >
+                {isZh ? '搜“直飞”（验 10 条）' : 'Query "直飞" (10)'}
+              </button>
+              <button
+                type="button"
+                className="oc-btn py-1 text-xs"
+                data-testid="demo-shortcut-direct-flight-short"
+                onClick={() => {
+                  setDraftQueryInput('直飞');
+                  onQueryStateChange({
+                    queryText: '直飞',
+                    spaceFilter: '',
+                    lifecycleFilter: 'short_term',
+                    onlyConfirmed: false,
+                    pageIndex: 0,
+                  });
+                  void runSearch({
+                    queryText: '直飞',
+                    spaceFilter: '',
+                    lifecycleFilter: 'short_term',
+                    onlyConfirmed: false,
+                    pageIndex: 0,
+                  });
+                }}
+              >
+                {isZh ? '“直飞”+短期（验 0 条）' : '"直飞" + Short-term (0)'}
+              </button>
+              <button
+                type="button"
+                className="oc-btn py-1 text-xs"
+                data-testid="demo-shortcut-page-6"
+                onClick={() => {
+                  setDraftQueryInput('');
+                  onQueryStateChange({
+                    queryText: '',
+                    spaceFilter: '',
+                    lifecycleFilter: '',
+                    onlyConfirmed: false,
+                    pageSize: 10,
+                    pageIndex: 5,
+                  });
+                  void runSearch({
+                    queryText: '',
+                    spaceFilter: '',
+                    lifecycleFilter: '',
+                    onlyConfirmed: false,
+                    pageSize: 10,
+                    pageIndex: 5,
+                  });
+                }}
+              >
+                {isZh ? '跳至第 6 页（跨第 50 条）' : 'Jump Page 6 (Items 51-60)'}
+              </button>
+            </div>
+          </div>
+        </details>
       )}
 
-      <div className="oc-workspace-tri">
-        <div className="oc-workspace-sidebar">
-          <section className="oc-card">
-            <h3 className="oc-subsection-title">
-              {t('memory.current.resultCount', { count: totalCount })}
-            </h3>
-            {loadingList && items.length === 0 ? (
-              <p className="oc-muted">{t('shell.loading')}</p>
-            ) : items.length === 0 ? (
-              <div className="oc-empty-state" data-testid="current-memories-empty">
-                {t('memory.current.empty')}
-              </div>
-            ) : (
-              <div className="oc-identity-list">
-                {items.map((item) => {
-                  const isSelected = item.memoryId === selectedMemoryId;
-                  const spaceName = formatSpaceReference(item.spaceId, spaceDisplayMap, locale);
-                  return (
-                    <button
-                      key={item.memoryId}
-                      type="button"
-                      data-testid={`memory-row-${item.memoryId}`}
-                      className={isSelected ? 'oc-identity-row oc-identity-row-active' : 'oc-identity-row'}
-                      onClick={() => handleSelectMemory(item)}
-                    >
-                      <div className="oc-identity-row-top">
-                        <span className="oc-identity-name">{item.statement}</span>
-                        <span
-                          className={
-                            item.verificationState === 'owner_confirmed'
-                              ? 'oc-pill oc-pill-success'
-                              : 'oc-pill oc-pill-warn'
-                          }
-                        >
-                          {t(`memory.verification.${item.verificationState}`)}
-                        </span>
-                      </div>
-                      <div className="oc-identity-row-meta">
-                        <span>{spaceName}</span>
-                        <span>· v{item.revision}</span>
-                        <span>· {t(`memory.kind.${item.memoryKind}`)}</span>
-                        <span>· {t(`memory.lifecycle.${item.lifecycle}`)}</span>
-                        {item.sources.length > 0 && (
-                          <span>· {t('memory.current.sourceCountTag', { count: item.sources.length })}</span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </div>
+      {/* 选中记忆按需核对区（位于列表下方，不挤占主表格宽度；保留完整来源、模拟预览、真实召回留痕与空间跳转） */}
+      {selectedItem && (
+        <div className="flex flex-col gap-3" data-testid="memory-inspection-drawer">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-xs font-semibold text-oc-ink-secondary">
+              {isZh
+                ? '当前选中记忆 · 来源依据、版本与主体可见性核对'
+                : 'Selected Memory · Sources, Revision & Visibility Check'}
+            </span>
+            <button
+              type="button"
+              className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-oc-accent hover:underline"
+              data-testid="toggle-inspection-drawer-btn"
+              onClick={() => setInspectionCollapsed((prev) => !prev)}
+            >
+              {inspectionCollapsed
+                ? isZh
+                  ? '展开核对面板'
+                  : 'Expand Details'
+                : isZh
+                  ? '收起核对面板'
+                  : 'Collapse Details'}
+            </button>
+          </div>
 
-        <div className="oc-workspace-detail">
-          {!selectedItem ? (
-            <section className="oc-card">
-              <div className="oc-empty-state">{t('memory.current.selectPrompt')}</div>
-            </section>
-          ) : (
-            <>
+          {!inspectionCollapsed && (
+            <div className="grid grid-cols-1 gap-4 wide:grid-cols-2">
               <section
                 className="oc-card"
                 data-testid="memory-detail-card"
@@ -613,10 +1271,14 @@ export function CurrentMemoriesTab({
                       <span className="oc-pill oc-pill-info">{t('memory.current.badgeScheduled')}</span>
                     )}
                     {selectedItem.hasPendingCompetingProposal && (
-                      <span className="oc-pill oc-pill-warn">{t('memory.current.badgePendingConflict')}</span>
+                      <span className="oc-pill oc-pill-warn">
+                        {t('memory.current.badgePendingConflict')}
+                      </span>
                     )}
                     {selectedItem.hasConfirmedFactConflict && (
-                      <span className="oc-pill oc-pill-danger">{t('memory.current.badgeConfirmedConflict')}</span>
+                      <span className="oc-pill oc-pill-danger">
+                        {t('memory.current.badgeConfirmedConflict')}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -690,171 +1352,12 @@ export function CurrentMemoriesTab({
                       type="button"
                       className="oc-btn"
                       data-testid="toggle-edit-revision-btn"
-                      onClick={() => {
-                        if (editDraft && editDraft.memoryId === selectedItem.memoryId) {
-                          setEditDraft(null);
-                          setEditConflict(null);
-                        } else {
-                          setEditDraft(createItemEditDraft(selectedItem));
-                          setEditConflict(null);
-                        }
-                      }}
+                      onClick={() => openEditModalForItem(selectedItem)}
                     >
-                      {editDraft && editDraft.memoryId === selectedItem.memoryId
-                        ? t('memory.current.editCloseBtn')
-                        : t('memory.current.editToggleBtn')}
+                      {t('memory.current.editToggleBtn')}
                     </button>
                   )}
                 </div>
-
-                {editDraft && editDraft.memoryId === selectedItem.memoryId && (
-                  <div className="oc-detail-section oc-mt-4" data-testid="item-edit-section">
-                    <h4 className="oc-subsection-title">{t('memory.current.editHeading')}</h4>
-                    <div className="oc-meta-line">
-                      {t('memory.current.editBaseRevision', { rev: editDraft.baseRevision })}
-                    </div>
-
-                    <label className="oc-field">
-                      <span className="oc-field-label">{t('memory.pending.changeKindLabel')}</span>
-                      <select
-                        className="oc-input"
-                        value={editDraft.changeKind}
-                        onChange={(e) =>
-                          setEditDraft({
-                            ...editDraft,
-                            changeKind: e.target.value as MemoryItemEditDraft['changeKind'],
-                          })
-                        }
-                      >
-                        <option value="fact_change">{t('memory.changeKind.fact_change')}</option>
-                        <option value="correction">{t('memory.changeKind.correction')}</option>
-                        <option value="wording_fix">{t('memory.changeKind.wording_fix')}</option>
-                      </select>
-                    </label>
-
-                    <label className="oc-field">
-                      <span className="oc-field-label">{t('memory.pending.statementLabel')}</span>
-                      <textarea
-                        className="oc-textarea oc-textarea-prose"
-                        data-testid="item-edit-statement"
-                        rows={3}
-                        value={editDraft.statement}
-                        onChange={(e) => setEditDraft({ ...editDraft, statement: e.target.value })}
-                      />
-                    </label>
-
-                    <label className="oc-field">
-                      <span className="oc-field-label">{t('memory.current.editReasonLabel')}</span>
-                      <input
-                        type="text"
-                        className="oc-input"
-                        data-testid="item-edit-reason"
-                        value={editDraft.reason}
-                        onChange={(e) => setEditDraft({ ...editDraft, reason: e.target.value })}
-                        placeholder={t('memory.current.editReasonPlaceholder')}
-                        required={editDraft.changeKind === 'wording_fix'}
-                      />
-                    </label>
-
-                    {editDraft.changeKind === 'wording_fix' ? (
-                      <p className="oc-muted">{t('memory.pending.wordingFixHint')}</p>
-                    ) : (
-                      <div className="oc-form-grid-2">
-                        <label className="oc-field">
-                          <span className="oc-field-label">{t('memory.pending.validFromPrecisionLabel')}</span>
-                          <select
-                            className="oc-input"
-                            value={editDraft.validFromPrecision}
-                            onChange={(e) =>
-                              setEditDraft({
-                                ...editDraft,
-                                validFromPrecision: e.target.value as TimePrecision,
-                              })
-                            }
-                          >
-                            <option value="exact_utc">{t('memory.precision.exact_utc')}</option>
-                            <option value="date">{t('memory.precision.date')}</option>
-                            <option value="month">{t('memory.precision.month')}</option>
-                            <option value="year">{t('memory.precision.year')}</option>
-                            <option value="unknown">{t('memory.precision.unknown')}</option>
-                          </select>
-                        </label>
-                        <label className="oc-field">
-                          <span className="oc-field-label">{t('memory.pending.validFromRawLabel')}</span>
-                          <input
-                            type="text"
-                            className="oc-input"
-                            disabled={editDraft.validFromPrecision === 'unknown'}
-                            value={editDraft.validFromPrecision === 'unknown' ? '' : editDraft.validFromRaw}
-                            onChange={(e) => setEditDraft({ ...editDraft, validFromRaw: e.target.value })}
-                            placeholder="2026-12-23"
-                          />
-                        </label>
-                      </div>
-                    )}
-
-                    {editConflict && (
-                      <div className="oc-conflict-box" role="alert" data-testid="item-edit-conflict-box">
-                        <strong>{t('memory.current.editConflictTitle')}</strong>
-                        <div className="oc-mono-small">
-                          {editConflict.errorCode} ({editConflict.status}): {editConflict.message}
-                        </div>
-                        {editConflict.expectedRevision !== undefined &&
-                          editConflict.currentRevision !== undefined && (
-                            <div>
-                              {t('memory.pending.conflictRevisionDetail', {
-                                expected: editConflict.expectedRevision,
-                                current: editConflict.currentRevision,
-                              })}
-                            </div>
-                          )}
-                        {editConflict.currentStatement && (
-                          <div>
-                            {t('memory.pending.conflictServerStatement', {
-                              statement: editConflict.currentStatement,
-                            })}
-                          </div>
-                        )}
-                        {editConflict.currentRevision !== undefined && (
-                          <div className="oc-inline-actions">
-                            <button
-                              type="button"
-                              className="oc-btn oc-btn-primary"
-                              data-testid="item-edit-rebase-submit-btn"
-                              disabled={busyAction !== null}
-                              onClick={() => {
-                                const rebased = rebaseItemEditDraftToRevision(
-                                  editDraft,
-                                  editConflict.currentRevision!,
-                                );
-                                setEditDraft(rebased);
-                                void submitItemRevision(rebased);
-                              }}
-                            >
-                              {t('memory.current.editConflictRebaseBtn', {
-                                current: editConflict.currentRevision,
-                              })}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="oc-inline-actions">
-                      <button
-                        type="button"
-                        className="oc-btn oc-btn-primary"
-                        data-testid="item-edit-submit-btn"
-                        disabled={busyAction !== null || !editDraft.statement.trim()}
-                        onClick={() => void submitItemRevision(editDraft)}
-                      >
-                        {busyAction === 'append-revision'
-                          ? t('memory.current.editSubmitting')
-                          : t('memory.current.editSubmitBtn')}
-                      </button>
-                    </div>
-                  </div>
-                )}
 
                 <div className="oc-divider" />
 
@@ -874,21 +1377,61 @@ export function CurrentMemoriesTab({
                   />
                 </div>
               </section>
-            </>
-          )}
-        </div>
 
-        <div className="oc-workspace-inspector">
-          {selectedItem && canReview && (
-            <PrincipalPreviewSection
-              memoryId={selectedItem.memoryId}
-              agentIdentities={agentIdentities}
-              revocationEpoch={revocationEpoch}
-              onError={(detail) => setErrorBanner(t('memory.actionFailed', { detail }))}
-            />
+              {canReview && (
+                <PrincipalPreviewSection
+                  memoryId={selectedItem.memoryId}
+                  agentIdentities={agentIdentities}
+                  revocationEpoch={revocationEpoch}
+                  onError={(detail) => setErrorBanner(t('memory.actionFailed', { detail }))}
+                />
+              )}
+            </div>
           )}
         </div>
-      </div>
+      )}
+
+      {/* 新建记忆分层弹窗（统一草稿关闭保护） */}
+      {canReview && (
+        <ManualEntryCard
+          spaces={spaces}
+          identities={identities}
+          defaultSpaceId={queryState.spaceFilter}
+          modalOpen={showManualModal}
+          onCloseModal={() => setShowManualModal(false)}
+          busy={busyAction !== null}
+          onBusyChange={setBusyAction}
+          onCreated={handleManualCreated}
+          onError={(err) => {
+            if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
+              wipeSensitiveDetails(true);
+              setErrorBanner(t('memory.accessClearedNotice'));
+            }
+          }}
+        />
+      )}
+
+      {/* 编辑记忆分层弹窗（统一草稿关闭保护 + 409 冲突保留草稿变基） */}
+      {canReview && (
+        <MemoryEditModal
+          open={modalTargetItem !== null && editDraft !== null}
+          targetItem={modalTargetItem}
+          spaceLabel={modalSpaceLabel}
+          spaceAudienceHint={modalAudienceHint}
+          draft={editDraft}
+          conflict={editConflict}
+          errorMessage={modalSaveError}
+          isSaving={busyAction === 'append-revision'}
+          onChangeDraft={setEditDraft}
+          onSubmit={(draftToSubmit) => void submitModalItemRevision(draftToSubmit)}
+          onClose={() => {
+            setModalTargetItem(null);
+            setEditDraft(null);
+            setEditConflict(null);
+            setModalSaveError(null);
+          }}
+        />
+      )}
     </div>
   );
 }

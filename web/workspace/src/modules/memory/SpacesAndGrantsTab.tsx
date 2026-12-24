@@ -36,8 +36,10 @@ interface SpacesAndGrantsTabProps {
   readonly spaces: readonly MemorySpaceViewDto[];
   readonly identities: readonly HostIdentityItemDto[];
   readonly sharedRefreshEpoch?: number;
+  readonly createSpaceModalNonce?: number;
   readonly pendingSpaceFocus: SpaceFocusRequest | null;
   readonly onConsumeSpaceFocus: (nonce: number) => void;
+  readonly onOpenSpaceMemories?: (spaceId: string) => void;
   readonly onSpacesChanged: () => Promise<void>;
   readonly onGrantMutated: (spaceId: string, principalId: string) => void;
 }
@@ -71,12 +73,24 @@ export function SpacesAndGrantsTab({
   spaces,
   identities,
   sharedRefreshEpoch = 0,
+  createSpaceModalNonce = 0,
   pendingSpaceFocus,
   onConsumeSpaceFocus,
+  onOpenSpaceMemories,
   onSpacesChanged,
   onGrantMutated,
 }: SpacesAndGrantsTabProps): React.JSX.Element {
   const { locale, t } = useI18n();
+  const isZh = locale === 'zh-CN';
+  const [showCreateSpaceModal, setShowCreateSpaceModal] = useState(false);
+  const handledCreateNonceRef = useRef(0);
+
+  useEffect(() => {
+    if (createSpaceModalNonce > 0 && createSpaceModalNonce !== handledCreateNonceRef.current) {
+      handledCreateNonceRef.current = createSpaceModalNonce;
+      setShowCreateSpaceModal(true);
+    }
+  }, [createSpaceModalNonce]);
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -366,10 +380,21 @@ export function SpacesAndGrantsTab({
     return formatSpaceReference(spaceId, spaceDisplayMap, locale);
   }
 
-  async function handleSpaceCreated(created: MemorySpaceViewDto): Promise<void> {
+  async function handleSpaceCreated(
+    created: MemorySpaceViewDto,
+    meta?: { readonly partialGrantFailure?: boolean },
+  ): Promise<void> {
     await onSpacesChanged();
     selectSpace(created.spaceId);
-    setStatusBanner(t('memory.spaces.createdSuccess', { name: created.displayName, id: created.spaceId }));
+    if (meta?.partialGrantFailure) {
+      setErrorBanner(
+        isZh
+          ? `空间「${created.displayName}」已创建，但部分助理授权尚未保存成功，请在创建卡片或下方授权列表继续重试核对。`
+          : `Space "${created.displayName}" was created, but one or more assistant grants failed. Retry or verify below.`,
+      );
+    } else {
+      setStatusBanner(t('memory.spaces.createdSuccess', { name: created.displayName, id: created.spaceId }));
+    }
   }
 
   async function handleUpdatePolicy(): Promise<void> {
@@ -642,36 +667,49 @@ export function SpacesAndGrantsTab({
                 const isSelected = s.spaceId === selectedSpaceId;
                 const spaceDisp = spaceDisplayMap.get(s.spaceId);
                 return (
-                  <button
-                    key={s.spaceId}
-                    type="button"
-                    data-testid={`space-row-${s.spaceId}`}
-                    data-space-id={s.spaceId}
-                    title={spaceDisp?.fullTitle ?? s.displayName}
-                    className={isSelected ? 'oc-identity-row oc-identity-row-active' : 'oc-identity-row'}
-                    onClick={() => {
-                      if (s.spaceId !== selectedSpaceId) {
-                        selectSpace(s.spaceId);
-                      }
-                    }}
-                  >
-                    <div className="oc-identity-row-top">
-                      <span className="oc-identity-name">{spaceDisp?.label ?? s.displayName}</span>
-                      <span
-                        className={
-                          s.sharedAudienceMode === 'all_enabled_members'
-                            ? 'oc-pill oc-pill-info'
-                            : 'oc-pill oc-pill-neutral'
+                  <div key={s.spaceId} className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      data-testid={`space-row-${s.spaceId}`}
+                      data-space-id={s.spaceId}
+                      title={spaceDisp?.fullTitle ?? s.displayName}
+                      className={isSelected ? 'oc-identity-row oc-identity-row-active' : 'oc-identity-row'}
+                      onClick={() => {
+                        if (s.spaceId !== selectedSpaceId) {
+                          selectSpace(s.spaceId);
                         }
-                      >
-                        {t(`memory.spaceKind.${s.spaceKind}`)}
-                      </span>
-                    </div>
-                    <div className="oc-identity-row-meta">
-                      <span>{t(`memory.audience.${s.sharedAudienceMode}`)}</span>
-                      <span>· {t(`memory.writePolicy.${s.writePolicy}`)}</span>
-                    </div>
-                  </button>
+                      }}
+                    >
+                      <div className="oc-identity-row-top">
+                        <span className="oc-identity-name">{spaceDisp?.label ?? s.displayName}</span>
+                        <span
+                          className={
+                            s.sharedAudienceMode === 'all_enabled_members'
+                              ? 'oc-pill oc-pill-info'
+                              : 'oc-pill oc-pill-neutral'
+                          }
+                        >
+                          {t(`memory.spaceKind.${s.spaceKind}`)}
+                        </span>
+                      </div>
+                      <div className="oc-identity-row-meta">
+                        <span>{t(`memory.audience.${s.sharedAudienceMode}`)}</span>
+                        <span>· {t(`memory.writePolicy.${s.writePolicy}`)}</span>
+                      </div>
+                    </button>
+                    {onOpenSpaceMemories && (
+                      <div className="flex justify-end px-2 pb-1">
+                        <button
+                          type="button"
+                          data-testid={`space-open-memories-${s.spaceId}`}
+                          className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
+                          onClick={() => onOpenSpaceMemories(s.spaceId)}
+                        >
+                          {isZh ? '查看本空间记忆 →' : 'View Memories →'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -704,9 +742,21 @@ export function SpacesAndGrantsTab({
                       {formatSpace(selectedSpace.spaceId)}
                     </h3>
                   </div>
-                  <button type="button" className="oc-btn" onClick={() => void handleCopySpaceId()}>
-                    {copiedSpaceId ? t('memory.spaces.copiedId') : t('memory.spaces.copyIdBtn')}
-                  </button>
+                  <div className="oc-inline-actions">
+                    {onOpenSpaceMemories && (
+                      <button
+                        type="button"
+                        className="oc-btn oc-btn-primary"
+                        data-testid="selected-space-open-memories-btn"
+                        onClick={() => onOpenSpaceMemories(selectedSpace.spaceId)}
+                      >
+                        {isZh ? '查看记忆 →' : 'View Memories →'}
+                      </button>
+                    )}
+                    <button type="button" className="oc-btn" onClick={() => void handleCopySpaceId()}>
+                      {copiedSpaceId ? t('memory.spaces.copiedId') : t('memory.spaces.copyIdBtn')}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="oc-meta-strip">
@@ -1142,6 +1192,16 @@ export function SpacesAndGrantsTab({
           )}
         </div>
       </div>
+
+      <CreateSpaceCard
+        agentIdentities={agentIdentities}
+        busy={busyAction !== null}
+        modalOpen={showCreateSpaceModal}
+        onCloseModal={() => setShowCreateSpaceModal(false)}
+        onBusyChange={setBusyAction}
+        onCreated={handleSpaceCreated}
+        onError={(err) => setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }))}
+      />
     </div>
   );
 }

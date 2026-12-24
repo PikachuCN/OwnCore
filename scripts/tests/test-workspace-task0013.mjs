@@ -1,0 +1,1028 @@
+#!/usr/bin/env node
+/**
+ * OwnCore TASK-0013 Workspace 第二批（Tailwind CSS、通用受控列表、记忆分页快改弹窗、四用途空间创建与独立合成演示实例）
+ * 全链路真实浏览器端到端回归套件
+ *
+ * 覆盖：
+ * 1. Tailwind CSS 本地构建与隔离静态门禁（锁定 4.3.5、零 CDN、零 Preflight 全局重置泄漏、CSS @layer 隔离、体积审计）；
+ * 2. 独立合成演示实例（InstanceName = dev-workspace-demo）真实 SQLite 120 条核对表端到端验证：
+ *    - 显眼实例标识横幅（正常实例不显示，仅独立合成实例显示）
+ *    - 初始 120 条、6 非空空间各 20 条、长期 60 / 短期 60、搜“直飞”10 条、叠加短期 0 条
+ *    - 跨第 50 条真实服务端分页（第 1→5→6→12 页，offset 0/40/50/110 无重无漏）
+ *    - 空空间（空白备用空间 0 条）在空间列表可见、点入全部记忆带空间条件、切回与跨页签保留筛选/页码/选中位置
+ *    - 同名助理与同名空间消歧、无权只读视角禁用快改与编辑
+ * 3. 行内快改（中文输入法 IME 兼容、长文禁用快改引导弹窗、保存重读服务端、移出当前筛选条件显式解释与一键定位）；
+ * 4. 分层编辑弹窗统一五路径关闭保护（× 关闭键、取消键、Esc、遮罩、左栏切页均拦截未保存草稿）、慢响应防重复提交、
+ *    500 失败保留输入可重试、409 并发冲突保留草稿一键变基、关闭归还焦点；
+ * 5. MEM-06 四用途空间创建（通俗中文后果说明、零“显式 Deny”字样、指定助理分步授权部分成功诚实报告与仅重试失败项不重复建空间）；
+ * 6. 前端隔离内存夹具沙盒（四列全局升降序排序、本地 SVG 缩略图放大预览与破图局部重试、第二种非记忆记录替换列与单元格崩溃局部重试）；
+ * 7. 多端视口（1920×1080、1024×1024、834×1112、414×896 手机卡片与独立排序、390×844 窄屏弹窗触达）及跨全部断点连续拖动保行内草稿。
+ */
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import {
+  createMarkedTempDir,
+  findRepoRoot,
+  runCommand,
+  safeRemoveMarkedTempDir,
+} from '../core/lib/common.mjs';
+
+const repoRoot = findRepoRoot();
+const testTempBase = path.join(repoRoot, 'instances', 'test');
+const wsDir = path.join(repoRoot, 'web', 'workspace');
+const webDistDir = path.join(wsDir, 'dist');
+const hostDllPath = path.join(repoRoot, 'src', 'OwnCore.Host', 'bin', 'Release', 'net10.0', 'OwnCore.Host.dll');
+const seedScriptPath = path.join(repoRoot, 'scripts', 'core', 'workspace-synthetic-demo-seed.mjs');
+const unitTestPath = path.join(repoRoot, 'scripts', 'tests', 'test-workspace-task0013-unit.mjs');
+
+let executed = 0;
+let failures = 0;
+
+async function test(name, fn) {
+  executed++;
+  try {
+    await fn();
+    console.log(`  [PASS] ${name}`);
+  } catch (err) {
+    failures++;
+    console.error(`  [FAIL] ${name}`);
+    console.error(`         ${err instanceof Error ? err.stack || err.message : String(err)}`);
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
+
+function findBrowserBinary() {
+  const fromEnv = process.env.OWNCORE_BROWSER_BIN?.trim();
+  if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+          path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+          path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          path.join(os.homedir(), 'AppData', 'Local', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        ]
+      : [
+          '/usr/bin/chromium',
+          '/usr/bin/chromium-browser',
+          '/usr/bin/google-chrome',
+          '/usr/bin/google-chrome-stable',
+          '/snap/bin/chromium',
+        ];
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) return p;
+  }
+  if (process.platform !== 'win32') {
+    for (const cmd of ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable']) {
+      const probe = spawnSync('which', [cmd], { encoding: 'utf8' });
+      if (probe.status === 0 && probe.stdout.trim()) return probe.stdout.trim();
+    }
+  }
+  return null;
+}
+
+async function waitForHealth(baseUrl, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${baseUrl}/api/system/health`);
+      if (res.ok) {
+        const j = await res.json();
+        if (j?.status === 'ok') return;
+      }
+    } catch {
+      // retry
+    }
+    await sleep(120);
+  }
+  throw new Error(`OwnCore.Host at ${baseUrl} did not become healthy within ${timeoutMs}ms.`);
+}
+
+function createOwnerCookieClient(baseUrl) {
+  const cookies = new Map();
+  let csrfToken = null;
+  let csrfHeader = 'X-CSRF-TOKEN';
+
+  function captureCookies(response) {
+    const setCookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
+    for (const raw of setCookies) {
+      const pair = raw.split(';')[0];
+      const eq = pair.indexOf('=');
+      if (eq > 0) {
+        const k = pair.slice(0, eq).trim();
+        const v = pair.slice(eq + 1).trim();
+        if (v === '') cookies.delete(k);
+        else cookies.set(k, v);
+      }
+    }
+  }
+
+  async function request(method, urlPath, body = undefined, { requireCsrf = method !== 'GET' } = {}) {
+    if (requireCsrf && !csrfToken) {
+      await refreshCsrf();
+    }
+    const headers = { Accept: 'application/json' };
+    if (cookies.size > 0) {
+      headers.Cookie = Array.from(cookies.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ');
+    }
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (requireCsrf && csrfToken) headers[csrfHeader] = csrfToken;
+
+    const res = await fetch(`${baseUrl}${urlPath}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      redirect: 'manual',
+    });
+    captureCookies(res);
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    return { status: res.status, ok: res.ok, json, text };
+  }
+
+  async function refreshCsrf() {
+    const res = await request('GET', '/api/auth/antiforgery', undefined, { requireCsrf: false });
+    assert.equal(res.status, 200);
+    csrfHeader = res.json.headerName;
+    csrfToken = res.json.requestToken;
+  }
+
+  async function unlock(credential) {
+    await refreshCsrf();
+    const res = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
+    assert.equal(res.status, 200);
+    csrfToken = null;
+    await refreshCsrf();
+    return res.json;
+  }
+
+  return { request, unlock };
+}
+
+function startHostProcess({ instanceDir, instanceName, port, secretFile }) {
+  const configPath = path.join(instanceDir, 'owncore.json');
+  for (const sub of ['data', 'state', 'attachments', 'backups', 'logs', 'tmp', 'secrets']) {
+    fs.mkdirSync(path.join(instanceDir, sub), { recursive: true });
+  }
+  const config = {
+    OwnCore: {
+      InstanceName: instanceName,
+      DataDirectory: path.join(instanceDir, 'data'),
+      StateDirectory: path.join(instanceDir, 'state'),
+      AttachmentsDirectory: path.join(instanceDir, 'attachments'),
+      BackupDirectory: path.join(instanceDir, 'backups'),
+      TempDirectory: path.join(instanceDir, 'tmp'),
+      StaticWorkspaceDirectory: webDistDir,
+      Network: {
+        BindAddress: '127.0.0.1',
+        Port: port,
+        AllowContainerWildcardBind: false,
+      },
+      Security: {
+        SessionLifetimeMinutes: 60,
+        EnableRestrictedTestTokens: false,
+      },
+      Logging: {
+        EnableFileLogging: true,
+        LogDirectory: path.join(instanceDir, 'logs'),
+        MinimumLevel: 'Warning',
+      },
+      Modules: { memory: { Enabled: true } },
+    },
+  };
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+
+  const env = {
+    ...process.env,
+    OWNCORE_CONFIG_PATH: configPath,
+    OWNCORE_OWNER_CREDENTIAL_FILE: secretFile,
+    DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+    DOTNET_NOLOGO: '1',
+  };
+  delete env.OWNCORE_OWNER_CREDENTIAL;
+  delete env.OWNCORE_OWNER_API_TOKEN;
+  delete env.OWNCORE_TEST_RESTRICTED_TOKEN;
+
+  const child = spawn('dotnet', [hostDllPath], {
+    cwd: repoRoot,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  async function stop() {
+    if (child.exitCode !== null) return;
+    child.kill();
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        resolve();
+      }, 5000);
+      child.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  return { child, stop };
+}
+
+async function launchCdpBrowser(browserBin, userDataDir) {
+  const debugPort = await findFreePort();
+  const args = [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    '--disable-extensions',
+    '--window-size=1920,1080',
+    `--remote-debugging-port=${debugPort}`,
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ];
+  if (process.platform === 'linux') {
+    args.push('--no-sandbox', '--disable-dev-shm-usage');
+  }
+
+  const child = spawn(browserBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  let target = null;
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+      if (res.ok) {
+        const list = await res.json();
+        target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+        if (target) break;
+      }
+    } catch {
+      // retry
+    }
+    await sleep(120);
+  }
+  if (!target) {
+    child.kill();
+    throw new Error('Failed to start headless browser CDP.');
+  }
+
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('CDP connect timeout')), 10_000);
+    ws.addEventListener('open', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    ws.addEventListener('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
+
+  let nextId = 1;
+  const pending = new Map();
+  ws.addEventListener('message', (evt) => {
+    const msg = JSON.parse(typeof evt.data === 'string' ? evt.data : evt.data.toString('utf8'));
+    if (msg.id && pending.has(msg.id)) {
+      const entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) entry.reject(new Error(msg.error.message));
+      else entry.resolve(msg.result);
+    }
+  });
+
+  function send(method, params = {}) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP ${method} timeout`));
+      }, 15_000);
+      pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('DOM.enable');
+
+  async function evaluate(expression) {
+    const res = await send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(`Browser eval error: ${res.exceptionDetails.text}`);
+    }
+    return res.result ? res.result.value : undefined;
+  }
+
+  async function waitFor(predicateExpr, label, timeoutMs = 15_000) {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      const ok = await evaluate(`Boolean((${predicateExpr})())`);
+      if (ok) return;
+      await sleep(80);
+    }
+    const diag = await evaluate(`(() => ({
+      hash: window.location.hash,
+      totalText: document.querySelector('[data-testid="memory-list-total-count"]')?.textContent || '',
+      inlineErr: document.querySelector('[data-testid^="memory-list-inline-error-"]')?.textContent || '',
+      statusText: document.querySelector('[role="status"]')?.textContent || '',
+      alertText: Array.from(document.querySelectorAll('[role="alert"]')).map(x => x.textContent).join(' | '),
+    }))()`).catch(() => null);
+    throw new Error(`Timed out waiting for: ${label} (diag=${JSON.stringify(diag)})`);
+  }
+
+  async function setViewport(width, height, mobile = false) {
+    await send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile,
+    });
+    await evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+  }
+
+  async function clickTestId(testId) {
+    const ok = await evaluate(`(() => {
+      const el = document.querySelector('[data-testid="${testId}"]');
+      if (!el || el.disabled) return false;
+      el.click();
+      return true;
+    })()`);
+    assert.equal(ok, true, `Expected clickable [data-testid="${testId}"]`);
+  }
+
+  async function setInputValue(testId, value) {
+    const ok = await evaluate(`((val) => {
+      const el = document.querySelector('[data-testid="${testId}"]');
+      if (!el) return false;
+      const proto = el.tagName === 'TEXTAREA'
+        ? HTMLTextAreaElement.prototype
+        : el.tagName === 'SELECT'
+          ? HTMLSelectElement.prototype
+          : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      setter.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })(${JSON.stringify(value)})`);
+    assert.equal(ok, true, `Expected input [data-testid="${testId}"]`);
+  }
+
+  async function close() {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+    if (child.exitCode === null) {
+      child.kill();
+      await new Promise((r) => {
+        const t = setTimeout(r, 3000);
+        child.once('exit', () => {
+          clearTimeout(t);
+          r();
+        });
+      });
+    }
+  }
+
+  return { send, evaluate, waitFor, setViewport, clickTestId, setInputValue, close };
+}
+
+console.log('=== OwnCore TASK-0013 Tailwind、通用记忆列表编辑与独立合成演示全链路回归套件 ===');
+
+// --- 1. Tailwind CSS 锁定版本、零 CDN、零 Preflight 污染与生产 CSS 体积核查 ---
+await test('Tailwind CSS 构建门禁：锁定精确版本、零运行时 CDN、禁用 Preflight 全局重置并输出生产 CSS 压缩体积', () => {
+  const pkgJson = JSON.parse(fs.readFileSync(path.join(wsDir, 'package.json'), 'utf8'));
+  assert.equal(pkgJson.devDependencies.tailwindcss, '4.3.5', 'tailwindcss 必须锁定精确版本');
+  assert.equal(pkgJson.devDependencies['@tailwindcss/vite'], '4.3.5', '@tailwindcss/vite 必须锁定精确版本');
+  assert.equal(Object.keys(pkgJson.dependencies).length, 2, '禁止引入额外运行时 UI 组件库');
+
+  const indexHtml = fs.readFileSync(path.join(webDistDir, 'index.html'), 'utf8');
+  assert.ok(!/https?:\/\//i.test(indexHtml), '生产 index.html 严禁包含任何外部 CDN 脚本或字体外链');
+
+  const tailwindEntry = fs.readFileSync(path.join(wsDir, 'src', 'shell', 'tailwind.css'), 'utf8');
+  assert.ok(tailwindEntry.includes('@layer theme, base, components, utilities;'), '必须显式声明 CSS Cascade Layers 顺序');
+  assert.ok(!tailwindEntry.includes('preflight.css'), '严禁启用 Tailwind 全局 Preflight 重置');
+
+  const assetsDir = path.join(webDistDir, 'assets');
+  const cssFiles = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.css'));
+  assert.equal(cssFiles.length, 1, '构建产物应输出静态编译的单一主 CSS 资源');
+  const cssBuf = fs.readFileSync(path.join(assetsDir, cssFiles[0]));
+  const cssText = cssBuf.toString('utf8');
+  assert.ok(!cssText.includes('*,:after,:before{box-sizing:border-box;border:0 solid}'), '生产 CSS 不得混入 Preflight 全局边框重置');
+  const gzipBytes = zlib.gzipSync(cssBuf, { level: 9 }).length;
+  const brotliBytes = zlib.brotliCompressSync(cssBuf).length;
+  console.log(`    [CSS 体积对账] file=${cssFiles[0]} raw=${cssBuf.length}B gzip=${gzipBytes}B brotli=${brotliBytes}B`);
+  assert.ok(gzipBytes > 5000 && gzipBytes < 25000, `生产 CSS Gzip 体积应在合理紧凑区间，实际 ${gzipBytes}B`);
+});
+
+// --- 2. 串跑纯模型与适配器 TDD 单元测试 ---
+await test('通用列表纯模型、非记忆第二种记录、缩略图安全校验与空间四用途状态机单元测试全通', () => {
+  const res = runCommand(process.execPath, [unitTestPath], { cwd: repoRoot });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+});
+
+// --- 3. 真实 OwnCore.Host 独立合成演示实例 + 真实浏览器 E2E 全景验收 ---
+const browserBin = findBrowserBinary();
+if (!browserBin) {
+  console.error('[FAIL] 未找到本机 Chromium/Chrome/Edge 浏览器，无法运行真实浏览器回归。');
+  failures++;
+} else if (!fs.existsSync(hostDllPath) || !fs.existsSync(path.join(webDistDir, 'index.html'))) {
+  console.error('[FAIL] 未找到构建产物 OwnCore.Host.dll 或 web/workspace/dist/index.html。');
+  failures++;
+} else {
+  const tempInstanceDir = createMarkedTempDir(testTempBase, 'task0013-e2e');
+  // 同时写入合成演示标记，验证 workspace-synthetic-demo-seed.mjs 与 InstanceName=dev-workspace-demo 完整路径
+  fs.writeFileSync(
+    path.join(tempInstanceDir, '.owncore-dev-workspace-demo-marker'),
+    'task0013-e2e-synthetic-demo\n',
+    'utf8',
+  );
+  const userDataDir = path.join(tempInstanceDir, 'chrome-profile');
+  fs.mkdirSync(userDataDir, { recursive: true });
+  const secretFile = path.join(tempInstanceDir, 'secrets', 'owner.secret');
+  fs.mkdirSync(path.dirname(secretFile), { recursive: true });
+  const ownerCred = `oc-task0013-${crypto.randomBytes(16).toString('hex')}`;
+  fs.writeFileSync(secretFile, ownerCred, 'utf8');
+
+  const port = await findFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const host = startHostProcess({
+    instanceDir: tempInstanceDir,
+    instanceName: 'dev-workspace-demo',
+    port,
+    secretFile,
+  });
+  let browser = null;
+
+  try {
+    await waitForHealth(baseUrl);
+
+    // 真实 HTTP 灌入 120 条标准合成演示数据并核对 JSON 摘要
+    const seedRes = runCommand(
+      process.execPath,
+      [seedScriptPath, '--base-url', baseUrl, '--secret-file', secretFile, '--json'],
+      { cwd: repoRoot },
+    );
+    assert.equal(seedRes.status, 0);
+    const seedSummary = JSON.parse(seedRes.stdout.trim());
+    assert.equal(seedSummary.totalMemories, 120);
+    assert.equal(seedSummary.nonEmptySpaceCount, 6);
+    assert.equal(seedSummary.longTermCount, 60);
+    assert.equal(seedSummary.shortTermCount, 60);
+    assert.equal(seedSummary.directFlightCount, 10);
+    assert.equal(seedSummary.directFlightShortTermCount, 0);
+    assert.equal(seedSummary.activeAgentCredentialsRemaining, 0);
+
+    const emptyBackupSpace = seedSummary.perSpaceCounts.find((s) => s.displayName === '空白备用空间');
+    const writingSpace = seedSummary.perSpaceCounts.find((s) => s.displayName === '写作素材');
+    assert.ok(emptyBackupSpace && emptyBackupSpace.totalCount === 0);
+    assert.ok(writingSpace && writingSpace.totalCount === 20);
+
+    const ownerApi = createOwnerCookieClient(baseUrl);
+    await ownerApi.unlock(ownerCred);
+
+    browser = await launchCdpBrowser(browserBin, userDataDir);
+
+    await test('真实浏览器：独立合成演示实例显眼标识、120 条核对表、跨第 50 条分页（12 页无重无漏）与“直飞”10/0 筛选', async () => {
+      await browser.setViewport(1920, 1080, false);
+      await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/current` });
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`, 'unlock input');
+      await browser.setInputValue('unlock-credential-input', ownerCred);
+      await browser.clickTestId('unlock-submit-btn');
+
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120')`,
+        '120 memories loaded in table',
+      );
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="synthetic-demo-instance-banner"]') && document.querySelector('[data-testid="synthetic-demo-checklist"]'))`,
+        'synthetic demo instance banner and checklist visible',
+      );
+
+      // 遍历第 1 页至第 12 页（含跨第 50 条的第 5 页 -> 第 6 页），验证 120 条真实服务端分页无重复无遗漏
+      const collectedIds = [];
+      for (let page = 1; page <= 12; page++) {
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-page-indicator"]')?.textContent?.trim() === '第 ${page} / 12 页'`,
+          `page ${page} / 12 loaded`,
+        );
+        const pageRowIds = await browser.evaluate(`(() => {
+          return Array.from(document.querySelectorAll('[data-testid^="memory-row-"]'))
+            .map((el) => el.getAttribute('data-row-key'))
+            .filter(Boolean);
+        })()`);
+        assert.equal(pageRowIds.length, 10, `第 ${page} 页必须渲染 10 条真实记忆`);
+        collectedIds.push(...pageRowIds);
+
+        if (page < 12) {
+          await browser.clickTestId('memory-list-next-page');
+        }
+      }
+      assert.equal(collectedIds.length, 120);
+      assert.equal(new Set(collectedIds).size, 120, '跨第 50 条及全部 12 页服务端分页结果严禁重复或漏项');
+
+      // 长期 60 条 / 短期 60 条
+      await browser.setInputValue('memory-lifecycle-filter', 'long_term');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('60')`,
+        '60 long-term memories',
+      );
+      await browser.setInputValue('memory-lifecycle-filter', 'short_term');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('60')`,
+        '60 short-term memories',
+      );
+
+      // 搜索“直飞”：长期和短期共 10 条；叠加“短期”精确为 0 条
+      await browser.setInputValue('memory-lifecycle-filter', '');
+      await browser.setInputValue('memory-search-input', '直飞');
+      await browser.clickTestId('memory-search-submit');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
+        'search 直飞 = 10',
+      );
+
+      await browser.setInputValue('memory-lifecycle-filter', 'short_term');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('0') && Boolean(document.querySelector('[data-testid="memory-list-empty"]'))`,
+        'search 直飞 + short_term = 0',
+      );
+
+      await browser.clickTestId('memory-reset-filters');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120')`,
+        'reset back to 120',
+      );
+    });
+
+    await test('真实浏览器：空空间点入带条件、长文禁用快改引导弹窗、行内快改中文输入法（IME）保护及移出筛选结果解释', async () => {
+      // 1) 从「记忆空间」点击空空间「空白备用空间」的「查看本空间记忆 →」：带条件进入 0 条空状态，并可返回
+      await browser.clickTestId('memory-tab-spaces');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="space-open-memories-${emptyBackupSpace.spaceId}"]'))`,
+        'empty backup space visible in spaces list',
+      );
+      await browser.clickTestId(`space-open-memories-${emptyBackupSpace.spaceId}`);
+      await browser.waitFor(
+        `() => window.location.hash.includes('/memory/current') && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('0')`,
+        'filtered to empty space 0 items',
+      );
+      const selectedFilterVal = await browser.evaluate(
+        `(() => document.querySelector('[data-testid="memory-space-filter"]')?.value)()`,
+      );
+      assert.equal(selectedFilterVal, emptyBackupSpace.spaceId, '点入空空间必须自动携带该空间过滤条件');
+
+      // 2) 筛选「写作素材」空间（20 条），找到超长文记录（>120 字）：验证行内「快改」禁用，仅允许走「编辑」弹窗
+      await browser.setInputValue('memory-space-filter', writingSpace.spaceId);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('20')`,
+        'writing space 20 items',
+      );
+      // 切每页 20 条定位长文项
+      await browser.setInputValue('memory-list-page-size', '20');
+      await browser.waitFor(
+        `() => document.querySelectorAll('[data-testid^="memory-row-"]').length === 20`,
+        '20 items visible in writing space',
+      );
+      const longRowInfo = await browser.evaluate(`(() => {
+        const rows = Array.from(document.querySelectorAll('[data-testid^="memory-row-"]'));
+        for (const r of rows) {
+          if ((r.innerText || '').includes('长文弹窗编辑核验样例')) {
+            const id = r.getAttribute('data-row-key');
+            const quickBtn = document.querySelector('[data-testid="memory-quick-edit-' + id + '"]');
+            return { id, quickDisabled: Boolean(quickBtn?.disabled), quickTitle: quickBtn?.getAttribute('title') || '' };
+          }
+        }
+        return null;
+      })()`);
+      assert.ok(longRowInfo, '写作素材空间应包含超长文核验记录');
+      assert.equal(longRowInfo.quickDisabled, true, '超长文记录必须禁用单行快改，引导使用分层编辑弹窗');
+      assert.ok(longRowInfo.quickTitle.includes('长文'), '禁用快改按钮应提供清晰原因提示');
+
+      // 3) 恢复每页 10 条并搜索“直飞”（命中 10 条）：对第 1 条测试中文输入法合成期按 Enter 不误交 + 改掉“直飞”保存后移出结果显式解释！
+      await browser.setInputValue('memory-list-page-size', '10');
+      await browser.clickTestId('memory-reset-filters');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120')`,
+        'back to 120',
+      );
+      await browser.setInputValue('memory-search-input', '直飞');
+      await browser.clickTestId('memory-search-submit');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
+        'search 直飞 10 items',
+      );
+
+      const firstFlightId = await browser.evaluate(
+        `(() => document.querySelector('[data-testid^="memory-row-"]')?.getAttribute('data-row-key'))()`,
+      );
+      assert.ok(firstFlightId);
+
+      await browser.clickTestId(`memory-quick-edit-${firstFlightId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${firstFlightId}"]'))`,
+        'inline input opened',
+      );
+
+      // 模拟中文输入法拼音合成：触发 compositionstart 后派发 isComposing=true 的 Enter，严禁提交关闭输入框！
+      await browser.setInputValue(
+        `memory-list-inline-input-${firstFlightId}`,
+        '跨城出差优先选上午高铁一等座 · 已快改出行交通方式',
+      );
+      const stillEditingDuringIme = await browser.evaluate(`((id) => {
+        const inp = document.querySelector('[data-testid="memory-list-inline-input-' + id + '"]');
+        inp.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        const ev = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true });
+        inp.dispatchEvent(ev);
+        return Boolean(document.querySelector('[data-testid="memory-list-inline-input-' + id + '"]'));
+      })(${JSON.stringify(firstFlightId)})`);
+      assert.equal(stillEditingDuringIme, true, '中文输入法选词按 Enter 时绝不可误提交关闭行内编辑框');
+
+      // 结束 IME 合成并点击显式「保存」：该条因不再含“直飞”将移出当前 10 条结果变为 9 条，必须保留“直飞”筛选并展示移出说明！
+      await browser.evaluate(`((id) => {
+        const inp = document.querySelector('[data-testid="memory-list-inline-input-' + id + '"]');
+        inp.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      })(${JSON.stringify(firstFlightId)})`);
+      await browser.clickTestId(`memory-list-inline-save-${firstFlightId}`);
+
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('9') && Boolean(document.querySelector('[data-testid="memory-moved-out-notice"]'))`,
+        'item moved out of 直飞 filter with explicit notice and total updated to 9',
+      );
+
+      const keptSearchVal = await browser.evaluate(
+        `(() => document.querySelector('[data-testid="memory-search-input"]')?.value)()`,
+      );
+      assert.equal(keptSearchVal, '直飞', '保存后必须保持当前筛选条件不变');
+
+      // 点击「清空筛选查看该条」：定位到刚保存的 v2 记录，验证真实 SQLite 持久化读回
+      await browser.clickTestId('memory-locate-moved-out-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-detail-statement"]')?.textContent?.includes('已快改出行交通方式')`,
+        'located updated v2 memory from server readback',
+      );
+    });
+
+    await test('真实浏览器：编辑弹窗五路径草稿保护（×/取消/Esc/遮罩/切页）、慢响应防重复保存、失败恢复、409 冲突变基与焦点归还', async () => {
+      const targetId = await browser.evaluate(
+        `(() => document.querySelector('[data-testid^="memory-row-"]')?.getAttribute('data-row-key'))()`,
+      );
+      assert.ok(targetId);
+
+      // 聚焦触发按钮并打开编辑弹窗
+      await browser.evaluate(
+        `((id) => document.querySelector('[data-testid="memory-modal-edit-' + id + '"]')?.focus())(${JSON.stringify(targetId)})`,
+      );
+      await browser.clickTestId(`memory-modal-edit-${targetId}`);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`, 'edit modal open');
+
+      const draftStatement = '弹窗五路径草稿保护与并发 409 变基持久化验证正文';
+      await browser.setInputValue('item-edit-statement', draftStatement);
+
+      // 1) 右上角 × 关闭键 -> 弹出放弃确认条 -> 点「继续编辑」保留草稿
+      await browser.clickTestId('memory-edit-modal-close-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`, 'close btn guarded');
+      await browser.clickTestId('memory-edit-modal-keep-editing-btn');
+
+      // 2) 底部「取消」按钮 -> 拦截
+      await browser.clickTestId('memory-edit-cancel-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`, 'cancel btn guarded');
+      await browser.clickTestId('memory-edit-modal-keep-editing-btn');
+
+      // 3) Escape 键 -> 拦截
+      await browser.evaluate(`(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))()`);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`, 'Escape guarded');
+      await browser.clickTestId('memory-edit-modal-keep-editing-btn');
+
+      // 4) 点击背景遮罩 -> 拦截
+      await browser.evaluate(`(() => document.querySelector('[data-testid="memory-edit-modal-backdrop"]')?.click())()`);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`, 'backdrop guarded');
+      await browser.clickTestId('memory-edit-modal-keep-editing-btn');
+
+      // 5) 点击左侧导航切页（nav-home） -> 拦截切页，保持在 /memory/current 且草稿不丢！
+      await browser.clickTestId('nav-home');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`, 'route change guarded');
+      const hashDuringBlock = await browser.evaluate(`(() => window.location.hash)()`);
+      assert.ok(hashDuringBlock.includes('/memory/current'), '存在脏草稿时切页必须被拦截在当前页');
+      await browser.clickTestId('memory-edit-modal-keep-editing-btn');
+
+      // 6) 注入一次慢响应（400ms）+ 500 失败：验证保存中按钮禁用防重复提交，失败后输入原样保留！
+      await browser.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__origFetchModalTest = orig;
+        let failOnce = true;
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (url.includes('/revisions') && failOnce) {
+            failOnce = false;
+            await new Promise((r) => setTimeout(r, 400));
+            return new Response(
+              JSON.stringify({ errorCode: 'SIMULATED_WRITE_ERROR', message: 'Temporary disk busy' }),
+              { status: 500, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      await browser.clickTestId('item-edit-submit-btn');
+      const disabledWhileSaving = await browser.evaluate(
+        `(() => Boolean(document.querySelector('[data-testid="item-edit-submit-btn"]')?.disabled))()`,
+      );
+      assert.equal(disabledWhileSaving, true, '保存进行中必须禁用提交按钮防止重复保存');
+
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="item-edit-error-box"]'))`, '500 error shown');
+      const preservedValAfter500 = await browser.evaluate(
+        `(() => document.querySelector('[data-testid="item-edit-statement"]')?.value)()`,
+      );
+      assert.equal(preservedValAfter500, draftStatement, '保存失败后必须完整保留用户输入草稿');
+
+      await browser.evaluate(`(() => {
+        if (window.__origFetchModalTest) {
+          window.fetch = window.__origFetchModalTest;
+          delete window.__origFetchModalTest;
+        }
+      })()`);
+
+      // 7) 制造真实服务端 409 REVISION_CONFLICT：查询该条当前服务端最新版本号，在后台先追加一版，随后弹窗提交触发真实 409 并一键变基成功！
+      const curRecall = await ownerApi.request('POST', '/api/memory/recall', { limit: 200, offset: 0 });
+      const curServerItem = curRecall.json.items.find((x) => x.memoryId === targetId);
+      assert.ok(curServerItem, '应能在服务端查到当前编辑目标记录');
+      const extRev = await ownerApi.request('POST', `/api/memory/items/${targetId}/revisions`, {
+        expectedLatestRevision: curServerItem.revision,
+        changeKind: 'fact_change',
+        statement: '另一窗口抢先提交的并发版本内容',
+      });
+      assert.equal(extRev.status, 201);
+
+      await browser.clickTestId('item-edit-submit-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="item-edit-conflict-box"]'))`, '409 conflict box shown');
+      const preservedAfter409 = await browser.evaluate(
+        `(() => document.querySelector('[data-testid="item-edit-statement"]')?.value)()`,
+      );
+      assert.equal(preservedAfter409, draftStatement, '409 冲突时严禁丢失弹窗草稿');
+
+      await browser.clickTestId('item-edit-rebase-submit-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-edit-modal"]')`, 'modal closed after rebase save');
+
+      // 核对关闭后焦点归还触发编辑按钮（等待一帧 rAF 焦点同步完成），且服务端读回为最新草稿正文
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-modal-edit-${targetId}`)}`,
+        'focus returned to edit trigger button',
+      );
+
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-detail-statement"]')?.textContent?.trim() === ${JSON.stringify(draftStatement)}`,
+        'server readback reflects rebased modal edit',
+      );
+    });
+
+    await test('真实浏览器：MEM-06 四用途空间创建说明（零“显式 Deny”）与分步授权部分成功诚实恢复（重试不重复建空间）', async () => {
+      await browser.clickTestId('memory-tab-spaces');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="header-new-space-btn"]'))`, 'spaces tab ready');
+      await browser.clickTestId('header-new-space-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="create-space-modal"]'))`, 'create space modal open');
+
+      // 切换四种用途，检查后果说明清晰且不含“显式 Deny”字样
+      for (const purpose of [
+        'for_myself',
+        'for_one_assistant',
+        'for_all_enabled_assistants',
+        'for_selected_assistants',
+      ]) {
+        await browser.clickTestId(`space-purpose-${purpose}-modal`);
+        const boxText = await browser.evaluate(
+          `(() => document.querySelector('[data-testid="create-space-consequence-box-modal"]')?.innerText || '')()`,
+        );
+        assert.ok(boxText.length > 25, `${purpose} 必须渲染完整中文后果说明`);
+        assert.ok(!boxText.includes('显式 Deny'), '空间后果说明严禁残留生硬的“显式 Deny”术语');
+      }
+
+      // 填写名称并勾选前两位助理，拦截第 2 次 PUT /grants 模拟部分失败
+      await browser.setInputValue('create-space-name-modal', '周末徒步小组空间');
+      const agentCheckboxes = await browser.evaluate(`(() => {
+        return Array.from(document.querySelectorAll('[data-testid^="create-space-shared-agent-"][data-testid$="-modal"]'))
+          .slice(0, 2)
+          .map((el) => el.getAttribute('data-testid'));
+      })()`);
+      assert.equal(agentCheckboxes.length, 2);
+      await browser.clickTestId(agentCheckboxes[0]);
+      await browser.clickTestId(agentCheckboxes[1]);
+
+      await browser.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__origFetchSpacePartial = orig;
+        window.__spaceCreateCalls = 0;
+        let grantPutCalls = 0;
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          const method = (init && init.method) || 'GET';
+          if (method === 'POST' && url.endsWith('/api/memory/spaces')) {
+            window.__spaceCreateCalls += 1;
+          }
+          if (method === 'PUT' && url.includes('/grants')) {
+            grantPutCalls += 1;
+            if (grantPutCalls === 2) {
+              return new Response(
+                JSON.stringify({ errorCode: 'GRANT_SAVE_INTERRUPTED', message: 'Simulated second grant timeout' }),
+                { status: 503, headers: { 'Content-Type': 'application/json' } },
+              );
+            }
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      await browser.clickTestId('create-space-modal-submit');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="create-space-partial-box-modal"]') && document.querySelector('[data-testid="create-space-retry-grants-btn-modal"]:not([disabled])'))`,
+        'partial success honestly reported and retry btn enabled',
+      );
+
+      // 点击「仅重试未成功的授权」：不得再次 POST /api/memory/spaces，最终完整成功关闭弹窗！
+      await browser.clickTestId('create-space-retry-grants-btn-modal');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="create-space-modal"]')`, 'modal closed after grant retry');
+
+      const spaceCreateCalls = await browser.evaluate(`(() => {
+        const count = window.__spaceCreateCalls;
+        if (window.__origFetchSpacePartial) {
+          window.fetch = window.__origFetchSpacePartial;
+          delete window.__origFetchSpacePartial;
+        }
+        return count;
+      })()`);
+      assert.equal(spaceCreateCalls, 1, '重试未成功授权时严禁重复创建第二个同名空间');
+
+      const spacesCheck = await ownerApi.request('GET', '/api/memory/spaces');
+      const createdHikeSpaces = spacesCheck.json.spaces.filter((s) => s.displayName === '周末徒步小组空间');
+      assert.equal(createdHikeSpaces.length, 1);
+      const grantsCheck = await ownerApi.request('GET', `/api/memory/spaces/${createdHikeSpaces[0].spaceId}/grants`);
+      assert.equal(grantsCheck.json.grants.length, 2, '重试完成后两位勾选助理均已真实写入服务端授权表');
+    });
+
+    await test('真实浏览器：隔离内存组件夹具（四列全局排序、缩略图预览与重试、第二种非记忆记录与单格崩溃重试）及多端切屏保草稿与只读权限', async () => {
+      await browser.clickTestId('memory-tab-current');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="open-component-fixture-btn"]'))`, 'fixture btn ready');
+      await browser.clickTestId('open-component-fixture-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="fixture-isolation-banner"]'))`, 'fixture modal open');
+
+      // 1) 夹具 A：多列排序切换 + 本地 SVG 缩略图放大预览（Esc 关闭归还焦点）
+      await browser.clickTestId('fixture-mem-list-th-sort-space');
+      const firstThumbTestId = await browser.evaluate(`(() => {
+        return document.querySelector('[data-testid^="thumb-preview-btn-"]')?.getAttribute('data-testid') || null;
+      })()`);
+      assert.ok(firstThumbTestId, '夹具应渲染可预览的本地安全 SVG 缩略图');
+      await browser.clickTestId(firstThumbTestId);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="thumbnail-preview-dialog"]'))`, 'thumbnail preview dialog open');
+      await browser.evaluate(`(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))()`);
+      await browser.waitFor(`() => !document.querySelector('[data-testid="thumbnail-preview-dialog"]')`, 'thumbnail preview closed by Esc');
+
+      // 2) 切换到数据源 2（非记忆整理摘记样表）：翻到第 2 页验证单元格异常局部边界与局部重试恢复！
+      await browser.clickTestId('fixture-switch-catalog-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="fixture-cat-list-card"]'))`, 'second catalog rendered');
+      await browser.clickTestId('fixture-cat-list-next-page');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="cell-error-fallback-cat_007-statusBadge"]'))`,
+        'single cell error boundary isolated crash on cat_007',
+      );
+      await browser.clickTestId('cell-retry-btn-cat_007-statusBadge');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="cell-error-fallback-cat_007-statusBadge"]')`,
+        'single cell recovered via local retry',
+      );
+
+      await browser.clickTestId('component-fixture-modal-close-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="component-fixture-modal"]')`, 'fixture modal closed');
+
+      // 3) 1920 -> 1024 -> 834 -> 414 -> 390 -> 1920 跨全部断点连续拖动：保留行内快改草稿、414/390 切换为移动端卡片且零横向溢出
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && Boolean(document.querySelector('[data-testid^="memory-quick-edit-"]:not([disabled])'))`,
+        'memory list ready for inline quick edit resize check',
+      );
+      const inlineTestRowId = await browser.evaluate(
+        `(() => document.querySelector('[data-testid^="memory-quick-edit-"]:not([disabled])')?.getAttribute('data-testid')?.replace('memory-quick-edit-', ''))()`,
+      );
+      assert.ok(inlineTestRowId);
+      await browser.clickTestId(`memory-quick-edit-${inlineTestRowId}`);
+      const resizeDraft = '跨五种分辨率连续切换保留行内快改未保存草稿';
+      await browser.setInputValue(`memory-list-inline-input-${inlineTestRowId}`, resizeDraft);
+
+      for (const [w, h, mob, expectCards] of [
+        [1920, 1080, false, false],
+        [1024, 1024, false, false],
+        [834, 1112, false, false],
+        [414, 896, true, true],
+        [390, 844, true, true],
+        [1920, 1080, false, false],
+      ]) {
+        await browser.setViewport(w, h, mob);
+        const snap = await browser.evaluate(`((id) => ({
+          overflowX: document.documentElement.scrollWidth - window.innerWidth,
+          hasMobileCards: Boolean(document.querySelector('[data-testid="memory-list-mobile-cards"]')),
+          hasDesktopTable: Boolean(document.querySelector('[data-testid="memory-list-desktop-table"]')),
+          inlineVal: document.querySelector('[data-testid="memory-list-inline-input-' + id + '"]')?.value || '',
+        }))(${JSON.stringify(inlineTestRowId)})`);
+        assert.ok(snap.overflowX <= 0, `${w}×${h} 不得出现横向溢出，实际 ${snap.overflowX}`);
+        assert.equal(snap.hasMobileCards, expectCards, `${w}×${h} 移动卡片切换应为 ${expectCards}`);
+        assert.equal(snap.hasDesktopTable, !expectCards, `${w}×${h} 桌面表格切换应为 ${!expectCards}`);
+        assert.equal(snap.inlineVal, resizeDraft, `${w}×${h} 连续切屏不得丢失行内快改草稿`);
+      }
+
+      // 放弃该行内草稿
+      await browser.clickTestId(`memory-list-inline-cancel-${inlineTestRowId}`);
+      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
+
+      // 4) 退出并重新解锁时模拟只读无写权视角（拦截 /api/system/capabilities 移除 memory.review）：同时验证退出重入清理与只读权限无快改/编辑按钮
+      await browser.clickTestId('logout-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`, 'logged out to unlock card');
+      await browser.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__origFetchReadonly = orig;
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          const res = await orig(input, init);
+          if (url.includes('/api/system/capabilities')) {
+            const j = await res.clone().json();
+            j.grantedCapabilities = (j.grantedCapabilities || []).filter((c) => c !== 'memory.review' && c !== 'memory.space.manage');
+            return new Response(JSON.stringify(j), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          }
+          return res;
+        };
+      })()`);
+      await browser.setInputValue('unlock-credential-input', ownerCred);
+      await browser.clickTestId('unlock-submit-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-card"]'))`, 'unlocked as read-only viewer');
+      await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/current` });
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid^="memory-readonly-tag-"]'))`,
+        'read-only principal tag rendered',
+      );
+      const readonlyCheck = await browser.evaluate(`(() => ({
+        quickEditBtns: document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length,
+        modalEditBtns: document.querySelectorAll('[data-testid^="memory-modal-edit-"]').length,
+        headerNewBtn: Boolean(document.querySelector('[data-testid="toggle-manual-entry-btn"]')),
+      }))()`);
+      assert.equal(readonlyCheck.quickEditBtns, 0, '无写权限主体严禁渲染行内快改按钮');
+      assert.equal(readonlyCheck.modalEditBtns, 0, '无写权限主体严禁渲染编辑弹窗按钮');
+      assert.equal(readonlyCheck.headerNewBtn, false, '无写权限主体严禁渲染新建记忆按钮');
+    });
+  } finally {
+    if (browser) await browser.close();
+    await host.stop();
+    safeRemoveMarkedTempDir(testTempBase, tempInstanceDir);
+  }
+}
+
+console.log(`\nSummary [workspace-task0013]: executed=${executed}, failures=${failures}`);
+console.log(`Verdict [workspace-task0013]: ${failures === 0 ? 'PASS' : 'FAIL'}`);
+process.exitCode = failures === 0 ? 0 : 1;

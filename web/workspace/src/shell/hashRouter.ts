@@ -1,6 +1,32 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 const SAFE_ROUTE_PATTERN = /^\/(?:[a-z0-9_-]+(?:\/[a-z0-9_-]+)*)?$/;
+
+/**
+ * 路由切页拦截器：返回 true 表示拦截本次切页（例如存在未保存草稿或正在提交保存），返回 false 表示放行。
+ */
+export type RouteNavigationBlocker = (nextRoute: string) => boolean;
+
+const activeNavigationBlockers = new Set<RouteNavigationBlocker>();
+
+export function registerRouteNavigationBlocker(blocker: RouteNavigationBlocker): () => void {
+  activeNavigationBlockers.add(blocker);
+  return () => {
+    activeNavigationBlockers.delete(blocker);
+  };
+}
+
+function shouldBlockRouteNavigation(currentRoute: string, nextRoute: string): boolean {
+  if (currentRoute === nextRoute || activeNavigationBlockers.size === 0) {
+    return false;
+  }
+  for (const blocker of Array.from(activeNavigationBlockers)) {
+    if (blocker(nextRoute)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * 零依赖安全 Hash 路由规约器：
@@ -32,13 +58,28 @@ export function formatHashFromRoute(routePath: string): string {
 
 export function useHashRoute(): {
   readonly route: string;
-  readonly navigate: (nextRoute: string, options?: { readonly replace?: boolean }) => void;
+  readonly navigate: (
+    nextRoute: string,
+    options?: { readonly replace?: boolean; readonly force?: boolean },
+  ) => void;
 } {
   const [route, setRoute] = useState<string>(() => parseHashRoute(window.location.hash));
+  const routeRef = useRef<string>(route);
+  routeRef.current = route;
 
   useEffect(() => {
     const syncFromWindow = () => {
-      setRoute(parseHashRoute(window.location.hash));
+      const next = parseHashRoute(window.location.hash);
+      const current = routeRef.current;
+      if (shouldBlockRouteNavigation(current, next)) {
+        const currentHash = formatHashFromRoute(current);
+        if (window.location.hash !== currentHash) {
+          window.history.replaceState(null, '', currentHash);
+        }
+        return;
+      }
+      routeRef.current = next;
+      setRoute(next);
     };
 
     window.addEventListener('hashchange', syncFromWindow);
@@ -50,17 +91,25 @@ export function useHashRoute(): {
   }, []);
 
   const navigate = useCallback(
-    (nextRoute: string, options?: { readonly replace?: boolean }) => {
+    (
+      nextRoute: string,
+      options?: { readonly replace?: boolean; readonly force?: boolean },
+    ) => {
       const normalized = parseHashRoute(nextRoute);
+      if (!options?.force && shouldBlockRouteNavigation(routeRef.current, normalized)) {
+        return;
+      }
       const targetHash = formatHashFromRoute(normalized);
       if (window.location.hash !== targetHash) {
         if (options?.replace) {
           window.history.replaceState(null, '', targetHash);
+          routeRef.current = normalized;
           setRoute(normalized);
         } else {
           window.location.hash = targetHash;
         }
       } else {
+        routeRef.current = normalized;
         setRoute(normalized);
       }
     },

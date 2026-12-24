@@ -10,11 +10,15 @@ import type {
 } from '../../../shell/contracts';
 import { buildPrincipalDisplayMap, buildSpaceDisplayMap } from '../../../shell/displayLabels';
 import { useI18n } from '../../../shell/i18n';
+import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
 import { memoryApi } from '../memoryApi';
 
 interface ManualEntryCardProps {
   readonly spaces: readonly MemorySpaceViewDto[];
   readonly identities?: readonly HostIdentityItemDto[];
+  readonly defaultSpaceId?: string;
+  readonly modalOpen?: boolean;
+  readonly onCloseModal?: () => void;
   readonly busy: boolean;
   readonly onBusyChange: (action: string | null) => void;
   readonly onCreated: (created: OwnerMemoryItemResponse) => Promise<void>;
@@ -24,12 +28,16 @@ interface ManualEntryCardProps {
 export function ManualEntryCard({
   spaces,
   identities = [],
+  defaultSpaceId = '',
+  modalOpen,
+  onCloseModal,
   busy,
   onBusyChange,
   onCreated,
   onError,
-}: ManualEntryCardProps): React.JSX.Element {
+}: ManualEntryCardProps): React.JSX.Element | null {
   const { locale, t } = useI18n();
+  const isZh = locale === 'zh-CN';
   const principalDisplayMap = useMemo(
     () => buildPrincipalDisplayMap(identities, locale),
     [identities, locale],
@@ -50,19 +58,37 @@ export function ManualEntryCard({
   const [sourceLocator, setSourceLocator] = useState('');
   const [sourceExcerpt, setSourceExcerpt] = useState('');
   const [sourceShare, setSourceShare] = useState<ExcerptShareMode>('owner_only');
+  const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (defaultSpaceId && spaces.some((s) => s.spaceId === defaultSpaceId) && !statement.trim()) {
+      setSpaceId(defaultSpaceId);
+      return;
+    }
     if (!spaceId && spaces.length > 0) {
       setSpaceId(spaces[0]?.spaceId ?? '');
     }
-  }, [spaces, spaceId]);
+  }, [spaces, spaceId, defaultSpaceId, statement]);
 
-  async function handleSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    if (!spaceId || !statement.trim()) {
+  const isDirty = Boolean(
+    statement.trim().length > 0 ||
+      details.trim().length > 0 ||
+      factKey.trim().length > 0 ||
+      sourceLocator.trim().length > 0 ||
+      sourceExcerpt.trim().length > 0,
+  );
+
+  const selectedSpaceObj = useMemo(
+    () => spaces.find((s) => s.spaceId === spaceId) ?? null,
+    [spaces, spaceId],
+  );
+
+  async function submitCreate(): Promise<void> {
+    if (!spaceId || !statement.trim() || busy) {
       return;
     }
 
+    setLocalError(null);
     onBusyChange('manual-create');
     try {
       const sources =
@@ -96,25 +122,55 @@ export function ManualEntryCard({
       setSourceLocator('');
       setSourceExcerpt('');
       setAttachSource(false);
+      setLocalError(null);
       await onCreated(created);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setLocalError(msg);
       onError(err);
     } finally {
       onBusyChange(null);
     }
   }
 
-  return (
-    <section className="oc-card" data-testid="manual-entry-card">
-      <h3 className="oc-section-title">{t('memory.current.manualTitle')}</h3>
-      <p className="oc-muted">{t('memory.current.manualDesc')}</p>
-      <form className="oc-form-full" onSubmit={(e) => void handleSubmit(e)}>
-        <div className="oc-form-grid-2">
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    await submitCreate();
+  }
+
+  const formBody = (
+    <div data-testid="manual-entry-card" className="flex flex-col gap-3.5">
+      {!onCloseModal && (
+        <div>
+          <h3 className="oc-section-title">{t('memory.current.manualTitle')}</h3>
+          <p className="oc-muted">{t('memory.current.manualDesc')}</p>
+        </div>
+      )}
+
+      <form className="flex flex-col gap-3.5" onSubmit={(e) => void handleSubmit(e)}>
+        {/* 主要输入：记忆正文 */}
+        <label className="oc-field">
+          <span className="oc-field-label">{t('memory.pending.statementLabel')}</span>
+          <textarea
+            className="oc-textarea oc-textarea-prose"
+            data-testid="manual-statement-input"
+            rows={3}
+            disabled={busy}
+            value={statement}
+            onChange={(e) => setStatement(e.target.value)}
+            placeholder={t('memory.current.statementPlaceholder')}
+            required
+          />
+        </label>
+
+        {/* 次要设置：所在空间、保留时间、记忆类型 */}
+        <div className="grid grid-cols-1 gap-3 rounded-oc-md border border-oc-border bg-oc-surface-warm/65 p-3.5 tablet:grid-cols-3">
           <label className="oc-field">
             <span className="oc-field-label">{t('memory.current.spaceLabel')}</span>
             <select
               className="oc-input"
               data-testid="manual-space-select"
+              disabled={busy}
               value={spaceId}
               onChange={(e) => setSpaceId(e.target.value)}
               required
@@ -128,9 +184,23 @@ export function ManualEntryCard({
           </label>
 
           <label className="oc-field">
+            <span className="oc-field-label">{t('memory.current.lifecycleLabel')}</span>
+            <select
+              className="oc-input"
+              disabled={busy}
+              value={lifecycle}
+              onChange={(e) => setLifecycle(e.target.value as MemoryLifecycle)}
+            >
+              <option value="long_term">{t('memory.lifecycle.long_term')}</option>
+              <option value="short_term">{t('memory.lifecycle.short_term')}</option>
+            </select>
+          </label>
+
+          <label className="oc-field">
             <span className="oc-field-label">{t('memory.current.kindLabel')}</span>
             <select
               className="oc-input"
+              disabled={busy}
               value={kind}
               onChange={(e) => setKind(e.target.value as MemoryKind)}
             >
@@ -145,16 +215,71 @@ export function ManualEntryCard({
         </div>
 
         <label className="oc-field">
-          <span className="oc-field-label">{t('memory.current.lifecycleLabel')}</span>
-          <select
-            className="oc-input"
-            value={lifecycle}
-            onChange={(e) => setLifecycle(e.target.value as MemoryLifecycle)}
-          >
-            <option value="long_term">{t('memory.lifecycle.long_term')}</option>
-            <option value="short_term">{t('memory.lifecycle.short_term')}</option>
-          </select>
+          <span className="oc-field-label">{t('memory.pending.detailsLabel')}</span>
+          <textarea
+            className="oc-textarea oc-textarea-prose"
+            rows={2}
+            disabled={busy}
+            value={details}
+            onChange={(e) => setDetails(e.target.value)}
+            placeholder={t('memory.current.detailsPlaceholder')}
+          />
         </label>
+
+        <label className="oc-checkbox-item">
+          <input
+            type="checkbox"
+            data-testid="manual-attach-source-checkbox"
+            disabled={busy}
+            checked={attachSource}
+            onChange={(e) => setAttachSource(e.target.checked)}
+          />
+          <span>{t('memory.current.attachSourceToggle')}</span>
+        </label>
+
+        {attachSource && (
+          <div className="oc-detail-section">
+            <div className="oc-form-grid-2">
+              <label className="oc-field">
+                <span className="oc-field-label">{t('memory.current.sourceLocatorLabel')}</span>
+                <input
+                  type="text"
+                  className="oc-input"
+                  data-testid="manual-source-locator"
+                  disabled={busy}
+                  value={sourceLocator}
+                  onChange={(e) => setSourceLocator(e.target.value)}
+                  placeholder={t('memory.current.sourceLocatorPlaceholder')}
+                />
+              </label>
+              <label className="oc-field">
+                <span className="oc-field-label">{t('memory.current.sourceShareLabel')}</span>
+                <select
+                  className="oc-input"
+                  disabled={busy}
+                  value={sourceShare}
+                  onChange={(e) => setSourceShare(e.target.value as ExcerptShareMode)}
+                >
+                  <option value="owner_only">{t('memory.shareMode.owner_only')}</option>
+                  <option value="source_space_members">{t('memory.shareMode.source_space_members')}</option>
+                </select>
+              </label>
+            </div>
+            <label className="oc-field">
+              <span className="oc-field-label">{t('memory.current.sourceExcerptLabel')}</span>
+              <textarea
+                className="oc-textarea oc-textarea-prose"
+                data-testid="manual-source-excerpt"
+                rows={2}
+                disabled={busy}
+                value={sourceExcerpt}
+                onChange={(e) => setSourceExcerpt(e.target.value)}
+                placeholder={t('memory.current.sourceExcerptPlaceholder')}
+                required={attachSource}
+              />
+            </label>
+          </div>
+        )}
 
         <details
           className="oc-tech-details"
@@ -171,6 +296,7 @@ export function ManualEntryCard({
                 <input
                   type="text"
                   className="oc-input"
+                  disabled={busy}
                   value={factKey}
                   onChange={(e) => setFactKey(e.target.value)}
                   placeholder={t('memory.current.factKeyPlaceholder')}
@@ -181,6 +307,7 @@ export function ManualEntryCard({
                 <span className="oc-field-label">{t('memory.current.cardinalityLabel')}</span>
                 <select
                   className="oc-input"
+                  disabled={busy}
                   value={cardinality}
                   onChange={(e) => setCardinality(e.target.value as FactCardinality)}
                 >
@@ -192,92 +319,81 @@ export function ManualEntryCard({
           </div>
         </details>
 
-        <label className="oc-field">
-          <span className="oc-field-label">{t('memory.pending.statementLabel')}</span>
-          <textarea
-            className="oc-textarea oc-textarea-prose"
-            data-testid="manual-statement-input"
-            rows={3}
-            value={statement}
-            onChange={(e) => setStatement(e.target.value)}
-            placeholder={t('memory.current.statementPlaceholder')}
-            required
-          />
-        </label>
-
-        <label className="oc-field">
-          <span className="oc-field-label">{t('memory.pending.detailsLabel')}</span>
-          <textarea
-            className="oc-textarea oc-textarea-prose"
-            rows={2}
-            value={details}
-            onChange={(e) => setDetails(e.target.value)}
-            placeholder={t('memory.current.detailsPlaceholder')}
-          />
-        </label>
-
-        <label className="oc-checkbox-item">
-          <input
-            type="checkbox"
-            data-testid="manual-attach-source-checkbox"
-            checked={attachSource}
-            onChange={(e) => setAttachSource(e.target.checked)}
-          />
-          <span>{t('memory.current.attachSourceToggle')}</span>
-        </label>
-
-        {attachSource && (
-          <div className="oc-detail-section">
-            <div className="oc-form-grid-2">
-              <label className="oc-field">
-                <span className="oc-field-label">{t('memory.current.sourceLocatorLabel')}</span>
-                <input
-                  type="text"
-                  className="oc-input"
-                  data-testid="manual-source-locator"
-                  value={sourceLocator}
-                  onChange={(e) => setSourceLocator(e.target.value)}
-                  placeholder={t('memory.current.sourceLocatorPlaceholder')}
-                />
-              </label>
-              <label className="oc-field">
-                <span className="oc-field-label">{t('memory.current.sourceShareLabel')}</span>
-                <select
-                  className="oc-input"
-                  value={sourceShare}
-                  onChange={(e) => setSourceShare(e.target.value as ExcerptShareMode)}
-                >
-                  <option value="owner_only">{t('memory.shareMode.owner_only')}</option>
-                  <option value="source_space_members">{t('memory.shareMode.source_space_members')}</option>
-                </select>
-              </label>
-            </div>
-            <label className="oc-field">
-              <span className="oc-field-label">{t('memory.current.sourceExcerptLabel')}</span>
-              <textarea
-                className="oc-textarea oc-textarea-prose"
-                data-testid="manual-source-excerpt"
-                rows={2}
-                value={sourceExcerpt}
-                onChange={(e) => setSourceExcerpt(e.target.value)}
-                placeholder={t('memory.current.sourceExcerptPlaceholder')}
-                required={attachSource}
-              />
-            </label>
+        {/* 影响范围提示 */}
+        {selectedSpaceObj && (
+          <div className="rounded-oc-md border border-oc-accent-border/70 bg-oc-surface-sage/55 px-3.5 py-2.5 text-xs text-oc-ink-secondary">
+            {isZh
+              ? `将直接保存为「主人已核实」记忆，归入空间「${spaceDisplayMap.get(selectedSpaceObj.spaceId)?.label ?? selectedSpaceObj.displayName}」（${t(`memory.audience.${selectedSpaceObj.sharedAudienceMode}`)}）。`
+              : `Will be saved directly as Owner-Confirmed in "${spaceDisplayMap.get(selectedSpaceObj.spaceId)?.label ?? selectedSpaceObj.displayName}".`}
           </div>
         )}
 
-        <div className="oc-inline-actions">
-          <button
-            type="submit"
-            className="oc-btn oc-btn-primary"
-            data-testid="manual-create-submit"
-            disabled={busy}
-          >
-            {busy ? t('memory.current.creating') : t('memory.current.createSubmit')}
-          </button>
-        </div>
+        {localError && (
+          <div className="oc-alert-error" role="alert">
+            {localError}
+          </div>
+        )}
+
+        {!onCloseModal && (
+          <div className="oc-inline-actions">
+            <button
+              type="submit"
+              className="oc-btn oc-btn-primary"
+              data-testid="manual-create-submit"
+              disabled={busy || !spaceId || !statement.trim()}
+            >
+              {busy ? t('memory.current.creating') : t('memory.current.createSubmit')}
+            </button>
+          </div>
+        )}
       </form>
-    </section>
+    </div>
   );
+
+  if (onCloseModal) {
+    if (!modalOpen) {
+      return null;
+    }
+    return (
+      <WorkspaceModal
+        open={Boolean(modalOpen)}
+        testId="manual-entry-modal"
+        maxWidthClassName="max-w-xl"
+        breadcrumb={t('memory.title')}
+        title={t('memory.current.manualTitle')}
+        subtitle={t('memory.current.manualDesc')}
+        isDirty={isDirty}
+        isSaving={busy}
+        onClose={() => {
+          setLocalError(null);
+          onCloseModal();
+        }}
+        footer={({ requestCancel }) => (
+          <>
+            <button
+              type="button"
+              className="oc-btn"
+              disabled={busy}
+              onClick={requestCancel}
+            >
+              {isZh ? '取消' : 'Cancel'}
+            </button>
+            <button
+              type="button"
+              className="oc-btn oc-btn-primary"
+              data-testid="manual-create-submit"
+              disabled={busy || !spaceId || !statement.trim()}
+              onClick={() => void submitCreate()}
+            >
+              {busy ? t('memory.current.creating') : t('memory.current.createSubmit')}
+            </button>
+          </>
+        )}
+      >
+        {formBody}
+      </WorkspaceModal>
+    );
+  }
+
+  return <section className="oc-card">{formBody}</section>;
 }

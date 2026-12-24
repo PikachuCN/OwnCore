@@ -258,8 +258,9 @@ export function createItemEditDraft(item: MemoryRecallItemDto): MemoryItemEditDr
     statement: item.statement,
     details: '',
     reason: '',
-    validFromPrecision: item.validFrom.precision,
-    validFromRaw: item.validFrom.raw ?? '',
+    // 事实变化留空字面值时发送 validFrom: null（服务端自动按本次保存时刻起生效，避免回填旧日期引发时间轴重叠冲突）
+    validFromPrecision: 'exact_utc',
+    validFromRaw: '',
   };
 }
 
@@ -563,5 +564,77 @@ export function resolveSourcePresentation(source: MemorySourceViewDto): SourcePr
     safeExcerpt: canShowExcerpt ? source.excerpt : null,
     safeLocatorLabel: canShowExcerpt ? source.locatorRedactedLabel : null,
     shareMode: source.excerptShareMode,
+  };
+}
+
+export const INLINE_QUICK_EDIT_MAX_CHARS = 120;
+
+export type InlineQuickEditRejectReason =
+  | 'ok'
+  | 'no_review_permission'
+  | 'long_or_multiline_text'
+  | 'requires_modal_confirmation';
+
+export interface InlineQuickEditEligibility {
+  readonly allowed: boolean;
+  readonly reason: InlineQuickEditRejectReason;
+}
+
+/**
+ * TASK-0013 第 4 项行内快改边界守卫：
+ * 行内快改仅限当前主体具备写/审阅权限、记录已为主人核实、无冲突/竞争提议/计划更新、且单行不超过 120 字的普通正文；
+ * 长文、多行正文、未核实自动采纳记录或含冲突/计划变更的复杂修改一律走分层编辑弹窗。
+ */
+export function evaluateMemoryInlineQuickEditEligibility(
+  item: Pick<
+    MemoryRecallItemDto,
+    | 'statement'
+    | 'verificationState'
+    | 'hasConfirmedFactConflict'
+    | 'hasPendingCompetingProposal'
+    | 'hasScheduledUpdate'
+  >,
+  canReview: boolean,
+): InlineQuickEditEligibility {
+  if (!canReview) {
+    return { allowed: false, reason: 'no_review_permission' };
+  }
+  if (
+    item.statement.length > INLINE_QUICK_EDIT_MAX_CHARS ||
+    item.statement.includes('\n') ||
+    item.statement.includes('\r')
+  ) {
+    return { allowed: false, reason: 'long_or_multiline_text' };
+  }
+  if (
+    item.verificationState !== 'owner_confirmed' ||
+    item.hasConfirmedFactConflict ||
+    item.hasPendingCompetingProposal ||
+    item.hasScheduledUpdate
+  ) {
+    return { allowed: false, reason: 'requires_modal_confirmation' };
+  }
+  return { allowed: true, reason: 'ok' };
+}
+
+export interface ControlledMemoryQueryState {
+  readonly queryText: string;
+  readonly spaceFilter: string;
+  readonly lifecycleFilter: '' | 'long_term' | 'short_term';
+  readonly onlyConfirmed: boolean;
+  readonly pageIndex: number;
+  readonly pageSize: number;
+  readonly selectedMemoryId: string | null;
+}
+
+export function createDefaultMemoryQueryState(): ControlledMemoryQueryState {
+  return {
+    queryText: '',
+    spaceFilter: '',
+    lifecycleFilter: '',
+    onlyConfirmed: false,
+    pageIndex: 0,
+    pageSize: 10,
+    selectedMemoryId: null,
   };
 }

@@ -499,14 +499,14 @@ export function AppShell(): React.JSX.Element {
       setCapabilities(null);
       setLogoutState('idle');
       setLogoutErrorDetail(null);
-      navigate('/', { replace: true });
+      navigate('/', { replace: true, force: true });
     } catch (err) {
       if (err instanceof OwnCoreApiError && err.status === 401) {
         apiClient.clearClientState();
         setCapabilities(null);
         setLogoutState('idle');
         setLogoutErrorDetail(null);
-        navigate('/', { replace: true });
+        navigate('/', { replace: true, force: true });
         return;
       }
 

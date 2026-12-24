@@ -147,7 +147,12 @@ export async function packageC25DevExperience({
     log('=== 4. 组装正式 Workspace 静态产物、Windows 启动入口、合成场景脚本与中文指南 ===');
     copyDirRecursive(webDistDir, path.join(hostPublishDir, 'wwwroot'));
 
-    const rootWrappers = ['启动-C2.5开发体验.cmd', '运行-C2.5双Agent演练.cmd'];
+    const rootWrappers = [
+      '启动-C2.5开发体验.cmd',
+      '运行-C2.5双Agent演练.cmd',
+      '启动-Workspace合成演示体验.cmd',
+      '重置-Workspace合成演示数据.cmd',
+    ];
     for (const cmdName of rootWrappers) {
       const src = path.join(repoRoot, 'scripts', cmdName);
       if (!fs.existsSync(src)) {
@@ -156,7 +161,7 @@ export async function packageC25DevExperience({
       fs.copyFileSync(src, path.join(stagingDir, cmdName));
     }
 
-    const psScripts = ['dev-c25-start.ps1', 'dev-c25-walkthrough.ps1'];
+    const psScripts = ['dev-c25-start.ps1', 'dev-c25-walkthrough.ps1', 'dev-workspace-demo.ps1'];
     for (const psName of psScripts) {
       const src = path.join(repoRoot, 'scripts', psName);
       if (!fs.existsSync(src)) {
@@ -168,6 +173,10 @@ export async function packageC25DevExperience({
     fs.copyFileSync(
       path.join(repoRoot, 'scripts', 'core', 'c25-agent-walkthrough.mjs'),
       path.join(scriptsCoreOutDir, 'c25-agent-walkthrough.mjs'),
+    );
+    fs.copyFileSync(
+      path.join(repoRoot, 'scripts', 'core', 'workspace-synthetic-demo-seed.mjs'),
+      path.join(scriptsCoreOutDir, 'workspace-synthetic-demo-seed.mjs'),
     );
     fs.copyFileSync(
       path.join(repoRoot, 'docs', 'c25-dev-experience.md'),

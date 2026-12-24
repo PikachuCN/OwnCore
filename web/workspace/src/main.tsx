@@ -1,7 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import './shell/tokens.css';
-import './shell/shell.css';
+import './shell/tailwind.css';
 import { App } from './App';
 
 const rootEl = document.getElementById('root');

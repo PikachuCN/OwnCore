@@ -1,0 +1,72 @@
+/* OwnCore Workspace Tailwind CSS v4 布局工具层集成
+ * 边界约束：
+ * 1. 显式仅导入 theme.css 与 utilities.css，彻底禁用全局 Preflight 重置，100% 保留既有组件与原生控件外观；
+ * 2. 通过 CSS Cascade Layers (theme < base < components < utilities) 隔离样式优先级，零运行时 CDN、零动态类名拼接；
+ * 3. 将暖白松绿语义变量与工作台 680px / 1000px / 1360px 多端断点映射为静态工具类令牌。
+ */
+@layer theme, base, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "./tokens.css" layer(base);
+@import "./shell.css" layer(components);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@theme {
+  /* 与 AppShell / shell.css 完全对齐的工作台多端断点 */
+  --breakpoint-tablet: 680px;
+  --breakpoint-desktop: 1000px;
+  --breakpoint-wide: 1360px;
+
+  /* 暖白松绿语义颜色映射（始终绑定 tokens.css 变量，未来换肤无需重写布局类） */
+  --color-oc-bg: var(--oc-bg);
+  --color-oc-sidebar: var(--oc-sidebar-bg);
+  --color-oc-sidebar-border: var(--oc-sidebar-border);
+  --color-oc-surface: var(--oc-surface);
+  --color-oc-surface-warm: var(--oc-surface-warm);
+  --color-oc-surface-subtle: var(--oc-surface-subtle);
+  --color-oc-surface-sage: var(--oc-surface-sage);
+  --color-oc-hero: var(--oc-hero-bg);
+  --color-oc-notice-warm: var(--oc-notice-warm-bg);
+  --color-oc-notice-warm-border: var(--oc-notice-warm-border);
+  --color-oc-notice-warm-ink: var(--oc-notice-warm-ink);
+
+  --color-oc-border: var(--oc-border);
+  --color-oc-border-strong: var(--oc-border-strong);
+  --color-oc-divider: var(--oc-divider-color);
+
+  --color-oc-ink: var(--oc-ink);
+  --color-oc-ink-strong: var(--oc-ink-strong);
+  --color-oc-ink-secondary: var(--oc-ink-secondary);
+  --color-oc-ink-muted: var(--oc-ink-muted);
+
+  --color-oc-accent: var(--oc-accent);
+  --color-oc-accent-hover: var(--oc-accent-hover);
+  --color-oc-accent-active: var(--oc-accent-active);
+  --color-oc-accent-soft: var(--oc-accent-soft);
+  --color-oc-accent-soft-hover: var(--oc-accent-soft-hover);
+  --color-oc-accent-border: var(--oc-accent-border);
+
+  --color-oc-success: var(--oc-success);
+  --color-oc-success-soft: var(--oc-success-soft);
+  --color-oc-warn: var(--oc-warn);
+  --color-oc-warn-soft: var(--oc-warn-soft);
+  --color-oc-danger: var(--oc-danger);
+  --color-oc-danger-soft: var(--oc-danger-soft);
+  --color-oc-neutral-pill: var(--oc-neutral-pill-bg);
+  --color-oc-neutral-pill-ink: var(--oc-neutral-pill-ink);
+
+  /* 字体与圆角语义映射 */
+  --font-sans: var(--oc-font-sans);
+  --font-serif: var(--oc-font-serif);
+  --font-mono: var(--oc-font-mono);
+
+  --radius-oc-xs: var(--oc-radius-xs);
+  --radius-oc-sm: var(--oc-radius-sm);
+  --radius-oc-md: var(--oc-radius-md);
+  --radius-oc-lg: var(--oc-radius-lg);
+  --radius-oc-xl: var(--oc-radius-xl);
+
+  --shadow-oc-sm: var(--oc-shadow-sm);
+  --shadow-oc-md: var(--oc-shadow-md);
+  --shadow-oc-drawer: var(--oc-shadow-drawer);
+}

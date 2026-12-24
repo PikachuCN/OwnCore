@@ -1309,10 +1309,12 @@ if (!browserBin) {
       await browser.clickTestId('load-recall-logs-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="recall-logs-table"]'))`, 'recall logs loaded');
 
+      // TASK-0013 WS-06 布局演进对应说明（保留全部导航/侧栏/零溢出/留痕行为断言，仅更新主区域布局对应）：
+      // 原 TASK-0012 为左列表 + 中详情 + 右预览三栏常驻并排；TASK-0013 按主人 WS-06 要求改为「全宽多列查询表格占主位，选中项详情与模拟预览按需并排置于表格下方」。
       const wideMetrics = await browser.evaluate(`(() => {
         const sidebar = document.querySelector('[data-testid="workspace-sidebar"]');
         const sRect = sidebar.getBoundingClientRect();
-        const listCard = document.querySelector('[data-testid^="memory-row-"]').closest('.oc-card').getBoundingClientRect();
+        const listCard = document.querySelector('[data-testid="memory-list-card"]').getBoundingClientRect();
         const detailCard = document.querySelector('[data-testid="memory-detail-card"]').getBoundingClientRect();
         const previewCard = document.querySelector('[data-testid="memory-preview-section"]').getBoundingClientRect();
         const topbarNavBtns = document.querySelectorAll('[data-testid="workspace-topbar"] [data-testid^="nav-"]').length;
@@ -1320,7 +1322,10 @@ if (!browserBin) {
           overflowX: document.documentElement.scrollWidth - window.innerWidth,
           sidebarVisible: sRect.width >= 200 && sRect.right > 0,
           sidebarBg: getComputedStyle(sidebar).backgroundColor,
-          threePaneSideBySide: listCard.left < detailCard.left && detailCard.left < previewCard.left,
+          primaryTableFullWidthAndInspectBelow:
+            listCard.width >= 1100 &&
+            listCard.top < detailCard.top &&
+            detailCard.left < previewCard.left,
           topbarNavBtns,
           breadcrumbText: document.querySelector('[data-testid="workspace-breadcrumbs"]')?.textContent || '',
         };
@@ -1328,7 +1333,11 @@ if (!browserBin) {
       assert.ok(wideMetrics.overflowX <= 0, `1920×1080 不得横向溢出: ${wideMetrics.overflowX}`);
       assert.equal(wideMetrics.sidebarVisible, true, '1920×1080 左栏必须常驻可见');
       assert.equal(wideMetrics.sidebarBg, 'rgb(242, 239, 231)', '侧栏背景必须为 #f2efe7');
-      assert.equal(wideMetrics.threePaneSideBySide, true, '1920×1080 大屏必须同时并排展示列表、详情与相关预览面板');
+      assert.equal(
+        wideMetrics.primaryTableFullWidthAndInspectBelow,
+        true,
+        '1920×1080 大屏必须以全宽查询表格占主位，并在下方并排展示详情与可见性预览面板',
+      );
       assert.equal(wideMetrics.topbarNavBtns, 0, '右侧顶栏只放面包屑与工具，不得塞入主导航按钮');
       assert.ok(wideMetrics.breadcrumbText.includes('记忆中心'), '顶栏必须展示当前层级面包屑');
 

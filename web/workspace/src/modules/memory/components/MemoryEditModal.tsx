@@ -1,0 +1,318 @@
+import React, { useMemo } from 'react';
+import type { MemoryRecallItemDto, TimePrecision } from '../../../shell/contracts';
+import { useI18n } from '../../../shell/i18n';
+import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
+import {
+  rebaseItemEditDraftToRevision,
+  type ConflictNotice,
+  type MemoryItemEditDraft,
+} from '../memoryState';
+
+export interface MemoryEditModalProps {
+  readonly open: boolean;
+  readonly targetItem: MemoryRecallItemDto | null;
+  readonly spaceLabel: string;
+  readonly spaceAudienceHint: string;
+  readonly draft: MemoryItemEditDraft | null;
+  readonly conflict: ConflictNotice | null;
+  readonly errorMessage: string | null;
+  readonly isSaving: boolean;
+  readonly onChangeDraft: (next: MemoryItemEditDraft) => void;
+  readonly onSubmit: (draftToSubmit: MemoryItemEditDraft) => void;
+  readonly onClose: () => void;
+}
+
+export function MemoryEditModal({
+  open,
+  targetItem,
+  spaceLabel,
+  spaceAudienceHint,
+  draft,
+  conflict,
+  errorMessage,
+  isSaving,
+  onChangeDraft,
+  onSubmit,
+  onClose,
+}: MemoryEditModalProps): React.JSX.Element | null {
+  const { locale, t } = useI18n();
+  const isZh = locale === 'zh-CN';
+
+  const isDirty = useMemo(() => {
+    if (!targetItem || !draft) {
+      return false;
+    }
+    if (draft.statement.trim() !== targetItem.statement.trim()) {
+      return true;
+    }
+    if (draft.details.trim().length > 0 || draft.reason.trim().length > 0) {
+      return true;
+    }
+    if (draft.changeKind !== 'fact_change') {
+      return true;
+    }
+    if (draft.validFromPrecision !== 'exact_utc' || draft.validFromRaw.trim().length > 0) {
+      return true;
+    }
+    return false;
+  }, [targetItem, draft]);
+
+  if (!open || !targetItem || !draft) {
+    return null;
+  }
+
+  const requiresReason = draft.changeKind === 'wording_fix';
+  const canSave =
+    !isSaving &&
+    draft.statement.trim().length > 0 &&
+    (!requiresReason || draft.reason.trim().length > 0);
+
+  return (
+    <WorkspaceModal
+      open={open}
+      testId="memory-edit-modal"
+      maxWidthClassName="max-w-xl"
+      breadcrumb={`${t('memory.title')} / ${spaceLabel}`}
+      title={isZh ? '编辑记忆' : 'Edit Memory'}
+      subtitle={t('memory.current.editBaseRevision', { rev: draft.baseRevision })}
+      isDirty={isDirty}
+      isSaving={isSaving}
+      onClose={onClose}
+      labels={{
+        closeAriaLabel: isZh ? '关闭编辑记忆弹窗' : 'Close edit memory dialog',
+        discardPrompt: isZh
+          ? '当前记忆修改尚未保存，直接关闭将放弃草稿。'
+          : 'You have unsaved changes to this memory.',
+        keepEditingLabel: isZh ? '继续编辑' : 'Keep Editing',
+        confirmDiscardLabel: isZh ? '放弃修改并关闭' : 'Discard & Close',
+        savingWaitHint: t('memory.current.editSubmitting'),
+      }}
+      footer={({ requestCancel }) => (
+        <>
+          <button
+            type="button"
+            className="oc-btn"
+            data-testid="memory-edit-cancel-btn"
+            disabled={isSaving}
+            onClick={requestCancel}
+          >
+            {isZh ? '取消' : 'Cancel'}
+          </button>
+          <button
+            type="button"
+            className="oc-btn oc-btn-primary"
+            data-testid="item-edit-submit-btn"
+            disabled={!canSave}
+            onClick={() => onSubmit(draft)}
+          >
+            {isSaving ? t('memory.current.editSubmitting') : t('memory.current.editSubmitBtn')}
+          </button>
+        </>
+      )}
+    >
+      <div className="flex flex-col gap-4" data-testid="item-edit-section">
+        {/* 第 2 层：主要输入（记忆正文与补充说明） */}
+        <div className="flex flex-col gap-3">
+          <label className="oc-field">
+            <span className="oc-field-label">
+              {isZh ? '记忆内容（正文）' : t('memory.pending.statementLabel')}
+            </span>
+            <textarea
+              className="oc-textarea oc-textarea-prose"
+              data-testid="item-edit-statement"
+              rows={4}
+              disabled={isSaving}
+              value={draft.statement}
+              onChange={(e) => onChangeDraft({ ...draft, statement: e.target.value })}
+            />
+          </label>
+
+          <label className="oc-field">
+            <span className="oc-field-label">{t('memory.pending.detailsLabel')}</span>
+            <textarea
+              className="oc-textarea oc-textarea-prose"
+              data-testid="item-edit-details"
+              rows={2}
+              disabled={isSaving}
+              value={draft.details}
+              onChange={(e) => onChangeDraft({ ...draft, details: e.target.value })}
+              placeholder={t('memory.current.detailsPlaceholder')}
+            />
+          </label>
+        </div>
+
+        {/* 第 3 层：次要设置（修改性质、原因、生效时间与条目固定归属说明） */}
+        <div className="flex flex-col gap-3 rounded-oc-md border border-oc-border bg-oc-surface-warm/70 p-3.5">
+          <div className="grid grid-cols-1 gap-3 tablet:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-oc-ink-secondary">
+                {isZh ? '所在空间（当前条目固定归属）' : 'Space (bound to item)'}
+              </span>
+              <div className="rounded-oc-sm border border-oc-border bg-oc-surface px-3 py-2 text-sm text-oc-ink">
+                {spaceLabel}
+              </div>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-oc-ink-secondary">
+                {isZh ? '保留时间（创建时确定）' : 'Retention Lifecycle'}
+              </span>
+              <div className="rounded-oc-sm border border-oc-border bg-oc-surface px-3 py-2 text-sm text-oc-ink">
+                {t(`memory.lifecycle.${targetItem.lifecycle}`)} · {t(`memory.kind.${targetItem.memoryKind}`)}
+              </div>
+            </div>
+          </div>
+
+          <label className="oc-field">
+            <span className="oc-field-label">
+              {isZh ? '这次修改属于哪种情况？' : t('memory.pending.changeKindLabel')}
+            </span>
+            <select
+              className="oc-input"
+              data-testid="item-edit-change-kind"
+              disabled={isSaving}
+              value={draft.changeKind}
+              onChange={(e) => {
+                const nextKind = e.target.value as MemoryItemEditDraft['changeKind'];
+                onChangeDraft({
+                  ...draft,
+                  changeKind: nextKind,
+                  reason:
+                    nextKind === 'wording_fix' && !draft.reason.trim()
+                      ? isZh
+                        ? '润色表述，不改变原意'
+                        : 'Wording polish without changing meaning'
+                      : draft.reason,
+                });
+              }}
+            >
+              <option value="wording_fix">{t('memory.changeKind.wording_fix')}</option>
+              <option value="fact_change">{t('memory.changeKind.fact_change')}</option>
+              <option value="correction">{t('memory.changeKind.correction')}</option>
+            </select>
+          </label>
+
+          <label className="oc-field">
+            <span className="oc-field-label">
+              {requiresReason
+                ? isZh
+                  ? '修改原因（仅润色表述时必填）'
+                  : 'Reason (required for wording_fix)'
+                : t('memory.current.editReasonLabel')}
+            </span>
+            <input
+              type="text"
+              className="oc-input"
+              data-testid="item-edit-reason"
+              disabled={isSaving}
+              value={draft.reason}
+              onChange={(e) => onChangeDraft({ ...draft, reason: e.target.value })}
+              placeholder={t('memory.current.editReasonPlaceholder')}
+              required={requiresReason}
+            />
+          </label>
+
+          {draft.changeKind === 'wording_fix' ? (
+            <p className="m-0 text-xs text-oc-ink-secondary">{t('memory.pending.wordingFixHint')}</p>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 tablet:grid-cols-2">
+              <label className="oc-field">
+                <span className="oc-field-label">{t('memory.pending.validFromPrecisionLabel')}</span>
+                <select
+                  className="oc-input"
+                  disabled={isSaving}
+                  value={draft.validFromPrecision}
+                  onChange={(e) =>
+                    onChangeDraft({
+                      ...draft,
+                      validFromPrecision: e.target.value as TimePrecision,
+                    })
+                  }
+                >
+                  <option value="exact_utc">{t('memory.precision.exact_utc')}</option>
+                  <option value="date">{t('memory.precision.date')}</option>
+                  <option value="month">{t('memory.precision.month')}</option>
+                  <option value="year">{t('memory.precision.year')}</option>
+                  <option value="unknown">{t('memory.precision.unknown')}</option>
+                </select>
+              </label>
+              <label className="oc-field">
+                <span className="oc-field-label">{t('memory.pending.validFromRawLabel')}</span>
+                <input
+                  type="text"
+                  className="oc-input"
+                  disabled={isSaving || draft.validFromPrecision === 'unknown'}
+                  value={draft.validFromPrecision === 'unknown' ? '' : draft.validFromRaw}
+                  onChange={(e) => onChangeDraft({ ...draft, validFromRaw: e.target.value })}
+                  placeholder="2026-12-25"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* 第 4 层：影响说明、409 冲突草稿保护与错误恢复 */}
+        <div className="rounded-oc-md border border-oc-accent-border/70 bg-oc-surface-sage/55 px-3.5 py-2.5 text-xs text-oc-ink-secondary">
+          <div>{spaceAudienceHint}</div>
+          <div className="mt-1">
+            {isZh
+              ? `保存后将作为不可变新版本 v${draft.baseRevision + 1} 写入服务端，并重新读取当前筛选与页码下的真实结果。`
+              : `Saving appends immutable revision v${draft.baseRevision + 1} and re-reads the current filtered page from the server.`}
+          </div>
+        </div>
+
+        {errorMessage && (
+          <div
+            className="oc-alert-error"
+            role="alert"
+            data-testid="item-edit-error-box"
+          >
+            {errorMessage}
+          </div>
+        )}
+
+        {conflict && (
+          <div className="oc-conflict-box" role="alert" data-testid="item-edit-conflict-box">
+            <strong>{t('memory.current.editConflictTitle')}</strong>
+            <div className="oc-mono-small">
+              {conflict.errorCode} ({conflict.status}): {conflict.message}
+            </div>
+            {conflict.currentRevision !== undefined && (
+              <div>
+                {t('memory.pending.conflictRevisionDetail', {
+                  expected: conflict.expectedRevision ?? draft.baseRevision,
+                  current: conflict.currentRevision,
+                })}
+              </div>
+            )}
+            {conflict.currentStatement && (
+              <div className="oc-statement-box">
+                {t('memory.pending.conflictServerStatement', {
+                  statement: conflict.currentStatement,
+                })}
+              </div>
+            )}
+            {conflict.currentRevision !== undefined && (
+              <div className="oc-inline-actions oc-mt-3">
+                <button
+                  type="button"
+                  className="oc-btn oc-btn-primary"
+                  data-testid="item-edit-rebase-submit-btn"
+                  disabled={isSaving}
+                  onClick={() => {
+                    const rebased = rebaseItemEditDraftToRevision(draft, conflict.currentRevision!);
+                    onChangeDraft(rebased);
+                    onSubmit(rebased);
+                  }}
+                >
+                  {t('memory.current.editConflictRebaseBtn', {
+                    current: conflict.currentRevision,
+                  })}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </WorkspaceModal>
+  );
+}

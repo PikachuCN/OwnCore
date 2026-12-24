@@ -9,11 +9,14 @@ import { useI18n } from '../../shell/i18n';
 import type { WorkspacePageProps } from '../../shell/moduleRegistry';
 import { useNavigationIntent } from '../../shell/navigationIntents';
 import { WorkspaceHeroArtwork } from '../../shell/WorkspaceIcons';
+import { MemoryFixtureSandboxModal } from './components/MemoryFixtureSandboxModal';
 import { CurrentMemoriesTab } from './CurrentMemoriesTab';
 import { memoryApi } from './memoryApi';
 import {
+  createDefaultMemoryQueryState,
   formatMemoryTabRoute,
   parseMemorySubRoute,
+  type ControlledMemoryQueryState,
   type MemoryTab,
   type SpaceFocusRequest,
 } from './memoryState';
@@ -25,7 +28,8 @@ export default function MemoryWorkspacePage({
   shellPendingState,
   onPendingCountChanged,
 }: WorkspacePageProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isZh = locale === 'zh-CN';
   const tRef = useRef(t);
   tRef.current = t;
   const onPendingCountChangedRef = useRef(onPendingCountChanged);
@@ -39,12 +43,25 @@ export default function MemoryWorkspacePage({
   const canManageIdentities = Boolean(
     capabilities?.grantedCapabilities.includes('system.identities.manage'),
   );
+  const canReadDiagnostics = Boolean(
+    capabilities?.grantedCapabilities.includes('system.diagnostics.read'),
+  );
 
   const activeTab: MemoryTab = parseMemorySubRoute(route, canReview, canManageSpaces);
 
   const [spaces, setSpaces] = useState<readonly MemorySpaceViewDto[]>([]);
   const [identities, setIdentities] = useState<readonly HostIdentityItemDto[]>([]);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
+  const [isSyntheticDemoInstance, setIsSyntheticDemoInstance] = useState(false);
+  const [fixtureModalOpen, setFixtureModalOpen] = useState(false);
+  const [createSpaceModalNonce, setCreateSpaceModalNonce] = useState(0);
+
+  // 跨「待我确认 / 全部记忆 / 记忆空间」保持同一份受控查询、页码与选中记忆位置
+  const [memoryQueryState, setMemoryQueryState] = useState<ControlledMemoryQueryState>(() =>
+    createDefaultMemoryQueryState(),
+  );
+  const [enteredCurrentFromSpaces, setEnteredCurrentFromSpaces] = useState(false);
+
   const sharedDataGenRef = useRef(0);
   const pendingReqGenRef = useRef(0);
 
@@ -58,6 +75,10 @@ export default function MemoryWorkspacePage({
   const [sharedRefreshEpoch, setSharedRefreshEpoch] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const handleQueryStatePatch = useCallback((patch: Partial<ControlledMemoryQueryState>) => {
+    setMemoryQueryState((prev) => ({ ...prev, ...patch }));
+  }, []);
+
   const requestSpaceFocus = useCallback((spaceId: string) => {
     spaceFocusNonceRef.current += 1;
     setPendingSpaceFocus({ spaceId, nonce: spaceFocusNonceRef.current });
@@ -66,6 +87,23 @@ export default function MemoryWorkspacePage({
   const handleConsumeSpaceFocus = useCallback((nonce: number) => {
     setPendingSpaceFocus((prev) => (prev && prev.nonce === nonce ? null : prev));
   }, []);
+
+  useEffect(() => {
+    if (!canReadDiagnostics) {
+      setIsSyntheticDemoInstance(false);
+      return;
+    }
+    const controller = new AbortController();
+    apiClient
+      .getDiagnostics(controller.signal)
+      .then((diag) => {
+        setIsSyntheticDemoInstance(diag.instanceName === 'dev-workspace-demo');
+      })
+      .catch(() => {
+        setIsSyntheticDemoInstance(false);
+      });
+    return () => controller.abort();
+  }, [canReadDiagnostics]);
 
   const loadSharedData = useCallback(async () => {
     const sharedGen = ++sharedDataGenRef.current;
@@ -178,6 +216,20 @@ export default function MemoryWorkspacePage({
     [clearIntent, navigate, requestSpaceFocus],
   );
 
+  const handleOpenSpaceMemories = useCallback(
+    (spaceId: string) => {
+      setEnteredCurrentFromSpaces(true);
+      setMemoryQueryState((prev) => ({
+        ...prev,
+        spaceFilter: spaceId,
+        pageIndex: 0,
+        selectedMemoryId: null,
+      }));
+      navigate(formatMemoryTabRoute('current'));
+    },
+    [navigate],
+  );
+
   const handleGrantMutated = useCallback(
     (_spaceId: string, _principalId: string) => {
       setRevocationEpoch((prev) => prev + 1);
@@ -203,11 +255,40 @@ export default function MemoryWorkspacePage({
 
   return (
     <div className="oc-page-stack" data-testid="memory-workspace-page">
+      {/* 仅在独立合成演示实例（InstanceName = dev-workspace-demo）显眼标识，严格区分正常实例与前端夹具 */}
+      {isSyntheticDemoInstance && (
+        <div
+          role="region"
+          aria-label="Synthetic Demo Instance Notice"
+          data-testid="synthetic-demo-instance-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-oc-md border border-oc-notice-warm-border bg-oc-notice-warm px-4 py-2.5 text-xs text-oc-notice-warm-ink"
+        >
+          <span>
+            <strong>
+              {isZh
+                ? '合成演示实例 · 独立演示库真实读写（未连接真实账号，不向真实助理开放）：'
+                : 'Isolated Synthetic Demo Instance (Real SQLite Read/Write, Disconnected from Real Accounts): '}
+            </strong>
+            {isZh
+              ? '当前所有查询、快改、弹窗编辑与空间授权均写入隔离目录 instances/dev-workspace-demo/。如需一键恢复初始 120 条核对基线，请运行重置脚本（重置-Workspace合成演示数据.cmd 或 dev-workspace-demo.ps1 -Reset）。'
+              : 'All edits write to isolated instances/dev-workspace-demo/. Run dev-workspace-demo.ps1 -Reset to restore the 120-item baseline.'}
+          </span>
+        </div>
+      )}
+
       <div className="oc-page-heading-row">
         <div>
           <h1 className="oc-page-serif-title">{t('memory.title')}</h1>
         </div>
         <div className="oc-inline-actions">
+          <button
+            type="button"
+            className="oc-btn"
+            data-testid="open-component-fixture-btn"
+            onClick={() => setFixtureModalOpen(true)}
+          >
+            {isZh ? '组件夹具演练（仅内存）' : 'Component Fixture (In-Memory)'}
+          </button>
           <button
             type="button"
             className="oc-btn"
@@ -223,13 +304,8 @@ export default function MemoryWorkspacePage({
             <button
               type="button"
               className="oc-btn oc-btn-primary"
-              onClick={() => {
-                const el = document.querySelector<HTMLInputElement>(
-                  '[data-testid="create-space-name"]',
-                );
-                el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                el?.focus();
-              }}
+              data-testid="header-new-space-btn"
+              onClick={() => setCreateSpaceModalNonce((n) => n + 1)}
             >
               {t('memory.headerNewSpaceBtn')}
             </button>
@@ -237,6 +313,7 @@ export default function MemoryWorkspacePage({
             <button
               type="button"
               className="oc-btn oc-btn-primary"
+              data-testid="header-new-memory-btn"
               onClick={() => {
                 setManualRecordNonce((n) => n + 1);
                 if (activeTab !== 'current') {
@@ -324,11 +401,19 @@ export default function MemoryWorkspacePage({
           identities={identities}
           canReview={canReview}
           canManageSpaces={canManageSpaces}
+          isSyntheticDemoInstance={isSyntheticDemoInstance}
+          queryState={memoryQueryState}
+          onQueryStateChange={handleQueryStatePatch}
           revocationEpoch={revocationEpoch}
           memoryMutationEpoch={memoryMutationEpoch + sharedRefreshEpoch}
           manualRecordNonce={manualRecordNonce}
           searchFocusNonce={searchFocusNonce}
           onOpenSpaceGrants={handleOpenSpaceGrants}
+          onBackToSpacesList={
+            canManageSpaces && enteredCurrentFromSpaces
+              ? () => switchTab('spaces')
+              : undefined
+          }
           onMemoryMutated={handleMemoryMutated}
         />
       )}
@@ -338,12 +423,19 @@ export default function MemoryWorkspacePage({
           spaces={spaces}
           identities={identities}
           sharedRefreshEpoch={sharedRefreshEpoch}
+          createSpaceModalNonce={createSpaceModalNonce}
           pendingSpaceFocus={pendingSpaceFocus}
           onConsumeSpaceFocus={handleConsumeSpaceFocus}
+          onOpenSpaceMemories={handleOpenSpaceMemories}
           onSpacesChanged={loadSharedData}
           onGrantMutated={handleGrantMutated}
         />
       )}
+
+      <MemoryFixtureSandboxModal
+        open={fixtureModalOpen}
+        onClose={() => setFixtureModalOpen(false)}
+      />
     </div>
   );
 }
