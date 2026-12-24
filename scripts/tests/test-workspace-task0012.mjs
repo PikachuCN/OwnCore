@@ -906,7 +906,164 @@ await test('WS-05 展示消歧与能力可读映射：同名上下文/尾号消�
   );
   assert.ok(spaceMap.get('spc_019c0000000070008000000000007703').label.length <= 72, '超长空间名在摘要标签适度收敛且不暴露原始 ID');
 
-  // 4) 权限可读中文与英文映射，未知权限原样保留不歪曲
+  // 4) R12-03 最终渲染字符串碰撞二次消歧（名称+用途拼接碰撞全名、半全角括号混淆、链式尾号碰撞、超长前缀截断碰撞、空间最终文案与下拉选项碰撞）
+  const r1203Zh = dl.buildPrincipalDisplayMap(
+    [
+      {
+        principalId: 'agt_019c00000000700080000000000011a1',
+        principalKind: 'Agent',
+        displayName: '生活助理',
+        roleTag: '家庭',
+        credentials: [],
+      },
+      {
+        principalId: 'agt_019c00000000700080000000000022b2',
+        principalKind: 'Agent',
+        displayName: '生活助理（家庭）',
+        roleTag: null,
+        credentials: [],
+      },
+    ],
+    'zh-CN',
+  );
+  const rA = r1203Zh.get('agt_019c00000000700080000000000011a1');
+  const rB = r1203Zh.get('agt_019c00000000700080000000000022b2');
+  assert.notEqual(rA.label, rB.label, 'R12-03：「生活助理 + 家庭」与全名「生活助理（家庭）」最终显示文案必须唯一可辨');
+  assert.equal(rA.isHomonym && rB.isHomonym, true, '最终显示名冲突对均必须标记 isHomonym 以触发确认提示');
+  assert.equal(rA.hasUnresolvedCollision || rB.hasUnresolvedCollision, false);
+  assert.ok(rA.label.includes('11a1') && rB.label.includes('22b2'), '冲突项必须补最短可辨尾号');
+  assert.ok(!rA.label.includes('agt_019c') && !rB.label.includes('agt_019c'), '不得恢复默认铺开完整 36 位 ID');
+
+  // 英文环境、半角/全角括号视觉近似及链式对抗尾号碰撞
+  const r1203Chained = dl.buildPrincipalDisplayMap(
+    [
+      {
+        principalId: 'agt_019c00000000700080000000000011a1',
+        principalKind: 'Agent',
+        displayName: '生活助理',
+        roleTag: '家庭',
+        credentials: [],
+      },
+      {
+        principalId: 'agt_019c00000000700080000000000022b2',
+        principalKind: 'Agent',
+        displayName: '生活助理 (家庭)',
+        roleTag: null,
+        credentials: [],
+      },
+      {
+        principalId: 'agt_019c00000000700080000000000033c3',
+        principalKind: 'Agent',
+        displayName: '生活助理（家庭 · 尾号 11a1）',
+        roleTag: null,
+        credentials: [],
+      },
+      {
+        principalId: 'agt_019c00000000700080000000000044d4',
+        principalKind: 'Agent',
+        displayName: `${'跨部门项目协作与文献检索归档自动化长名称助理前缀'.repeat(2)}甲`,
+        roleTag: null,
+        credentials: [],
+      },
+      {
+        principalId: 'agt_019c00000000700080000000000055e5',
+        principalKind: 'Agent',
+        displayName: `${'跨部门项目协作与文献检索归档自动化长名称助理前缀'.repeat(2)}乙`,
+        roleTag: null,
+        credentials: [],
+      },
+    ],
+    'zh-CN',
+  );
+  const chainedKeys = Array.from(r1203Chained.values()).map((e) => dl.normalizeVisualCollisionKey(e.label));
+  assert.equal(new Set(chainedKeys).size, chainedKeys.length, `所有主体最终视觉标签必须 100% 两两互异: ${JSON.stringify(chainedKeys)}`);
+
+  const r1203En = dl.buildPrincipalDisplayMap(
+    [
+      {
+        principalId: 'agt_019c00000000700080000000000011a1',
+        principalKind: 'Agent',
+        displayName: 'Life Assistant',
+        roleTag: 'Family',
+        credentials: [],
+      },
+      {
+        principalId: 'agt_019c00000000700080000000000022b2',
+        principalKind: 'Agent',
+        displayName: 'Life Assistant (Family)',
+        roleTag: null,
+        credentials: [],
+      },
+    ],
+    'en-US',
+  );
+  assert.notEqual(
+    dl.normalizeVisualCollisionKey(r1203En.get('agt_019c00000000700080000000000011a1').label),
+    dl.normalizeVisualCollisionKey(r1203En.get('agt_019c00000000700080000000000022b2').label),
+    '英文环境下名称+用途与带括号全名同样必须消歧',
+  );
+
+  // 空间名称最终渲染文案与带类型下拉选项（optionLabel）碰撞消歧
+  const r1203Spaces = dl.buildSpaceDisplayMap(
+    [
+      {
+        spaceId: 'spc_019c0000000070008000000000009101',
+        displayName: '家庭备忘',
+        spaceKind: 'shared',
+        sharedAudienceMode: 'explicit_grants',
+        ownerPrincipalId: null,
+      },
+      {
+        spaceId: 'spc_019c0000000070008000000000009202',
+        displayName: '家庭备忘',
+        spaceKind: 'owner_private',
+        sharedAudienceMode: 'explicit_grants',
+        ownerPrincipalId: null,
+      },
+      {
+        spaceId: 'spc_019c0000000070008000000000009303',
+        displayName: '家庭备忘（共享空间）',
+        spaceKind: 'shared',
+        sharedAudienceMode: 'explicit_grants',
+        ownerPrincipalId: null,
+      },
+    ],
+    r1203Zh,
+    'zh-CN',
+  );
+  const spLabelKeys = Array.from(r1203Spaces.values()).map((s) => dl.normalizeVisualCollisionKey(s.label));
+  const spOptKeys = Array.from(r1203Spaces.values()).map((s) => dl.normalizeVisualCollisionKey(s.optionLabel));
+  assert.equal(new Set(spLabelKeys).size, 3, `空间最终渲染标题必须 100% 唯一: ${JSON.stringify(spLabelKeys)}`);
+  assert.equal(new Set(spOptKeys).size, 3, `空间下拉选项文案必须 100% 唯一: ${JSON.stringify(spOptKeys)}`);
+
+  // 单一「家庭备忘」(shared) 与全名「家庭备忘（共享空间）」(owner_private) 在带类型下拉选项中的碰撞检查
+  const r1203SpaceOptCollision = dl.buildSpaceDisplayMap(
+    [
+      {
+        spaceId: 'spc_019c0000000070008000000000009404',
+        displayName: '家庭备忘',
+        spaceKind: 'shared',
+        sharedAudienceMode: 'explicit_grants',
+        ownerPrincipalId: null,
+      },
+      {
+        spaceId: 'spc_019c0000000070008000000000009505',
+        displayName: '家庭备忘（共享空间）',
+        spaceKind: 'owner_private',
+        sharedAudienceMode: 'explicit_grants',
+        ownerPrincipalId: null,
+      },
+    ],
+    r1203Zh,
+    'zh-CN',
+  );
+  assert.notEqual(
+    dl.normalizeVisualCollisionKey(r1203SpaceOptCollision.get('spc_019c0000000070008000000000009404').optionLabel),
+    dl.normalizeVisualCollisionKey(r1203SpaceOptCollision.get('spc_019c0000000070008000000000009505').optionLabel),
+    '带空间类型的下拉选项不得与自带括号的全名空间产生相同文案',
+  );
+
+  // 5) 权限可读中文与英文映射，未知权限原样保留不歪曲
   const knownCap = dl.describeCapability('memory.propose', 'zh-CN');
   assert.ok(knownCap.title.includes('提议') && knownCap.secondaryLabel.includes('Submit'), '已知权限必须同时提供可读中文与对应英文');
   const unknownCap = dl.describeCapability('future-plugin.custom_sync', 'zh-CN');
@@ -1522,12 +1679,13 @@ if (!browserBin) {
       assert.equal(dupSpace2Mem.status, 201);
 
       await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/spaces` });
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-refresh-all-btn"]:not([disabled])'))`, 'spaces page refresh btn ready');
       await browser.clickTestId('memory-refresh-all-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-row-${dupSpace2}"]'))`, 'dup spaces loaded');
       await browser.clickTestId(`space-row-${dupSpace2}`);
       await browser.waitFor(
-        `() => document.querySelector('[data-testid="space-detail-card"]')?.getAttribute('data-space-id') === ${JSON.stringify(dupSpace2)}`,
-        'dupSpace2 selected',
+        `() => document.querySelector('[data-testid="space-detail-card"]')?.getAttribute('data-space-id') === ${JSON.stringify(dupSpace2)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
+        'dupSpace2 selected and grants loaded',
       );
 
       // 默认收起态：日常列表与详情首屏 visible innerText 不暴露 spc_ / agt_ 36 位原始长编号，手填高级入口默认收起
@@ -1567,6 +1725,7 @@ if (!browserBin) {
       assert.equal(effectiveConfirm.spaceId, dupSpace2);
       assert.ok(effectiveConfirm.innerText.includes('写作助理') && !effectiveConfirm.innerText.includes(homonymAgent2Id), '确认摘要默认展示易懂名称与区分上下文而非原始长 ID');
 
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="save-space-grant-btn"]:not([disabled])'))`, 'homonym2 save grant btn ready');
       await browser.clickTestId('save-space-grant-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${homonymAgent2Id}"]'))`, 'homonym2 granted');
 
@@ -1584,6 +1743,154 @@ if (!browserBin) {
       assert.equal(recallHomonym2.status, 200, '同名助理 2 已获授权，访问 dupSpace2 必须返回 200');
       const recallHomonym2Json = await recallHomonym2.json();
       assert.equal(recallHomonym2Json.items.length, 1);
+
+      // --- R12-03 专项真实浏览器回归：「生活助理 + 家庭」vs「生活助理（家庭）」及「家庭备忘」vs「家庭备忘（共享空间）」最终渲染文案消歧与双助理真实 HTTP 权限读回 ---
+      const collideAgentARes = await ownerApi.request('POST', '/api/host/identities', {
+        displayName: '生活助理',
+        roleTag: '家庭',
+        allowedCapabilities: ['system.capabilities.read', 'memory.read'],
+        resourceRestrictionMode: 'unrestricted_by_host',
+      });
+      assert.equal(collideAgentARes.status, 201);
+      const collideAgentAId = collideAgentARes.json.principalId;
+
+      const collideAgentBRes = await ownerApi.request('POST', '/api/host/identities', {
+        displayName: '生活助理（家庭）',
+        roleTag: null,
+        allowedCapabilities: ['system.capabilities.read', 'memory.read'],
+        resourceRestrictionMode: 'unrestricted_by_host',
+      });
+      assert.equal(collideAgentBRes.status, 201);
+      const collideAgentBId = collideAgentBRes.json.principalId;
+      assert.notEqual(collideAgentAId, collideAgentBId);
+
+      const collideSpace1 = (
+        await ownerApi.request('POST', '/api/memory/spaces', {
+          spaceKind: 'shared',
+          sharedAudienceMode: 'explicit_grants',
+          displayName: '家庭备忘',
+          writePolicy: 'manual_review',
+          sensitivityLevel: 'standard',
+        })
+      ).json.spaceId;
+      await ownerApi.request('POST', '/api/memory/spaces', {
+        spaceKind: 'owner_private',
+        sharedAudienceMode: 'explicit_grants',
+        displayName: '家庭备忘',
+        writePolicy: 'manual_review',
+        sensitivityLevel: 'standard',
+      });
+      const collideSpaceFull = (
+        await ownerApi.request('POST', '/api/memory/spaces', {
+          spaceKind: 'shared',
+          sharedAudienceMode: 'explicit_grants',
+          displayName: '家庭备忘（共享空间）',
+          writePolicy: 'manual_review',
+          sensitivityLevel: 'standard',
+        })
+      ).json.spaceId;
+      const collideMemRes = await ownerApi.request('POST', '/api/memory/items', {
+        spaceId: collideSpaceFull,
+        memoryKind: 'fact',
+        lifecycle: 'long_term',
+        statement: 'R12-03 核验：仅授予全名带括号的「生活助理（家庭）」访问此空间。',
+        originKind: 'owner_statement',
+      });
+      assert.equal(collideMemRes.status, 201);
+
+      await browser.clickTestId('memory-refresh-all-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="space-row-${collideSpaceFull}"]') && document.querySelector('[data-testid="space-row-${collideSpace1}"]'))`,
+        'R12-03 colliding spaces loaded',
+      );
+      const spaceRowCompare = await browser.evaluate(`(() => {
+        const s1 = document.querySelector('[data-testid="space-row-${collideSpace1}"] .oc-identity-name')?.innerText?.trim() || '';
+        const sFull = document.querySelector('[data-testid="space-row-${collideSpaceFull}"] .oc-identity-name')?.innerText?.trim() || '';
+        return { s1, sFull };
+      })()`);
+      assert.notEqual(spaceRowCompare.s1, spaceRowCompare.sFull, `空间「家庭备忘」与「家庭备忘（共享空间）」最终显示标题必须可区分: ${JSON.stringify(spaceRowCompare)}`);
+      assert.ok(!spaceRowCompare.s1.includes('spc_') && !spaceRowCompare.sFull.includes('spc_'), '空间列表默认不得展示完整 spc_ 编号');
+
+      await browser.clickTestId(`space-row-${collideSpaceFull}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="space-detail-card"]')?.getAttribute('data-space-id') === ${JSON.stringify(collideSpaceFull)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
+        'collideSpaceFull selected and empty',
+      );
+
+      const principalSelectOpts = await browser.evaluate(`(() => {
+        return Array.from(document.querySelectorAll('[data-testid="grant-principal-select"] option'))
+          .filter((o) => o.value)
+          .map((o) => ({ value: o.value, text: o.textContent.trim() }));
+      })()`);
+      const allOptTexts = principalSelectOpts.map((o) => o.text);
+      assert.equal(new Set(allOptTexts).size, allOptTexts.length, `授权下拉列表全部选项文字必须 100% 唯一: ${JSON.stringify(allOptTexts)}`);
+      const optCollideA = principalSelectOpts.find((o) => o.value === collideAgentAId);
+      const optCollideB = principalSelectOpts.find((o) => o.value === collideAgentBId);
+      assert.ok(optCollideA && optCollideB, '两个冲突助理均必须在下拉列表中');
+      assert.notEqual(optCollideA.text, optCollideB.text, 'R12-03 下拉两个选项不得同为「生活助理（家庭）」');
+      assert.ok(!optCollideA.text.includes('agt_') && !optCollideB.text.includes('agt_'), '下拉选项不得恢复完整 agt_ 编号');
+
+      // 先选 A 再选 B：不仅底层 data-principal-id 变化，默认可见确认文案也必须明确不同！
+      await browser.setInputValue('grant-principal-select', collideAgentAId);
+      const confirmStateA = await browser.evaluate(`(() => {
+        const el = document.querySelector('[data-testid="grant-effective-target"]');
+        return {
+          principalId: el?.getAttribute('data-principal-id'),
+          innerText: el?.innerText?.trim() || '',
+        };
+      })()`);
+      await browser.setInputValue('grant-principal-select', collideAgentBId);
+      const confirmStateB = await browser.evaluate(`(() => {
+        const el = document.querySelector('[data-testid="grant-effective-target"]');
+        return {
+          principalId: el?.getAttribute('data-principal-id'),
+          innerText: el?.innerText?.trim() || '',
+          mainExposesRawId: /agt_[0-9a-f]{24,}|spc_[0-9a-f]{24,}/i.test(document.querySelector('main').innerText),
+        };
+      })()`);
+      assert.equal(confirmStateA.principalId, collideAgentAId);
+      assert.equal(confirmStateB.principalId, collideAgentBId);
+      assert.notEqual(confirmStateA.innerText, confirmStateB.innerText, 'R12-03 在 A 与 B 之间切换时确认框可见文字必须明确变化，防止主人误选');
+      assert.equal(confirmStateB.mainExposesRawId, false, '技术详情收起时页面仍不得直接铺开完整 36 位 ID');
+
+      // 保存 B 的授权，核对服务端授权回读与 A(403) / B(200) 独立真实 HTTP 召回
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="save-space-grant-btn"]:not([disabled])'))`, 'collideAgentB save grant btn ready');
+      await browser.clickTestId('save-space-grant-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${collideAgentBId}"]'))`, 'collideAgentB grant saved');
+      const collideGrantsReadback = await ownerApi.request('GET', `/api/memory/spaces/${collideSpaceFull}/grants`);
+      assert.equal(collideGrantsReadback.status, 200);
+      assert.deepEqual(
+        collideGrantsReadback.json.grants.map((g) => g.principalId),
+        [collideAgentBId],
+        '服务端持久化的授权对象必须唯一精准为 collideAgentBId',
+      );
+
+      const collideTokenA = (
+        await ownerApi.request('POST', `/api/host/identities/${collideAgentAId}/credentials`, {
+          label: 'life-device-a',
+          capabilityCeiling: ['system.capabilities.read', 'memory.read'],
+        })
+      ).json.plainTextTokenOnce;
+      const collideTokenB = (
+        await ownerApi.request('POST', `/api/host/identities/${collideAgentBId}/credentials`, {
+          label: 'life-device-b',
+          capabilityCeiling: ['system.capabilities.read', 'memory.read'],
+        })
+      ).json.plainTextTokenOnce;
+
+      const recallCollideA = await fetch(`${baseUrl}/api/memory/recall`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${collideTokenA}` },
+        body: JSON.stringify({ spaceIds: [collideSpaceFull], limit: 10 }),
+      });
+      const recallCollideB = await fetch(`${baseUrl}/api/memory/recall`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${collideTokenB}` },
+        body: JSON.stringify({ spaceIds: [collideSpaceFull], limit: 10 }),
+      });
+      assert.equal(recallCollideA.status, 403, '未获授权的冲突对另一方（生活助理+家庭）真实召回必须为 403');
+      assert.equal(recallCollideB.status, 200, '已获授权的目标对象（生活助理（家庭））真实召回必须为 200');
+      assert.equal((await recallCollideB.json()).items.length, 1);
 
       // 进一步核验访问与安全页（IdentitiesPage）与当前记忆页（CurrentMemoriesTab）默认收起长 ID、双语能力说明及统一原生控件样式
       await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/current` });
@@ -1657,7 +1964,14 @@ if (!browserBin) {
         'all badges synced to 2',
       );
 
-      // 1440 宽采纳第一条（2 -> 1）：不整页刷新，左栏、顶栏、页内与切到 390 后的手机底栏均同步为 1
+      // 1440 宽采纳第一条（2 -> 1）：先显式等待目标待审核行已渲染且可点击，再执行点击，不整页刷新核对四处徽章同步为 1
+      await browser.waitFor(
+        `() => {
+          const row = document.querySelector('[data-testid="proposal-row-${proposalId}"]');
+          return Boolean(row && !row.disabled && row.getBoundingClientRect().height > 0);
+        }`,
+        'first proposal row rendered and clickable',
+      );
       await browser.clickTestId(`proposal-row-${proposalId}`);
       await browser.waitFor(
         `() => document.querySelector('[data-testid="proposal-detail-panel"]')?.getAttribute('data-proposal-id') === ${JSON.stringify(proposalId)} && Boolean(document.querySelector('[data-testid="proposal-approve-btn"]:not([disabled])'))`,
@@ -1667,7 +1981,10 @@ if (!browserBin) {
       const needsPreview = await browser.evaluate(`(() => document.querySelector('[data-testid="proposal-preview-btn"]')?.classList.contains('oc-btn-primary'))()`);
       if (needsPreview) {
         await browser.clickTestId('proposal-preview-btn');
-        await browser.waitFor(`() => !document.querySelector('[data-testid="proposal-preview-btn"]')?.classList.contains('oc-btn-primary')`, 'preview synced');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="proposal-preview-btn"]')?.classList.contains('oc-btn-primary') && Boolean(document.querySelector('[data-testid="proposal-approve-btn"]:not([disabled])'))`,
+          'preview synced and approve ready',
+        );
       }
       await browser.clickTestId('proposal-approve-btn');
       await browser.waitFor(
@@ -1683,6 +2000,13 @@ if (!browserBin) {
         '390 手机底栏待审徽章必须同步为 1',
       );
 
+      await browser.waitFor(
+        `() => {
+          const row = document.querySelector('[data-testid="proposal-row-${secondProposalId}"]');
+          return Boolean(row && !row.disabled && row.getBoundingClientRect().height > 0);
+        }`,
+        'last proposal row rendered and clickable on 390',
+      );
       await browser.clickTestId(`proposal-row-${secondProposalId}`);
       await browser.waitFor(
         `() => document.querySelector('[data-testid="proposal-detail-panel"]')?.getAttribute('data-proposal-id') === ${JSON.stringify(secondProposalId)} && Boolean(document.querySelector('[data-testid="proposal-reject-btn"]:not([disabled])'))`,

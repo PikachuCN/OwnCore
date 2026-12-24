@@ -12,6 +12,7 @@ import {
   buildSpaceDisplayMap,
   formatPrincipalReference,
   formatSpaceReference,
+  normalizeVisualCollisionKey,
 } from '../../shell/displayLabels';
 import { useI18n } from '../../shell/i18n';
 import { TechnicalDetails } from '../../shell/TechnicalDetails';
@@ -34,6 +35,7 @@ import {
 interface SpacesAndGrantsTabProps {
   readonly spaces: readonly MemorySpaceViewDto[];
   readonly identities: readonly HostIdentityItemDto[];
+  readonly sharedRefreshEpoch?: number;
   readonly pendingSpaceFocus: SpaceFocusRequest | null;
   readonly onConsumeSpaceFocus: (nonce: number) => void;
   readonly onSpacesChanged: () => Promise<void>;
@@ -68,6 +70,7 @@ function isAbortError(err: unknown): boolean {
 export function SpacesAndGrantsTab({
   spaces,
   identities,
+  sharedRefreshEpoch = 0,
   pendingSpaceFocus,
   onConsumeSpaceFocus,
   onSpacesChanged,
@@ -286,7 +289,7 @@ export function SpacesAndGrantsTab({
     invalidateVerifyRequest();
     setCopiedSpaceId(false);
     void loadGrants(selectedSpaceId);
-  }, [selectedSpaceId, loadGrants, invalidateVerifyRequest]);
+  }, [selectedSpaceId, sharedRefreshEpoch, loadGrants, invalidateVerifyRequest]);
 
   const isGrantsAligned = isSpaceGrantsAligned(
     selectedSpace?.spaceId ?? null,
@@ -308,6 +311,52 @@ export function SpacesAndGrantsTab({
     () => resolveSpaceGrantSubmission(selectedSpace?.spaceId ?? null, grantForm),
     [selectedSpace, grantForm],
   );
+
+  // R12-03 最终唯一性核验与含混确认阻断兜底：若目标空间或所选助理的最终可见文案仍与任何其他对象碰撞，禁止含混确认
+  const hasDisplayLabelCollision = useMemo(() => {
+    if (!selectedSpace) {
+      return false;
+    }
+    const selSpaceDisp = spaceDisplayMap.get(selectedSpace.spaceId);
+    if (selSpaceDisp?.hasUnresolvedCollision) {
+      return true;
+    }
+    const selSpaceKey = normalizeVisualCollisionKey(
+      selSpaceDisp?.label ?? selectedSpace.displayName,
+    );
+    for (const s of spaces) {
+      if (s.spaceId !== selectedSpace.spaceId) {
+        const otherKey = normalizeVisualCollisionKey(
+          spaceDisplayMap.get(s.spaceId)?.label ?? s.displayName,
+        );
+        if (otherKey === selSpaceKey) {
+          return true;
+        }
+      }
+    }
+
+    if (grantResolution.effectivePrincipalId) {
+      const pid = grantResolution.effectivePrincipalId;
+      const pDisp = principalDisplayMap.get(pid);
+      if (pDisp?.hasUnresolvedCollision) {
+        return true;
+      }
+      if (pDisp) {
+        const pKey = normalizeVisualCollisionKey(pDisp.label);
+        for (const ag of agentIdentities) {
+          if (ag.principalId !== pid) {
+            const otherKey = normalizeVisualCollisionKey(
+              principalDisplayMap.get(ag.principalId)?.label ?? ag.displayName,
+            );
+            if (otherKey === pKey) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  }, [selectedSpace, spaces, spaceDisplayMap, grantResolution.effectivePrincipalId, principalDisplayMap, agentIdentities]);
 
   function formatPrincipal(principalId: string): string {
     return formatPrincipalReference(principalId, principalDisplayMap, locale);
@@ -364,6 +413,7 @@ export function SpacesAndGrantsTab({
     const resolution = resolveSpaceGrantSubmission(selectedSpace?.spaceId ?? null, grantForm);
     if (
       !selectedSpace ||
+      hasDisplayLabelCollision ||
       !resolution.canSubmit ||
       !resolution.effectivePrincipalId ||
       resolution.targetSpaceId !== selectedSpace.spaceId ||
@@ -856,6 +906,14 @@ export function SpacesAndGrantsTab({
                     >
                       {t('memory.spaces.principalAmbiguousError')}
                     </div>
+                  ) : hasDisplayLabelCollision ? (
+                    <div
+                      className="oc-alert-error"
+                      role="alert"
+                      data-testid="grant-label-collision-error"
+                    >
+                      {t('memory.spaces.labelCollisionBlockedError')}
+                    </div>
                   ) : grantResolution.canSubmit && grantResolution.effectivePrincipalId && grantResolution.source ? (
                     <div
                       className="oc-detail-section"
@@ -993,7 +1051,12 @@ export function SpacesAndGrantsTab({
                       type="submit"
                       className="oc-btn oc-btn-primary"
                       data-testid="save-space-grant-btn"
-                      disabled={busyAction !== null || loadingGrants || !grantResolution.canSubmit}
+                      disabled={
+                        busyAction !== null ||
+                        loadingGrants ||
+                        !grantResolution.canSubmit ||
+                        hasDisplayLabelCollision
+                      }
                     >
                       {busyAction === 'upsert-grant'
                         ? t('memory.spaces.grantSubmitting')

@@ -35,6 +35,7 @@ interface PendingReviewTabProps {
   readonly spaces: readonly MemorySpaceViewDto[];
   readonly identities: readonly HostIdentityItemDto[];
   readonly revocationEpoch: number;
+  readonly sharedRefreshEpoch?: number;
   readonly onProposalsChanged: (knownPendingCount?: number) => void;
   readonly onMemoryMutated: () => void;
 }
@@ -89,6 +90,7 @@ export function PendingReviewTab({
   spaces,
   identities,
   revocationEpoch,
+  sharedRefreshEpoch = 0,
   onProposalsChanged,
   onMemoryMutated,
 }: PendingReviewTabProps): React.JSX.Element {
@@ -254,6 +256,13 @@ export function PendingReviewTab({
     void loadProposals();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spaceFilter, statusFilter]);
+
+  useEffect(() => {
+    if (sharedRefreshEpoch > 0) {
+      void loadProposals(selectedProposalIdRef.current);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sharedRefreshEpoch]);
 
   useEffect(() => {
     if (revocationEpoch > 0) {
@@ -790,18 +799,11 @@ export function PendingReviewTab({
               onChange={(e) => setSpaceFilter(e.target.value)}
             >
               <option value="">{t('memory.pending.allSpaces')}</option>
-              {spaces.map((s) => {
-                const entry = spaceDisplayMap.get(s.spaceId);
-                const optLabel =
-                  entry && (entry.isHomonym || entry.isUnnamed)
-                    ? entry.label
-                    : `${s.displayName}（${t(`memory.spaceKind.${s.spaceKind}`)}）`;
-                return (
-                  <option key={s.spaceId} value={s.spaceId}>
-                    {optLabel}
-                  </option>
-                );
-              })}
+              {spaces.map((s) => (
+                <option key={s.spaceId} value={s.spaceId}>
+                  {spaceDisplayMap.get(s.spaceId)?.optionLabel ?? s.displayName}
+                </option>
+              ))}
             </select>
           </label>
 

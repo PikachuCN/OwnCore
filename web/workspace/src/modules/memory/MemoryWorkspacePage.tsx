@@ -55,6 +55,7 @@ export default function MemoryWorkspacePage({
   const [searchFocusNonce, setSearchFocusNonce] = useState(0);
   const [revocationEpoch, setRevocationEpoch] = useState(0);
   const [memoryMutationEpoch, setMemoryMutationEpoch] = useState(0);
+  const [sharedRefreshEpoch, setSharedRefreshEpoch] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const requestSpaceFocus = useCallback((spaceId: string) => {
@@ -211,7 +212,10 @@ export default function MemoryWorkspacePage({
             type="button"
             className="oc-btn"
             data-testid="memory-refresh-all-btn"
-            onClick={() => void loadSharedData()}
+            onClick={() => {
+              setSharedRefreshEpoch((n) => n + 1);
+              void loadSharedData();
+            }}
           >
             {t('memory.refreshAll')}
           </button>
@@ -308,6 +312,7 @@ export default function MemoryWorkspacePage({
           spaces={spaces}
           identities={identities}
           revocationEpoch={revocationEpoch}
+          sharedRefreshEpoch={sharedRefreshEpoch}
           onProposalsChanged={handleRefreshPendingCount}
           onMemoryMutated={handleMemoryMutated}
         />
@@ -320,7 +325,7 @@ export default function MemoryWorkspacePage({
           canReview={canReview}
           canManageSpaces={canManageSpaces}
           revocationEpoch={revocationEpoch}
-          memoryMutationEpoch={memoryMutationEpoch}
+          memoryMutationEpoch={memoryMutationEpoch + sharedRefreshEpoch}
           manualRecordNonce={manualRecordNonce}
           searchFocusNonce={searchFocusNonce}
           onOpenSpaceGrants={handleOpenSpaceGrants}
@@ -332,6 +337,7 @@ export default function MemoryWorkspacePage({
         <SpacesAndGrantsTab
           spaces={spaces}
           identities={identities}
+          sharedRefreshEpoch={sharedRefreshEpoch}
           pendingSpaceFocus={pendingSpaceFocus}
           onConsumeSpaceFocus={handleConsumeSpaceFocus}
           onSpacesChanged={loadSharedData}

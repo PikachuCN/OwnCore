@@ -2,17 +2,19 @@ import React, { useEffect, useMemo, useState } from 'react';
 import type {
   ExcerptShareMode,
   FactCardinality,
+  HostIdentityItemDto,
   MemoryKind,
   MemoryLifecycle,
   MemorySpaceViewDto,
   OwnerMemoryItemResponse,
 } from '../../../shell/contracts';
-import { buildSpaceDisplayMap } from '../../../shell/displayLabels';
+import { buildPrincipalDisplayMap, buildSpaceDisplayMap } from '../../../shell/displayLabels';
 import { useI18n } from '../../../shell/i18n';
 import { memoryApi } from '../memoryApi';
 
 interface ManualEntryCardProps {
   readonly spaces: readonly MemorySpaceViewDto[];
+  readonly identities?: readonly HostIdentityItemDto[];
   readonly busy: boolean;
   readonly onBusyChange: (action: string | null) => void;
   readonly onCreated: (created: OwnerMemoryItemResponse) => Promise<void>;
@@ -21,15 +23,20 @@ interface ManualEntryCardProps {
 
 export function ManualEntryCard({
   spaces,
+  identities = [],
   busy,
   onBusyChange,
   onCreated,
   onError,
 }: ManualEntryCardProps): React.JSX.Element {
   const { locale, t } = useI18n();
+  const principalDisplayMap = useMemo(
+    () => buildPrincipalDisplayMap(identities, locale),
+    [identities, locale],
+  );
   const spaceDisplayMap = useMemo(
-    () => buildSpaceDisplayMap(spaces, new Map(), locale),
-    [spaces, locale],
+    () => buildSpaceDisplayMap(spaces, principalDisplayMap, locale),
+    [spaces, principalDisplayMap, locale],
   );
 
   const [spaceId, setSpaceId] = useState('');
@@ -114,7 +121,7 @@ export function ManualEntryCard({
             >
               {spaces.map((s) => (
                 <option key={s.spaceId} value={s.spaceId}>
-                  {spaceDisplayMap.get(s.spaceId)?.label ?? s.displayName} ({t(`memory.spaceKind.${s.spaceKind}`)})
+                  {spaceDisplayMap.get(s.spaceId)?.optionLabel ?? s.displayName}
                 </option>
               ))}
             </select>

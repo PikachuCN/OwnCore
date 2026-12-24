@@ -6,6 +6,7 @@ import type {
   MemoryRecallLogQueryEntryDto,
 } from '../../../shell/contracts';
 import {
+  buildCredentialDisplayMap,
   buildPrincipalDisplayMap,
   formatPrincipalReference,
 } from '../../../shell/displayLabels';
@@ -78,12 +79,13 @@ export function PrincipalPreviewSection({
   const credentialLabelMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const ag of agentIdentities) {
-      for (const cred of ag.credentials) {
-        map.set(cred.credentialId, cred.label || cred.tokenPrefix);
+      const perAgentMap = buildCredentialDisplayMap(ag.credentials, locale);
+      for (const [cid, lbl] of perAgentMap.entries()) {
+        map.set(cid, lbl);
       }
     }
     return map;
-  }, [agentIdentities]);
+  }, [agentIdentities, locale]);
 
   const [principalId, setPrincipalId] = useState('');
   const [credentialId, setCredentialId] = useState('');
@@ -146,6 +148,15 @@ export function PrincipalPreviewSection({
   const selectedAgent = useMemo(
     () => agentIdentities.find((a) => a.principalId === principalId) ?? null,
     [agentIdentities, principalId],
+  );
+
+  const activeCredDisplayMap = useMemo(
+    () =>
+      buildCredentialDisplayMap(
+        (selectedAgent?.credentials ?? []).filter((c) => c.status === 'active'),
+        locale,
+      ),
+    [selectedAgent, locale],
   );
 
   const alignedPreviewResult =
@@ -314,7 +325,7 @@ export function PrincipalPreviewSection({
                   .filter((c) => c.status === 'active')
                   .map((c) => (
                     <option key={c.credentialId} value={c.credentialId}>
-                      {c.label}
+                      {activeCredDisplayMap.get(c.credentialId) ?? c.label}
                     </option>
                   ))}
               </select>

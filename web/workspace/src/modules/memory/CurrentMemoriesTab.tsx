@@ -450,7 +450,8 @@ export function CurrentMemoriesTab({
               <option value="">{t('memory.pending.allSpaces')}</option>
               {spaces.map((s) => (
                 <option key={s.spaceId} value={s.spaceId}>
-                  {formatSpaceReference(s.spaceId, spaceDisplayMap, locale)}
+                  {spaceDisplayMap.get(s.spaceId)?.optionLabel ??
+                    formatSpaceReference(s.spaceId, spaceDisplayMap, locale)}
                 </option>
               ))}
             </select>
@@ -513,6 +514,7 @@ export function CurrentMemoriesTab({
       {showManualForm && canReview && (
         <ManualEntryCard
           spaces={spaces}
+          identities={identities}
           busy={busyAction !== null}
           onBusyChange={setBusyAction}
           onCreated={handleManualCreated}
