@@ -485,10 +485,33 @@ function copyDirSync(src, dst) {
   }
 }
 
-await test('R13-03 演示目录归属门禁：禁止启动自动接管无标记/错误标记非空目录、活动锁互斥与独立临时目录正反验证', async () => {
+function snapshotDirectoryHashes(rootDir) {
+  const entries = [];
+  function walk(curDir) {
+    const items = fs.readdirSync(curDir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    for (const ent of items) {
+      const full = path.join(curDir, ent.name);
+      const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+      if (ent.isDirectory()) {
+        entries.push(`D:${rel}`);
+        walk(full);
+      } else if (ent.isFile()) {
+        const digest = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+        entries.push(`F:${rel}:${digest}`);
+      }
+    }
+  }
+  walk(rootDir);
+  return entries;
+}
+
+await test('R13-03 演示目录归属门禁：禁止启动自动接管无标记/错误标记非空目录、活动锁互斥、无锁配置端口在线三模式拦截与独立临时目录正反验证', async () => {
   const demoPsPath = path.join(repoRoot, 'scripts', 'dev-workspace-demo.ps1');
   const psRawBytes = fs.readFileSync(demoPsPath);
   const psText = new TextDecoder('gbk').decode(psRawBytes);
+  assert.ok(psText.includes('function Fail-DemoGate'), '演示脚本必须通过独立 Fail-DemoGate 直接输出错误并退出');
   assert.ok(psText.includes('Assert-DemoPathBoundary'), '演示脚本必须包含路径边界与重解析点校验');
   assert.ok(
     psText.includes('Assert-ExistingNonEmptyDemoDirectoryOwnership "重置"') &&
@@ -504,12 +527,28 @@ await test('R13-03 演示目录归属门禁：禁止启动自动接管无标记/
     '演示脚本必须在启动与重置前校验活动实例互斥锁与端口',
   );
 
+  // 静态结构守卫：Assert-DemoInstanceNotActive 内任何 try { ... } 块中严禁包含 Write-Error 或 Fail-DemoGate，防止被 catch 吞没
+  const activeFnStart = psText.indexOf('function Assert-DemoInstanceNotActive');
+  const activeFnEnd = psText.indexOf('Assert-DemoPathBoundary', activeFnStart);
+  assert.ok(activeFnStart > 0 && activeFnEnd > activeFnStart, '应能定位 Assert-DemoInstanceNotActive 函数体');
+  const activeFnBody = psText.slice(activeFnStart, activeFnEnd);
+  assert.ok(!activeFnBody.includes('Write-Error'), 'Assert-DemoInstanceNotActive 严禁在探测逻辑中使用会被 catch 吞没的 Write-Error');
+  const tryBlocksInActiveFn = activeFnBody.match(/try\s*\{[\s\S]*?\}\s*catch/g) || [];
+  assert.ok(tryBlocksInActiveFn.length >= 3, 'Assert-DemoInstanceNotActive 应包含锁、配置端口与目标端口探测 try 块');
+  for (const tb of tryBlocksInActiveFn) {
+    assert.ok(
+      !tb.includes('Fail-DemoGate') && !tb.includes('exit '),
+      `探测 try 块内部严禁放置拒绝退出语句（防止被 catch 捕获失效）：\n${tb}`,
+    );
+  }
+
   if (
     process.platform === 'win32' &&
     fs.existsSync(hostDllPath) &&
     fs.existsSync(path.join(webDistDir, 'index.html'))
   ) {
     const tempPkgRoot = createMarkedTempDir(testTempBase, 'task0013-r1303-pkg');
+    const tempLiveHostDir = createMarkedTempDir(testTempBase, 'task0013-r1303-livehost');
     try {
       const hostBuildDir = path.dirname(hostDllPath);
       copyDirSync(hostBuildDir, path.join(tempPkgRoot, 'host'));
@@ -562,7 +601,7 @@ await test('R13-03 演示目录归属门禁：禁止启动自动接管无标记/
       assert.equal(fs.readFileSync(sentinelFile, 'utf8'), sentinelPayload, '错误标记拒绝后原有哨兵文件必须完好');
       assert.equal(fs.readFileSync(demoMarker, 'utf8'), 'foreign-or-wrong-marker-content\r\n');
 
-      // 3) 正例 C：清空为确认空目录后，正常独立初始化 120 条演示数据，随后测试活动实例锁拦截，停机后重置恢复 120 条且相邻目录不变
+      // 3) 正例 C：清空为确认空目录后，正常独立初始化 120 条演示数据
       fs.rmSync(demoDir, { recursive: true, force: true });
       fs.mkdirSync(demoDir, { recursive: true }); // 空目录允许初始化
       const p2 = await findFreePort();
@@ -578,7 +617,7 @@ await test('R13-03 演示目录归属门禁：禁止启动自动接管无标记/
       );
       assert.equal(fs.existsSync(path.join(demoDir, 'data', 'memory', 'memory.db')), true);
 
-      // 模拟活动实例持有独占锁期间发起重置：必须拒绝删除
+      // 4) 反例 D1：模拟活动实例持有独占文件锁期间发起重置 -> 必须拒绝删除
       const lockPath = path.join(demoDir, 'state', 'demo-host.lock');
       const lockHolder = spawn(
         'powershell.exe',
@@ -628,7 +667,72 @@ await test('R13-03 演示目录归属门禁：禁止启动自动接管无标记/
         });
       }
 
-      // 停机释放锁后，-Reset 安全清空并重新恢复 120 条基线，相邻 instances/dev-c25 分毫未动
+      // 5) 反例 D2（三审 R13-03 核心场景）：无独占锁（分别测试失效锁残留与锁文件不存在两种子态），
+      //    但 owncore.json 配置端口仍有真实 OwnCore.Host 在线返回 HTTP 200，且命令行传入另一个不同的目标端口 altPort：
+      //    普通启动、-Reset、-ResetOnly 三种模式均必须非零拒绝，且 demoDir 全部文件哈希分毫不变！
+      const onlineCfgPort = await findFreePort();
+      let altStartupPort = await findFreePort();
+      while (altStartupPort === onlineCfgPort) {
+        altStartupPort = await findFreePort();
+      }
+      const liveSecretFile = path.join(tempLiveHostDir, 'secrets', 'live.secret');
+      fs.mkdirSync(path.dirname(liveSecretFile), { recursive: true });
+      fs.writeFileSync(liveSecretFile, `oc-live-${crypto.randomBytes(12).toString('hex')}`, 'utf8');
+      const liveHost = startHostProcess({
+        instanceDir: tempLiveHostDir,
+        instanceName: 'dev-workspace-demo',
+        port: onlineCfgPort,
+        secretFile: liveSecretFile,
+      });
+
+      try {
+        await waitForHealth(`http://127.0.0.1:${onlineCfgPort}`);
+
+        // 将 demoDir/owncore.json 的 Network.Port 指向正在运行 HTTP 200 的 onlineCfgPort，并放入哨兵文件（此时 demoDir 无任何进程占用句柄）
+        const demoCfgFile = path.join(demoDir, 'owncore.json');
+        const demoCfgObj = JSON.parse(fs.readFileSync(demoCfgFile, 'utf8'));
+        demoCfgObj.OwnCore.Network.Port = onlineCfgPort;
+        fs.writeFileSync(demoCfgFile, `${JSON.stringify(demoCfgObj, null, 2)}\r\n`, 'utf8');
+        const onlineSentinel = path.join(demoDir, 'state', 'port-online-unlocked-sentinel.txt');
+        fs.writeFileSync(onlineSentinel, 'ONLINE-PORT-NO-LOCK-MUST-NOT-DELETE-OR-OVERWRITE\r\n', 'utf8');
+
+        // 子态 5a：存在失效未锁定的 demo-host.lock 文件（启动器已退出但 Host 仍存活）
+        assert.equal(fs.existsSync(lockPath), true, '初始化后存在已释放的残留 demo-host.lock 文件');
+        const snapStaleLock = snapshotDirectoryHashes(demoDir);
+
+        const startStaleLock = runDemoPs(['-Port', String(altStartupPort), '-NoBrowser', '-SeedAndVerifyExit']);
+        assert.notEqual(startStaleLock.status, 0, '失效锁但配置端口在线时：切换端口普通启动必须拒绝');
+        assert.deepEqual(snapshotDirectoryHashes(demoDir), snapStaleLock, '失效锁普通启动拒绝后目录所有文件哈希必须完全不变');
+
+        const resetStaleLock = runDemoPs(['-Port', String(altStartupPort), '-Reset', '-NoBrowser', '-SeedAndVerifyExit']);
+        assert.notEqual(resetStaleLock.status, 0, '失效锁但配置端口在线时：-Reset 必须拒绝');
+        assert.deepEqual(snapshotDirectoryHashes(demoDir), snapStaleLock, '失效锁 -Reset 拒绝后目录所有文件哈希必须完全不变');
+
+        const resetOnlyStaleLock = runDemoPs(['-ResetOnly']);
+        assert.notEqual(resetOnlyStaleLock.status, 0, '失效锁但配置端口在线时：-ResetOnly 必须拒绝');
+        assert.deepEqual(snapshotDirectoryHashes(demoDir), snapStaleLock, '失效锁 -ResetOnly 拒绝后目录所有文件哈希必须完全不变');
+
+        // 子态 5b：完全不存在 demo-host.lock 文件（无锁旧实例仍在线）
+        fs.rmSync(lockPath, { force: true });
+        assert.equal(fs.existsSync(lockPath), false);
+        const snapNoLock = snapshotDirectoryHashes(demoDir);
+
+        const startNoLock = runDemoPs(['-Port', String(altStartupPort), '-NoBrowser', '-SeedAndVerifyExit']);
+        assert.notEqual(startNoLock.status, 0, '无锁但配置端口在线时：切换端口普通启动必须拒绝');
+        assert.deepEqual(snapshotDirectoryHashes(demoDir), snapNoLock, '无锁普通启动拒绝后目录所有文件哈希必须完全不变');
+
+        const resetNoLock = runDemoPs(['-Port', String(altStartupPort), '-Reset', '-NoBrowser', '-SeedAndVerifyExit']);
+        assert.notEqual(resetNoLock.status, 0, '无锁但配置端口在线时：-Reset 必须拒绝');
+        assert.deepEqual(snapshotDirectoryHashes(demoDir), snapNoLock, '无锁 -Reset 拒绝后目录所有文件哈希必须完全不变');
+
+        const resetOnlyNoLock = runDemoPs(['-ResetOnly']);
+        assert.notEqual(resetOnlyNoLock.status, 0, '无锁但配置端口在线时：-ResetOnly 必须拒绝');
+        assert.deepEqual(snapshotDirectoryHashes(demoDir), snapNoLock, '无锁 -ResetOnly 拒绝后目录所有文件哈希必须完全不变');
+      } finally {
+        await liveHost.stop();
+      }
+
+      // 6) 正例 E：在线 Host 停机后，执行 -Reset 安全清空并重新恢复 120 条基线，相邻 instances/dev-c25 分毫未动
       const p3 = await findFreePort();
       const validResetRecover = runDemoPs(['-Port', String(p3), '-Reset', '-NoBrowser', '-SeedAndVerifyExit']);
       assert.equal(
@@ -643,6 +747,8 @@ await test('R13-03 演示目录归属门禁：禁止启动自动接管无标记/
         '重置演示目录不得影响相邻 instances/dev-c25 目录中的任何文件',
       );
     } finally {
+      await new Promise((r) => setTimeout(r, 50));
+      safeRemoveMarkedTempDir(testTempBase, tempLiveHostDir);
       safeRemoveMarkedTempDir(testTempBase, tempPkgRoot);
     }
   }

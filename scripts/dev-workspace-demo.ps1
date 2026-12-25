@@ -2,7 +2,7 @@
 # 安全边界：
 # 1. 严格回环 127.0.0.1（默认端口 5090，与常规 dev-c25 的 5080 分离，绝不默认污染正常实例）；
 # 2. 独立目录 instances/dev-workspace-demo/，携带专用安全标记 .owncore-dev-workspace-demo-marker；
-# 3. R13-03 目录归属门禁：仅允许在不存在或确认全空的目录初始化；已存在的非空目录在启动与重置任何写入/删除前均强制核验路径边界、非重解析点、精确归属标记内容与无活动实例锁，严禁自动接管无标记或错误标记目录；
+# 3. R13-03 目录归属与活动实例门禁：仅允许在不存在或确认全空的目录初始化；已存在的非空目录在启动与重置任何写入/删除前均强制核验路径边界、非重解析点、精确归属标记内容、活动文件锁与配置端口健康在线状态，所有拒绝出口均位于探测 try/catch 之外（Fail-Closed）；
 # 4. 首次启动或 -Reset 后通过真实 HTTP API 初始化 120 条核对记忆，并立即吊销全部临时 Agent 钥匙，零外部助理可读。
 param(
     [int]$Port = 5090,
@@ -19,6 +19,11 @@ $ErrorActionPreference = "Stop"
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 $env:DOTNET_NOLOGO = "1"
 
+function Fail-DemoGate([string]$message, [int]$code = 2) {
+    [Console]::Error.WriteLine($message)
+    exit $code
+}
+
 if ($Help) {
     Write-Host "用法: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev-workspace-demo.ps1 [-Port 5090] [-Reset] [-ResetOnly] [-Build] [-NoBrowser] [-CheckOnly]"
     Write-Host ""
@@ -34,8 +39,7 @@ if ($Help) {
 }
 
 if ($Port -lt 1024 -or $Port -gt 65535) {
-    Write-Error "[FAIL] 无效端口：$Port（允许范围 1024-65535）。"
-    exit 2
+    Fail-DemoGate "[FAIL] 无效端口：$Port（允许范围 1024-65535）。"
 }
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -61,42 +65,35 @@ if ((Test-Path -LiteralPath $pkgHostDll) -and (Test-Path -LiteralPath (Join-Path
     $hostDll = $repoHostDll
     $staticWebDir = $repoWebDist
 } else {
-    Write-Error "[FAIL] 无法识别 OwnCore 运行目录（未找到 host\OwnCore.Host.dll 或 OwnCore.sln）：$rootDir"
-    exit 2
+    Fail-DemoGate "[FAIL] 无法识别 OwnCore 运行目录（未找到 host\OwnCore.Host.dll 或 OwnCore.sln）：$rootDir"
 }
 
 Write-Host "=== OwnCore Workspace 独立合成演示环境前置检查（模式：$layout）==="
 
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
-    Write-Error "[BLOCKED] 未检测到 dotnet 命令。请安装 .NET 10 ASP.NET Core 运行时。"
-    exit 2
+    Fail-DemoGate "[BLOCKED] 未检测到 dotnet 命令。请安装 .NET 10 ASP.NET Core 运行时。"
 }
 
 $runtimesOut = & dotnet --list-runtimes
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "[BLOCKED] 执行 dotnet --list-runtimes 失败（退出码 $LASTEXITCODE）。"
-    exit $LASTEXITCODE
+    Fail-DemoGate "[BLOCKED] 执行 dotnet --list-runtimes 失败（退出码 $LASTEXITCODE）。" $LASTEXITCODE
 }
 $runtimesText = ($runtimesOut -join "`n")
 if (($runtimesText -notmatch "Microsoft\.AspNetCore\.App 10\.") -or ($runtimesText -notmatch "Microsoft\.NETCore\.App 10\.")) {
-    Write-Error "[BLOCKED] 未检测到 .NET 10 运行时（需要 Microsoft.AspNetCore.App 10.x 与 Microsoft.NETCore.App 10.x）。"
-    exit 2
+    Fail-DemoGate "[BLOCKED] 未检测到 .NET 10 运行时（需要 Microsoft.AspNetCore.App 10.x 与 Microsoft.NETCore.App 10.x）。"
 }
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Write-Error "[BLOCKED] 合成演示种子需要 Node.js 24+，当前未检测到 node 命令。"
-    exit 2
+    Fail-DemoGate "[BLOCKED] 合成演示种子需要 Node.js 24+，当前未检测到 node 命令。"
 }
 $nodeVer = & node -v
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "[BLOCKED] 执行 node -v 失败（退出码 $LASTEXITCODE）。"
-    exit $LASTEXITCODE
+    Fail-DemoGate "[BLOCKED] 执行 node -v 失败（退出码 $LASTEXITCODE）。" $LASTEXITCODE
 }
 Write-Host "[OK] 已检测到 .NET 10 运行时与 Node.js ($nodeVer)。"
 
 if (-not (Test-Path -LiteralPath $seedScript)) {
-    Write-Error "[FAIL] 未找到合成演示种子脚本：$seedScript"
-    exit 2
+    Fail-DemoGate "[FAIL] 未找到合成演示种子脚本：$seedScript"
 }
 
 if ($layout -eq "repo" -and $Build) {
@@ -119,12 +116,10 @@ if ($layout -eq "repo" -and $Build) {
 }
 
 if (-not (Test-Path -LiteralPath $hostDll)) {
-    Write-Error "[BLOCKED] 未找到编译后的宿主程序：$hostDll。请先构建或追加 -Build 参数。"
-    exit 2
+    Fail-DemoGate "[BLOCKED] 未找到编译后的宿主程序：$hostDll。请先构建或追加 -Build 参数。"
 }
 if (-not (Test-Path -LiteralPath (Join-Path $staticWebDir "index.html"))) {
-    Write-Error "[BLOCKED] 未找到工作台静态构建产物：$staticWebDir\index.html。"
-    exit 2
+    Fail-DemoGate "[BLOCKED] 未找到工作台静态构建产物：$staticWebDir\index.html。"
 }
 
 if ($CheckOnly) {
@@ -153,11 +148,12 @@ function Test-LoopbackPortListening([int]$checkPort) {
     $tcp = New-Object System.Net.Sockets.TcpClient
     try {
         $asyncRes = $tcp.BeginConnect("127.0.0.1", $checkPort, $null, $null)
-        if ($asyncRes.AsyncWaitHandle.WaitOne(250, $false) -and $tcp.Connected) {
-            return $true
+        if (-not $asyncRes.AsyncWaitHandle.WaitOne(250, $false)) {
+            return $false
         }
-        return $false
-    } catch {
+        $tcp.EndConnect($asyncRes)
+        return [bool]$tcp.Connected
+    } catch [System.Net.Sockets.SocketException], [System.ObjectDisposedException] {
         return $false
     } finally {
         $tcp.Close()
@@ -168,31 +164,27 @@ function Assert-DemoPathBoundary {
     $fullTarget = [System.IO.Path]::GetFullPath($instanceRoot).TrimEnd('\', '/')
     $leafName = [System.IO.Path]::GetFileName($fullTarget)
     $parentFull = [System.IO.Path]::GetDirectoryName($fullTarget).TrimEnd('\', '/')
+    $rootPrefix = $resolvedRoot + [System.IO.Path]::DirectorySeparatorChar
 
-    if (($leafName -ine $expectedInstanceName) -or ($parentFull -ine $instancesParent) -or (-not $fullTarget.StartsWith($resolvedRoot + "\", [System.StringComparison]::OrdinalIgnoreCase))) {
-        Write-Error "[FAIL] 路径边界校验失败：目标路径 $fullTarget 不在受控演示路径 instances\dev-workspace-demo 下。"
-        exit 2
+    if (($leafName -ine $expectedInstanceName) -or ($parentFull -ine $instancesParent) -or (-not $fullTarget.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase))) {
+        Fail-DemoGate "[FAIL] 路径边界校验失败：目标路径 $fullTarget 不在受控演示路径 instances\dev-workspace-demo 下。"
     }
 
     if (Test-Path -LiteralPath $instancesParent) {
         if (-not (Test-Path -LiteralPath $instancesParent -PathType Container)) {
-            Write-Error "[FAIL] 路径边界校验失败：$instancesParent 不是有效目录。"
-            exit 2
+            Fail-DemoGate "[FAIL] 路径边界校验失败：$instancesParent 不是有效目录。"
         }
         if (Test-IsReparsePoint $instancesParent) {
-            Write-Error "[FAIL] 路径边界校验失败：$instancesParent 是符号链接或目录联接（ReparsePoint），拒绝操作。"
-            exit 2
+            Fail-DemoGate "[FAIL] 路径边界校验失败：$instancesParent 是符号链接或目录联接（ReparsePoint），拒绝操作。"
         }
     }
 
     if (Test-Path -LiteralPath $instanceRoot) {
         if (-not (Test-Path -LiteralPath $instanceRoot -PathType Container)) {
-            Write-Error "[FAIL] 目录归属校验失败：$instanceRoot 已存在但不是目录。"
-            exit 2
+            Fail-DemoGate "[FAIL] 目录归属校验失败：$instanceRoot 已存在但不是目录。"
         }
         if (Test-IsReparsePoint $instanceRoot) {
-            Write-Error "[FAIL] 目录归属校验失败：$instanceRoot 是符号链接或目录联接（ReparsePoint），拒绝操作。"
-            exit 2
+            Fail-DemoGate "[FAIL] 目录归属校验失败：$instanceRoot 是符号链接或目录联接（ReparsePoint），拒绝操作。"
         }
     }
 }
@@ -207,43 +199,44 @@ function Assert-ExistingNonEmptyDemoDirectoryOwnership([string]$actionLabel) {
     }
 
     if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
-        Write-Error "[FAIL] 拒绝${actionLabel}：已存在的非空目录 $instanceRoot 缺少有效归属标记文件 .owncore-dev-workspace-demo-marker，严禁自动接管或清空非演示目录。"
-        exit 2
+        Fail-DemoGate "[FAIL] 拒绝${actionLabel}：已存在的非空目录 $instanceRoot 缺少有效归属标记文件 .owncore-dev-workspace-demo-marker，严禁自动接管或清空非演示目录。"
     }
     if (Test-IsReparsePoint $markerPath) {
-        Write-Error "[FAIL] 拒绝${actionLabel}：归属标记 $markerPath 为重解析点（ReparsePoint），拒绝操作。"
-        exit 2
+        Fail-DemoGate "[FAIL] 拒绝${actionLabel}：归属标记 $markerPath 为重解析点（ReparsePoint），拒绝操作。"
     }
 
     $actualMarker = ""
+    $markerReadFailed = $false
     try {
         $actualMarker = ([System.IO.File]::ReadAllText($markerPath, $utf8NoBom)).Trim()
     } catch {
-        Write-Error "[FAIL] 拒绝${actionLabel}：无法读取归属标记 $markerPath。"
-        exit 2
+        $markerReadFailed = $true
+    }
+    if ($markerReadFailed) {
+        Fail-DemoGate "[FAIL] 拒绝${actionLabel}：无法读取归属标记 $markerPath。"
     }
     if ($actualMarker -cne $expectedMarkerContent) {
-        Write-Error "[FAIL] 拒绝${actionLabel}：$instanceRoot 的归属标记内容无效或不匹配，严禁自动接管或清空。"
-        exit 2
+        Fail-DemoGate "[FAIL] 拒绝${actionLabel}：$instanceRoot 的归属标记内容无效或不匹配，严禁自动接管或清空。"
     }
 
     $existingCfgPath = Join-Path $instanceRoot "owncore.json"
     if (Test-Path -LiteralPath $existingCfgPath) {
         if ((-not (Test-Path -LiteralPath $existingCfgPath -PathType Leaf)) -or (Test-IsReparsePoint $existingCfgPath)) {
-            Write-Error "[FAIL] 拒绝${actionLabel}：$existingCfgPath 类型异常，拒绝操作。"
-            exit 2
+            Fail-DemoGate "[FAIL] 拒绝${actionLabel}：$existingCfgPath 类型异常，拒绝操作。"
         }
         $parsedCfg = $null
+        $cfgParseFailed = $false
         try {
             $parsedCfg = ([System.IO.File]::ReadAllText($existingCfgPath, $utf8NoBom)) | ConvertFrom-Json
         } catch {
-            Write-Error "[FAIL] 拒绝${actionLabel}：$existingCfgPath JSON 解析失败，拒绝覆盖或删除未知配置。"
-            exit 2
+            $cfgParseFailed = $true
+        }
+        if ($cfgParseFailed -or ($null -eq $parsedCfg)) {
+            Fail-DemoGate "[FAIL] 拒绝${actionLabel}：$existingCfgPath JSON 解析失败，拒绝覆盖或删除未知配置。"
         }
         $cfgInstName = [string]($parsedCfg.OwnCore.InstanceName)
         if ($cfgInstName -cne $expectedInstanceName) {
-            Write-Error "[FAIL] 拒绝${actionLabel}：$existingCfgPath 的 InstanceName='$cfgInstName' 不属于 $expectedInstanceName。"
-            exit 2
+            Fail-DemoGate "[FAIL] 拒绝${actionLabel}：$existingCfgPath 的 InstanceName='$cfgInstName' 不属于 $expectedInstanceName。"
         }
     }
 }
@@ -251,7 +244,11 @@ function Assert-ExistingNonEmptyDemoDirectoryOwnership([string]$actionLabel) {
 function Assert-DemoInstanceNotActive([string]$actionLabel, [bool]$checkTargetPort) {
     if (Test-Path -LiteralPath $instanceRoot) {
         $existingLockFile = Join-Path (Join-Path $instanceRoot "state") "demo-host.lock"
-        if (Test-Path -LiteralPath $existingLockFile -PathType Leaf) {
+        if (Test-Path -LiteralPath $existingLockFile) {
+            if ((-not (Test-Path -LiteralPath $existingLockFile -PathType Leaf)) -or (Test-IsReparsePoint $existingLockFile)) {
+                Fail-DemoGate "[FAIL] 拒绝${actionLabel}：活动锁路径 $existingLockFile 类型异常，拒绝操作。"
+            }
+            $lockBusy = $false
             $probeStream = $null
             try {
                 $probeStream = [System.IO.FileStream]::new(
@@ -260,39 +257,91 @@ function Assert-DemoInstanceNotActive([string]$actionLabel, [bool]$checkTargetPo
                     [System.IO.FileAccess]::ReadWrite,
                     [System.IO.FileShare]::None
                 )
+            } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+                $lockBusy = $true
             } catch {
-                Write-Error "[FAIL] 拒绝${actionLabel}：检测到独立合成演示实例正在运行（活动锁 $existingLockFile 未释放），请先停止运行中的实例。"
-                exit 2
+                $lockBusy = $true
             } finally {
                 if ($null -ne $probeStream) {
                     $probeStream.Dispose()
                 }
             }
+
+            # 拒绝出口严格置于所有 try/catch 之外，杜绝异常被捕获后继续删除或覆盖
+            if ($lockBusy) {
+                Fail-DemoGate "[FAIL] 拒绝${actionLabel}：检测到独立合成演示实例正在运行（活动锁 $existingLockFile 未释放），请先停止运行中的实例。"
+            }
         }
 
         $existingCfgPath = Join-Path $instanceRoot "owncore.json"
-        if (Test-Path -LiteralPath $existingCfgPath -PathType Leaf) {
+        if (Test-Path -LiteralPath $existingCfgPath) {
+            $cfgPort = 0
+            $cfgPortReadFailed = $false
             try {
                 $cfgObjProbe = ([System.IO.File]::ReadAllText($existingCfgPath, $utf8NoBom)) | ConvertFrom-Json
                 $cfgPort = [int]($cfgObjProbe.OwnCore.Network.Port)
-                if (($cfgPort -ge 1024) -and (Test-LoopbackPortListening $cfgPort)) {
+            } catch {
+                $cfgPortReadFailed = $true
+            }
+
+            if ($cfgPortReadFailed -or ($cfgPort -lt 1024) -or ($cfgPort -gt 65535)) {
+                Fail-DemoGate "[FAIL] 拒绝${actionLabel}：无法从 $existingCfgPath 解析有效配置端口（Port=$cfgPort），无法确认安全停机状态，拒绝操作。"
+            }
+
+            $cfgHealthStatus = 0
+            $cfgHttpResponded = $false
+            $cfgProbeUncertain = $false
+            try {
+                $hResp = Invoke-WebRequest -Uri "http://127.0.0.1:$cfgPort/api/system/health" -UseBasicParsing -TimeoutSec 2
+                $cfgHttpResponded = $true
+                $cfgHealthStatus = [int]$hResp.StatusCode
+            } catch [System.Net.WebException] {
+                if ($null -ne $_.Exception.Response) {
+                    $cfgHttpResponded = $true
                     try {
-                        $hResp = Invoke-WebRequest -Uri "http://127.0.0.1:$cfgPort/api/system/health" -UseBasicParsing -TimeoutSec 1
-                        if ($hResp.StatusCode -eq 200) {
-                            Write-Error "[FAIL] 拒绝${actionLabel}：检测到配置端口 127.0.0.1:$cfgPort 上有活动 OwnCore 实例正在运行，请先停止该实例。"
-                            exit 2
-                        }
+                        $cfgHealthStatus = [int]$_.Exception.Response.StatusCode
                     } catch {
+                        $cfgHealthStatus = 500
                     }
                 }
             } catch {
+                $exType = $_.Exception.GetType().FullName
+                if (($exType -eq "System.Net.Http.HttpRequestException") -or ($exType -eq "System.Threading.Tasks.TaskCanceledException") -or ($exType -eq "System.OperationCanceledException") -or ($exType -eq "System.TimeoutException") -or ($exType -eq "System.Net.Sockets.SocketException")) {
+                    # PowerShell 7 HttpClient 预期离线连接拒绝或超时，继续结合下方 TCP 端口监听状态判定
+                } else {
+                    $cfgProbeUncertain = $true
+                }
+            }
+
+            $cfgTcpListening = $false
+            $tcpProbeUncertain = $false
+            try {
+                $cfgTcpListening = Test-LoopbackPortListening $cfgPort
+            } catch {
+                $tcpProbeUncertain = $true
+            }
+
+            # 全部拒绝分支均严格置于 try/catch 范围之外：活动或无法确认安全时一律拒绝覆盖与删除
+            if ($cfgProbeUncertain -or $tcpProbeUncertain) {
+                Fail-DemoGate "[FAIL] 拒绝${actionLabel}：探测配置端口 127.0.0.1:$cfgPort 状态时出现未预期错误，无法确认实例已停机，拒绝操作。"
+            }
+            if (($cfgHealthStatus -eq 200) -or $cfgHttpResponded -or $cfgTcpListening) {
+                Fail-DemoGate "[FAIL] 拒绝${actionLabel}：检测到配置端口 127.0.0.1:$cfgPort 上仍有活动服务在线（HTTP=$cfgHealthStatus, Listening=$cfgTcpListening），请先停止该实例。"
             }
         }
     }
 
-    if ($checkTargetPort -and (Test-LoopbackPortListening $Port)) {
-        Write-Error "[FAIL] 拒绝${actionLabel}：本地回环端口 127.0.0.1:$Port 已被活动进程占用。"
-        exit 2
+    if ($checkTargetPort) {
+        $targetListening = $false
+        $targetUncertain = $false
+        try {
+            $targetListening = Test-LoopbackPortListening $Port
+        } catch {
+            $targetUncertain = $true
+        }
+        if ($targetUncertain -or $targetListening) {
+            Fail-DemoGate "[FAIL] 拒绝${actionLabel}：本地回环端口 127.0.0.1:$Port 已被活动进程占用或无法确认空闲。"
+        }
     }
 }
 
@@ -312,7 +361,7 @@ if ($Reset -or $ResetOnly) {
     }
 }
 
-# 普通启动（以及 -Reset 清空后重建前）必须再次核验：绝不自动接管无有效标记的非空目录，且目标端口无活动冲突
+# 普通启动（以及 -Reset 清空后重建前）必须再次核验：绝不自动接管无有效标记的非空目录，且配置端口与目标端口均无活动实例
 Assert-DemoPathBoundary
 Assert-ExistingNonEmptyDemoDirectoryOwnership "启动"
 Assert-DemoInstanceNotActive "启动" $true
@@ -403,6 +452,7 @@ $configJson = $configObj | ConvertTo-Json -Depth 6
 [System.IO.File]::WriteAllText($configPath, $configJson + "`r`n", $utf8NoBom)
 
 $activeLockStream = $null
+$lockAcquireFailed = $false
 try {
     $activeLockStream = [System.IO.FileStream]::new(
         $activeLockPath,
@@ -415,8 +465,13 @@ try {
     $activeLockStream.Write($lockBytes, 0, $lockBytes.Length)
     $activeLockStream.Flush()
 } catch {
-    Write-Error "[FAIL] 无法获取独立合成演示实例独占活动锁 $activeLockPath，可能已有另一实例正在启动。"
-    exit 2
+    $lockAcquireFailed = $true
+}
+if ($lockAcquireFailed -or ($null -eq $activeLockStream)) {
+    if ($null -ne $activeLockStream) {
+        $activeLockStream.Dispose()
+    }
+    Fail-DemoGate "[FAIL] 无法获取独立合成演示实例独占活动锁 $activeLockPath，可能已有另一实例正在启动。"
 }
 
 try {
