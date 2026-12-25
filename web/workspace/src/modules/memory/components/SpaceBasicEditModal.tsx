@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   MemorySpaceViewDto,
   SharedAudienceMode,
@@ -11,6 +11,7 @@ import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
 import {
   buildSpaceBasicUpdatePlan,
   createSpaceBasicEditDraft,
+  rebaseSpaceBasicEditDraft,
   type SpaceBasicEditDraft,
 } from '../spaceListModel';
 
@@ -21,15 +22,17 @@ interface SpaceBasicEditModalProps {
   readonly dedicatedAssistantLabel: string | null;
   readonly isSaving: boolean;
   readonly errorMessage: string | null;
+  readonly conflictCode?: string | null;
+  readonly onClearError?: () => void;
   readonly onClose: () => void;
   readonly onSubmit: (spaceId: string, request: UpdateMemorySpaceRequest) => void;
 }
 
 /**
- * WS-06 / WS-09 按需编辑记忆空间基本信息弹窗：
- * - 严格对齐后端 PATCH /api/memory/spaces/{spaceId} 支持字段（displayName、共享空间受众模式、确认规则、敏感级别）；
- * - 对创建后不可变更的契约字段（空间基础类别 spaceKind、专属助理归属 ownerPrincipalId）及暂未建表的描述/图标字段明确只读提示，绝不做假保存；
- * - 完整接入 WorkspaceModal 五路径脏草稿关闭保护、保存期防重复提交与失败保留草稿。
+ * WS-06 / WS-09 / R14-01 按需编辑记忆空间基本信息弹窗：
+ * - 弹窗打开时冻结打开基线（baselineSpace），保存时严格仅提交相对打开基线实际发生语义变化的字段，杜绝未修改字段覆盖另一会话的并发修改；
+ * - 当扩大为全员共享需要联动收紧既有敏感级别或写入策略时，显式列出联动影响并要求用户勾选确认；并发不兼容冲突（422）不静默覆盖，支持一键同步最新基线继续核对；
+ * - 对创建后不可变更的契约字段明确只读提示，绝不做假保存；完整接入 WorkspaceModal 五路径脏草稿关闭保护与关闭回焦。
  */
 export function SpaceBasicEditModal({
   open,
@@ -38,39 +41,67 @@ export function SpaceBasicEditModal({
   dedicatedAssistantLabel,
   isSaving,
   errorMessage,
+  conflictCode = null,
+  onClearError,
   onClose,
   onSubmit,
 }: SpaceBasicEditModalProps): React.JSX.Element | null {
   const { locale, t } = useI18n();
   const isZh = locale === 'zh-CN';
 
+  const activeSessionSpaceIdRef = useRef<string | null>(null);
+  const [baselineSpace, setBaselineSpace] = useState<MemorySpaceViewDto | null>(() =>
+    open && space ? space : null,
+  );
   const [draft, setDraft] = useState<SpaceBasicEditDraft | null>(() =>
-    space ? createSpaceBasicEditDraft(space) : null,
+    open && space ? createSpaceBasicEditDraft(space) : null,
   );
 
   useEffect(() => {
     if (open && space) {
-      setDraft(createSpaceBasicEditDraft(space));
+      if (activeSessionSpaceIdRef.current !== space.spaceId) {
+        activeSessionSpaceIdRef.current = space.spaceId;
+        setBaselineSpace(space);
+        setDraft(createSpaceBasicEditDraft(space));
+      }
     } else if (!open) {
+      activeSessionSpaceIdRef.current = null;
+      setBaselineSpace(null);
       setDraft(null);
     }
   }, [open, space]);
 
   const plan = useMemo(
-    () => (space && draft ? buildSpaceBasicUpdatePlan(space, draft) : null),
-    [space, draft],
+    () => (baselineSpace && draft ? buildSpaceBasicUpdatePlan(baselineSpace, draft) : null),
+    [baselineSpace, draft],
   );
 
-  if (!open || !space || !draft || !plan) {
+  if (!open || !space || !baselineSpace || !draft || !plan) {
     return null;
   }
 
-  const effectiveAudience = plan.canEditSharedAudienceMode
-    ? draft.sharedAudienceMode
-    : space.sharedAudienceMode;
-  const effectiveWritePolicy = plan.request.writePolicy ?? 'manual_review';
-  const effectiveSensitivity =
-    plan.request.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard';
+  const effectiveAudience = plan.effectiveAudience;
+  const effectiveWritePolicy = plan.effectiveWritePolicy;
+  const effectiveSensitivity = plan.effectiveSensitivity;
+
+  const hasConcurrentServerChange =
+    space.spaceId === baselineSpace.spaceId &&
+    (space.updatedAtUtc !== baselineSpace.updatedAtUtc ||
+      space.displayName !== baselineSpace.displayName ||
+      space.sharedAudienceMode !== baselineSpace.sharedAudienceMode ||
+      space.writePolicy !== baselineSpace.writePolicy ||
+      space.sensitivityLevel !== baselineSpace.sensitivityLevel);
+
+  const showConflictPanel = Boolean(conflictCode) || (Boolean(errorMessage) && hasConcurrentServerChange);
+
+  function handleSyncLatestBaseline(): void {
+    if (!space || !baselineSpace || !draft) {
+      return;
+    }
+    setDraft(rebaseSpaceBasicEditDraft(baselineSpace, draft, space));
+    setBaselineSpace(space);
+    onClearError?.();
+  }
 
   return (
     <WorkspaceModal
@@ -162,6 +193,7 @@ export function SpaceBasicEditModal({
                     ? {
                         ...prev,
                         sharedAudienceMode: e.target.value as SharedAudienceMode,
+                        confirmLinkedAdjustments: false,
                       }
                     : prev,
                 )
@@ -189,7 +221,13 @@ export function SpaceBasicEditModal({
               value={effectiveWritePolicy}
               onChange={(e) =>
                 setDraft((prev) =>
-                  prev ? { ...prev, writePolicy: e.target.value as SpaceWritePolicy } : prev,
+                  prev
+                    ? {
+                        ...prev,
+                        writePolicy: e.target.value as SpaceWritePolicy,
+                        confirmLinkedAdjustments: false,
+                      }
+                    : prev,
                 )
               }
             >
@@ -213,6 +251,7 @@ export function SpaceBasicEditModal({
                     ? {
                         ...prev,
                         sensitivityLevel: e.target.value as 'standard' | 'sensitive',
+                        confirmLinkedAdjustments: false,
                       }
                     : prev,
                 )
@@ -228,6 +267,95 @@ export function SpaceBasicEditModal({
           <p className="m-0 text-xs text-oc-ink-secondary">
             {t('memory.spaces.policyLockedHint')}
           </p>
+        )}
+
+        {/* R14-01：扩大为全员共享导致既有写入策略或敏感级别发生联动变更时，明确列出联动影响并要求显式确认 */}
+        {plan.requiresLinkedConfirmation && (
+          <div
+            data-testid="space-basic-edit-linked-impact-box"
+            className="rounded-oc-md border border-oc-notice-warm-border bg-oc-notice-warm px-3.5 py-3 text-xs leading-relaxed text-oc-notice-warm-ink"
+          >
+            <div className="font-semibold">
+              {isZh
+                ? '联动策略变更确认：扩大为「和所有启用的助理共享」将同步调整以下既有设置'
+                : 'Linked policy adjustment required when widening to All Enabled Assistants:'}
+            </div>
+            <ul className="my-1.5 list-disc pl-4">
+              {plan.linkedAdjustments.map((adj) => (
+                <li key={adj.field}>
+                  {adj.field === 'writePolicy'
+                    ? isZh
+                      ? `写入策略：由「${t(`memory.writePolicy.${adj.from}`)}」联动收紧为「${t('memory.writePolicy.manual_review')}」`
+                      : `Write policy: "${t(`memory.writePolicy.${adj.from}`)}" -> "${t('memory.writePolicy.manual_review')}"`
+                    : isZh
+                      ? `敏感级别：由「${t('memory.sensitivity.sensitive')}」联动调整为「${t('memory.sensitivity.standard')}」（敏感空间不可向全员开放）`
+                      : `Sensitivity: "${t('memory.sensitivity.sensitive')}" -> "${t('memory.sensitivity.standard')}"`}
+                </li>
+              ))}
+            </ul>
+            <label className="oc-checkbox-item mt-1.5">
+              <input
+                type="checkbox"
+                data-testid="space-basic-edit-linked-confirm-checkbox"
+                disabled={isSaving}
+                checked={draft.confirmLinkedAdjustments}
+                onChange={(e) =>
+                  setDraft((prev) =>
+                    prev ? { ...prev, confirmLinkedAdjustments: e.target.checked } : prev,
+                  )
+                }
+              />
+              <span className="font-medium">
+                {isZh
+                  ? '我已知晓并确认同步应用上述联动策略变更'
+                  : 'I understand and confirm applying the linked policy adjustments above'}
+              </span>
+            </label>
+          </div>
+        )}
+
+        {/* R14-01：并发不兼容策略冲突保护面板（绝不静默覆盖另一会话的并发修改，支持加载最新基线重新核对） */}
+        {showConflictPanel && (
+          <div
+            role="alert"
+            data-testid="space-basic-edit-conflict-box"
+            className="rounded-oc-md border border-oc-danger bg-oc-danger-soft/55 px-3.5 py-3 text-xs leading-relaxed text-oc-ink-strong"
+          >
+            <div className="font-semibold text-oc-danger">
+              {isZh
+                ? '检测到空间设置冲突，服务端已拒绝覆盖其他会话的最新修改'
+                : 'Space policy conflict detected; concurrent changes were preserved'}
+            </div>
+            {errorMessage && <p className="mt-1 mb-1.5">{errorMessage}</p>}
+            <div className="rounded-oc-sm border border-oc-border bg-oc-surface px-2.5 py-2 text-oc-ink-secondary">
+              {isZh ? (
+                <>
+                  服务端当前最新设置：名称「<strong>{space.displayName}</strong>」· 范围「
+                  <strong>{t(`memory.audience.${space.sharedAudienceMode}`)}</strong>」· 策略「
+                  <strong>{t(`memory.writePolicy.${space.writePolicy}`)}</strong>」· 敏感度「
+                  <strong>{t(`memory.sensitivity.${space.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard'}`)}</strong>」
+                </>
+              ) : (
+                <>
+                  Latest server state: &quot;{space.displayName}&quot; ·{' '}
+                  {t(`memory.audience.${space.sharedAudienceMode}`)} ·{' '}
+                  {t(`memory.writePolicy.${space.writePolicy}`)} ·{' '}
+                  {t(`memory.sensitivity.${space.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard'}`)}
+                </>
+              )}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="oc-btn py-1 text-xs"
+                data-testid="space-basic-edit-sync-baseline-btn"
+                disabled={isSaving}
+                onClick={handleSyncLatestBaseline}
+              >
+                {isZh ? '同步最新空间设置并继续核对' : 'Sync Latest Settings & Review'}
+              </button>
+            </div>
+          </div>
         )}
 
         {/* 权限与只读契约边界诚实说明（不做假保存） */}
@@ -260,7 +388,7 @@ export function SpaceBasicEditModal({
           />
         </div>
 
-        {errorMessage && (
+        {errorMessage && !showConflictPanel && (
           <div
             role="alert"
             data-testid="space-basic-edit-error"

@@ -1482,6 +1482,467 @@ if (!browserBin) {
       await browser.clickTestId('memory-detail-modal-close-btn');
       await browser.setViewport(1920, 1080, false);
     });
+
+    await test('6. R14-01 双会话真实浏览器并发空间编辑：增量 PATCH 载荷、并发收窄不回退、反向改名/策略零互盖、顺序对照与 422 冲突联动显式确认', async () => {
+      const chromeProfileDirB = path.join(tempE2eDir, 'chrome-profile-b');
+      fs.mkdirSync(chromeProfileDirB, { recursive: true });
+      const browserB = await launchCdpBrowser(browserBin, chromeProfileDirB);
+
+      async function installPatchRecorder(b) {
+        await b.evaluate(`(() => {
+          window.__owncoreSpacePatchCalls = [];
+          if (!window.__owncorePatchWrapped) {
+            window.__owncorePatchWrapped = true;
+            const origFetch = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+              const url = typeof input === 'string' ? input : (input && input.url) || '';
+              const method = ((init && init.method) || 'GET').toUpperCase();
+              let parsedBody = null;
+              if (method === 'PATCH' && url.includes('/api/memory/spaces/')) {
+                try {
+                  parsedBody = init && typeof init.body === 'string' ? JSON.parse(init.body) : null;
+                } catch {
+                  parsedBody = init ? init.body : null;
+                }
+              }
+              const res = await origFetch(input, init);
+              if (method === 'PATCH' && url.includes('/api/memory/spaces/')) {
+                let resJson = null;
+                try {
+                  resJson = await res.clone().json();
+                } catch {
+                  resJson = null;
+                }
+                window.__owncoreSpacePatchCalls.push({
+                  url,
+                  status: res.status,
+                  requestBody: parsedBody,
+                  responseBody: resJson,
+                });
+              }
+              return res;
+            };
+          }
+        })()`);
+      }
+
+      async function reloadSpacesAllVisible(b) {
+        await b.evaluate(`(() => { window.__owncoreReloadSentinel = true; })()`);
+        await b.send('Page.reload', { ignoreCache: true });
+        await b.waitFor(
+          `() => !window.__owncoreReloadSentinel && Boolean(document.querySelector('[data-testid="space-list-page-size"]'))`,
+          'spaces page reloaded',
+        );
+        await installPatchRecorder(b);
+        await b.setInputValue('space-list-page-size', '20');
+        await b.waitFor(
+          `() => document.querySelectorAll('[data-testid^="space-edit-basic-"]').length >= 14`,
+          'all 14 space rows visible on single page',
+        );
+      }
+
+      async function readServerSpaceById(spaceId) {
+        const res = await ownerApi.request('GET', '/api/memory/spaces');
+        assert.equal(res.status, 200);
+        const found = (res.json.spaces || []).find((s) => s.spaceId === spaceId);
+        assert.ok(found, `Expected space ${spaceId} on server`);
+        return found;
+      }
+
+      try {
+        await browser.setViewport(1920, 1080, false);
+        await browserB.setViewport(1920, 1080, false);
+
+        // 窗口 B 独立登录同一隔离 Host
+        await browserB.send('Page.navigate', { url: `${baseUrl}/` });
+        await browserB.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`,
+          'browserB unlock input ready',
+        );
+        await browserB.setInputValue('unlock-credential-input', ownerCred);
+        await browserB.clickTestId('unlock-submit-btn');
+        await browserB.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="home-spaces-card"]'))`,
+          'browserB unlocked',
+        );
+
+        await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/spaces` });
+        await browserB.send('Page.navigate', { url: `${baseUrl}/#/memory/spaces` });
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-list-page-size"]'))`,
+          'browserA on spaces',
+        );
+        await browserB.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-list-page-size"]'))`,
+          'browserB on spaces',
+        );
+        await reloadSpacesAllVisible(browser);
+        await reloadSpacesAllVisible(browserB);
+
+        const initSpacesRes = await ownerApi.request('GET', '/api/memory/spaces');
+        assert.equal(initSpacesRes.status, 200);
+        const publicMain = initSpacesRes.json.spaces.find((s) => s.displayName === '公共记忆');
+        const publicGlossary = initSpacesRes.json.spaces.find(
+          (s) => s.displayName === '全员通用格式与术语备用区',
+        );
+        assert.ok(publicMain && publicMain.sharedAudienceMode === 'all_enabled_members');
+        assert.ok(publicGlossary && publicGlossary.sharedAudienceMode === 'all_enabled_members');
+
+        // -------------------------------------------------------------------
+        // 6a) 精确复现 R14-01 反例（覆盖“公共记忆”与“全员通用格式与术语备用区”两个全员共享空间）：
+        //     A 打开编辑仅改名称 -> B 收窄为 explicit_grants 保存并读回核实 -> A 点保存 -> 绝不恢复为 all_enabled_members
+        // -------------------------------------------------------------------
+        const targetPublicSpaces = [publicMain, publicGlossary];
+        for (let idx = 0; idx < targetPublicSpaces.length; idx++) {
+          const sp = targetPublicSpaces[idx];
+          const newName = `仅改名称${idx}`;
+
+          await browser.evaluate(`(() => { window.__owncoreSpacePatchCalls = []; })()`);
+          await browserB.evaluate(`(() => { window.__owncoreSpacePatchCalls = []; })()`);
+
+          // 窗口 A 先打开全员共享空间编辑弹窗，仅改名称，不碰共享范围/策略/敏感度
+          await browser.clickTestId(`space-edit-basic-${sp.spaceId}`);
+          await browser.waitFor(
+            `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+            `browserA opened edit modal for ${sp.displayName}`,
+          );
+          await browser.setInputValue('space-basic-edit-name-input', newName);
+
+          // 窗口 B 打开同一空间编辑弹窗，仅将共享范围收窄为 explicit_grants 并保存
+          await browserB.clickTestId(`space-edit-basic-${sp.spaceId}`);
+          await browserB.waitFor(
+            `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+            `browserB opened edit modal for ${sp.displayName}`,
+          );
+          await browserB.setInputValue('space-basic-edit-audience-select', 'explicit_grants');
+          await browserB.clickTestId('space-basic-edit-submit-btn');
+          await browserB.waitFor(
+            `() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`,
+            `browserB saved explicit_grants for ${sp.spaceId}`,
+          );
+
+          const bCalls = await browserB.evaluate(`window.__owncoreSpacePatchCalls`);
+          assert.equal(bCalls.length, 1);
+          assert.equal(bCalls[0].status, 200);
+          assert.deepEqual(
+            bCalls[0].requestBody,
+            { sharedAudienceMode: 'explicit_grants' },
+            '窗口 B 仅收窄范围时 PATCH 载荷必须只含 sharedAudienceMode',
+          );
+
+          const afterB = await readServerSpaceById(sp.spaceId);
+          assert.equal(afterB.sharedAudienceMode, 'explicit_grants', 'B 保存后服务端必须已收窄为 explicit_grants');
+
+          // 窗口 A 随后点击保存名称
+          await browser.clickTestId('space-basic-edit-submit-btn');
+          await browser.waitFor(
+            `() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`,
+            `browserA saved name-only edit for ${sp.spaceId}`,
+          );
+          // 回焦保护不回退：关闭后焦点回到该行编辑按钮
+          await browser.waitFor(
+            `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`space-edit-basic-${sp.spaceId}`)}`,
+            `focus restored to space-edit-basic-${sp.spaceId}`,
+          );
+
+          const aCalls = await browser.evaluate(`window.__owncoreSpacePatchCalls`);
+          assert.equal(aCalls.length, 1);
+          assert.equal(aCalls[0].status, 200);
+          assert.deepEqual(
+            aCalls[0].requestBody,
+            { displayName: newName },
+            '窗口 A 仅改名称时 PATCH 载荷必须严格只含 displayName，严禁携带旧 sharedAudienceMode',
+          );
+          assert.equal(aCalls[0].responseBody?.displayName, newName);
+          assert.equal(
+            aCalls[0].responseBody?.sharedAudienceMode,
+            'explicit_grants',
+            'PATCH 返回体必须保持 B 刚收窄的 explicit_grants',
+          );
+
+          const afterA = await readServerSpaceById(sp.spaceId);
+          assert.equal(afterA.displayName, newName);
+          assert.equal(
+            afterA.sharedAudienceMode,
+            'explicit_grants',
+            `服务端 GET 读回空间 ${newName} 必须保持 explicit_grants，绝不可恢复为 all_enabled_members`,
+          );
+
+          // 双端整页刷新核验真实持久化与列表展示一致
+          await reloadSpacesAllVisible(browser);
+          await reloadSpacesAllVisible(browserB);
+          for (const b of [browser, browserB]) {
+            const rowText = await b.evaluate(
+              `document.querySelector('[data-testid="space-row-${sp.spaceId}"]')?.textContent || ''`,
+            );
+            assert.ok(rowText.includes(newName), `刷新后行应展示新名称 ${newName}`);
+            assert.ok(
+              rowText.includes('和指定助理共享'),
+              `刷新后行用途标签应保持「和指定助理共享」，实际: ${rowText}`,
+            );
+          }
+        }
+
+        // -------------------------------------------------------------------
+        // 6b) 顺序对照：先将“公共记忆”合法恢复为全员共享，再按“B 先收窄 -> A 刷新后打开改名”顺序核验结果一致
+        // -------------------------------------------------------------------
+        const restoreRes = await ownerApi.request('PATCH', `/api/memory/spaces/${publicMain.spaceId}`, {
+          displayName: '公共记忆',
+          sharedAudienceMode: 'all_enabled_members',
+        });
+        assert.equal(restoreRes.status, 200);
+        await reloadSpacesAllVisible(browser);
+        await reloadSpacesAllVisible(browserB);
+
+        await browserB.clickTestId(`space-edit-basic-${publicMain.spaceId}`);
+        await browserB.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+          'control: browserB open',
+        );
+        await browserB.setInputValue('space-basic-edit-audience-select', 'explicit_grants');
+        await browserB.clickTestId('space-basic-edit-submit-btn');
+        await browserB.waitFor(
+          `() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`,
+          'control: browserB saved',
+        );
+        assert.equal((await readServerSpaceById(publicMain.spaceId)).sharedAudienceMode, 'explicit_grants');
+
+        await reloadSpacesAllVisible(browser);
+        await browser.clickTestId(`space-edit-basic-${publicMain.spaceId}`);
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+          'control: browserA open after refresh',
+        );
+        await browser.setInputValue('space-basic-edit-name-input', '公共记忆（顺序对照）');
+        await browser.clickTestId('space-basic-edit-submit-btn');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`,
+          'control: browserA saved',
+        );
+        const afterControl = await readServerSpaceById(publicMain.spaceId);
+        assert.equal(afterControl.displayName, '公共记忆（顺序对照）');
+        assert.equal(afterControl.sharedAudienceMode, 'explicit_grants');
+
+        // -------------------------------------------------------------------
+        // 6c) 反向并发与多策略正交并发：
+        //     ① A 打开全员共享空间仅收窄范围，B 并发先改名称并落库，A 再保存范围 -> 绝不把名称改回旧名
+        //     ② A 打开指定成员共享空间仅改写入策略，B 并发先改敏感等级并落库，A 再保存策略 -> 双方策略均保留
+        // -------------------------------------------------------------------
+        const prepGlossary = await ownerApi.request(
+          'PATCH',
+          `/api/memory/spaces/${publicGlossary.spaceId}`,
+          {
+            displayName: '全员通用格式与术语备用区',
+            sharedAudienceMode: 'all_enabled_members',
+          },
+        );
+        assert.equal(prepGlossary.status, 200);
+        await reloadSpacesAllVisible(browser);
+        await reloadSpacesAllVisible(browserB);
+
+        // ① 反向：A 先开弹窗改范围，B 后开弹窗改名先存，A 再存范围
+        await browser.evaluate(`(() => { window.__owncoreSpacePatchCalls = []; })()`);
+        await browser.clickTestId(`space-edit-basic-${publicGlossary.spaceId}`);
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+          'reverse1: browserA open',
+        );
+        await browser.setInputValue('space-basic-edit-audience-select', 'explicit_grants');
+
+        await browserB.clickTestId(`space-edit-basic-${publicGlossary.spaceId}`);
+        await browserB.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+          'reverse1: browserB open',
+        );
+        await browserB.setInputValue('space-basic-edit-name-input', '术语备用区（B并发改名）');
+        await browserB.clickTestId('space-basic-edit-submit-btn');
+        await browserB.waitFor(
+          `() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`,
+          'reverse1: browserB saved name',
+        );
+        assert.equal(
+          (await readServerSpaceById(publicGlossary.spaceId)).displayName,
+          '术语备用区（B并发改名）',
+        );
+
+        await browser.clickTestId('space-basic-edit-submit-btn');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`,
+          'reverse1: browserA saved audience',
+        );
+        const rev1ACalls = await browser.evaluate(`window.__owncoreSpacePatchCalls`);
+        assert.deepEqual(rev1ACalls[0].requestBody, { sharedAudienceMode: 'explicit_grants' });
+        const afterRev1 = await readServerSpaceById(publicGlossary.spaceId);
+        assert.equal(afterRev1.displayName, '术语备用区（B并发改名）', '改范围绝不可覆盖 B 并发修改的新名称');
+        assert.equal(afterRev1.sharedAudienceMode, 'explicit_grants');
+
+        // ② 正交双策略并发：A 改 writePolicy -> auto_accept_new_only，B 并发改 sensitivityLevel -> sensitive
+        await reloadSpacesAllVisible(browser);
+        await reloadSpacesAllVisible(browserB);
+        await browser.evaluate(`(() => { window.__owncoreSpacePatchCalls = []; })()`);
+        await browserB.evaluate(`(() => { window.__owncoreSpacePatchCalls = []; })()`);
+
+        await browser.clickTestId(`space-edit-basic-${publicGlossary.spaceId}`);
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+          'reverse2: browserA open',
+        );
+        await browser.setInputValue('space-basic-edit-policy-select', 'auto_accept_new_only');
+
+        await browserB.clickTestId(`space-edit-basic-${publicGlossary.spaceId}`);
+        await browserB.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+          'reverse2: browserB open',
+        );
+        await browserB.setInputValue('space-basic-edit-sensitivity-select', 'sensitive');
+        await browserB.clickTestId('space-basic-edit-submit-btn');
+        await browserB.waitFor(
+          `() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`,
+          'reverse2: browserB saved sensitivity',
+        );
+
+        await browser.clickTestId('space-basic-edit-submit-btn');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`,
+          'reverse2: browserA saved policy',
+        );
+        const rev2ACalls = await browser.evaluate(`window.__owncoreSpacePatchCalls`);
+        assert.deepEqual(rev2ACalls[0].requestBody, { writePolicy: 'auto_accept_new_only' });
+        const afterRev2 = await readServerSpaceById(publicGlossary.spaceId);
+        assert.equal(afterRev2.displayName, '术语备用区（B并发改名）');
+        assert.equal(afterRev2.writePolicy, 'auto_accept_new_only');
+        assert.equal(afterRev2.sensitivityLevel, 'sensitive');
+
+        // -------------------------------------------------------------------
+        // 6d) 并发不兼容冲突与合法主动联动变更确认：
+        //     空间基线为 explicit_grants + standard + manual_review：
+        //     A 打开拟扩大为 all_enabled_members；B 并发先将其改为 sensitive + auto_accept_new_only 落库；
+        //     A 点保存仅发 sharedAudienceMode -> 被服务端 422 拦截且绝不静默覆盖 B 的敏感设置 ->
+        //     A 点「同步最新空间设置并继续核对」后展示双项联动影响确认框 -> 勾选确认后才发送联动字段并落库
+        // -------------------------------------------------------------------
+        const prepConflict = await ownerApi.request(
+          'PATCH',
+          `/api/memory/spaces/${publicMain.spaceId}`,
+          {
+            displayName: '公共记忆',
+            sharedAudienceMode: 'explicit_grants',
+            writePolicy: 'manual_review',
+            sensitivityLevel: 'standard',
+          },
+        );
+        assert.equal(prepConflict.status, 200);
+        await reloadSpacesAllVisible(browser);
+        await reloadSpacesAllVisible(browserB);
+        await browser.evaluate(`(() => { window.__owncoreSpacePatchCalls = []; })()`);
+
+        // A 打开（此时基线为 standard + manual_review），改名并选 all_enabled_members
+        await browser.clickTestId(`space-edit-basic-${publicMain.spaceId}`);
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+          'conflict: browserA open',
+        );
+        await browser.setInputValue('space-basic-edit-name-input', '公共记忆（已确认联动扩大）');
+        await browser.setInputValue('space-basic-edit-audience-select', 'all_enabled_members');
+
+        // B 并发将其改为 sensitive + auto_accept_new_only 并保存
+        await browserB.clickTestId(`space-edit-basic-${publicMain.spaceId}`);
+        await browserB.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+          'conflict: browserB open',
+        );
+        await browserB.setInputValue('space-basic-edit-policy-select', 'auto_accept_new_only');
+        await browserB.setInputValue('space-basic-edit-sensitivity-select', 'sensitive');
+        await browserB.clickTestId('space-basic-edit-submit-btn');
+        await browserB.waitFor(
+          `() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`,
+          'conflict: browserB saved sensitive + auto_accept',
+        );
+        const beforeAConflictTry = await readServerSpaceById(publicMain.spaceId);
+        assert.equal(beforeAConflictTry.sensitivityLevel, 'sensitive');
+        assert.equal(beforeAConflictTry.writePolicy, 'auto_accept_new_only');
+
+        // A 点保存：仅提交相对打开基线变化的 displayName + sharedAudienceMode -> 触发 422 冲突拦截
+        await browser.clickTestId('space-basic-edit-submit-btn');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-basic-edit-conflict-box"]'))`,
+          'conflict: browserA displays non-destructive conflict panel',
+        );
+
+        const conflictTryCalls = await browser.evaluate(`window.__owncoreSpacePatchCalls`);
+        assert.equal(conflictTryCalls.length, 1);
+        assert.equal(conflictTryCalls[0].status, 422);
+        assert.deepEqual(conflictTryCalls[0].requestBody, {
+          displayName: '公共记忆（已确认联动扩大）',
+          sharedAudienceMode: 'all_enabled_members',
+        });
+
+        // 核对服务端绝未被静默覆盖：仍保持 B 落库的 explicit_grants + sensitive + auto_accept_new_only
+        const afterRejectedTry = await readServerSpaceById(publicMain.spaceId);
+        assert.equal(afterRejectedTry.displayName, '公共记忆');
+        assert.equal(afterRejectedTry.sharedAudienceMode, 'explicit_grants');
+        assert.equal(afterRejectedTry.sensitivityLevel, 'sensitive');
+        assert.equal(afterRejectedTry.writePolicy, 'auto_accept_new_only');
+
+        // A 点击「同步最新空间设置并继续核对」：保留 A 的名称与全员共享草稿，暴露双项联动调整说明并禁用提交直至勾选确认
+        await browser.clickTestId('space-basic-edit-sync-baseline-btn');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="space-basic-edit-conflict-box"]') && Boolean(document.querySelector('[data-testid="space-basic-edit-linked-impact-box"]'))`,
+          'conflict: synced baseline and surfaced linked impact confirmation box',
+        );
+
+        const submitDisabledBeforeConfirm = await browser.evaluate(
+          `Boolean(document.querySelector('[data-testid="space-basic-edit-submit-btn"]')?.disabled)`,
+        );
+        assert.equal(submitDisabledBeforeConfirm, true, '勾选联动确认前必须禁止提交');
+
+        // 同时验证脏草稿关闭拦截未回退：按 Esc 弹出放弃草稿确认条，点「继续编辑」保留原稿
+        await browser.pressKey('Escape');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal-discard-bar"]'))`,
+          'dirty draft guard intact on SpaceBasicEditModal',
+        );
+        await browser.clickTestId('space-basic-edit-modal-keep-editing-btn');
+
+        // 勾选确认联动调整并提交
+        await browser.clickTestId('space-basic-edit-linked-confirm-checkbox');
+        const submitDisabledAfterConfirm = await browser.evaluate(
+          `Boolean(document.querySelector('[data-testid="space-basic-edit-submit-btn"]')?.disabled)`,
+        );
+        assert.equal(submitDisabledAfterConfirm, false, '勾选联动确认后允许提交');
+
+        await browser.clickTestId('space-basic-edit-submit-btn');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`,
+          'confirmed linked widening saved',
+        );
+
+        const postConfirmCalls = await browser.evaluate(`window.__owncoreSpacePatchCalls`);
+        assert.equal(postConfirmCalls.length, 2);
+        assert.equal(postConfirmCalls[1].status, 200);
+        assert.deepEqual(postConfirmCalls[1].requestBody, {
+          displayName: '公共记忆（已确认联动扩大）',
+          sharedAudienceMode: 'all_enabled_members',
+          writePolicy: 'manual_review',
+          sensitivityLevel: 'standard',
+        });
+
+        const finalPublicMain = await readServerSpaceById(publicMain.spaceId);
+        assert.equal(finalPublicMain.displayName, '公共记忆（已确认联动扩大）');
+        assert.equal(finalPublicMain.sharedAudienceMode, 'all_enabled_members');
+        assert.equal(finalPublicMain.writePolicy, 'manual_review');
+        assert.equal(finalPublicMain.sensitivityLevel, 'standard');
+
+        await reloadSpacesAllVisible(browser);
+        await reloadSpacesAllVisible(browserB);
+        const finalRowB = await browserB.evaluate(
+          `document.querySelector('[data-testid="space-row-${publicMain.spaceId}"]')?.textContent || ''`,
+        );
+        assert.ok(finalRowB.includes('公共记忆（已确认联动扩大）'));
+        assert.ok(finalRowB.includes('和所有启用的助理共享'));
+      } finally {
+        await browserB.close();
+      }
+    });
   } finally {
     if (browser) await browser.close();
     await host.stop();

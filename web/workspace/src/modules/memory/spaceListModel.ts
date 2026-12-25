@@ -145,22 +145,51 @@ export function applySpaceListQuery(input: {
 
 export type SpaceImmutableContractField = 'spaceKind' | 'ownerPrincipalId';
 
+export type SpaceEditableField =
+  | 'displayName'
+  | 'sharedAudienceMode'
+  | 'writePolicy'
+  | 'sensitivityLevel';
+
+export type SpaceLinkedAdjustment =
+  | {
+      readonly field: 'writePolicy';
+      readonly from: SpaceWritePolicy;
+      readonly to: 'manual_review';
+    }
+  | {
+      readonly field: 'sensitivityLevel';
+      readonly from: 'sensitive';
+      readonly to: 'standard';
+    };
+
 export interface SpaceBasicEditDraft {
   readonly spaceId: string;
   readonly displayName: string;
   readonly sharedAudienceMode: SharedAudienceMode;
   readonly writePolicy: SpaceWritePolicy;
   readonly sensitivityLevel: 'standard' | 'sensitive';
+  readonly confirmLinkedAdjustments: boolean;
   readonly isDirty: boolean;
 }
 
 export interface SpaceBasicUpdatePlan {
   readonly canSubmit: boolean;
   readonly isDirty: boolean;
-  readonly blockReason: null | 'empty_or_too_long_name' | 'unchanged';
+  readonly blockReason:
+    | null
+    | 'empty_or_too_long_name'
+    | 'unchanged'
+    | 'requires_linked_confirmation';
   readonly canEditSharedAudienceMode: boolean;
   readonly isWritePolicyLockedManual: boolean;
   readonly isSensitivityLockedStandard: boolean;
+  readonly effectiveAudience: SharedAudienceMode;
+  readonly effectiveWritePolicy: SpaceWritePolicy;
+  readonly effectiveSensitivity: 'standard' | 'sensitive';
+  readonly changedFields: readonly SpaceEditableField[];
+  readonly linkedAdjustments: readonly SpaceLinkedAdjustment[];
+  readonly requiresLinkedConfirmation: boolean;
   readonly immutableContractFields: readonly SpaceImmutableContractField[];
   readonly request: UpdateMemorySpaceRequest;
 }
@@ -172,23 +201,76 @@ export function createSpaceBasicEditDraft(space: MemorySpaceViewDto): SpaceBasic
     sharedAudienceMode: space.sharedAudienceMode,
     writePolicy: space.writePolicy,
     sensitivityLevel: space.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard',
+    confirmLinkedAdjustments: false,
     isDirty: false,
   };
 }
 
 /**
- * 严格对齐后端 PATCH /api/memory/spaces/{spaceId}（UpdateMemorySpaceRequest）：
- * - 真实支持更新：displayName（1..120 字符）、共享空间 sharedAudienceMode（explicit_grants <-> all_enabled_members）、
- *   writePolicy（owner_private 与 all_enabled_members 锁定为 manual_review）、
- *   sensitivityLevel（all_enabled_members 锁定为 standard，防止 422 SENSITIVE_SPACE_CANNOT_BE_PUBLIC）；
- * - 后端契约明确不支持创建后变更：spaceKind（留给自己/专属助理/共享空间跨类切换）与 ownerPrincipalId（专属助理改派），
- *   通过 immutableContractFields 诚实标注只读差异，严禁假保存。
+ * 并发冲突基线同步（R14-01）：
+ * 当另一会话并发更改了空间策略导致服务端 422 拦截冲突时，保留当前用户相对旧打开基线主动改过的字段，
+ * 对当前用户未触碰的字段吸收服务端最新已落库值，并重置 confirmLinkedAdjustments=false 以强制用户重新确认任何新暴露的联动影响。
+ */
+export function rebaseSpaceBasicEditDraft(
+  previousBaseline: MemorySpaceViewDto,
+  currentDraft: Omit<SpaceBasicEditDraft, 'isDirty' | 'confirmLinkedAdjustments'> & {
+    readonly confirmLinkedAdjustments?: boolean;
+    readonly isDirty?: boolean;
+  },
+  latestServerSpace: MemorySpaceViewDto,
+): SpaceBasicEditDraft {
+  const prevOrigSens: 'standard' | 'sensitive' =
+    previousBaseline.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard';
+  const latestSens: 'standard' | 'sensitive' =
+    latestServerSpace.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard';
+
+  const userChangedName =
+    currentDraft.displayName.trim() !== previousBaseline.displayName.trim();
+  const userChangedAudience =
+    previousBaseline.spaceKind === 'shared' &&
+    currentDraft.sharedAudienceMode !== previousBaseline.sharedAudienceMode;
+  const userChangedWritePolicy =
+    currentDraft.writePolicy !== previousBaseline.writePolicy;
+  const userChangedSensitivity =
+    currentDraft.sensitivityLevel !== prevOrigSens;
+
+  const nextDraftBase = {
+    spaceId: latestServerSpace.spaceId,
+    displayName: userChangedName ? currentDraft.displayName : latestServerSpace.displayName,
+    sharedAudienceMode: userChangedAudience
+      ? currentDraft.sharedAudienceMode
+      : latestServerSpace.sharedAudienceMode,
+    writePolicy: userChangedWritePolicy
+      ? currentDraft.writePolicy
+      : latestServerSpace.writePolicy,
+    sensitivityLevel: userChangedSensitivity ? currentDraft.sensitivityLevel : latestSens,
+    confirmLinkedAdjustments: false,
+    isDirty: false,
+  };
+
+  const rebasedPlan = buildSpaceBasicUpdatePlan(latestServerSpace, nextDraftBase);
+  return {
+    ...nextDraftBase,
+    isDirty: rebasedPlan.isDirty,
+  };
+}
+
+/**
+ * 严格对齐后端 PATCH /api/memory/spaces/{spaceId}（UpdateMemorySpaceRequest）与 R14-01 增量部分更新规则：
+ * - 仅在 request 中包含相对打开基线（baselineSpace）实际发生语义变化的字段；只改名称绝不发送未改的共享范围/写入策略/敏感等级，只改单一策略亦绝不覆盖并发修改的名称或其他策略；
+ * - 当将共享空间扩大为 all_enabled_members 导致原基线的 auto_accept_new_only 或 sensitive 必须联动收紧为 manual_review / standard 时，
+ *   通过 linkedAdjustments 明确列出受影响字段，并要求 confirmLinkedAdjustments === true 后才允许提交；
+ * - 后端契约明确不支持创建后变更：spaceKind 与 ownerPrincipalId，通过 immutableContractFields 诚实标注只读差异，严禁假保存。
  */
 export function buildSpaceBasicUpdatePlan(
   space: MemorySpaceViewDto,
-  draft: Omit<SpaceBasicEditDraft, 'isDirty'> & { readonly isDirty?: boolean },
+  draft: Omit<SpaceBasicEditDraft, 'isDirty' | 'confirmLinkedAdjustments'> & {
+    readonly confirmLinkedAdjustments?: boolean;
+    readonly isDirty?: boolean;
+  },
 ): SpaceBasicUpdatePlan {
   const cleanName = draft.displayName.trim();
+  const baseCleanName = space.displayName.trim();
   const canEditSharedAudienceMode = space.spaceKind === 'shared';
   const effectiveAudience: SharedAudienceMode = canEditSharedAudienceMode
     ? draft.sharedAudienceMode
@@ -201,33 +283,78 @@ export function buildSpaceBasicUpdatePlan(
     : draft.writePolicy;
 
   const isSensitivityLockedStandard = effectiveAudience === 'all_enabled_members';
+  const draftSensitivity: 'standard' | 'sensitive' =
+    draft.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard';
   const effectiveSensitivity: 'standard' | 'sensitive' = isSensitivityLockedStandard
     ? 'standard'
-    : draft.sensitivityLevel === 'sensitive'
-      ? 'sensitive'
-      : 'standard';
+    : draftSensitivity;
 
   const origSensitivity: 'standard' | 'sensitive' =
     space.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard';
 
-  const isDirty =
-    cleanName !== space.displayName.trim() ||
-    draft.displayName !== space.displayName ||
-    effectiveAudience !== space.sharedAudienceMode ||
-    effectiveWritePolicy !== space.writePolicy ||
-    effectiveSensitivity !== origSensitivity;
+  const nameChanged = cleanName !== baseCleanName;
+  const audienceChanged =
+    canEditSharedAudienceMode && effectiveAudience !== space.sharedAudienceMode;
+  const writePolicyChanged = effectiveWritePolicy !== space.writePolicy;
+  const sensitivityChanged = effectiveSensitivity !== origSensitivity;
 
-  const hasSemanticChange =
-    cleanName !== space.displayName.trim() ||
-    effectiveAudience !== space.sharedAudienceMode ||
-    effectiveWritePolicy !== space.writePolicy ||
-    effectiveSensitivity !== origSensitivity;
+  const changedFields: SpaceEditableField[] = [];
+  const partialRequest: {
+    displayName?: string;
+    sharedAudienceMode?: SharedAudienceMode;
+    writePolicy?: SpaceWritePolicy;
+    sensitivityLevel?: string;
+  } = {};
+
+  if (nameChanged) {
+    changedFields.push('displayName');
+    partialRequest.displayName = cleanName;
+  }
+  if (audienceChanged) {
+    changedFields.push('sharedAudienceMode');
+    partialRequest.sharedAudienceMode = effectiveAudience;
+  }
+  if (writePolicyChanged) {
+    changedFields.push('writePolicy');
+    partialRequest.writePolicy = effectiveWritePolicy;
+  }
+  if (sensitivityChanged) {
+    changedFields.push('sensitivityLevel');
+    partialRequest.sensitivityLevel = effectiveSensitivity;
+  }
+
+  const linkedAdjustments: SpaceLinkedAdjustment[] = [];
+  if (audienceChanged && effectiveAudience === 'all_enabled_members') {
+    if (space.writePolicy !== 'manual_review' && effectiveWritePolicy === 'manual_review') {
+      linkedAdjustments.push({
+        field: 'writePolicy',
+        from: space.writePolicy,
+        to: 'manual_review',
+      });
+    }
+    if (origSensitivity === 'sensitive' && effectiveSensitivity === 'standard') {
+      linkedAdjustments.push({
+        field: 'sensitivityLevel',
+        from: 'sensitive',
+        to: 'standard',
+      });
+    }
+  }
+
+  const requiresLinkedConfirmation = linkedAdjustments.length > 0;
+  const isLinkedConfirmed = Boolean(draft.confirmLinkedAdjustments);
+
+  const isDirty =
+    draft.displayName !== space.displayName || changedFields.length > 0;
+  const hasSemanticChange = changedFields.length > 0;
 
   let blockReason: SpaceBasicUpdatePlan['blockReason'] = null;
   if (!cleanName || cleanName.length > 120) {
     blockReason = 'empty_or_too_long_name';
   } else if (!hasSemanticChange) {
     blockReason = 'unchanged';
+  } else if (requiresLinkedConfirmation && !isLinkedConfirmed) {
+    blockReason = 'requires_linked_confirmation';
   }
 
   const immutableContractFields: SpaceImmutableContractField[] =
@@ -242,13 +369,14 @@ export function buildSpaceBasicUpdatePlan(
     canEditSharedAudienceMode,
     isWritePolicyLockedManual,
     isSensitivityLockedStandard,
+    effectiveAudience,
+    effectiveWritePolicy,
+    effectiveSensitivity,
+    changedFields,
+    linkedAdjustments,
+    requiresLinkedConfirmation,
     immutableContractFields,
-    request: {
-      displayName: cleanName,
-      sharedAudienceMode: canEditSharedAudienceMode ? effectiveAudience : null,
-      writePolicy: effectiveWritePolicy,
-      sensitivityLevel: effectiveSensitivity,
-    },
+    request: partialRequest,
   };
 }
 

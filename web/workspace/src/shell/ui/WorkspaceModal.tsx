@@ -154,6 +154,8 @@ export function WorkspaceModal({
     window.requestAnimationFrame(() => {
       if (
         targetToFocus &&
+        targetToFocus !== document.body &&
+        targetToFocus !== document.documentElement &&
         document.contains(targetToFocus) &&
         !(targetToFocus as HTMLButtonElement).disabled &&
         typeof targetToFocus.focus === 'function'
@@ -163,13 +165,20 @@ export function WorkspaceModal({
       }
       const fallbackSel = fallbackFocusSelectorRef.current;
       if (fallbackSel) {
-        const fallbackEl = document.querySelector<HTMLElement>(fallbackSel);
-        if (
-          fallbackEl &&
-          document.contains(fallbackEl) &&
-          !(fallbackEl as HTMLButtonElement).disabled
-        ) {
-          fallbackEl.focus({ preventScroll: true });
+        const candidateSelectors = fallbackSel
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0);
+        for (const sel of candidateSelectors) {
+          const fallbackEl = document.querySelector<HTMLElement>(sel);
+          if (
+            fallbackEl &&
+            document.contains(fallbackEl) &&
+            !(fallbackEl as HTMLButtonElement).disabled
+          ) {
+            fallbackEl.focus({ preventScroll: true });
+            break;
+          }
         }
       }
     });

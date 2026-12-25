@@ -254,32 +254,129 @@ await test('2. 记忆空间列表模型（spaceListModel）：四用途筛选、
   assert.equal(filteredShared.totalCount, 1);
   assert.equal(filteredShared.pageItems[0].spaceId, 'spc_00000000000000000000000000000003');
 
-  // 基本信息编辑规划：诚实对齐 PATCH /api/memory/spaces/{spaceId}，锁定不可变字段与敏感全员冲突
+  // 基本信息编辑规划（R14-01）：严格仅提交相对打开基线实际发生语义变化的字段，严禁携带未改字段覆盖并发修改
   const ownerDraft = sl.createSpaceBasicEditDraft(sampleSpaces[0]);
   assert.equal(ownerDraft.isDirty, false);
   const editedOwnerPlan = sl.buildSpaceBasicUpdatePlan(sampleSpaces[0], {
     ...ownerDraft,
     displayName: '  个人阅读札记  ',
-    writePolicy: 'auto_accept_new_only', // owner_private 应被契约强制锁定为 manual_review
+    writePolicy: 'auto_accept_new_only', // owner_private 应被契约强制锁定为 manual_review（与基线相同，故不发送 writePolicy）
   });
   assert.equal(editedOwnerPlan.canSubmit, true);
   assert.equal(editedOwnerPlan.isDirty, true);
-  assert.equal(editedOwnerPlan.request.displayName, '个人阅读札记');
-  assert.equal(editedOwnerPlan.request.writePolicy, 'manual_review');
+  assert.deepEqual(
+    editedOwnerPlan.request,
+    { displayName: '个人阅读札记' },
+    '仅改私人空间名称时 PATCH 载荷必须只含 displayName',
+  );
+  assert.equal(editedOwnerPlan.effectiveWritePolicy, 'manual_review');
   assert.equal(editedOwnerPlan.canEditSharedAudienceMode, false);
   assert.ok(editedOwnerPlan.immutableContractFields.includes('spaceKind'));
 
-  // 共享空间从「指定助理 + 敏感」切到「所有启用助理」时，自动锁定 manual_review 与 standard 防止 422 冲突
-  const sharedDraft = sl.createSpaceBasicEditDraft(sampleSpaces[2]);
-  const promotedPublicPlan = sl.buildSpaceBasicUpdatePlan(sampleSpaces[2], {
+  // R14-01 核心反例：打开全员共享空间（all_enabled_members）仅改名称，绝不得在 request 中附带 sharedAudienceMode / writePolicy / sensitivityLevel
+  const publicSpaceDraft = sl.createSpaceBasicEditDraft(sampleSpaces[3]);
+  const renameOnlyPublicPlan = sl.buildSpaceBasicUpdatePlan(sampleSpaces[3], {
+    ...publicSpaceDraft,
+    displayName: '通用共享记忆空间（仅改名称）',
+  });
+  assert.equal(renameOnlyPublicPlan.canSubmit, true);
+  assert.deepEqual(
+    Object.keys(renameOnlyPublicPlan.request),
+    ['displayName'],
+    '全员共享空间仅改名称时，严禁发送旧 sharedAudienceMode/writePolicy/sensitivityLevel',
+  );
+  assert.deepEqual(renameOnlyPublicPlan.request, {
+    displayName: '通用共享记忆空间（仅改名称）',
+  });
+
+  // R14-01 反向单字段变更：仅收窄共享范围 / 仅改写入策略 / 仅改敏感等级，各自只发送唯一变更字段
+  const narrowOnlyPlan = sl.buildSpaceBasicUpdatePlan(sampleSpaces[3], {
+    ...publicSpaceDraft,
+    sharedAudienceMode: 'explicit_grants',
+  });
+  assert.equal(narrowOnlyPlan.canSubmit, true);
+  assert.deepEqual(narrowOnlyPlan.request, { sharedAudienceMode: 'explicit_grants' });
+
+  const explicitStdSpace = {
+    ...sampleSpaces[2],
+    writePolicy: 'manual_review',
+    sensitivityLevel: 'standard',
+  };
+  const explicitStdDraft = sl.createSpaceBasicEditDraft(explicitStdSpace);
+  const policyOnlyPlan = sl.buildSpaceBasicUpdatePlan(explicitStdSpace, {
+    ...explicitStdDraft,
+    writePolicy: 'auto_accept_new_only',
+  });
+  assert.deepEqual(policyOnlyPlan.request, { writePolicy: 'auto_accept_new_only' });
+
+  const sensitivityOnlyPlan = sl.buildSpaceBasicUpdatePlan(explicitStdSpace, {
+    ...explicitStdDraft,
+    sensitivityLevel: 'sensitive',
+  });
+  assert.deepEqual(sensitivityOnlyPlan.request, { sensitivityLevel: 'sensitive' });
+
+  // 基线为「指定助理 + 标准 + 人工审核」时扩大为全员共享：仅发送 sharedAudienceMode（以便服务端拦截并发敏感化 422 冲突，绝不静默降级覆盖）
+  const widenCleanPlan = sl.buildSpaceBasicUpdatePlan(explicitStdSpace, {
+    ...explicitStdDraft,
+    sharedAudienceMode: 'all_enabled_members',
+  });
+  assert.equal(widenCleanPlan.requiresLinkedConfirmation, false);
+  assert.equal(widenCleanPlan.canSubmit, true);
+  assert.deepEqual(widenCleanPlan.request, { sharedAudienceMode: 'all_enabled_members' });
+
+  // 基线为「指定助理 + 敏感 + 自动采纳」时切到「所有启用助理」：必须显式展示联动影响并经确认后才允许提交，且不携带未改的 displayName
+  const explicitSensAutoSpace = {
+    ...sampleSpaces[2],
+    writePolicy: 'auto_accept_new_only',
+    sensitivityLevel: 'sensitive',
+  };
+  const sharedDraft = sl.createSpaceBasicEditDraft(explicitSensAutoSpace);
+  const unconfirmedLinkedPlan = sl.buildSpaceBasicUpdatePlan(explicitSensAutoSpace, {
     ...sharedDraft,
     sharedAudienceMode: 'all_enabled_members',
   });
-  assert.equal(promotedPublicPlan.canEditSharedAudienceMode, true);
-  assert.equal(promotedPublicPlan.isDirty, true);
-  assert.equal(promotedPublicPlan.request.sharedAudienceMode, 'all_enabled_members');
-  assert.equal(promotedPublicPlan.request.writePolicy, 'manual_review');
-  assert.equal(promotedPublicPlan.request.sensitivityLevel, 'standard');
+  assert.equal(unconfirmedLinkedPlan.canEditSharedAudienceMode, true);
+  assert.equal(unconfirmedLinkedPlan.isDirty, true);
+  assert.equal(unconfirmedLinkedPlan.requiresLinkedConfirmation, true);
+  assert.equal(unconfirmedLinkedPlan.canSubmit, false);
+  assert.equal(unconfirmedLinkedPlan.blockReason, 'requires_linked_confirmation');
+  assert.equal(unconfirmedLinkedPlan.linkedAdjustments.length, 2);
+
+  const confirmedLinkedPlan = sl.buildSpaceBasicUpdatePlan(explicitSensAutoSpace, {
+    ...sharedDraft,
+    sharedAudienceMode: 'all_enabled_members',
+    confirmLinkedAdjustments: true,
+  });
+  assert.equal(confirmedLinkedPlan.canSubmit, true);
+  assert.equal(confirmedLinkedPlan.blockReason, null);
+  assert.deepEqual(confirmedLinkedPlan.request, {
+    sharedAudienceMode: 'all_enabled_members',
+    writePolicy: 'manual_review',
+    sensitivityLevel: 'standard',
+  });
+
+  // 并发冲突基线同步（rebaseSpaceBasicEditDraft）：保留当前会话主动修改字段，吸收另一会话已落库的未触碰字段并重新要求核对联动确认
+  const latestFromOtherWindow = {
+    ...explicitStdSpace,
+    displayName: '阅读笔记（窗口B已改名并标敏感）',
+    sensitivityLevel: 'sensitive',
+  };
+  const rebased = sl.rebaseSpaceBasicEditDraft(
+    explicitStdSpace,
+    {
+      ...explicitStdDraft,
+      sharedAudienceMode: 'all_enabled_members',
+      confirmLinkedAdjustments: true,
+    },
+    latestFromOtherWindow,
+  );
+  assert.equal(rebased.displayName, '阅读笔记（窗口B已改名并标敏感）');
+  assert.equal(rebased.sharedAudienceMode, 'all_enabled_members');
+  assert.equal(rebased.sensitivityLevel, 'sensitive');
+  assert.equal(rebased.confirmLinkedAdjustments, false);
+  const postRebasePlan = sl.buildSpaceBasicUpdatePlan(latestFromOtherWindow, rebased);
+  assert.equal(postRebasePlan.requiresLinkedConfirmation, true);
+  assert.equal(postRebasePlan.canSubmit, false);
 
   // 成员授权表单脏草稿检测（保护未保存关闭）
   const ms = await loadTsModule('modules/memory/memoryState.ts');

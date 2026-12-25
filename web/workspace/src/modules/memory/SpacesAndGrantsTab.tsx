@@ -168,6 +168,7 @@ export function SpacesAndGrantsTab({
   // 按需编辑空间基本信息弹窗状态
   const [editingBasicSpaceId, setEditingBasicSpaceId] = useState<string | null>(null);
   const [basicEditError, setBasicEditError] = useState<string | null>(null);
+  const [basicEditConflictCode, setBasicEditConflictCode] = useState<string | null>(null);
 
   // 独立打开的「成员与权限」弹窗状态（不再在列表右侧常驻三栏）
   const [grantsModalOpen, setGrantsModalOpen] = useState(false);
@@ -581,6 +582,7 @@ export function SpacesAndGrantsTab({
 
     setBusyAction('update-space-basic');
     setBasicEditError(null);
+    setBasicEditConflictCode(null);
     setErrorBanner(null);
     setStatusBanner(null);
     try {
@@ -590,6 +592,7 @@ export function SpacesAndGrantsTab({
         return;
       }
       setEditingBasicSpaceId(null);
+      setBasicEditConflictCode(null);
       setStatusBanner(
         isZh
           ? `已保存并从服务端读回空间「${updated.displayName}」基本信息。`
@@ -598,6 +601,20 @@ export function SpacesAndGrantsTab({
     } catch (err) {
       if (gen !== mutationReqGenRef.current || isAbortError(err)) {
         return;
+      }
+      const isPolicyConflict =
+        err instanceof OwnCoreApiError &&
+        (err.status === 409 ||
+          (err.status === 422 &&
+            (err.errorCode === 'SENSITIVE_SPACE_CANNOT_BE_PUBLIC' ||
+              err.errorCode === 'WRITE_POLICY_LOCKED_MANUAL_REVIEW' ||
+              err.errorCode === 'INVALID_AUDIENCE_MODE')));
+      if (isPolicyConflict) {
+        await onSpacesChanged().catch(() => {});
+        if (gen !== mutationReqGenRef.current) {
+          return;
+        }
+        setBasicEditConflictCode(err.errorCode ?? 'SPACE_POLICY_CONFLICT');
       }
       setBasicEditError(tRef.current('memory.actionFailed', { detail: formatError(err) }));
     } finally {
@@ -1006,6 +1023,7 @@ export function SpacesAndGrantsTab({
               onClick={(e) => {
                 e.stopPropagation();
                 setBasicEditError(null);
+                setBasicEditConflictCode(null);
                 setEditingBasicSpaceId(s.spaceId);
               }}
             >
@@ -1273,9 +1291,15 @@ export function SpacesAndGrantsTab({
         }
         isSaving={busyAction === 'update-space-basic'}
         errorMessage={basicEditError}
+        conflictCode={basicEditConflictCode}
+        onClearError={() => {
+          setBasicEditError(null);
+          setBasicEditConflictCode(null);
+        }}
         onClose={() => {
           setEditingBasicSpaceId(null);
           setBasicEditError(null);
+          setBasicEditConflictCode(null);
         }}
         onSubmit={(spaceId, req) => void handleSaveBasicInfo(spaceId, req)}
       />
