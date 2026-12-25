@@ -1302,15 +1302,22 @@ if (!browserBin) {
     });
 
     await test('真实浏览器：四端视口 + 390 窄屏 + 横竖切换布局、抽屉 Esc 焦点恢复与手机独立任务首页零横向溢出', async () => {
-      // 1) 1920×1080 宽屏：左侧多层侧栏常驻可见，顶栏仅面包屑和工具，记忆中心当前记忆宽屏多栏同看
+      // 1) 1920×1080 宽屏：左侧多层侧栏常驻可见，顶栏仅面包屑和工具，全部记忆以全宽表格占主位（无底部常驻详情区），点击行弹出宽屏双栏详情浮窗
       await browser.setViewport(1920, 1080, false);
       await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/current` });
-      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-card"]'))`, 'memory detail 1920');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid^="memory-open-detail-"]'))`, 'memory list row 1920');
+      assert.equal(
+        await browser.evaluate(`(() => Boolean(document.querySelector('[data-testid="memory-inspection-drawer"]')))()`),
+        false,
+        'TASK-0014 全部记忆底部不得再常驻详情面板',
+      );
+      await browser.evaluate(`(() => document.querySelector('[data-testid^="memory-open-detail-"]')?.click())()`);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-card"]'))`, 'memory detail modal 1920');
       await browser.clickTestId('load-recall-logs-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="recall-logs-table"]'))`, 'recall logs loaded');
 
-      // TASK-0013 WS-06 布局演进对应说明（保留全部导航/侧栏/零溢出/留痕行为断言，仅更新主区域布局对应）：
-      // 原 TASK-0012 为左列表 + 中详情 + 右预览三栏常驻并排；TASK-0013 按主人 WS-06 要求改为「全宽多列查询表格占主位，选中项详情与模拟预览按需并排置于表格下方」。
+      // TASK-0014 WS-06 / WS-09 布局演进对应说明（保留全部导航/侧栏/零溢出/留痕行为断言）：
+      // 全宽查询表格占主区且页底无常驻详情；点击行弹出只读详情浮窗，1920 宽屏浮窗内左右并排展示详情与可见性预览面板。
       const wideMetrics = await browser.evaluate(`(() => {
         const sidebar = document.querySelector('[data-testid="workspace-sidebar"]');
         const sRect = sidebar.getBoundingClientRect();
@@ -1322,9 +1329,8 @@ if (!browserBin) {
           overflowX: document.documentElement.scrollWidth - window.innerWidth,
           sidebarVisible: sRect.width >= 200 && sRect.right > 0,
           sidebarBg: getComputedStyle(sidebar).backgroundColor,
-          primaryTableFullWidthAndInspectBelow:
+          primaryTableFullWidthAndModalSideBySide:
             listCard.width >= 1100 &&
-            listCard.top < detailCard.top &&
             detailCard.left < previewCard.left,
           topbarNavBtns,
           breadcrumbText: document.querySelector('[data-testid="workspace-breadcrumbs"]')?.textContent || '',
@@ -1334,12 +1340,16 @@ if (!browserBin) {
       assert.equal(wideMetrics.sidebarVisible, true, '1920×1080 左栏必须常驻可见');
       assert.equal(wideMetrics.sidebarBg, 'rgb(242, 239, 231)', '侧栏背景必须为 #f2efe7');
       assert.equal(
-        wideMetrics.primaryTableFullWidthAndInspectBelow,
+        wideMetrics.primaryTableFullWidthAndModalSideBySide,
         true,
-        '1920×1080 大屏必须以全宽查询表格占主位，并在下方并排展示详情与可见性预览面板',
+        '1920×1080 大屏必须以全宽查询表格占主位，并在详情浮窗内并排展示详情与可见性预览面板',
       );
       assert.equal(wideMetrics.topbarNavBtns, 0, '右侧顶栏只放面包屑与工具，不得塞入主导航按钮');
       assert.ok(wideMetrics.breadcrumbText.includes('记忆中心'), '顶栏必须展示当前层级面包屑');
+
+      // 先关闭详情浮窗以验证左侧导航与 834 抽屉 Esc 行为，再在 414/390 手机视口打开详情浮窗核验全屏与召回日志卡片化
+      await browser.clickTestId('memory-detail-modal-close-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, 'detail modal closed before drawer checks');
 
       // 验证左侧多层菜单手动折叠与展开
       await browser.clickTestId('nav-toggle-memory');
@@ -1398,21 +1408,32 @@ if (!browserBin) {
       );
       assert.equal(focusReturned, 'sidebar-drawer-toggle', 'Esc 关闭抽屉后键盘焦点必须回到菜单触发按钮');
 
-      // 4) 414×896 与 390×844 手机视口 + 844×390 横屏：独立手机任务首页、底部触控导航、召回日志卡片化不缩放表格
+      // 4) 414×896 与 390×844 手机视口 + 844×390 横屏：独立手机任务首页、底部触控导航、详情浮窗内召回日志卡片化不缩放表格
       for (const [w, h] of [[414, 896], [390, 844]]) {
         await browser.setViewport(w, h, true);
+        const listMobileCheck = await browser.evaluate(`(() => ({
+          overflowX: document.documentElement.scrollWidth - window.innerWidth,
+          bottomNavVisible: Boolean(document.querySelector('[data-testid="mobile-bottom-nav"]')?.getBoundingClientRect().height > 0),
+        }))()`);
+        assert.ok(listMobileCheck.overflowX <= 0, `${w}×${h} 记忆列表页不得横向溢出: ${listMobileCheck.overflowX}`);
+        assert.equal(listMobileCheck.bottomNavVisible, true, `${w}×${h} 手机视口必须显示底部触控导航栏`);
+
+        await browser.evaluate(`(() => document.querySelector('[data-testid^="memory-open-detail-"]')?.click())()`);
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-card"]'))`, `detail modal ${w}`);
+        await browser.clickTestId('load-recall-logs-btn');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="recall-logs-table"]'))`, `recall logs ${w}`);
         const memMobileCheck = await browser.evaluate(`(() => {
           const logTable = document.querySelector('[data-testid="recall-logs-table"]');
           const firstCell = logTable ? logTable.querySelector('tbody td') : null;
           return {
             overflowX: document.documentElement.scrollWidth - window.innerWidth,
             cellDisplay: firstCell ? getComputedStyle(firstCell).display : '',
-            bottomNavVisible: Boolean(document.querySelector('[data-testid="mobile-bottom-nav"]')?.getBoundingClientRect().height > 0),
           };
         })()`);
-        assert.ok(memMobileCheck.overflowX <= 0, `${w}×${h} 记忆详情页不得横向溢出: ${memMobileCheck.overflowX}`);
-        assert.equal(memMobileCheck.bottomNavVisible, true, `${w}×${h} 手机视口必须显示底部触控导航栏`);
+        assert.ok(memMobileCheck.overflowX <= 0, `${w}×${h} 记忆详情浮窗不得横向溢出: ${memMobileCheck.overflowX}`);
         assert.notEqual(memMobileCheck.cellDisplay, 'table-cell', `${w}×${h} 手机视口不得直接缩放挤压 6 列桌面表格`);
+        await browser.clickTestId('memory-detail-modal-close-btn');
+        await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, `detail closed ${w}`);
       }
 
       // 手机底部触控导航回首页：核对手机独立任务首页（「今天想记点什么？」+ 记一笔 + 找记忆 + 待我确认 + 设置）
@@ -1690,16 +1711,21 @@ if (!browserBin) {
       await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/spaces` });
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-refresh-all-btn"]:not([disabled])'))`, 'spaces page refresh btn ready');
       await browser.clickTestId('memory-refresh-all-btn');
-      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-row-${dupSpace2}"]'))`, 'dup spaces loaded');
-      await browser.clickTestId(`space-row-${dupSpace2}`);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-manage-grants-${dupSpace2}"]'))`, 'dup spaces loaded');
+      assert.equal(
+        await browser.evaluate(`((id) => document.querySelector('main').innerText.includes(id))(${JSON.stringify(dupSpace2)})`),
+        false,
+        '空间主列表默认首屏不得直接铺开 36 位 spc_ 编号',
+      );
+      await browser.clickTestId(`space-manage-grants-${dupSpace2}`);
       await browser.waitFor(
         `() => document.querySelector('[data-testid="space-detail-card"]')?.getAttribute('data-space-id') === ${JSON.stringify(dupSpace2)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
-        'dupSpace2 selected and grants loaded',
+        'dupSpace2 grants modal opened and loaded',
       );
 
-      // 默认收起态：日常列表与详情首屏 visible innerText 不暴露 spc_ / agt_ 36 位原始长编号，手填高级入口默认收起
+      // 默认收起态：日常列表与成员权限弹窗首屏 visible innerText 不暴露 spc_ / agt_ 36 位原始长编号，手填高级入口默认收起
       const defaultVisibleSpacesText = await browser.evaluate(`(() => ({
-        mainInnerText: document.querySelector('main').innerText,
+        dialogInnerText: document.querySelector('[data-testid="space-grants-modal"]').innerText,
         techOpen: document.querySelector('[data-testid="space-tech-details"]')?.hasAttribute('open'),
         manualOpen: document.querySelector('[data-testid="grant-manual-advanced"]')?.hasAttribute('open'),
         optionLabels: Array.from(document.querySelectorAll('[data-testid="grant-principal-select"] option'))
@@ -1708,7 +1734,7 @@ if (!browserBin) {
       }))()`);
       assert.equal(defaultVisibleSpacesText.techOpen, false, '空间技术详情默认必须收起');
       assert.equal(defaultVisibleSpacesText.manualOpen, false, '手填主体 ID 高级入口默认必须收起');
-      assert.ok(!defaultVisibleSpacesText.mainInnerText.includes(dupSpace2), '默认首屏可见文本不得直接铺开 36 位 spc_ 编号');
+      assert.ok(!defaultVisibleSpacesText.dialogInnerText.includes(dupSpace2), '默认首屏可见文本不得直接铺开 36 位 spc_ 编号');
       const writerOpts = defaultVisibleSpacesText.optionLabels.filter((o) => o.text.includes('写作助理'));
       assert.equal(writerOpts.length, 2, '两个同名写作助理均必须出现在授权下拉列表中');
       assert.notEqual(writerOpts[0].text, writerOpts[1].text, '两个同名写作助理在下拉选项中必须通过可核实上下文区分');
@@ -1716,7 +1742,7 @@ if (!browserBin) {
 
       // 点击展开「技术详情」后必须能看到完整 spc_ ID，再次点击可收起
       await browser.evaluate(`(() => document.querySelector('[data-testid="space-tech-details"] > summary')?.click())()`);
-      const expandedSpacesText = await browser.evaluate(`(() => document.querySelector('main').innerText)()`);
+      const expandedSpacesText = await browser.evaluate(`(() => document.querySelector('[data-testid="space-grants-modal"]').innerText)()`);
       assert.ok(expandedSpacesText.includes(dupSpace2), '展开技术详情后必须能核对完整空间 ID');
       await browser.evaluate(`(() => document.querySelector('[data-testid="space-tech-details"] > summary')?.click())()`);
 
@@ -1737,6 +1763,8 @@ if (!browserBin) {
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="save-space-grant-btn"]:not([disabled])'))`, 'homonym2 save grant btn ready');
       await browser.clickTestId('save-space-grant-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${homonymAgent2Id}"]'))`, 'homonym2 granted');
+      await browser.clickTestId('space-grants-modal-close-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="space-grants-modal"]')`, 'dupSpace2 modal closed');
 
       const recallHomonym1 = await fetch(`${baseUrl}/api/memory/recall`, {
         method: 'POST',
@@ -1820,7 +1848,7 @@ if (!browserBin) {
       assert.notEqual(spaceRowCompare.s1, spaceRowCompare.sFull, `空间「家庭备忘」与「家庭备忘（共享空间）」最终显示标题必须可区分: ${JSON.stringify(spaceRowCompare)}`);
       assert.ok(!spaceRowCompare.s1.includes('spc_') && !spaceRowCompare.sFull.includes('spc_'), '空间列表默认不得展示完整 spc_ 编号');
 
-      await browser.clickTestId(`space-row-${collideSpaceFull}`);
+      await browser.clickTestId(`space-manage-grants-${collideSpaceFull}`);
       await browser.waitFor(
         `() => document.querySelector('[data-testid="space-detail-card"]')?.getAttribute('data-space-id') === ${JSON.stringify(collideSpaceFull)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
         'collideSpaceFull selected and empty',
@@ -1851,10 +1879,11 @@ if (!browserBin) {
       await browser.setInputValue('grant-principal-select', collideAgentBId);
       const confirmStateB = await browser.evaluate(`(() => {
         const el = document.querySelector('[data-testid="grant-effective-target"]');
+        const dialogText = document.querySelector('[data-testid="space-grants-modal"]')?.innerText || '';
         return {
           principalId: el?.getAttribute('data-principal-id'),
           innerText: el?.innerText?.trim() || '',
-          mainExposesRawId: /agt_[0-9a-f]{24,}|spc_[0-9a-f]{24,}/i.test(document.querySelector('main').innerText),
+          mainExposesRawId: /agt_[0-9a-f]{24,}|spc_[0-9a-f]{24,}/i.test(dialogText),
         };
       })()`);
       assert.equal(confirmStateA.principalId, collideAgentAId);
@@ -1866,6 +1895,8 @@ if (!browserBin) {
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="save-space-grant-btn"]:not([disabled])'))`, 'collideAgentB save grant btn ready');
       await browser.clickTestId('save-space-grant-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${collideAgentBId}"]'))`, 'collideAgentB grant saved');
+      await browser.clickTestId('space-grants-modal-close-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="space-grants-modal"]')`, 'collideSpaceFull modal closed');
       const collideGrantsReadback = await ownerApi.request('GET', `/api/memory/spaces/${collideSpaceFull}/grants`);
       assert.equal(collideGrantsReadback.status, 200);
       assert.deepEqual(
@@ -1903,11 +1934,13 @@ if (!browserBin) {
 
       // 进一步核验访问与安全页（IdentitiesPage）与当前记忆页（CurrentMemoriesTab）默认收起长 ID、双语能力说明及统一原生控件样式
       await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/current` });
-      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-card"]'))`, 'current memory detail loaded');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid^="memory-open-detail-"]'))`, 'current memory list loaded');
+      await browser.evaluate(`(() => document.querySelector('[data-testid^="memory-open-detail-"]')?.click())()`);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-card"]'))`, 'current memory detail modal loaded');
       const currentMemWs05 = await browser.evaluate(`(() => {
         const card = document.querySelector('[data-testid="memory-detail-card"]');
         const memId = card?.getAttribute('data-memory-id') || '';
-        const text = document.querySelector('main').innerText;
+        const text = (document.querySelector('main')?.innerText || '') + '\\n' + (document.querySelector('[data-testid="memory-detail-modal"]')?.innerText || '');
         const selectStyle = window.getComputedStyle(document.querySelector('[data-testid="memory-space-filter"]'));
         return {
           memId,
@@ -1919,9 +1952,11 @@ if (!browserBin) {
       })()`);
       assert.ok(currentMemWs05.memId.startsWith('mem_'), '当前记忆卡片应携带结构化 data-memory-id');
       assert.equal(currentMemWs05.techOpen, false, '当前记忆技术详情默认必须收起');
-      assert.equal(currentMemWs05.exposesMemId, false, '当前记忆默认首屏不得铺开 36 位 mem_ 编号');
+      assert.equal(currentMemWs05.exposesMemId, false, '当前记忆默认首屏与详情浮窗不得铺开 36 位 mem_ 编号');
       assert.equal(currentMemWs05.exposesRawSrc, false, '当前记忆列表不得残留英文缩写 "1 src"');
       assert.equal(currentMemWs05.selectAppearance, 'none', '原生 select 必须套用统一暖白松绿自定义外观');
+      await browser.clickTestId('memory-detail-modal-close-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, 'detail modal closed');
 
       await browser.send('Page.navigate', { url: `${baseUrl}/#/settings/access` });
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="selected-identity-card"]'))`, 'identities page loaded');

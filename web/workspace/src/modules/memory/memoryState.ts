@@ -679,6 +679,7 @@ export function resolveMemoryPostEditFocusCandidates(
     return [
       '[data-testid="toggle-edit-revision-btn"]:not([disabled])',
       `[data-testid="memory-modal-edit-${editedMemoryId}"]:not([disabled])`,
+      `[data-testid="memory-open-detail-${editedMemoryId}"]:not([disabled])`,
       '[data-testid="memory-search-input"]:not([disabled])',
     ];
   }
@@ -687,4 +688,59 @@ export function resolveMemoryPostEditFocusCandidates(
     `[data-testid="memory-modal-edit-${editedMemoryId}"]:not([disabled])`,
     '[data-testid="memory-search-input"]:not([disabled])',
   ];
+}
+
+export type MemoryDetailOpenSource = 'row-statement' | 'row-click';
+
+export interface MemoryDetailModalState {
+  readonly open: boolean;
+  readonly memoryId: string | null;
+  readonly source: MemoryDetailOpenSource | null;
+}
+
+export function createInitialMemoryDetailModalState(): MemoryDetailModalState {
+  return {
+    open: false,
+    memoryId: null,
+    source: null,
+  };
+}
+
+export function openMemoryDetailModalState(
+  memoryId: string,
+  source: MemoryDetailOpenSource = 'row-statement',
+): MemoryDetailModalState {
+  const cleanId = memoryId.trim();
+  if (!cleanId) {
+    return createInitialMemoryDetailModalState();
+  }
+  return {
+    open: true,
+    memoryId: cleanId,
+    source,
+  };
+}
+
+export function closeMemoryDetailModalState(): MemoryDetailModalState {
+  return createInitialMemoryDetailModalState();
+}
+
+/**
+ * WS-06 / WS-09：在只读详情浮窗点击「编辑」转入编辑弹窗时，原子关闭详情浮窗并返回待编辑目标 ID，
+ * 严禁双层模态弹层叠加。
+ */
+export function transitionDetailModalToEditModal(state: MemoryDetailModalState): {
+  readonly nextDetailState: MemoryDetailModalState;
+  readonly editTargetMemoryId: string | null;
+} {
+  if (!state.open || !state.memoryId) {
+    return {
+      nextDetailState: createInitialMemoryDetailModalState(),
+      editTargetMemoryId: null,
+    };
+  }
+  return {
+    nextDetailState: createInitialMemoryDetailModalState(),
+    editTargetMemoryId: state.memoryId,
+  };
 }

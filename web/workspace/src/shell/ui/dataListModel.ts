@@ -109,6 +109,139 @@ export function applyControlledListQuery<TItem>(
   };
 }
 
+export type PaginationToken =
+  | {
+      readonly kind: 'page';
+      readonly page: number;
+      readonly pageIndex: number;
+      readonly isCurrent: boolean;
+    }
+  | {
+      readonly kind: 'ellipsis';
+      readonly key: 'start-ellipsis' | 'end-ellipsis';
+    };
+
+export interface PaginationModelInput {
+  readonly totalCount: number;
+  readonly pageIndex: number;
+  readonly pageSize: number;
+  readonly compact?: boolean;
+}
+
+export interface PaginationModel {
+  readonly totalCount: number;
+  readonly totalPages: number;
+  readonly currentPage: number;
+  readonly safePageIndex: number;
+  readonly canPrev: boolean;
+  readonly canNext: boolean;
+  readonly tokens: readonly PaginationToken[];
+}
+
+/**
+ * WS-06 通用数字分页纯模型（零 React / 零业务 DTO 耦合）：
+ * - 空结果（totalCount <= 0）：不生成任何虚假可点击页码按钮（tokens = []）；
+ * - 桌面/平板展示首尾、连续邻页与省略号（如 1 2 3 4 5 … 12 / 1 … 6 7 8 … 12）；
+ * - 手机紧凑模式（compact = true）收窄窗口以防 390px 横向拥挤溢出，仍保留首页、当前页与末页直达；
+ * - 当筛选或页容量变大导致末页收缩时，自动将 safePageIndex 安全钳制至有效末页。
+ */
+export function buildPaginationModel(input: PaginationModelInput): PaginationModel {
+  const safeTotal = Math.max(0, Math.floor(input.totalCount || 0));
+  const safePageSize = Math.max(1, Math.floor(input.pageSize || 10));
+
+  if (safeTotal <= 0) {
+    return {
+      totalCount: 0,
+      totalPages: 0,
+      currentPage: 0,
+      safePageIndex: 0,
+      canPrev: false,
+      canNext: false,
+      tokens: [],
+    };
+  }
+
+  const totalPages = Math.ceil(safeTotal / safePageSize);
+  const requestedIndex = Math.floor(input.pageIndex || 0);
+  const safePageIndex = Math.min(Math.max(0, requestedIndex), totalPages - 1);
+  const currentPage = safePageIndex + 1;
+  const compact = Boolean(input.compact);
+
+  const pageNumbers: number[] = [];
+  if (compact) {
+    if (totalPages <= 5) {
+      for (let p = 1; p <= totalPages; p++) {
+        pageNumbers.push(p);
+      }
+    } else if (currentPage <= 2) {
+      pageNumbers.push(1, 2, 3, totalPages);
+    } else if (currentPage >= totalPages - 1) {
+      pageNumbers.push(1, totalPages - 2, totalPages - 1, totalPages);
+    } else {
+      pageNumbers.push(1, currentPage, totalPages);
+    }
+  } else if (totalPages <= 7) {
+    for (let p = 1; p <= totalPages; p++) {
+      pageNumbers.push(p);
+    }
+  } else if (currentPage <= 4) {
+    pageNumbers.push(1, 2, 3, 4, 5, totalPages);
+  } else if (currentPage >= totalPages - 3) {
+    pageNumbers.push(
+      1,
+      totalPages - 4,
+      totalPages - 3,
+      totalPages - 2,
+      totalPages - 1,
+      totalPages,
+    );
+  } else {
+    pageNumbers.push(1, currentPage - 1, currentPage, currentPage + 1, totalPages);
+  }
+
+  const uniqueSorted = Array.from(new Set(pageNumbers))
+    .filter((p) => p >= 1 && p <= totalPages)
+    .sort((a, b) => a - b);
+
+  const tokens: PaginationToken[] = [];
+  for (let i = 0; i < uniqueSorted.length; i++) {
+    const p = uniqueSorted[i]!;
+    const prev = i > 0 ? uniqueSorted[i - 1]! : null;
+    if (prev !== null && p - prev > 1) {
+      if (p - prev === 2) {
+        const mid = prev + 1;
+        tokens.push({
+          kind: 'page',
+          page: mid,
+          pageIndex: mid - 1,
+          isCurrent: mid === currentPage,
+        });
+      } else {
+        tokens.push({
+          kind: 'ellipsis',
+          key: prev === 1 ? 'start-ellipsis' : 'end-ellipsis',
+        });
+      }
+    }
+    tokens.push({
+      kind: 'page',
+      page: p,
+      pageIndex: p - 1,
+      isCurrent: p === currentPage,
+    });
+  }
+
+  return {
+    totalCount: safeTotal,
+    totalPages,
+    currentPage,
+    safePageIndex,
+    canPrev: safePageIndex > 0,
+    canNext: currentPage < totalPages,
+    tokens,
+  };
+}
+
 export type ThumbnailValidationResult =
   | { readonly kind: 'none'; readonly safeSrc: null }
   | { readonly kind: 'approved'; readonly safeSrc: string }
@@ -236,6 +369,7 @@ export type InlineTransitionReason =
   | 'escape_key'
   | 'switch_inline_row'
   | 'open_modal_edit'
+  | 'open_detail_modal'
   | 'change_filter'
   | 'change_page'
   | 'change_page_size'

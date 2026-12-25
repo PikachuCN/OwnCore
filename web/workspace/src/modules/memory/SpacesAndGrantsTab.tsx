@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { OwnCoreApiError } from '../../shell/apiClient';
 import type {
   HostIdentityItemDto,
   MemorySpaceViewDto,
   SpaceGrantEffect,
   SpaceGrantViewDto,
-  SpaceWritePolicy,
+  UpdateMemorySpaceRequest,
 } from '../../shell/contracts';
 import {
   buildPrincipalDisplayMap,
@@ -16,7 +16,11 @@ import {
 } from '../../shell/displayLabels';
 import { useI18n } from '../../shell/i18n';
 import { TechnicalDetails } from '../../shell/TechnicalDetails';
+import type { SortDirection } from '../../shell/ui/dataListModel';
+import { WorkspaceDataList, type WorkspaceListColumn } from '../../shell/ui/WorkspaceDataList';
+import { WorkspaceModal } from '../../shell/ui/WorkspaceModal';
 import { CreateSpaceCard } from './components/CreateSpaceCard';
+import { SpaceBasicEditModal } from './components/SpaceBasicEditModal';
 import { memoryApi } from './memoryApi';
 import {
   applyGrantDropdownPrincipal,
@@ -31,15 +35,30 @@ import {
   type SpaceFocusRequest,
   type SpaceGrantFormDraft,
 } from './memoryState';
+import {
+  applySpaceListQuery,
+  deriveSpacePurposeMode,
+  isSpaceGrantFormDirty,
+  resolveTrustedSpaceMemoryCount,
+  type ControlledSpaceListQueryState,
+  type SpaceReturnPositionSnapshot,
+  type SpaceSortField,
+} from './spaceListModel';
+import type { SpacePurposeMode } from './spacePurposeModel';
 
 interface SpacesAndGrantsTabProps {
   readonly spaces: readonly MemorySpaceViewDto[];
   readonly identities: readonly HostIdentityItemDto[];
+  readonly queryState: ControlledSpaceListQueryState;
+  readonly onQueryStateChange: (patch: Partial<ControlledSpaceListQueryState>) => void;
+  readonly verifiedMemoryCounts: ReadonlyMap<string, number>;
+  readonly returnPositionSnapshot: SpaceReturnPositionSnapshot | null;
+  readonly onConsumeReturnPosition: () => void;
   readonly sharedRefreshEpoch?: number;
   readonly createSpaceModalNonce?: number;
   readonly pendingSpaceFocus: SpaceFocusRequest | null;
   readonly onConsumeSpaceFocus: (nonce: number) => void;
-  readonly onOpenSpaceMemories?: (spaceId: string) => void;
+  readonly onOpenSpaceMemories?: (spaceId: string, scrollY: number) => void;
   readonly onSpacesChanged: () => Promise<void>;
   readonly onGrantMutated: (spaceId: string, principalId: string) => void;
 }
@@ -53,6 +72,22 @@ function formatUtc(iso: string | null | undefined): string {
     return iso;
   }
   return dt.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+}
+
+function formatCompactDate(iso: string | null | undefined, locale: string): string {
+  if (!iso) {
+    return '-';
+  }
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) {
+    return iso;
+  }
+  const month = dt.getUTCMonth() + 1;
+  const day = dt.getUTCDate();
+  if (locale === 'zh-CN') {
+    return `${month} 月 ${day} 日`;
+  }
+  return dt.toISOString().slice(0, 10);
 }
 
 function formatError(err: unknown): string {
@@ -69,9 +104,39 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
 
+function formatPurposeLabel(purpose: SpacePurposeMode, isZh: boolean): string {
+  if (isZh) {
+    switch (purpose) {
+      case 'for_myself':
+        return '留给自己';
+      case 'for_one_assistant':
+        return '给一位助理';
+      case 'for_selected_assistants':
+        return '和指定助理共享';
+      case 'for_all_enabled_assistants':
+        return '和所有启用的助理共享';
+    }
+  }
+  switch (purpose) {
+    case 'for_myself':
+      return 'For Myself';
+    case 'for_one_assistant':
+      return 'For One Assistant';
+    case 'for_selected_assistants':
+      return 'Selected Assistants';
+    case 'for_all_enabled_assistants':
+      return 'All Enabled Assistants';
+  }
+}
+
 export function SpacesAndGrantsTab({
   spaces,
   identities,
+  queryState,
+  onQueryStateChange,
+  verifiedMemoryCounts,
+  returnPositionSnapshot,
+  onConsumeReturnPosition,
   sharedRefreshEpoch = 0,
   createSpaceModalNonce = 0,
   pendingSpaceFocus,
@@ -82,35 +147,53 @@ export function SpacesAndGrantsTab({
 }: SpacesAndGrantsTabProps): React.JSX.Element {
   const { locale, t } = useI18n();
   const isZh = locale === 'zh-CN';
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [draftQueryInput, setDraftQueryInput] = useState(queryState.queryText);
+  useEffect(() => {
+    setDraftQueryInput(queryState.queryText);
+  }, [queryState.queryText]);
+
   const [showCreateSpaceModal, setShowCreateSpaceModal] = useState(false);
   const handledCreateNonceRef = useRef(0);
-
   useEffect(() => {
     if (createSpaceModalNonce > 0 && createSpaceModalNonce !== handledCreateNonceRef.current) {
       handledCreateNonceRef.current = createSpaceModalNonce;
       setShowCreateSpaceModal(true);
     }
   }, [createSpaceModalNonce]);
-  const tRef = useRef(t);
-  tRef.current = t;
 
-  const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(() => {
-    if (pendingSpaceFocus && spaces.some((s) => s.spaceId === pendingSpaceFocus.spaceId)) {
-      return pendingSpaceFocus.spaceId;
+  // 按需编辑空间基本信息弹窗状态
+  const [editingBasicSpaceId, setEditingBasicSpaceId] = useState<string | null>(null);
+  const [basicEditError, setBasicEditError] = useState<string | null>(null);
+
+  // 独立打开的「成员与权限」弹窗状态（不再在列表右侧常驻三栏）
+  const [grantsModalOpen, setGrantsModalOpen] = useState(false);
+  const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(null);
+  const [pendingSwitchSpaceId, setPendingSwitchSpaceId] = useState<string | null>(null);
+
+  // 当前会话代次内已按需加载核实过的空间授权摘要缓存（避免 N+1 逐空间拉取，缺值绝不伪报成 0）
+  const [verifiedGrantsCache, setVerifiedGrantsCache] = useState<
+    ReadonlyMap<string, readonly SpaceGrantViewDto[]>
+  >(() => new Map());
+
+  useEffect(() => {
+    if (sharedRefreshEpoch > 0) {
+      setVerifiedGrantsCache(new Map());
     }
-    return spaces[0]?.spaceId ?? null;
-  });
+  }, [sharedRefreshEpoch]);
 
   // R10-02：授权明细与验证结果严格绑定 spaceId / principalId 与请求代次，杜绝跨对象串显示
   const [grantsState, setGrantsState] = useState<BoundSpaceGrantsState | null>(null);
   const [loadingGrants, setLoadingGrants] = useState(false);
   const [grantsError, setGrantsError] = useState<string | null>(null);
   const [copiedSpaceId, setCopiedSpaceId] = useState(false);
-  const [editWritePolicy, setEditWritePolicy] = useState<SpaceWritePolicy>('manual_review');
 
   // R10-02 补充：授权草稿按空间隔离，切换空间即重置；下拉与手填严格互斥，杜绝旧手填覆盖新选择
   const [grantForm, setGrantForm] = useState<SpaceGrantFormDraft>(() =>
-    createDefaultSpaceGrantDraft(selectedSpaceId ?? ''),
+    createDefaultSpaceGrantDraft(''),
   );
   const [manualAdvancedOpen, setManualAdvancedOpen] = useState(false);
 
@@ -122,6 +205,10 @@ export function SpacesAndGrantsTab({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [modalBanner, setModalBanner] = useState<{
+    readonly kind: 'status' | 'error';
+    readonly text: string;
+  } | null>(null);
 
   const selectedSpaceIdRef = useRef<string | null>(selectedSpaceId);
   selectedSpaceIdRef.current = selectedSpaceId;
@@ -158,6 +245,48 @@ export function SpacesAndGrantsTab({
     [spaces, principalDisplayMap, locale],
   );
 
+  const labelBySpaceId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of spaces) {
+      map.set(s.spaceId, spaceDisplayMap.get(s.spaceId)?.label ?? s.displayName);
+    }
+    return map;
+  }, [spaces, spaceDisplayMap]);
+
+  const listResult = useMemo(
+    () =>
+      applySpaceListQuery({
+        spaces,
+        labelBySpaceId,
+        queryState,
+        activeSpaceId: selectedSpaceId,
+      }),
+    [spaces, labelBySpaceId, queryState, selectedSpaceId],
+  );
+
+  // 末页收缩时自动同步 safePageIndex
+  useEffect(() => {
+    if (listResult.safePageIndex !== queryState.pageIndex) {
+      onQueryStateChange({ pageIndex: listResult.safePageIndex });
+    }
+  }, [listResult.safePageIndex, queryState.pageIndex, onQueryStateChange]);
+
+  // 从「全部记忆」返回「记忆空间」时还原页码（已保留在 queryState）、滚动位置与触发行焦点
+  useLayoutEffect(() => {
+    if (!returnPositionSnapshot || spaces.length === 0) {
+      return;
+    }
+    const { spaceId, scrollY } = returnPositionSnapshot;
+    onConsumeReturnPosition();
+    window.scrollTo({ top: scrollY, left: 0 });
+    window.requestAnimationFrame(() => {
+      const targetBtn = rootRef.current?.querySelector<HTMLElement>(
+        `[data-testid="space-open-memories-${spaceId}"]:not([disabled])`,
+      );
+      targetBtn?.focus({ preventScroll: true });
+    });
+  }, [returnPositionSnapshot, spaces.length, onConsumeReturnPosition]);
+
   const invalidateVerifyRequest = useCallback(() => {
     verifyReqGenRef.current += 1;
     verifyAbortRef.current?.abort();
@@ -167,7 +296,7 @@ export function SpacesAndGrantsTab({
     setVerifyingAccess(false);
   }, []);
 
-  const selectSpace = useCallback(
+  const selectSpaceForGrants = useCallback(
     (nextSpaceId: string | null) => {
       grantsReqGenRef.current += 1;
       grantsAbortRef.current?.abort();
@@ -182,17 +311,30 @@ export function SpacesAndGrantsTab({
       setGrantsError(null);
       setGrantForm(createDefaultSpaceGrantDraft(nextSpaceId ?? ''));
       setManualAdvancedOpen(false);
+      setPendingSwitchSpaceId(null);
       setBusyAction(null);
       setCopiedSpaceId(false);
-      setStatusBanner(null);
-      setErrorBanner(null);
+      setModalBanner(null);
       selectedSpaceIdRef.current = nextSpaceId;
       setSelectedSpaceId(nextSpaceId);
     },
     [invalidateVerifyRequest],
   );
 
-  // R10-03：一次性消费初始定位意图，绝不依赖 selectedSpaceId，避免手动切换后弹回原空间
+  const openGrantsModalForSpace = useCallback(
+    (spaceId: string) => {
+      selectSpaceForGrants(spaceId);
+      setGrantsModalOpen(true);
+    },
+    [selectSpaceForGrants],
+  );
+
+  const closeGrantsModal = useCallback(() => {
+    setGrantsModalOpen(false);
+    selectSpaceForGrants(null);
+  }, [selectSpaceForGrants]);
+
+  // R10-03：一次性消费来自全部记忆等入口的空间权限深链定位意图，自动定位所在页并打开该空间的成员与权限弹窗
   useEffect(() => {
     if (!pendingSpaceFocus) {
       return;
@@ -204,31 +346,43 @@ export function SpacesAndGrantsTab({
       return;
     }
     consumedFocusNonceRef.current = pendingSpaceFocus.nonce;
-    if (
-      spaces.some((s) => s.spaceId === pendingSpaceFocus.spaceId) &&
-      selectedSpaceIdRef.current !== pendingSpaceFocus.spaceId
-    ) {
-      selectSpace(pendingSpaceFocus.spaceId);
+    const targetId = pendingSpaceFocus.spaceId;
+    if (spaces.some((s) => s.spaceId === targetId)) {
+      const probe = applySpaceListQuery({
+        spaces,
+        labelBySpaceId,
+        queryState,
+        activeSpaceId: targetId,
+      });
+      if (probe.activeItemStillMatches && probe.activeItemPageIndex !== null) {
+        if (probe.activeItemPageIndex !== queryState.pageIndex) {
+          onQueryStateChange({ pageIndex: probe.activeItemPageIndex });
+        }
+      } else {
+        const unfilteredProbe = applySpaceListQuery({
+          spaces,
+          labelBySpaceId,
+          queryState: { ...queryState, queryText: '', purposeFilter: '', pageIndex: 0 },
+          activeSpaceId: targetId,
+        });
+        onQueryStateChange({
+          queryText: '',
+          purposeFilter: '',
+          pageIndex: unfilteredProbe.activeItemPageIndex ?? 0,
+        });
+      }
+      openGrantsModalForSpace(targetId);
     }
     onConsumeSpaceFocus(pendingSpaceFocus.nonce);
-  }, [pendingSpaceFocus, spaces, onConsumeSpaceFocus, selectSpace]);
-
-  // 仅在无选中项或选中空间已从列表移除时补选首项
-  useEffect(() => {
-    if (spaces.length === 0) {
-      return;
-    }
-    if (
-      pendingSpaceFocus &&
-      consumedFocusNonceRef.current !== pendingSpaceFocus.nonce &&
-      spaces.some((s) => s.spaceId === pendingSpaceFocus.spaceId)
-    ) {
-      return;
-    }
-    if (!selectedSpaceId || !spaces.some((s) => s.spaceId === selectedSpaceId)) {
-      selectSpace(spaces[0]?.spaceId ?? null);
-    }
-  }, [spaces, selectedSpaceId, pendingSpaceFocus, selectSpace]);
+  }, [
+    pendingSpaceFocus,
+    spaces,
+    labelBySpaceId,
+    queryState,
+    onQueryStateChange,
+    onConsumeSpaceFocus,
+    openGrantsModalForSpace,
+  ]);
 
   useEffect(() => {
     if (!verifyPrincipalId && agentIdentities.length > 0) {
@@ -239,15 +393,15 @@ export function SpacesAndGrantsTab({
   }, [agentIdentities, verifyPrincipalId]);
 
   const selectedSpace = useMemo(
-    () => spaces.find((s) => s.spaceId === selectedSpaceId) ?? null,
-    [spaces, selectedSpaceId],
+    () => (grantsModalOpen ? spaces.find((s) => s.spaceId === selectedSpaceId) ?? null : null),
+    [grantsModalOpen, spaces, selectedSpaceId],
   );
 
-  useEffect(() => {
-    if (selectedSpace) {
-      setEditWritePolicy(selectedSpace.writePolicy);
-    }
-  }, [selectedSpace]);
+  const editingBasicSpace = useMemo(
+    () =>
+      editingBasicSpaceId ? spaces.find((s) => s.spaceId === editingBasicSpaceId) ?? null : null,
+    [editingBasicSpaceId, spaces],
+  );
 
   const loadGrants = useCallback(async (spaceId: string) => {
     const gen = ++grantsReqGenRef.current;
@@ -255,7 +409,6 @@ export function SpacesAndGrantsTab({
     const controller = new AbortController();
     grantsAbortRef.current = controller;
 
-    // 切换或重载先清空旧授权行，杜绝旧空间授权短暂残留或误点撤销
     setGrantsState(null);
     setGrantsError(null);
     setLoadingGrants(true);
@@ -268,6 +421,11 @@ export function SpacesAndGrantsTab({
         return;
       }
       setGrantsState({ spaceId, grants: list });
+      setVerifiedGrantsCache((prev) => {
+        const next = new Map(prev);
+        next.set(spaceId, list);
+        return next;
+      });
     } catch (err) {
       if (
         gen !== grantsReqGenRef.current ||
@@ -291,7 +449,7 @@ export function SpacesAndGrantsTab({
   }, []);
 
   useEffect(() => {
-    if (!selectedSpaceId) {
+    if (!grantsModalOpen || !selectedSpaceId) {
       grantsReqGenRef.current += 1;
       grantsAbortRef.current?.abort();
       grantsAbortRef.current = null;
@@ -303,7 +461,7 @@ export function SpacesAndGrantsTab({
     invalidateVerifyRequest();
     setCopiedSpaceId(false);
     void loadGrants(selectedSpaceId);
-  }, [selectedSpaceId, sharedRefreshEpoch, loadGrants, invalidateVerifyRequest]);
+  }, [grantsModalOpen, selectedSpaceId, sharedRefreshEpoch, loadGrants, invalidateVerifyRequest]);
 
   const isGrantsAligned = isSpaceGrantsAligned(
     selectedSpace?.spaceId ?? null,
@@ -326,7 +484,7 @@ export function SpacesAndGrantsTab({
     [selectedSpace, grantForm],
   );
 
-  // R12-03 最终唯一性核验与含混确认阻断兜底：若目标空间或所选助理的最终可见文案仍与任何其他对象碰撞，禁止含混确认
+  // R12-03 最终唯一性核验与含混确认阻断兜底
   const hasDisplayLabelCollision = useMemo(() => {
     if (!selectedSpace) {
       return false;
@@ -370,64 +528,80 @@ export function SpacesAndGrantsTab({
       }
     }
     return false;
-  }, [selectedSpace, spaces, spaceDisplayMap, grantResolution.effectivePrincipalId, principalDisplayMap, agentIdentities]);
+  }, [
+    selectedSpace,
+    spaces,
+    spaceDisplayMap,
+    grantResolution.effectivePrincipalId,
+    principalDisplayMap,
+    agentIdentities,
+  ]);
 
-  function formatPrincipal(principalId: string): string {
-    return formatPrincipalReference(principalId, principalDisplayMap, locale);
-  }
+  const formatPrincipal = useCallback(
+    (principalId: string): string =>
+      formatPrincipalReference(principalId, principalDisplayMap, locale),
+    [principalDisplayMap, locale],
+  );
 
-  function formatSpace(spaceId: string): string {
-    return formatSpaceReference(spaceId, spaceDisplayMap, locale);
-  }
+  const formatSpace = useCallback(
+    (spaceId: string): string => formatSpaceReference(spaceId, spaceDisplayMap, locale),
+    [spaceDisplayMap, locale],
+  );
 
   async function handleSpaceCreated(
     created: MemorySpaceViewDto,
     meta?: { readonly partialGrantFailure?: boolean },
   ): Promise<void> {
     await onSpacesChanged();
-    selectSpace(created.spaceId);
     if (meta?.partialGrantFailure) {
       setErrorBanner(
         isZh
-          ? `空间「${created.displayName}」已创建，但部分助理授权尚未保存成功，请在创建卡片或下方授权列表继续重试核对。`
-          : `Space "${created.displayName}" was created, but one or more assistant grants failed. Retry or verify below.`,
+          ? `空间「${created.displayName}」已创建，但部分助理授权尚未保存成功，请在创建弹窗重试或点该行「成员与权限」核对。`
+          : `Space "${created.displayName}" was created, but one or more assistant grants failed. Retry in the dialog or verify via Members & Permissions.`,
       );
     } else {
-      setStatusBanner(t('memory.spaces.createdSuccess', { name: created.displayName, id: created.spaceId }));
+      setStatusBanner(
+        t('memory.spaces.createdSuccess', { name: created.displayName, id: created.spaceId }),
+      );
+      onQueryStateChange({ pageIndex: 0 });
     }
   }
 
-  async function handleUpdatePolicy(): Promise<void> {
-    if (!selectedSpace) {
+  async function handleSaveBasicInfo(
+    targetSpaceId: string,
+    request: UpdateMemorySpaceRequest,
+  ): Promise<void> {
+    if (busyAction !== null) {
       return;
     }
-    const targetSpaceId = selectedSpace.spaceId;
     const gen = ++mutationReqGenRef.current;
     mutationAbortRef.current?.abort();
     const controller = new AbortController();
     mutationAbortRef.current = controller;
 
-    setBusyAction('update-policy');
+    setBusyAction('update-space-basic');
+    setBasicEditError(null);
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      await memoryApi.updateSpace(targetSpaceId, { writePolicy: editWritePolicy }, controller.signal);
+      const updated = await memoryApi.updateSpace(targetSpaceId, request, controller.signal);
       await onSpacesChanged();
-      if (gen !== mutationReqGenRef.current || selectedSpaceIdRef.current !== targetSpaceId) {
+      if (gen !== mutationReqGenRef.current) {
         return;
       }
-      setStatusBanner(tRef.current('memory.spaces.policySaved'));
+      setEditingBasicSpaceId(null);
+      setStatusBanner(
+        isZh
+          ? `已保存并从服务端读回空间「${updated.displayName}」基本信息。`
+          : `Saved and verified space "${updated.displayName}".`,
+      );
     } catch (err) {
-      if (
-        gen !== mutationReqGenRef.current ||
-        selectedSpaceIdRef.current !== targetSpaceId ||
-        isAbortError(err)
-      ) {
+      if (gen !== mutationReqGenRef.current || isAbortError(err)) {
         return;
       }
-      setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
+      setBasicEditError(tRef.current('memory.actionFailed', { detail: formatError(err) }));
     } finally {
-      if (gen === mutationReqGenRef.current && selectedSpaceIdRef.current === targetSpaceId) {
+      if (gen === mutationReqGenRef.current) {
         setBusyAction(null);
       }
     }
@@ -457,8 +631,7 @@ export function SpacesAndGrantsTab({
     invalidateVerifyRequest();
 
     setBusyAction('upsert-grant');
-    setErrorBanner(null);
-    setStatusBanner(null);
+    setModalBanner(null);
     try {
       const isDeny = submittedForm.accessEffect === 'deny';
       await memoryApi.upsertSpaceGrant(
@@ -486,9 +659,11 @@ export function SpacesAndGrantsTab({
       if (gen !== mutationReqGenRef.current || selectedSpaceIdRef.current !== targetSpaceId) {
         return;
       }
-      setStatusBanner(
-        tRef.current('memory.spaces.grantSavedSuccess', { principal: formatPrincipal(targetPrincipal) }),
-      );
+      const msg = tRef.current('memory.spaces.grantSavedSuccess', {
+        principal: formatPrincipal(targetPrincipal),
+      });
+      setModalBanner({ kind: 'status', text: msg });
+      setStatusBanner(msg);
     } catch (err) {
       if (
         gen !== mutationReqGenRef.current ||
@@ -497,7 +672,10 @@ export function SpacesAndGrantsTab({
       ) {
         return;
       }
-      setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
+      setModalBanner({
+        kind: 'error',
+        text: tRef.current('memory.actionFailed', { detail: formatError(err) }),
+      });
     } finally {
       if (gen === mutationReqGenRef.current && selectedSpaceIdRef.current === targetSpaceId) {
         setBusyAction(null);
@@ -521,8 +699,7 @@ export function SpacesAndGrantsTab({
     invalidateVerifyRequest();
 
     setBusyAction(`revoke-${grant.principalId}`);
-    setErrorBanner(null);
-    setStatusBanner(null);
+    setModalBanner(null);
     try {
       await memoryApi.revokeSpaceGrant(targetSpaceId, grant.principalId, controller.signal);
       onGrantMutated(targetSpaceId, grant.principalId);
@@ -533,9 +710,11 @@ export function SpacesAndGrantsTab({
       if (gen !== mutationReqGenRef.current || selectedSpaceIdRef.current !== targetSpaceId) {
         return;
       }
-      setStatusBanner(
-        tRef.current('memory.spaces.revokedSuccess', { principal: formatPrincipal(grant.principalId) }),
-      );
+      const msg = tRef.current('memory.spaces.revokedSuccess', {
+        principal: formatPrincipal(grant.principalId),
+      });
+      setModalBanner({ kind: 'status', text: msg });
+      setStatusBanner(msg);
     } catch (err) {
       if (
         gen !== mutationReqGenRef.current ||
@@ -544,7 +723,10 @@ export function SpacesAndGrantsTab({
       ) {
         return;
       }
-      setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
+      setModalBanner({
+        kind: 'error',
+        text: tRef.current('memory.actionFailed', { detail: formatError(err) }),
+      });
     } finally {
       if (gen === mutationReqGenRef.current && selectedSpaceIdRef.current === targetSpaceId) {
         setBusyAction(null);
@@ -632,105 +814,612 @@ export function SpacesAndGrantsTab({
     }
   }
 
-  const isSelectedPolicyLocked =
-    selectedSpace !== null &&
-    (selectedSpace.spaceKind === 'owner_private' ||
-      selectedSpace.sharedAudienceMode === 'all_enabled_members');
+  const handleRequestSwitchSpaceInGrantsModal = (nextSpaceId: string) => {
+    if (!nextSpaceId || nextSpaceId === selectedSpaceId) {
+      return;
+    }
+    if (busyAction !== null) {
+      return;
+    }
+    if (isSpaceGrantFormDirty(grantForm)) {
+      setPendingSwitchSpaceId(nextSpaceId);
+      return;
+    }
+    selectSpaceForGrants(nextSpaceId);
+  };
+
+  const renderTrustedAudienceSummary = useCallback(
+    (space: MemorySpaceViewDto): string => {
+      const purpose = deriveSpacePurposeMode(space);
+      if (purpose === 'for_myself') {
+        return isZh ? '仅主人自己' : 'Owner only';
+      }
+      if (purpose === 'for_one_assistant') {
+        const ownerName = space.ownerPrincipalId
+          ? formatPrincipal(space.ownerPrincipalId)
+          : isZh
+            ? '指定专属助理'
+            : 'Dedicated assistant';
+        return isZh ? `主人 + ${ownerName}` : `Owner + ${ownerName}`;
+      }
+      if (purpose === 'for_all_enabled_assistants') {
+        const knownGrants = verifiedGrantsCache.get(space.spaceId);
+        if (knownGrants) {
+          const denyCount = knownGrants.filter((g) => g.accessEffect === 'deny').length;
+          if (denyCount > 0) {
+            return isZh
+              ? `所有已启用助理（已排除 ${denyCount} 位）`
+              : `All enabled (${denyCount} excluded)`;
+          }
+        }
+        return isZh ? '所有已启用助理' : 'All enabled assistants';
+      }
+
+      // shared + explicit_grants：未打开过授权明细前绝不伪报成“0 位助理”（缺值不写成零）
+      const knownGrants = verifiedGrantsCache.get(space.spaceId);
+      if (!knownGrants) {
+        return isZh ? '按授权成员开放' : 'By explicit grants';
+      }
+      const allowed = knownGrants.filter((g) => g.accessEffect === 'allow');
+      if (allowed.length === 0) {
+        return isZh ? '暂未授权助理（仅主人）' : 'No assistants granted';
+      }
+      const names = allowed.slice(0, 2).map((g) => formatPrincipal(g.principalId));
+      return allowed.length > 2
+        ? isZh
+          ? `${names.join('、')} 等 ${allowed.length} 位`
+          : `${names.join(', ')} +${allowed.length - 2}`
+        : names.join(isZh ? '、' : ', ');
+    },
+    [formatPrincipal, isZh, verifiedGrantsCache],
+  );
+
+  const columns: readonly WorkspaceListColumn<MemorySpaceViewDto>[] = useMemo(
+    () => [
+      {
+        key: 'displayName',
+        title: isZh ? '空间名称与用途' : 'Space Name & Purpose',
+        sortKey: 'displayName',
+        mobileRole: 'primary',
+        headerClassName: 'min-w-[240px]',
+        renderCell: (s) => {
+          const spaceDisp = spaceDisplayMap.get(s.spaceId);
+          const purpose = deriveSpacePurposeMode(s);
+          return (
+            <div className="flex flex-col gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenSpaceMemories ? (
+                  <button
+                    type="button"
+                    data-testid={`space-open-memories-${s.spaceId}`}
+                    title={spaceDisp?.fullTitle ?? s.displayName}
+                    className="m-0 inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-left font-semibold break-words text-oc-ink-strong hover:text-oc-accent hover:underline focus-visible:rounded-oc-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenSpaceMemories(s.spaceId, window.scrollY);
+                    }}
+                  >
+                    <span className="oc-identity-name">{spaceDisp?.label ?? s.displayName}</span>
+                    <span aria-hidden="true" className="text-xs text-oc-accent">
+                      →
+                    </span>
+                  </button>
+                ) : (
+                  <span className="oc-identity-name font-semibold break-words text-oc-ink-strong">
+                    {spaceDisp?.label ?? s.displayName}
+                  </span>
+                )}
+                <span
+                  className={
+                    purpose === 'for_all_enabled_assistants'
+                      ? 'oc-pill oc-pill-info'
+                      : purpose === 'for_myself'
+                        ? 'oc-pill oc-pill-neutral'
+                        : 'oc-pill oc-pill-success'
+                  }
+                >
+                  {formatPurposeLabel(purpose, isZh)}
+                </span>
+                {s.sensitivityLevel === 'sensitive' && (
+                  <span className="oc-pill oc-pill-warn">
+                    {t('memory.sensitivity.sensitive')}
+                  </span>
+                )}
+              </div>
+              <div className="text-xs text-oc-ink-muted">
+                {t(`memory.writePolicy.${s.writePolicy}`)}
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        key: 'audience',
+        title: isZh ? '谁可用' : 'Who Can Access',
+        mobileRole: 'meta',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'text-oc-ink-secondary',
+        renderCell: (s) => (
+          <span className="text-xs tablet:text-sm">{renderTrustedAudienceSummary(s)}</span>
+        ),
+      },
+      {
+        key: 'memoryCount',
+        title: isZh ? '记忆数' : 'Memories',
+        mobileRole: 'badge',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap text-oc-ink-secondary',
+        renderCell: (s) => {
+          const trusted = resolveTrustedSpaceMemoryCount(s.spaceId, verifiedMemoryCounts);
+          if (trusted.kind === 'known') {
+            return (
+              <span
+                className="oc-pill oc-pill-neutral"
+                data-testid={`space-memory-count-${s.spaceId}`}
+                data-count-state="known"
+              >
+                {isZh ? `${trusted.count} 条` : `${trusted.count}`}
+              </span>
+            );
+          }
+          return (
+            <span
+              className="text-xs text-oc-ink-muted"
+              data-testid={`space-memory-count-${s.spaceId}`}
+              data-count-state="unknown"
+              title={
+                isZh
+                  ? '点击空间名称进入按权限读取实际条数（不逐空间全量拉取，未知值不写成 0）'
+                  : 'Click space name to read authorized count (no N+1 space fan-out)'
+              }
+            >
+              —
+            </span>
+          );
+        },
+      },
+      {
+        key: 'updatedAtUtc',
+        title: isZh ? '最近更新' : 'Last Updated',
+        sortKey: 'updatedAtUtc',
+        mobileRole: 'date',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap text-oc-ink-secondary',
+        renderCell: (s) => (
+          <span title={formatUtc(s.updatedAtUtc)}>
+            {formatCompactDate(s.updatedAtUtc, locale)}
+          </span>
+        ),
+      },
+      {
+        key: 'actions',
+        title: isZh ? '操作' : 'Actions',
+        mobileRole: 'actions',
+        headerClassName: 'whitespace-nowrap text-right',
+        cellClassName: 'whitespace-nowrap text-right',
+        renderCell: (s) => (
+          <div className="inline-flex flex-wrap items-center justify-end gap-3">
+            <button
+              type="button"
+              data-testid={`space-edit-basic-${s.spaceId}`}
+              className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
+              onClick={(e) => {
+                e.stopPropagation();
+                setBasicEditError(null);
+                setEditingBasicSpaceId(s.spaceId);
+              }}
+            >
+              {isZh ? '编辑信息' : 'Edit Info'}
+            </button>
+            <button
+              type="button"
+              data-testid={`space-manage-grants-${s.spaceId}`}
+              className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
+              onClick={(e) => {
+                e.stopPropagation();
+                openGrantsModalForSpace(s.spaceId);
+              }}
+            >
+              {isZh ? '成员与权限' : 'Members & Access'}
+            </button>
+          </div>
+        ),
+      },
+    ],
+    [
+      isZh,
+      locale,
+      onOpenSpaceMemories,
+      openGrantsModalForSpace,
+      renderTrustedAudienceSummary,
+      spaceDisplayMap,
+      t,
+      verifiedMemoryCounts,
+    ],
+  );
+
+  const isGrantsDraftDirty = isSpaceGrantFormDirty(grantForm);
 
   return (
-    <div className="oc-page-stack" data-testid="memory-spaces-tab">
-      <section className="oc-compact-intro-bar">
-        <div>
-          <strong>{t('memory.spaces.heading')}：</strong>
-          <span>{t('memory.spaces.desc')}</span>
+    <div ref={rootRef} className="flex flex-col gap-4" data-testid="memory-spaces-tab">
+      {/* 顶部空间查询与用途筛选栏（列表占主区，右上角由页眉统一提供 + 新建记忆空间） */}
+      <section className="rounded-oc-lg border border-oc-border bg-oc-surface p-4 shadow-oc-sm tablet:px-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="m-0 font-serif text-lg font-bold text-oc-ink-strong">
+              {t('memory.spaces.heading')}
+            </h2>
+            <p className="mt-0.5 mb-0 text-xs text-oc-ink-secondary">
+              {isZh
+                ? '点击空间名称进入查看该空间记忆；编辑空间信息与管理成员权限分别按需打开。'
+                : 'Click a space name to view its memories; edit basic settings or manage members on demand.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="oc-btn oc-btn-primary"
+            data-testid="spaces-toolbar-new-space-btn"
+            onClick={() => setShowCreateSpaceModal(true)}
+          >
+            {t('memory.headerNewSpaceBtn')}
+          </button>
         </div>
+
+        <form
+          className="flex flex-wrap items-end gap-2.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onQueryStateChange({ queryText: draftQueryInput, pageIndex: 0 });
+          }}
+        >
+          <label className="flex min-w-[200px] flex-1 flex-col gap-1">
+            <span className="sr-only">{isZh ? '搜索记忆空间名称' : 'Search spaces'}</span>
+            <input
+              type="text"
+              className="oc-input"
+              data-testid="space-search-input"
+              value={draftQueryInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setDraftQueryInput(val);
+                onQueryStateChange({ queryText: val, pageIndex: 0 });
+              }}
+              placeholder={isZh ? '搜索空间名称…' : 'Search space name…'}
+            />
+          </label>
+
+          <label className="flex flex-col gap-1">
+            <span className="sr-only">{isZh ? '按空间用途筛选' : 'Filter by purpose'}</span>
+            <select
+              className="oc-input w-auto min-w-[168px]"
+              data-testid="space-purpose-filter"
+              value={queryState.purposeFilter}
+              onChange={(e) =>
+                onQueryStateChange({
+                  purposeFilter: e.target.value as '' | SpacePurposeMode,
+                  pageIndex: 0,
+                })
+              }
+            >
+              <option value="">{isZh ? '全部空间用途' : 'All Space Purposes'}</option>
+              <option value="for_myself">{isZh ? '留给自己' : 'For Myself'}</option>
+              <option value="for_one_assistant">
+                {isZh ? '给一位助理' : 'For One Assistant'}
+              </option>
+              <option value="for_selected_assistants">
+                {isZh ? '和指定助理共享' : 'Selected Assistants'}
+              </option>
+              <option value="for_all_enabled_assistants">
+                {isZh ? '和所有启用的助理共享' : 'All Enabled Assistants'}
+              </option>
+            </select>
+          </label>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              className="oc-btn oc-btn-primary"
+              data-testid="space-search-submit"
+            >
+              {isZh ? '查询' : 'Search'}
+            </button>
+            <button
+              type="button"
+              className="oc-btn"
+              data-testid="space-reset-filters"
+              onClick={() => {
+                setDraftQueryInput('');
+                onQueryStateChange({ queryText: '', purposeFilter: '', pageIndex: 0 });
+              }}
+            >
+              {isZh ? '清空筛选' : 'Clear'}
+            </button>
+          </div>
+        </form>
+
         {errorBanner && (
-          <div className="oc-alert-error" role="alert" data-testid="spaces-error-banner">
+          <div className="oc-alert-error mt-3" role="alert" data-testid="spaces-error-banner">
             {errorBanner}
           </div>
         )}
         {statusBanner && (
-          <div className="oc-alert-success" role="status" data-testid="spaces-status-banner">
+          <div className="oc-alert-success mt-3" role="status" data-testid="spaces-status-banner">
             {statusBanner}
           </div>
         )}
       </section>
 
-      <div className="oc-workspace-tri">
-        <div className="oc-workspace-sidebar">
-          <section className="oc-card">
-            <h3 className="oc-subsection-title">
-              {t('memory.spaces.listHeading', { count: spaces.length })}
-            </h3>
-            <div className="oc-identity-list">
-              {spaces.map((s) => {
-                const isSelected = s.spaceId === selectedSpaceId;
-                const spaceDisp = spaceDisplayMap.get(s.spaceId);
-                return (
-                  <div key={s.spaceId} className="flex flex-col gap-1">
-                    <button
-                      type="button"
-                      data-testid={`space-row-${s.spaceId}`}
-                      data-space-id={s.spaceId}
-                      title={spaceDisp?.fullTitle ?? s.displayName}
-                      className={isSelected ? 'oc-identity-row oc-identity-row-active' : 'oc-identity-row'}
-                      onClick={() => {
-                        if (s.spaceId !== selectedSpaceId) {
-                          selectSpace(s.spaceId);
-                        }
-                      }}
-                    >
-                      <div className="oc-identity-row-top">
-                        <span className="oc-identity-name">{spaceDisp?.label ?? s.displayName}</span>
-                        <span
-                          className={
-                            s.sharedAudienceMode === 'all_enabled_members'
-                              ? 'oc-pill oc-pill-info'
-                              : 'oc-pill oc-pill-neutral'
-                          }
-                        >
-                          {t(`memory.spaceKind.${s.spaceKind}`)}
-                        </span>
-                      </div>
-                      <div className="oc-identity-row-meta">
-                        <span>{t(`memory.audience.${s.sharedAudienceMode}`)}</span>
-                        <span>· {t(`memory.writePolicy.${s.writePolicy}`)}</span>
-                      </div>
-                    </button>
-                    {onOpenSpaceMemories && (
-                      <div className="flex justify-end px-2 pb-1">
-                        <button
-                          type="button"
-                          data-testid={`space-open-memories-${s.spaceId}`}
-                          className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
-                          onClick={() => onOpenSpaceMemories(s.spaceId)}
-                        >
-                          {isZh ? '查看本空间记忆 →' : 'View Memories →'}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+      {/* 主区域：共享 WorkspaceDataList（一行一个空间含空空间，支持排序与通用数字分页） */}
+      <WorkspaceDataList
+        testIdPrefix="space-list"
+        items={listResult.pageItems}
+        totalCount={listResult.totalCount}
+        getRowKey={(s) => s.spaceId}
+        getRowTestId={(s) => `space-row-${s.spaceId}`}
+        columns={columns}
+        sortOptions={[
+          { key: 'updatedAtUtc', label: isZh ? '按最近更新' : 'Last Updated' },
+          { key: 'displayName', label: isZh ? '按空间名称' : 'Space Name' },
+          { key: 'purpose', label: isZh ? '按空间用途' : 'Purpose' },
+          { key: 'createdAtUtc', label: isZh ? '按创建时间' : 'Created Time' },
+        ]}
+        sortField={queryState.sortField}
+        sortDirection={queryState.sortDirection}
+        onSortChange={(nextField: string, nextDirection: SortDirection) =>
+          onQueryStateChange({
+            sortField: nextField as SpaceSortField,
+            sortDirection: nextDirection,
+            pageIndex: 0,
+          })
+        }
+        pageIndex={listResult.safePageIndex}
+        pageSize={queryState.pageSize}
+        pageSizeOptions={[10, 20, 50, 100]}
+        onPageChange={(nextPage) => onQueryStateChange({ pageIndex: nextPage })}
+        onPageSizeChange={(nextSize) =>
+          onQueryStateChange({ pageSize: nextSize, pageIndex: 0 })
+        }
+        emptyAction={
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {(queryState.queryText || queryState.purposeFilter) && (
+              <button
+                type="button"
+                className="oc-btn"
+                onClick={() => {
+                  setDraftQueryInput('');
+                  onQueryStateChange({ queryText: '', purposeFilter: '', pageIndex: 0 });
+                }}
+              >
+                {isZh ? '显示全部空间' : 'Show All Spaces'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="oc-btn oc-btn-primary"
+              onClick={() => setShowCreateSpaceModal(true)}
+            >
+              {t('memory.headerNewSpaceBtn')}
+            </button>
+          </div>
+        }
+        labels={{
+          totalSummary: isZh
+            ? `共 ${listResult.totalCount} 个记忆空间`
+            : `${listResult.totalCount} Memory Spaces`,
+          sortFieldAriaLabel: isZh ? '空间排序方式' : 'Sort spaces by',
+          sortAscLabel: isZh ? '↑ 升序' : '↑ Asc',
+          sortDescLabel: isZh ? '↓ 降序' : '↓ Desc',
+          loadingLabel: t('shell.loading'),
+          emptyLabel:
+            queryState.queryText || queryState.purposeFilter
+              ? isZh
+                ? '当前筛选条件下没有匹配的记忆空间。'
+                : 'No memory spaces match the current filters.'
+              : t('memory.spaces.selectPrompt'),
+          retryLoadLabel: isZh ? '重试' : 'Retry',
+          pageSummary: (cur, tot) =>
+            tot <= 0
+              ? isZh
+                ? '第 0 / 0 页'
+                : 'Page 0 / 0'
+              : isZh
+                ? `第 ${cur} / ${tot} 页`
+                : `Page ${cur} / ${tot}`,
+          pageSizeLabel: (sz) => (isZh ? `每页 ${sz} 个` : `${sz} / page`),
+          paginationAriaLabel: isZh ? '记忆空间列表分页导航' : 'Space list pagination',
+          pageNumberAriaLabel: (page, current) =>
+            isZh
+              ? current
+                ? `当前空间第 ${page} 页`
+                : `跳转到空间第 ${page} 页`
+              : current
+                ? `Current space page ${page}`
+                : `Go to space page ${page}`,
+          prevPageLabel: isZh ? '上一页' : 'Prev',
+          nextPageLabel: isZh ? '下一页' : 'Next',
+          inlineSaveLabel: isZh ? '保存' : 'Save',
+          inlineSavingLabel: isZh ? '保存中…' : 'Saving…',
+          inlineCancelLabel: isZh ? '取消' : 'Cancel',
+          inlineDiscardPrompt: '',
+          inlineKeepEditingLabel: '',
+          inlineConfirmDiscardLabel: '',
+          cellErrorLabel: isZh ? '单元格加载异常' : 'Cell error',
+          cellRetryLabel: isZh ? '重试' : 'Retry',
+        }}
+      />
+
+      {/* 按需打开 1：新建记忆空间弹窗（保留四用途后果说明与部分成功单独重试） */}
+      <CreateSpaceCard
+        agentIdentities={agentIdentities}
+        busy={busyAction !== null}
+        modalOpen={showCreateSpaceModal}
+        onCloseModal={() => setShowCreateSpaceModal(false)}
+        onBusyChange={setBusyAction}
+        onCreated={handleSpaceCreated}
+        onError={(err) => setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }))}
+      />
+
+      {/* 按需打开 2：编辑空间基本信息弹窗（诚实区分 PATCH 支持字段与契约只读字段） */}
+      <SpaceBasicEditModal
+        open={editingBasicSpace !== null}
+        space={editingBasicSpace}
+        spaceDisambiguatedLabel={
+          editingBasicSpace ? formatSpace(editingBasicSpace.spaceId) : ''
+        }
+        dedicatedAssistantLabel={
+          editingBasicSpace?.ownerPrincipalId
+            ? formatPrincipal(editingBasicSpace.ownerPrincipalId)
+            : null
+        }
+        isSaving={busyAction === 'update-space-basic'}
+        errorMessage={basicEditError}
+        onClose={() => {
+          setEditingBasicSpaceId(null);
+          setBasicEditError(null);
+        }}
+        onSubmit={(spaceId, req) => void handleSaveBasicInfo(spaceId, req)}
+      />
+
+      {/* 按需打开 3：成员与权限独立管理弹窗（完整保留同名消歧、草稿保护、异步代次隔离与即时权限验证） */}
+      <WorkspaceModal
+        open={grantsModalOpen && selectedSpace !== null}
+        testId="space-grants-modal"
+        maxWidthClassName="max-w-5xl"
+        mobileFullscreen
+        breadcrumb={`${t('memory.title')} · ${t('memory.tabSpaces')}`}
+        title={
+          selectedSpace
+            ? isZh
+              ? `成员与权限 · ${formatSpace(selectedSpace.spaceId)}`
+              : `Members & Access · ${formatSpace(selectedSpace.spaceId)}`
+            : ''
+        }
+        subtitle={
+          selectedSpace
+            ? `${t(`memory.spaceKind.${selectedSpace.spaceKind}`)} · ${t(`memory.audience.${selectedSpace.sharedAudienceMode}`)}`
+            : undefined
+        }
+        isDirty={isGrantsDraftDirty}
+        isSaving={busyAction !== null}
+        fallbackFocusSelector={
+          selectedSpace
+            ? `[data-testid="space-manage-grants-${selectedSpace.spaceId}"]:not([disabled]), [data-testid="space-search-input"]:not([disabled])`
+            : '[data-testid="space-search-input"]:not([disabled])'
+        }
+        onClose={closeGrantsModal}
+        labels={{
+          closeAriaLabel: isZh ? '关闭成员与权限弹窗' : 'Close members & permissions dialog',
+          discardPrompt: isZh
+            ? '当前空间有尚未保存的授权表单选择，直接关闭将放弃该草稿。'
+            : 'Unsaved grant draft will be discarded.',
+        }}
+        footer={({ requestCancel }) => (
+          <>
+            {selectedSpace && onOpenSpaceMemories && (
+              <button
+                type="button"
+                className="oc-btn"
+                data-testid="selected-space-open-memories-btn"
+                disabled={busyAction !== null}
+                onClick={() => {
+                  const sid = selectedSpace.spaceId;
+                  closeGrantsModal();
+                  onOpenSpaceMemories(sid, window.scrollY);
+                }}
+              >
+                {isZh ? '查看本空间记忆 →' : 'View Space Memories →'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="oc-btn"
+              data-testid="space-grants-close-footer-btn"
+              disabled={busyAction !== null}
+              onClick={requestCancel}
+            >
+              {isZh ? '关闭' : 'Close'}
+            </button>
+          </>
+        )}
+      >
+        {selectedSpace && (
+          <div className="flex flex-col gap-4">
+            {/* 弹窗内快速切换空间栏（带未提交授权草稿保护与异步请求隔离） */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-oc-md border border-oc-border bg-oc-surface-warm/65 px-3.5 py-2.5 text-xs">
+              <label className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                <span className="font-semibold text-oc-ink-secondary">
+                  {isZh ? '当前管理空间：' : 'Active Space:'}
+                </span>
+                <select
+                  className="oc-input w-full max-w-full min-w-0 truncate py-1 text-xs tablet:w-auto tablet:max-w-[360px] tablet:min-w-[200px]"
+                  data-testid="space-grants-switcher-select"
+                  disabled={busyAction !== null}
+                  value={selectedSpace.spaceId}
+                  onChange={(e) => handleRequestSwitchSpaceInGrantsModal(e.target.value)}
+                >
+                  {spaces.map((sp) => (
+                    <option key={sp.spaceId} value={sp.spaceId}>
+                      {spaceDisplayMap.get(sp.spaceId)?.optionLabel ?? formatSpace(sp.spaceId)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <button
+                type="button"
+                className="oc-btn py-1 text-xs"
+                onClick={() => void handleCopySpaceId()}
+              >
+                {copiedSpaceId ? t('memory.spaces.copiedId') : t('memory.spaces.copyIdBtn')}
+              </button>
             </div>
-          </section>
 
-          <CreateSpaceCard
-            agentIdentities={agentIdentities}
-            busy={busyAction !== null}
-            onBusyChange={setBusyAction}
-            onCreated={handleSpaceCreated}
-            onError={(err) => setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }))}
-          />
-        </div>
+            {pendingSwitchSpaceId && (
+              <div
+                role="alert"
+                data-testid="space-grants-switch-discard-bar"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-oc-sm border border-oc-notice-warm-border bg-oc-notice-warm px-3.5 py-2.5 text-xs text-oc-notice-warm-ink"
+              >
+                <span>
+                  {isZh
+                    ? '当前空间的授权草稿尚未保存，切换空间将清空未保存选择。'
+                    : 'Unsaved grant selections will be cleared when switching spaces.'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="oc-btn"
+                    data-testid="space-grants-switch-keep-btn"
+                    onClick={() => setPendingSwitchSpaceId(null)}
+                  >
+                    {isZh ? '继续当前编辑' : 'Keep Editing'}
+                  </button>
+                  <button
+                    type="button"
+                    className="oc-btn oc-btn-primary"
+                    data-testid="space-grants-switch-confirm-btn"
+                    onClick={() => {
+                      const nextId = pendingSwitchSpaceId;
+                      setPendingSwitchSpaceId(null);
+                      selectSpaceForGrants(nextId);
+                    }}
+                  >
+                    {isZh ? '放弃草稿并切换' : 'Discard & Switch'}
+                  </button>
+                </div>
+              </div>
+            )}
 
-        <div className="oc-workspace-detail">
-          {!selectedSpace ? (
-            <section className="oc-card">
-              <div className="oc-empty-state">{t('memory.spaces.selectPrompt')}</div>
-            </section>
-          ) : (
-            <>
+            {modalBanner && (
+              <div
+                className={modalBanner.kind === 'error' ? 'oc-alert-error' : 'oc-alert-success'}
+                role={modalBanner.kind === 'error' ? 'alert' : 'status'}
+              >
+                {modalBanner.text}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 wide:grid-cols-2">
               <section
                 className="oc-card"
                 data-testid="space-detail-card"
@@ -741,21 +1430,6 @@ export function SpacesAndGrantsTab({
                     <h3 className="oc-section-title" data-testid="selected-space-name">
                       {formatSpace(selectedSpace.spaceId)}
                     </h3>
-                  </div>
-                  <div className="oc-inline-actions">
-                    {onOpenSpaceMemories && (
-                      <button
-                        type="button"
-                        className="oc-btn oc-btn-primary"
-                        data-testid="selected-space-open-memories-btn"
-                        onClick={() => onOpenSpaceMemories(selectedSpace.spaceId)}
-                      >
-                        {isZh ? '查看记忆 →' : 'View Memories →'}
-                      </button>
-                    )}
-                    <button type="button" className="oc-btn" onClick={() => void handleCopySpaceId()}>
-                      {copiedSpaceId ? t('memory.spaces.copiedId') : t('memory.spaces.copyIdBtn')}
-                    </button>
                   </div>
                 </div>
 
@@ -779,32 +1453,6 @@ export function SpacesAndGrantsTab({
 
                 {selectedSpace.sharedAudienceMode === 'all_enabled_members' && (
                   <div className="oc-alert-warn">{t('memory.spaces.publicNotice')}</div>
-                )}
-
-                <div className="oc-filter-bar">
-                  <label className="oc-field">
-                    <span className="oc-field-label">{t('memory.spaces.writePolicyLabel')}</span>
-                    <select
-                      className="oc-input"
-                      disabled={isSelectedPolicyLocked || busyAction !== null}
-                      value={editWritePolicy}
-                      onChange={(e) => setEditWritePolicy(e.target.value as SpaceWritePolicy)}
-                    >
-                      <option value="manual_review">{t('memory.writePolicy.manual_review')}</option>
-                      <option value="auto_accept_new_only">{t('memory.writePolicy.auto_accept_new_only')}</option>
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    className="oc-btn"
-                    disabled={isSelectedPolicyLocked || busyAction !== null || editWritePolicy === selectedSpace.writePolicy}
-                    onClick={() => void handleUpdatePolicy()}
-                  >
-                    {t('memory.spaces.policySaveBtn')}
-                  </button>
-                </div>
-                {isSelectedPolicyLocked && (
-                  <p className="oc-muted">{t('memory.spaces.policyLockedHint')}</p>
                 )}
 
                 <div className="oc-divider" />
@@ -841,7 +1489,9 @@ export function SpacesAndGrantsTab({
                           <div className="oc-inline-actions">
                             <span
                               className={
-                                g.accessEffect === 'allow' ? 'oc-pill oc-pill-success' : 'oc-pill oc-pill-danger'
+                                g.accessEffect === 'allow'
+                                  ? 'oc-pill oc-pill-success'
+                                  : 'oc-pill oc-pill-danger'
                               }
                             >
                               {g.accessEffect === 'allow'
@@ -853,7 +1503,9 @@ export function SpacesAndGrantsTab({
                               className="oc-btn oc-btn-danger"
                               data-testid={`revoke-grant-btn-${g.principalId}`}
                               disabled={
-                                busyAction !== null || !isGrantsAligned || g.spaceId !== selectedSpace.spaceId
+                                busyAction !== null ||
+                                !isGrantsAligned ||
+                                g.spaceId !== selectedSpace.spaceId
                               }
                               onClick={() => void handleRevokeGrant(g)}
                             >
@@ -866,11 +1518,31 @@ export function SpacesAndGrantsTab({
 
                         {g.accessEffect === 'allow' && (
                           <div className="oc-inline-actions">
-                            {g.canRead && <span className="oc-pill oc-pill-neutral">{t('memory.spaces.permRead')}</span>}
-                            {g.canPropose && <span className="oc-pill oc-pill-neutral">{t('memory.spaces.permPropose')}</span>}
-                            {g.canReadHistory && <span className="oc-pill oc-pill-neutral">{t('memory.spaces.permHistory')}</span>}
-                            {g.canReadSource && <span className="oc-pill oc-pill-neutral">{t('memory.spaces.permSource')}</span>}
-                            {g.canExport && <span className="oc-pill oc-pill-neutral">{t('memory.spaces.permExport')}</span>}
+                            {g.canRead && (
+                              <span className="oc-pill oc-pill-neutral">
+                                {t('memory.spaces.permRead')}
+                              </span>
+                            )}
+                            {g.canPropose && (
+                              <span className="oc-pill oc-pill-neutral">
+                                {t('memory.spaces.permPropose')}
+                              </span>
+                            )}
+                            {g.canReadHistory && (
+                              <span className="oc-pill oc-pill-neutral">
+                                {t('memory.spaces.permHistory')}
+                              </span>
+                            )}
+                            {g.canReadSource && (
+                              <span className="oc-pill oc-pill-neutral">
+                                {t('memory.spaces.permSource')}
+                              </span>
+                            )}
+                            {g.canExport && (
+                              <span className="oc-pill oc-pill-neutral">
+                                {t('memory.spaces.permExport')}
+                              </span>
+                            )}
                           </div>
                         )}
 
@@ -896,7 +1568,9 @@ export function SpacesAndGrantsTab({
                 )}
                 <form className="oc-form-full" onSubmit={(e) => void handleUpsertGrant(e)}>
                   <label className="oc-field">
-                    <span className="oc-field-label">{t('memory.spaces.principalSelectLabel')}</span>
+                    <span className="oc-field-label">
+                      {t('memory.spaces.principalSelectLabel')}
+                    </span>
                     <select
                       className="oc-input"
                       data-testid="grant-principal-select"
@@ -932,7 +1606,9 @@ export function SpacesAndGrantsTab({
                     </summary>
                     <div className="oc-tech-body">
                       <label className="oc-field">
-                        <span className="oc-field-label">{t('memory.spaces.principalManualLabel')}</span>
+                        <span className="oc-field-label">
+                          {t('memory.spaces.principalManualLabel')}
+                        </span>
                         <input
                           type="text"
                           className="oc-input"
@@ -964,7 +1640,9 @@ export function SpacesAndGrantsTab({
                     >
                       {t('memory.spaces.labelCollisionBlockedError')}
                     </div>
-                  ) : grantResolution.canSubmit && grantResolution.effectivePrincipalId && grantResolution.source ? (
+                  ) : grantResolution.canSubmit &&
+                    grantResolution.effectivePrincipalId &&
+                    grantResolution.source ? (
                     <div
                       className="oc-detail-section"
                       data-testid="grant-effective-target"
@@ -987,8 +1665,11 @@ export function SpacesAndGrantsTab({
                         })}
                       </div>
                       {(spaceDisplayMap.get(selectedSpace.spaceId)?.isHomonym ||
-                        principalDisplayMap.get(grantResolution.effectivePrincipalId)?.isHomonym) && (
-                        <div className="oc-meta-line">{t('memory.spaces.homonymConfirmHint')}</div>
+                        principalDisplayMap.get(grantResolution.effectivePrincipalId)
+                          ?.isHomonym) && (
+                        <div className="oc-meta-line">
+                          {t('memory.spaces.homonymConfirmHint')}
+                        </div>
                       )}
                       <TechnicalDetails
                         compact
@@ -1064,7 +1745,10 @@ export function SpacesAndGrantsTab({
                           disabled={busyAction !== null}
                           checked={grantForm.canReadHistory}
                           onChange={(e) =>
-                            setGrantForm((prev) => ({ ...prev, canReadHistory: e.target.checked }))
+                            setGrantForm((prev) => ({
+                              ...prev,
+                              canReadHistory: e.target.checked,
+                            }))
                           }
                         />
                         <span>{t('memory.spaces.permHistory')}</span>
@@ -1076,7 +1760,10 @@ export function SpacesAndGrantsTab({
                           disabled={busyAction !== null}
                           checked={grantForm.canReadSource}
                           onChange={(e) =>
-                            setGrantForm((prev) => ({ ...prev, canReadSource: e.target.checked }))
+                            setGrantForm((prev) => ({
+                              ...prev,
+                              canReadSource: e.target.checked,
+                            }))
                           }
                         />
                         <span>{t('memory.spaces.permSource')}</span>
@@ -1115,93 +1802,89 @@ export function SpacesAndGrantsTab({
                   </div>
                 </form>
               </section>
-            </>
-          )}
-        </div>
 
-        <div className="oc-workspace-inspector">
-          {selectedSpace && (
-            <>
-              <section className="oc-card" data-testid="space-verify-card">
-                <h4 className="oc-subsection-title">{t('memory.spaces.verifyHeading')}</h4>
-                <p className="oc-muted">{t('memory.spaces.verifyDesc')}</p>
+              <div className="flex flex-col gap-4">
+                <section className="oc-card" data-testid="space-verify-card">
+                  <h4 className="oc-subsection-title">{t('memory.spaces.verifyHeading')}</h4>
+                  <p className="oc-muted">{t('memory.spaces.verifyDesc')}</p>
 
-                {agentIdentities.length === 0 ? (
-                  <p className="oc-muted">{t('memory.spaces.noAgentsHint')}</p>
-                ) : (
-                  <>
-                    <div className="oc-filter-bar">
-                      <label className="oc-field oc-filter-grow">
-                        <span className="oc-field-label">{t('memory.spaces.principalSelectLabel')}</span>
-                        <select
-                          className="oc-input"
-                          data-testid="verify-space-principal-select"
-                          value={verifyPrincipalId}
-                          onChange={(e) => {
-                            const nextPrincipal = e.target.value;
-                            verifyPrincipalIdRef.current = nextPrincipal;
-                            setVerifyPrincipalId(nextPrincipal);
-                            invalidateVerifyRequest();
-                          }}
+                  {agentIdentities.length === 0 ? (
+                    <p className="oc-muted">{t('memory.spaces.noAgentsHint')}</p>
+                  ) : (
+                    <>
+                      <div className="oc-filter-bar">
+                        <label className="oc-field oc-filter-grow">
+                          <span className="oc-field-label">
+                            {t('memory.spaces.principalSelectLabel')}
+                          </span>
+                          <select
+                            className="oc-input"
+                            data-testid="verify-space-principal-select"
+                            value={verifyPrincipalId}
+                            onChange={(e) => {
+                              const nextPrincipal = e.target.value;
+                              verifyPrincipalIdRef.current = nextPrincipal;
+                              setVerifyPrincipalId(nextPrincipal);
+                              invalidateVerifyRequest();
+                            }}
+                          >
+                            {agentIdentities.map((a) => (
+                              <option key={a.principalId} value={a.principalId}>
+                                {principalDisplayMap.get(a.principalId)?.label ?? a.displayName}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <button
+                          type="button"
+                          className="oc-btn oc-btn-primary"
+                          data-testid="verify-space-access-btn"
+                          disabled={verifyingAccess || busyAction !== null || !verifyPrincipalId}
+                          onClick={() => void handleVerifySpaceAccess()}
                         >
-                          {agentIdentities.map((a) => (
-                            <option key={a.principalId} value={a.principalId}>
-                              {principalDisplayMap.get(a.principalId)?.label ?? a.displayName}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <button
-                        type="button"
-                        className="oc-btn oc-btn-primary"
-                        data-testid="verify-space-access-btn"
-                        disabled={verifyingAccess || busyAction !== null || !verifyPrincipalId}
-                        onClick={() => void handleVerifySpaceAccess()}
-                      >
-                        {t('memory.spaces.verifyBtn')}
-                      </button>
-                    </div>
-
-                    {verifyError && (
-                      <div className="oc-alert-error" role="alert" data-testid="space-verify-error">
-                        {verifyError}
+                          {t('memory.spaces.verifyBtn')}
+                        </button>
                       </div>
-                    )}
 
-                    {alignedVerifyResult && (
-                      <div
-                        className={alignedVerifyResult.kind === 'denied' ? 'oc-alert-warn' : 'oc-alert-success'}
-                        data-testid="space-verify-result"
-                        data-space-id={alignedVerifyResult.spaceId}
-                        data-principal-id={alignedVerifyResult.principalId}
-                      >
-                        {alignedVerifyResult.kind === 'denied'
-                          ? t('memory.spaces.verifyDeniedResult', { code: alignedVerifyResult.code })
-                          : t('memory.spaces.verifyAllowedResult', { count: alignedVerifyResult.count })}
-                      </div>
-                    )}
-                  </>
-                )}
-              </section>
+                      {verifyError && (
+                        <div className="oc-alert-error" role="alert" data-testid="space-verify-error">
+                          {verifyError}
+                        </div>
+                      )}
 
-              <section className="oc-card oc-warm-notice-card" data-testid="space-boundary-card">
-                <h4 className="oc-subsection-title">{t('memory.spaces.boundaryHeading')}</h4>
-                <p className="oc-muted">{t('memory.spaces.boundaryDesc')}</p>
-              </section>
-            </>
-          )}
-        </div>
-      </div>
+                      {alignedVerifyResult && (
+                        <div
+                          className={
+                            alignedVerifyResult.kind === 'denied'
+                              ? 'oc-alert-warn'
+                              : 'oc-alert-success'
+                          }
+                          data-testid="space-verify-result"
+                          data-space-id={alignedVerifyResult.spaceId}
+                          data-principal-id={alignedVerifyResult.principalId}
+                        >
+                          {alignedVerifyResult.kind === 'denied'
+                            ? t('memory.spaces.verifyDeniedResult', {
+                                code: alignedVerifyResult.code,
+                              })
+                            : t('memory.spaces.verifyAllowedResult', {
+                                count: alignedVerifyResult.count,
+                              })}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </section>
 
-      <CreateSpaceCard
-        agentIdentities={agentIdentities}
-        busy={busyAction !== null}
-        modalOpen={showCreateSpaceModal}
-        onCloseModal={() => setShowCreateSpaceModal(false)}
-        onBusyChange={setBusyAction}
-        onCreated={handleSpaceCreated}
-        onError={(err) => setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }))}
-      />
+                <section className="oc-card oc-warm-notice-card" data-testid="space-boundary-card">
+                  <h4 className="oc-subsection-title">{t('memory.spaces.boundaryHeading')}</h4>
+                  <p className="oc-muted">{t('memory.spaces.boundaryDesc')}</p>
+                </section>
+              </div>
+            </div>
+          </div>
+        )}
+      </WorkspaceModal>
     </div>
   );
 }

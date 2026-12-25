@@ -927,17 +927,31 @@ try {
     assert.ok(pendingApi.json.proposals.some((p) => p.proposalId === p1Id), 'P1 必须仍为 pending 状态');
     assert.ok(!pendingApi.json.proposals.some((p) => p.proposalId === p2Id), 'P2 必须已离开 pending 队列');
 
-    // 切到当前记忆页面并核对 UI 与数据库落库正文严格为周五（绝非周二）
+    // 切到当前记忆页面：按 TASK-0014 交互规范详情浮窗默认不自动弹出，点击目标行打开详情浮窗核对 UI 与数据库落库正文严格为周五（绝非周二）
     await browser.clickTestId('memory-tab-current');
+    await browser.waitFor(
+      `() => {
+        const btns = Array.from(document.querySelectorAll('[data-testid^="memory-open-detail-"]'));
+        return btns.some((b) => (b.textContent || '').includes('周五'));
+      }`,
+      { label: 'current memories list shows Friday row' },
+    );
+    assert.equal(await browser.exists('memory-detail-modal'), false, '全部记忆默认不得自动弹出详情浮窗');
+    await browser.evaluate(`(() => {
+      const btns = Array.from(document.querySelectorAll('[data-testid^="memory-open-detail-"]'));
+      const hit = btns.find((b) => (b.textContent || '').includes('周五'));
+      hit?.click();
+    })()`);
     await browser.waitFor(
       `() => {
         const el = document.querySelector('[data-testid="memory-detail-statement"]');
         return Boolean(el && el.textContent.includes('周五'));
       }`,
-      { label: 'current memories shows Friday statement' },
+      { label: 'memory detail modal shows Friday statement' },
     );
     const currentDetail = await browser.getText('memory-detail-statement');
     assert.equal(currentDetail, p2Stmt, `正式落库正文必须为 P2 周五正文，实际：${currentDetail}`);
+    await browser.clickTestId('memory-detail-modal-close-btn');
 
     const recallCheck = await ownerApi.request('POST', '/api/memory/recall', {
       spaceIds: [apolloId],
@@ -1119,10 +1133,14 @@ try {
       { label: 'P1 approved with preserved draft' },
     );
 
-    // 验证迟到失败：P5 挂起并配置 failLate=true，切到 P3 等 P3 正常渲染，释放 P5 迟到 500 -> P3 无错且正文完好
+    // 验证迟到失败：显式等待队列刷新稳定且另一待审行（P3）可用后，P5 挂起并配置 failLate=true，切到 P3 等 P3 正常渲染，释放 P5 迟到 500 -> P3 无错且正文完好
+    await browser.waitFor(
+      `() => Array.from(document.querySelectorAll('[data-testid^="proposal-row-"]:not([disabled])')).some((r) => r.getAttribute('data-testid') !== 'proposal-row-${p5Id}' && r.getAttribute('data-testid') !== 'proposal-row-${p1Id}')`,
+      { label: 'remaining pending proposal P3 clickable after P1 approval refresh' },
+    );
     const p3Row = await browser.evaluate(`(() => {
-      const rows = Array.from(document.querySelectorAll('[data-testid^="proposal-row-"]'));
-      const hit = rows.find((r) => r.getAttribute('data-testid') !== 'proposal-row-${p5Id}');
+      const rows = Array.from(document.querySelectorAll('[data-testid^="proposal-row-"]:not([disabled])'));
+      const hit = rows.find((r) => r.getAttribute('data-testid') !== 'proposal-row-${p5Id}' && r.getAttribute('data-testid') !== 'proposal-row-${p1Id}');
       return hit ? hit.getAttribute('data-testid').replace('proposal-row-', '') : null;
     })()`);
     assert.ok(p3Row, '队列中应保留另一条待审提议（P3）用于迟到失败对照');
@@ -1160,12 +1178,12 @@ try {
   await test('R10-02-a：空间权限验证跨主体乱序（A 200 挂起切 B 释放 / B 403 挂起切 A 释放 / 迟到失败）均不串主体', async () => {
     await browser.clearFetchGates();
     await browser.navigate(`${baseUrl}/#/memory/spaces`);
-    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-row-${apolloId}"]'))`, {
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-manage-grants-${apolloId}"]'))`, {
       label: 'Apollo row visible in spaces tab',
     });
-    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.clickTestId(`space-manage-grants-${apolloId}`);
     await browser.waitFor(`() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(apolloId)}`, {
-      label: 'Apollo selected',
+      label: 'Apollo grants modal opened',
     });
 
     // ① 挂住 Agent A 的 preview-as-principal (200 OK)，改选 Agent B，再释放 A
@@ -1248,12 +1266,12 @@ try {
       label: 'overview memory spaces entry',
     });
     await browser.clickTestId('overview-link-memory-spaces');
-    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-row-${orionId}"]'))`, {
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-manage-grants-${orionId}"]'))`, {
       label: 'Orion row visible',
     });
 
-    // ① 正序复现：Orion (空) -> Apollo (挂住 grants) -> Orion (等空列表) -> 释放 Apollo grants
-    await browser.clickTestId(`space-row-${orionId}`);
+    // ① 正序复现（TASK-0014 独立成员与权限弹窗内快速切换空间）：Orion (空) -> Apollo (挂住 grants) -> Orion (等空列表) -> 释放 Apollo grants
+    await browser.clickTestId(`space-manage-grants-${orionId}`);
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`, {
       label: 'Orion grants empty',
     });
@@ -1263,12 +1281,12 @@ try {
       method: 'GET',
       urlIncludes: `/api/memory/spaces/${apolloId}/grants`,
     });
-    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.setInputValue('space-grants-switcher-select', apolloId);
     await browser.waitForGateArrived('r1002-apollo-grants-held');
     assert.equal(await browser.exists('space-grants-loading'), true, 'Apollo 授权加载中必须显示加载态');
     assert.equal(await browser.exists(`grant-row-${agentAId}`), false, '未对齐加载中禁止展示旧授权行');
 
-    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.setInputValue('space-grants-switcher-select', orionId);
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(orionId)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
       { label: 'Orion selected and empty before releasing Apollo' },
@@ -1283,7 +1301,7 @@ try {
     assert.equal(orionApiGrants.json.grants.length, 0);
 
     // ② 反向顺序：Apollo (有 A) -> Orion (挂住空 grants) -> Apollo (渲染 A) -> 释放 Orion 空 grants
-    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.setInputValue('space-grants-switcher-select', apolloId);
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${agentAId}"]'))`, {
       label: 'Apollo shows Agent A grant',
     });
@@ -1293,10 +1311,10 @@ try {
       method: 'GET',
       urlIncludes: `/api/memory/spaces/${orionId}/grants`,
     });
-    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.setInputValue('space-grants-switcher-select', orionId);
     await browser.waitForGateArrived('r1002-orion-grants-held');
 
-    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.setInputValue('space-grants-switcher-select', apolloId);
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${agentAId}"]'))`, {
       label: 'Apollo re-rendered Agent A grant',
     });
@@ -1312,10 +1330,10 @@ try {
       urlIncludes: `/api/memory/spaces/${orionId}/grants`,
       failLate: true,
     });
-    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.setInputValue('space-grants-switcher-select', orionId);
     await browser.waitForGateArrived('r1002-orion-grants-fail');
 
-    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.setInputValue('space-grants-switcher-select', apolloId);
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${agentAId}"]'))`, {
       label: 'Apollo rendered A before Orion late fail',
     });
@@ -1329,16 +1347,17 @@ try {
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`, {
       label: 'Apollo grants empty after revoke',
     });
-    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.setInputValue('space-grants-switcher-select', orionId);
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(orionId)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
       { label: 'Orion still empty' },
     );
-    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.setInputValue('space-grants-switcher-select', apolloId);
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(apolloId)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
       { label: 'Apollo still empty on switch-back' },
     );
+    await browser.clickTestId('space-grants-modal-close-btn');
 
     const apolloAfterRevoke = await ownerApi.request('GET', `/api/memory/spaces/${apolloId}/grants`);
     assert.equal(apolloAfterRevoke.json.grants.length, 0);
@@ -1362,8 +1381,18 @@ try {
   await test('R10-02-c：当前记忆模拟预览组件（PrincipalPreviewSection）跨主体乱序（正/反序）绝不串显示', async () => {
     await browser.clearFetchGates();
     await browser.navigate(`${baseUrl}/#/memory/current`);
+    await browser.waitFor(`() => document.querySelectorAll('[data-testid^="memory-open-detail-"]').length >= 2`, {
+      label: 'current memories rows rendered',
+    });
+    const [firstMemOpenId, secondMemOpenId] = await browser.evaluate(`(() => {
+      return Array.from(document.querySelectorAll('[data-testid^="memory-open-detail-"]'))
+        .slice(0, 2)
+        .map((el) => el.getAttribute('data-testid'));
+    })()`);
+    assert.ok(firstMemOpenId && secondMemOpenId, '当前记忆列表应至少有 2 条已确认记忆');
+    await browser.clickTestId(firstMemOpenId);
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-preview-section"]'))`, {
-      label: 'current memories preview section visible',
+      label: 'current memories preview section visible in detail modal',
     });
 
     // 正序：挂住 A 的可见预览，改选 B，释放 A -> B 绝不显示 A 的可见预览；再预览 B 必须显示不可见
@@ -1406,14 +1435,7 @@ try {
       label: 'A preview shows visible badge',
     });
 
-    // 迟到失败 + 跨记忆切换：在记忆 1 挂起 A 预览（failLate），切换到记忆 2 后释放 -> 记忆 2 无错误且按钮可用
-    const secondMemRow = await browser.evaluate(`(() => {
-      const rows = Array.from(document.querySelectorAll('[data-testid^="memory-row-"]'));
-      const second = rows.find((r) => !r.classList.contains('oc-identity-row-active'));
-      return second ? second.getAttribute('data-testid') : null;
-    })()`);
-    assert.ok(secondMemRow, '当前记忆列表应至少有 2 条已确认记忆用于跨记忆切换测试');
-
+    // 迟到失败 + 跨记忆切换：在记忆 1 详情浮窗挂起 A 预览（failLate），关闭浮窗打开记忆 2 详情浮窗后释放 -> 记忆 2 无错误且按钮可用
     await browser.addFetchGate({
       id: 'r1002-mem-preview-late-fail',
       method: 'POST',
@@ -1424,7 +1446,14 @@ try {
     await browser.clickTestId('run-principal-preview-btn');
     await browser.waitForGateArrived('r1002-mem-preview-late-fail');
 
-    await browser.clickTestId(secondMemRow);
+    await browser.clickTestId('memory-detail-modal-close-btn');
+    await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, {
+      label: 'first memory detail modal closed',
+    });
+    await browser.clickTestId(secondMemOpenId);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-preview-section"]'))`, {
+      label: 'second memory detail modal opened',
+    });
     await browser.releaseGate('r1002-mem-preview-late-fail');
 
     assert.equal(await browser.exists('principal-preview-error'), false, '记忆 1 迟到失败绝不可污染记忆 2');
@@ -1439,11 +1468,19 @@ try {
   await test('R10-03：从当前记忆深链跳转空间后可连续切换且授权与刷新读回均指向当前空间；普通入口亦可连续切换', async () => {
     await browser.clearFetchGates();
     await browser.navigate(`${baseUrl}/#/memory/current`);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid^="memory-open-detail-"]'))`, {
+      label: 'current memory row visible for R10-03',
+    });
+    await browser.evaluate(`(() => {
+      const btns = Array.from(document.querySelectorAll('[data-testid^="memory-open-detail-"]'));
+      const apolloBtn = btns.find((b) => (b.textContent || '').includes('Apollo'));
+      (apolloBtn || btns[0])?.click();
+    })()`);
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="goto-space-grants-btn"]'))`, {
-      label: 'goto space grants button visible',
+      label: 'goto space grants button visible in detail modal',
     });
 
-    // 深链跳转：初始精准定位到 Apollo
+    // 深链跳转：初始精准定位到 Apollo 并自动打开独立成员与权限弹窗
     await browser.clickTestId('goto-space-grants-btn');
     await browser.waitFor(
       `() => window.location.hash.includes('/memory/spaces') && document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(apolloId)}`,
@@ -1453,8 +1490,8 @@ try {
       label: 'Apollo grants loaded after deep-link',
     });
 
-    // 深链后点击 Orion：必须稳定切到 Orion（绝不弹回 Apollo！）
-    await browser.clickTestId(`space-row-${orionId}`);
+    // 深链后切换至 Orion：必须稳定切到 Orion（绝不弹回 Apollo！）
+    await browser.setInputValue('space-grants-switcher-select', orionId);
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(orionId)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
       { label: 'switched from deep-linked Apollo to Orion' },
@@ -1463,12 +1500,12 @@ try {
     assert.equal(await browser.getText('selected-space-id'), orionId, '稳定选中 ID 必须保持为 Orion，绝不弹回 Apollo');
 
     // 连续切换：Orion -> Apollo -> Orion
-    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.setInputValue('space-grants-switcher-select', apolloId);
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(apolloId)} && Boolean(document.querySelector('[data-testid="grant-row-${agentAId}"]'))`,
       { label: 'switched back to Apollo' },
     );
-    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.setInputValue('space-grants-switcher-select', orionId);
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(orionId)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
       { label: 'switched again to Orion' },
@@ -1482,11 +1519,13 @@ try {
     });
 
     // 整页刷新后重新进入空间页核对服务端持久化状态
+    await browser.evaluate(`(() => { window.__owncoreReloadSentinel = true; })()`);
     await browser.send('Page.reload', { ignoreCache: true });
-    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-row-${orionId}"]'))`, {
-      label: 'spaces reloaded after full page reload',
-    });
-    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.waitFor(
+      `() => !window.__owncoreReloadSentinel && !document.querySelector('[data-testid="space-grants-modal"]') && Boolean(document.querySelector('[data-testid="space-manage-grants-${orionId}"]:not([disabled])'))`,
+      { label: 'spaces reloaded after full page reload' },
+    );
+    await browser.clickTestId(`space-manage-grants-${orionId}`);
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="grant-row-${agentBId}"]'))`, {
       label: 'Orion Agent B grant persisted after reload',
     });
@@ -1504,13 +1543,14 @@ try {
       'Apollo 必须保持仅包含 Agent A 授权',
     );
 
-    // 在 Orion 撤销 B 授权
+    // 在 Orion 撤销 B 授权并关闭弹窗
     await browser.clickTestId(`revoke-grant-btn-${agentBId}`);
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`, {
       label: 'Orion empty after revoking B',
     });
+    await browser.clickTestId('space-grants-modal-close-btn');
 
-    // 普通入口：从首页导航进入空间页后连续切换所有空间
+    // 普通入口：从首页导航进入空间页后打开成员与权限并连续切换空间
     await browser.clickTestId('nav-home');
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-card"]'))`, {
       label: 'back to overview',
@@ -1519,20 +1559,21 @@ try {
       label: 'overview link to spaces',
     });
     await browser.clickTestId('overview-link-memory-spaces');
-    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-row-${apolloId}"]'))`, {
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-manage-grants-${apolloId}"]'))`, {
       label: 'normal entry spaces loaded',
     });
-    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.clickTestId(`space-manage-grants-${apolloId}`);
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(apolloId)}`,
-      { label: 'normal entry switched to Apollo' },
+      { label: 'normal entry opened Apollo grants' },
     );
-    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.setInputValue('space-grants-switcher-select', orionId);
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(orionId)}`,
       { label: 'normal entry switched to Orion' },
     );
     assert.equal(await browser.getText('selected-space-id'), orionId);
+    await browser.clickTestId('space-grants-modal-close-btn');
   });
 
   // ---------------------------------------------------------------------------
@@ -1560,12 +1601,12 @@ try {
     assert.equal(baseB.errorCode, 'SPACE_ACCESS_DENIED');
 
     await browser.navigate(`${baseUrl}/#/memory/spaces`);
-    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-row-${apolloId}"]'))`, {
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-manage-grants-${apolloId}"]'))`, {
       label: 'Apollo row visible for R10-02-d',
     });
 
-    // ① 精确复现组：Apollo 下拉选 A -> 手填 A 完整 ID + 勾额外权限（均不保存）-> 切 Orion -> 下拉改选 B -> 保存
-    await browser.clickTestId(`space-row-${apolloId}`);
+    // ① 精确复现组：打开 Apollo 成员与权限 -> 下拉选 A -> 手填 A 完整 ID + 勾额外权限（均不保存）-> 切 Orion（触发 TASK-0014 草稿保护，确认放弃）-> 下拉改选 B -> 保存
+    await browser.clickTestId(`space-manage-grants-${apolloId}`);
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(apolloId)} && Boolean(document.querySelector('[data-testid="grant-row-${agentAId}"]'))`,
       { label: 'Apollo selected with Agent A grant' },
@@ -1582,8 +1623,12 @@ try {
     await browser.clickTestId('grant-perm-history');
     await browser.clickTestId('grant-perm-export');
 
-    // 切到 Orion（不保存 Apollo）
-    await browser.clickTestId(`space-row-${orionId}`);
+    // 切到 Orion（TASK-0014 脏草稿先拦截提示，确认放弃后切入干净 Orion）
+    await browser.setInputValue('space-grants-switcher-select', orionId);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-grants-switch-discard-bar"]'))`, {
+      label: 'unsaved grant draft guarded before switching space',
+    });
+    await browser.clickTestId('space-grants-switch-confirm-btn');
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(orionId)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
       { label: 'Orion selected and empty' },
@@ -1630,10 +1675,12 @@ try {
     });
 
     // 整页刷新后核对服务端 GET 与双 Agent 独立真实 HTTP recall
+    await browser.evaluate(`(() => { window.__owncoreReloadSentinel = true; })()`);
     await browser.send('Page.reload', { ignoreCache: true });
-    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-row-${orionId}"]'))`, {
-      label: 'spaces reloaded after reload',
-    });
+    await browser.waitFor(
+      `() => !window.__owncoreReloadSentinel && !document.querySelector('[data-testid="space-grants-modal"]') && Boolean(document.querySelector('[data-testid="space-manage-grants-${apolloId}"]:not([disabled])'))`,
+      { label: 'spaces reloaded after reload' },
+    );
     const orionGrants1 = await ownerApi.request('GET', `/api/memory/spaces/${orionId}/grants`);
     const apolloGrants1 = await ownerApi.request('GET', `/api/memory/spaces/${apolloId}/grants`);
     assert.deepEqual(
@@ -1662,7 +1709,7 @@ try {
     );
 
     // ② 切回原空间 Apollo：确认旧未提交草稿未残留且原空间授权未变
-    await browser.clickTestId(`space-row-${apolloId}`);
+    await browser.clickTestId(`space-manage-grants-${apolloId}`);
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(apolloId)} && Boolean(document.querySelector('[data-testid="grant-row-${agentAId}"]'))`,
       { label: 'switched back to Apollo' },
@@ -1671,7 +1718,7 @@ try {
     assert.equal(await browser.getValue('grant-principal-select'), '');
 
     // ③ 对照组：撤销 Orion 上 B 后直接切到 Orion（省略在 Apollo 手填 A）选 B 保存，结果与复现组完全一致
-    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.setInputValue('space-grants-switcher-select', orionId);
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="revoke-grant-btn-${agentBId}"]'))`, {
       label: 'Orion B revoke btn visible',
     });
@@ -1706,8 +1753,8 @@ try {
   await test('R10-02-e：跨空间反向选择（Apollo 手填 B 不保存→切 Orion 选 A）与同空间手填/下拉双向互换均精准落库且真实双 Agent 权限匹配', async () => {
     await browser.clearFetchGates();
 
-    // ① 反向跨空间：Apollo 手填 B + 改选 Deny（不保存）-> 切 Orion -> 断言清空且恢复 Allow -> 下拉选 A -> 保存
-    await browser.clickTestId(`space-row-${apolloId}`);
+    // ① 反向跨空间：Apollo 手填 B + 改选 Deny（不保存）-> 切 Orion（确认放弃草稿）-> 断言清空且恢复 Allow -> 下拉选 A -> 保存
+    await browser.setInputValue('space-grants-switcher-select', apolloId);
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(apolloId)}`,
       { label: 'Apollo selected for reverse test' },
@@ -1715,7 +1762,11 @@ try {
     await browser.setInputValue('grant-principal-manual-input', agentBId);
     await browser.setInputValue('grant-effect-select', 'deny');
 
-    await browser.clickTestId(`space-row-${orionId}`);
+    await browser.setInputValue('space-grants-switcher-select', orionId);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-grants-switch-discard-bar"]'))`, {
+      label: 'reverse unsaved grant draft guarded before switching space',
+    });
+    await browser.clickTestId('space-grants-switch-confirm-btn');
     await browser.waitFor(
       `() => document.querySelector('[data-testid="selected-space-id"]')?.textContent.trim() === ${JSON.stringify(orionId)} && Boolean(document.querySelector('[data-testid="space-grants-empty"]'))`,
       { label: 'Orion selected for reverse test' },

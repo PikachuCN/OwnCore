@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { registerRouteNavigationBlocker, useHashRoute } from '../hashRouter';
 import { CellErrorBoundary } from './CellErrorBoundary';
 import {
+  buildPaginationModel,
   evaluateInlineKeyDown,
   evaluateInlineTransitionAttempt,
   type SortDirection,
@@ -62,6 +63,8 @@ export interface WorkspaceDataListLabels {
   readonly retryLoadLabel: string;
   readonly pageSummary: (currentPage: number, totalPages: number) => string;
   readonly pageSizeLabel?: (size: number) => string;
+  readonly paginationAriaLabel?: string;
+  readonly pageNumberAriaLabel?: (page: number, isCurrent: boolean) => string;
   readonly prevPageLabel: string;
   readonly nextPageLabel: string;
   readonly inlineSaveLabel: string;
@@ -389,8 +392,14 @@ export function WorkspaceDataList<TItem>({
     }
   };
 
-  const totalPages = totalCount <= 0 ? 1 : Math.ceil(totalCount / Math.max(1, pageSize));
-  const currentDisplayPage = Math.min(Math.max(1, pageIndex + 1), totalPages);
+  const pagination = buildPaginationModel({
+    totalCount,
+    pageIndex,
+    pageSize,
+    compact: isMobileCard,
+  });
+  const totalPages = pagination.totalPages <= 0 ? 1 : pagination.totalPages;
+  const currentDisplayPage = pagination.totalPages <= 0 ? 1 : pagination.currentPage;
   const canInteractiveSort = Boolean(onSortChange && sortOptions.length > 0);
   const activeRowPresentInItems = Boolean(
     activeInlineKey && items.some((item) => getRowKey(item) === activeInlineKey),
@@ -854,17 +863,20 @@ export function WorkspaceDataList<TItem>({
         </div>
       )}
 
-      {/* 底部分页栏 */}
+      {/* 底部分页栏：保留总页数/每页条数/上下页，新增可点击数字页码、首尾与省略号，空结果零虚假可点页码 */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-oc-divider bg-oc-surface-warm/40 px-4 py-3 text-xs text-oc-ink-secondary tablet:px-5">
         <div className="flex flex-wrap items-center gap-3">
           <span data-testid={`${testIdPrefix}-page-indicator`}>
-            {labels.pageSummary(currentDisplayPage, totalPages)}
+            {pagination.totalCount <= 0
+              ? labels.pageSummary(0, 0)
+              : labels.pageSummary(currentDisplayPage, totalPages)}
           </span>
           {onPageSizeChange && pageSizeOptions && pageSizeOptions.length > 1 && (
             <select
               aria-label="Page Size"
               data-testid={`${testIdPrefix}-page-size`}
               className="oc-input w-auto py-1 text-xs"
+              disabled={isInlineSaving}
               value={pageSize}
               onChange={(e) => handleGuardedPageSizeChange(Number(e.target.value))}
             >
@@ -877,26 +889,73 @@ export function WorkspaceDataList<TItem>({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <nav
+          aria-label={labels.paginationAriaLabel ?? 'Pagination'}
+          data-testid={`${testIdPrefix}-pagination-nav`}
+          className="flex flex-wrap items-center gap-1.5"
+        >
           <button
             type="button"
             className="oc-btn py-1.5 text-xs"
             data-testid={`${testIdPrefix}-prev-page`}
-            disabled={loading || pageIndex <= 0}
-            onClick={() => handleGuardedPageChange(Math.max(0, pageIndex - 1))}
+            disabled={loading || isInlineSaving || !pagination.canPrev}
+            onClick={() => handleGuardedPageChange(Math.max(0, pagination.safePageIndex - 1))}
           >
             {labels.prevPageLabel}
           </button>
+
+          {pagination.tokens.map((token) => {
+            if (token.kind === 'ellipsis') {
+              return (
+                <span
+                  key={token.key}
+                  aria-hidden="true"
+                  data-testid={`${testIdPrefix}-${token.key}`}
+                  className="select-none px-1.5 py-1 text-xs text-oc-ink-muted"
+                >
+                  …
+                </span>
+              );
+            }
+            return (
+              <button
+                key={token.page}
+                type="button"
+                aria-current={token.isCurrent ? 'page' : undefined}
+                aria-label={
+                  labels.pageNumberAriaLabel
+                    ? labels.pageNumberAriaLabel(token.page, token.isCurrent)
+                    : `Page ${token.page}`
+                }
+                data-testid={`${testIdPrefix}-page-btn-${token.page}`}
+                data-active={token.isCurrent ? 'true' : 'false'}
+                disabled={loading || isInlineSaving}
+                className={
+                  token.isCurrent
+                    ? 'inline-flex h-7 min-w-7 cursor-default items-center justify-center rounded-oc-xs border border-oc-accent bg-oc-accent px-2 text-xs font-semibold text-white shadow-oc-xs disabled:opacity-60'
+                    : 'inline-flex h-7 min-w-7 cursor-pointer items-center justify-center rounded-oc-xs border border-oc-border bg-oc-surface px-2 text-xs font-medium text-oc-ink transition-colors hover:bg-oc-accent-soft/60 hover:text-oc-ink-strong disabled:cursor-not-allowed disabled:opacity-50'
+                }
+                onClick={() => {
+                  if (!token.isCurrent) {
+                    handleGuardedPageChange(token.pageIndex);
+                  }
+                }}
+              >
+                {token.page}
+              </button>
+            );
+          })}
+
           <button
             type="button"
             className="oc-btn py-1.5 text-xs"
             data-testid={`${testIdPrefix}-next-page`}
-            disabled={loading || currentDisplayPage >= totalPages}
-            onClick={() => handleGuardedPageChange(pageIndex + 1)}
+            disabled={loading || isInlineSaving || !pagination.canNext}
+            onClick={() => handleGuardedPageChange(pagination.safePageIndex + 1)}
           >
             {labels.nextPageLabel}
           </button>
-        </div>
+        </nav>
       </div>
     </section>
   );

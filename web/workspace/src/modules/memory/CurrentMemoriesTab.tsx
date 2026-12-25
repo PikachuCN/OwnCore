@@ -33,18 +33,23 @@ import {
   type WorkspaceListColumn,
 } from '../../shell/ui/WorkspaceDataList';
 import { ManualEntryCard } from './components/ManualEntryCard';
+import { MemoryDetailModal } from './components/MemoryDetailModal';
 import { MemoryEditModal } from './components/MemoryEditModal';
-import { MemorySourceList } from './components/MemorySourceList';
-import { PrincipalPreviewSection } from './components/PrincipalPreviewSection';
 import { memoryApi } from './memoryApi';
 import {
+  closeMemoryDetailModalState,
+  createInitialMemoryDetailModalState,
   createItemEditDraft,
   evaluateMemoryInlineQuickEditEligibility,
   isAccessRevocationStatus,
+  openMemoryDetailModalState,
   preserveItemEditDraftOnConflict,
   resolveMemoryPostEditFocusCandidates,
+  transitionDetailModalToEditModal,
   type ConflictNotice,
   type ControlledMemoryQueryState,
+  type MemoryDetailModalState,
+  type MemoryDetailOpenSource,
   type MemoryEditTriggerKind,
   type MemoryItemEditDraft,
 } from './memoryState';
@@ -63,18 +68,8 @@ interface CurrentMemoriesTabProps {
   readonly searchFocusNonce?: number;
   readonly onOpenSpaceGrants: (spaceId: string) => void;
   readonly onBackToSpacesList?: () => void;
+  readonly onVerifiedSpaceMemoryCount?: (spaceId: string, totalCount: number) => void;
   readonly onMemoryMutated: () => void;
-}
-
-function formatUtc(iso: string | null | undefined): string {
-  if (!iso) {
-    return '-';
-  }
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) {
-    return iso;
-  }
-  return dt.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
 }
 
 function formatCompactDate(iso: string | null | undefined, locale: string): string {
@@ -105,16 +100,6 @@ function formatError(err: unknown): string {
 
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
-}
-
-function formatFuzzyTime(
-  ft: FuzzyTimeValueDto | null | undefined,
-  translate: (key: string) => string,
-): string {
-  if (!ft || ft.precision === 'unknown' || !ft.raw) {
-    return translate('memory.precision.unknown');
-  }
-  return `${ft.raw} · ${translate(`memory.precision.${ft.precision}`)}`;
 }
 
 interface CurrentStatusBannerState {
@@ -153,12 +138,15 @@ export function CurrentMemoriesTab({
   searchFocusNonce = 0,
   onOpenSpaceGrants,
   onBackToSpacesList,
+  onVerifiedSpaceMemoryCount,
   onMemoryMutated,
 }: CurrentMemoriesTabProps): React.JSX.Element {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const tRef = useRef(t);
   tRef.current = t;
+  const onVerifiedSpaceCountRef = useRef(onVerifiedSpaceMemoryCount);
+  onVerifiedSpaceCountRef.current = onVerifiedSpaceMemoryCount;
 
   const [draftQueryInput, setDraftQueryInput] = useState(queryState.queryText);
   useEffect(() => {
@@ -170,7 +158,14 @@ export function CurrentMemoriesTab({
   const [loadingList, setLoadingList] = useState(true);
   const [listLoadError, setListLoadError] = useState<string | null>(null);
   const [expandedSourceIds, setExpandedSourceIds] = useState<readonly string[]>([]);
-  const [inspectionCollapsed, setInspectionCollapsed] = useState(false);
+
+  // WS-06 / WS-09 按需只读记忆详情浮窗状态（默认关闭，不常驻于列表下方）
+  const [detailModalState, setDetailModalState] = useState<MemoryDetailModalState>(() =>
+    createInitialMemoryDetailModalState(),
+  );
+  const detailModalStateRef = useRef(detailModalState);
+  detailModalStateRef.current = detailModalState;
+  const suppressDetailCloseFocusRef = useRef(false);
 
   // 手动录入弹窗
   const [showManualModal, setShowManualModal] = useState(false);
@@ -243,7 +238,7 @@ export function CurrentMemoriesTab({
     if (!pendingFocusPlan || lastAppliedFocusNonceRef.current === pendingFocusPlan.nonce) {
       return;
     }
-    if (modalTargetItem !== null || inlineRowId !== null) {
+    if (modalTargetItem !== null || inlineRowId !== null || detailModalState.open) {
       return;
     }
     lastAppliedFocusNonceRef.current = pendingFocusPlan.nonce;
@@ -296,7 +291,7 @@ export function CurrentMemoriesTab({
         break;
       }
     }
-  }, [pendingFocusPlan, items, statusBanner, modalTargetItem, inlineRowId]);
+  }, [pendingFocusPlan, items, statusBanner, modalTargetItem, inlineRowId, detailModalState.open]);
 
   const runGuardedInlineTransition = useCallback(
     (
@@ -391,6 +386,7 @@ export function CurrentMemoriesTab({
       setExpandedSourceIds([]);
       setInlineSession(null);
       setExternalInlineDiscardReq(null);
+      setDetailModalState(closeMemoryDetailModalState());
       if (clearList) {
         setItems([]);
         setTotalCount(0);
@@ -481,6 +477,20 @@ export function CurrentMemoriesTab({
 
         setTotalCount(res.totalCount);
         setItems(res.items);
+
+        // 仅在无关键词、无长短期与仅已核实过滤的纯单空间查询下回传服务端真实可信记忆总数（缺值不写零，绝不全量逐空间拉取）
+        if (sp && !q.trim() && !lc && !oc) {
+          onVerifiedSpaceCountRef.current?.(sp, res.totalCount);
+        }
+
+        // 若详情浮窗打开中但目标记录已不在当前可见页结果中，安全关闭浮窗防止残留过期内容
+        if (
+          detailModalStateRef.current.open &&
+          detailModalStateRef.current.memoryId &&
+          !res.items.some((i) => i.memoryId === detailModalStateRef.current.memoryId)
+        ) {
+          setDetailModalState(closeMemoryDetailModalState());
+        }
 
         const explicitPreferred =
           overrides?.selectMemoryId !== undefined
@@ -637,9 +647,12 @@ export function CurrentMemoriesTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revocationEpoch]);
 
-  const selectedItem = useMemo(
-    () => items.find((i) => i.memoryId === queryState.selectedMemoryId) ?? null,
-    [items, queryState.selectedMemoryId],
+  const detailItem = useMemo(
+    () =>
+      detailModalState.open && detailModalState.memoryId
+        ? items.find((i) => i.memoryId === detailModalState.memoryId) ?? null
+        : null,
+    [detailModalState, items],
   );
 
   const activeFilteredSpace = useMemo(
@@ -647,14 +660,25 @@ export function CurrentMemoriesTab({
     [spaces, queryState.spaceFilter],
   );
 
-  function handleSelectMemory(item: MemoryRecallItemDto): void {
-    if (item.memoryId === queryState.selectedMemoryId) {
+  function openDetailModalForItem(
+    item: MemoryRecallItemDto,
+    source: MemoryDetailOpenSource = 'row-statement',
+  ): void {
+    if (loadingList) {
       return;
     }
-    onQueryStateChange({ selectedMemoryId: item.memoryId });
-    setExpandedSourceIds([]);
-    setStatusBanner(null);
-    setErrorBanner(null);
+    runGuardedInlineTransition(
+      'open_detail_modal',
+      () => {
+        suppressDetailCloseFocusRef.current = false;
+        onQueryStateChange({ selectedMemoryId: item.memoryId });
+        setExpandedSourceIds([]);
+        setStatusBanner(null);
+        setErrorBanner(null);
+        setDetailModalState(openMemoryDetailModalState(item.memoryId, source));
+      },
+      item.memoryId,
+    );
   }
 
   function executeResetFiltersImmediate(selectMemoryId?: string | null, scopeSpaceId = ''): void {
@@ -710,11 +734,22 @@ export function CurrentMemoriesTab({
     modalTriggerKindRef.current = triggerKind;
     setInlineSession(null);
     setExternalInlineDiscardReq(null);
+    setDetailModalState(closeMemoryDetailModalState());
     onQueryStateChange({ selectedMemoryId: item.memoryId });
     setModalTargetItem(item);
     setEditDraft(presetDraft ?? createItemEditDraft(item));
     setEditConflict(presetConflict ?? null);
     setModalSaveError(null);
+  }
+
+  function handleTransitionFromDetailToEdit(item: MemoryRecallItemDto): void {
+    const handoff = transitionDetailModalToEditModal(detailModalStateRef.current);
+    if (!handoff.editTargetMemoryId) {
+      return;
+    }
+    suppressDetailCloseFocusRef.current = true;
+    setDetailModalState(handoff.nextDetailState);
+    openEditModalForItemImmediate(item, undefined, null, 'detail-modal');
   }
 
   function openEditModalForItem(
@@ -962,21 +997,21 @@ export function CurrentMemoriesTab({
   }
 
   async function handleVerifyItem(): Promise<void> {
-    if (!selectedItem) {
+    if (!detailItem) {
       return;
     }
     setBusyAction('verify-item');
     setErrorBanner(null);
     setStatusBanner(null);
     try {
-      const res = await memoryApi.verifyItem(selectedItem.memoryId);
+      const res = await memoryApi.verifyItem(detailItem.memoryId);
       setStatusBanner({
         text: t('memory.current.verifiedSuccess', { revision: res.revision }),
         techItems: [{ label: t('memory.tech.memoryId'), value: res.memoryId }],
       });
       selfMutatingCountRef.current += 1;
       onMemoryMutated();
-      await runSearch({ selectMemoryId: selectedItem.memoryId });
+      await runSearch({ selectMemoryId: detailItem.memoryId });
     } catch (err) {
       setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
     } finally {
@@ -1018,11 +1053,22 @@ export function CurrentMemoriesTab({
         headerClassName: 'min-w-[260px]',
         renderCell: (item) => (
           <div className="flex items-start gap-3">
-            <ThumbnailCell rowKey={item.memoryId} src={null} alt={item.statement} />
+            <div onClick={(e) => e.stopPropagation()}>
+              <ThumbnailCell rowKey={item.memoryId} src={null} alt={item.statement} />
+            </div>
             <div className="min-w-0 flex-1">
-              <div className="break-words font-medium leading-relaxed text-oc-ink-strong">
+              <button
+                type="button"
+                data-testid={`memory-open-detail-${item.memoryId}`}
+                disabled={inlineSaving || loadingList}
+                className="m-0 block w-full cursor-pointer border-0 bg-transparent p-0 text-left font-medium leading-relaxed break-words text-oc-ink-strong hover:text-oc-accent focus-visible:rounded-oc-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent disabled:cursor-not-allowed"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openDetailModalForItem(item, 'row-statement');
+                }}
+              >
                 {item.statement}
-              </div>
+              </button>
               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-oc-ink-muted">
                 <span>v{item.revision}</span>
                 <span>· {t(`memory.kind.${item.memoryKind}`)}</span>
@@ -1149,7 +1195,7 @@ export function CurrentMemoriesTab({
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [canReview, inlineSaving, isZh, locale, spaceDisplayMap, t],
+    [canReview, inlineSaving, isZh, loadingList, locale, spaceDisplayMap, t],
   );
 
   const modalSpaceObj = useMemo(
@@ -1228,10 +1274,10 @@ export function CurrentMemoriesTab({
             />
           </label>
 
-          <label className="flex flex-col gap-1">
+          <label className="flex min-w-0 max-w-full flex-col gap-1">
             <span className="sr-only">{t('memory.pending.filterSpace')}</span>
             <select
-              className="oc-input w-auto min-w-[148px]"
+              className="oc-input w-full max-w-full min-w-0 truncate tablet:w-auto tablet:max-w-[260px] tablet:min-w-[148px]"
               data-testid="memory-space-filter"
               disabled={inlineSaving}
               value={queryState.spaceFilter}
@@ -1378,14 +1424,14 @@ export function CurrentMemoriesTab({
         getRowKey={(item) => item.memoryId}
         getRowTestId={(item) => `memory-row-${item.memoryId}`}
         columns={columns}
-        selectedRowKey={queryState.selectedMemoryId}
-        onSelectRow={(item) => handleSelectMemory(item)}
+        selectedRowKey={detailModalState.open ? detailModalState.memoryId : null}
+        onSelectRow={(item) => openDetailModalForItem(item, 'row-click')}
         loading={loadingList}
         loadError={listLoadError}
         onRetryLoad={() => void runSearch()}
         pageIndex={queryState.pageIndex}
         pageSize={queryState.pageSize}
-        pageSizeOptions={[10, 20, 50]}
+        pageSizeOptions={[10, 20, 50, 100]}
         onPageChange={(nextPage) => onQueryStateChange({ pageIndex: nextPage })}
         onPageSizeChange={(nextSize) =>
           onQueryStateChange({ pageSize: nextSize, pageIndex: 0 })
@@ -1457,8 +1503,23 @@ export function CurrentMemoriesTab({
             : t('memory.current.empty'),
           retryLoadLabel: isZh ? '重试加载' : 'Retry',
           pageSummary: (cur, tot) =>
-            isZh ? `第 ${cur} / ${tot} 页` : `Page ${cur} / ${tot}`,
+            tot <= 0
+              ? isZh
+                ? '第 0 / 0 页'
+                : 'Page 0 / 0'
+              : isZh
+                ? `第 ${cur} / ${tot} 页`
+                : `Page ${cur} / ${tot}`,
           pageSizeLabel: (sz) => (isZh ? `每页 ${sz} 条` : `${sz} / page`),
+          paginationAriaLabel: isZh ? '记忆列表分页导航' : 'Memory list pagination',
+          pageNumberAriaLabel: (page, current) =>
+            isZh
+              ? current
+                ? `当前第 ${page} 页`
+                : `跳转到第 ${page} 页`
+              : current
+                ? `Current page ${page}`
+                : `Go to page ${page}`,
           prevPageLabel: isZh ? '上一页' : 'Prev',
           nextPageLabel: isZh ? '下一页' : 'Next',
           inlineSaveLabel: isZh ? '保存' : 'Save',
@@ -1589,178 +1650,37 @@ export function CurrentMemoriesTab({
         </details>
       )}
 
-      {/* 选中记忆按需核对区（位于列表下方，不挤占主表格宽度；保留完整来源、模拟预览、真实召回留痕与空间跳转） */}
-      {selectedItem && (
-        <div className="flex flex-col gap-3" data-testid="memory-inspection-drawer">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-xs font-semibold text-oc-ink-secondary">
-              {isZh
-                ? '当前选中记忆 · 来源依据、版本与主体可见性核对'
-                : 'Selected Memory · Sources, Revision & Visibility Check'}
-            </span>
-            <button
-              type="button"
-              className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-oc-accent hover:underline"
-              data-testid="toggle-inspection-drawer-btn"
-              onClick={() => setInspectionCollapsed((prev) => !prev)}
-            >
-              {inspectionCollapsed
-                ? isZh
-                  ? '展开核对面板'
-                  : 'Expand Details'
-                : isZh
-                  ? '收起核对面板'
-                  : 'Collapse Details'}
-            </button>
-          </div>
-
-          {!inspectionCollapsed && (
-            <div className="grid grid-cols-1 gap-4 wide:grid-cols-2">
-              <section
-                className="oc-card"
-                data-testid="memory-detail-card"
-                data-memory-id={selectedItem.memoryId}
-              >
-                <div className="oc-card-header-row">
-                  <div>
-                    <div className="oc-field-label">{t('memory.current.statementHeading')}</div>
-                  </div>
-                  <div className="oc-inline-actions">
-                    <span
-                      className={
-                        selectedItem.verificationState === 'owner_confirmed'
-                          ? 'oc-pill oc-pill-success'
-                          : 'oc-pill oc-pill-warn'
-                      }
-                    >
-                      {t(`memory.verification.${selectedItem.verificationState}`)}
-                    </span>
-                    {selectedItem.hasScheduledUpdate && (
-                      <span className="oc-pill oc-pill-info">{t('memory.current.badgeScheduled')}</span>
-                    )}
-                    {selectedItem.hasPendingCompetingProposal && (
-                      <span className="oc-pill oc-pill-warn">
-                        {t('memory.current.badgePendingConflict')}
-                      </span>
-                    )}
-                    {selectedItem.hasConfirmedFactConflict && (
-                      <span className="oc-pill oc-pill-danger">
-                        {t('memory.current.badgeConfirmedConflict')}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="oc-statement-box oc-mt-4" data-testid="memory-detail-statement">
-                  {selectedItem.statement}
-                </div>
-
-                <div className="oc-kv-grid">
-                  <div className="oc-kv-item">
-                    <div className="oc-status-label">{t('memory.current.metaRevision')}</div>
-                    <div>v{selectedItem.revision}</div>
-                  </div>
-                  <div className="oc-kv-item">
-                    <div className="oc-status-label">{t('memory.current.metaSpace')}</div>
-                    <div>{formatSpaceReference(selectedItem.spaceId, spaceDisplayMap, locale)}</div>
-                  </div>
-                  <div className="oc-kv-item">
-                    <div className="oc-status-label">{t('memory.current.metaOrigin')}</div>
-                    <div>{t(`memory.origin.${selectedItem.originKind}`)}</div>
-                  </div>
-                  <div className="oc-kv-item">
-                    <div className="oc-status-label">{t('memory.current.metaDerivation')}</div>
-                    <div>{t(`memory.derivation.${selectedItem.derivationMode}`)}</div>
-                  </div>
-                  <div className="oc-kv-item">
-                    <div className="oc-status-label">{t('memory.current.metaValidFrom')}</div>
-                    <div>{formatFuzzyTime(selectedItem.validFrom, t)}</div>
-                  </div>
-                  <div className="oc-kv-item">
-                    <div className="oc-status-label">{t('memory.current.metaRecorded')}</div>
-                    <div>{formatUtc(selectedItem.recordedAtUtc)}</div>
-                  </div>
-                </div>
-
-                <TechnicalDetails
-                  testId="memory-tech-details"
-                  compact
-                  items={[
-                    { label: t('memory.tech.memoryId'), value: selectedItem.memoryId },
-                    { label: t('memory.tech.spaceId'), value: selectedItem.spaceId },
-                    ...(selectedItem.factKey
-                      ? [{ label: t('memory.tech.factKey'), value: selectedItem.factKey }]
-                      : []),
-                  ]}
-                />
-
-                <div className="oc-inline-actions oc-mt-4">
-                  {canManageSpaces && (
-                    <button
-                      type="button"
-                      className="oc-btn"
-                      data-testid="goto-space-grants-btn"
-                      onClick={() => onOpenSpaceGrants(selectedItem.spaceId)}
-                    >
-                      {t('memory.current.manageSpaceBtn')}
-                    </button>
-                  )}
-                  {canReview && selectedItem.verificationState === 'auto_accepted' && (
-                    <button
-                      type="button"
-                      className="oc-btn oc-btn-primary"
-                      disabled={busyAction !== null}
-                      onClick={() => void handleVerifyItem()}
-                    >
-                      {t('memory.current.verifyBtn')}
-                    </button>
-                  )}
-                  {canReview && (
-                    <button
-                      type="button"
-                      className="oc-btn"
-                      data-testid="toggle-edit-revision-btn"
-                      disabled={inlineSaving}
-                      onClick={() =>
-                        openEditModalForItem(selectedItem, undefined, null, 'detail-modal')
-                      }
-                    >
-                      {t('memory.current.editToggleBtn')}
-                    </button>
-                  )}
-                </div>
-
-                <div className="oc-divider" />
-
-                <div data-testid="memory-sources-section">
-                  <h4 className="oc-subsection-title">
-                    {t('memory.current.sourcesHeading', { count: selectedItem.sources.length })}
-                  </h4>
-                  <MemorySourceList
-                    sources={selectedItem.sources}
-                    expandedSourceIds={expandedSourceIds}
-                    onToggleExcerpt={toggleSourceExcerpt}
-                    testIdPrefix="memory"
-                    emptyMessage={t('memory.current.noSources')}
-                    canSoftDelete={canReview}
-                    busy={busyAction !== null}
-                    onSoftDeleteSource={handleSoftDeleteSource}
-                  />
-                </div>
-              </section>
-
-              {canReview && (
-                <PrincipalPreviewSection
-                  memoryId={selectedItem.memoryId}
-                  agentIdentities={agentIdentities}
-                  revocationEpoch={revocationEpoch}
-                  onError={(detail) => setErrorBanner(t('memory.actionFailed', { detail }))}
-                />
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      {/* 按需只读记忆详情浮窗（取代原底部常驻详情区，支持键盘触发、手机全屏与零叠层转入编辑） */}
+      <MemoryDetailModal
+        open={detailModalState.open && detailItem !== null}
+        item={detailItem}
+        spaceLabel={
+          detailItem
+            ? formatSpaceReference(detailItem.spaceId, spaceDisplayMap, locale)
+            : ''
+        }
+        canReview={canReview}
+        canManageSpaces={canManageSpaces}
+        inlineSaving={inlineSaving}
+        busyAction={busyAction}
+        agentIdentities={agentIdentities}
+        revocationEpoch={revocationEpoch}
+        expandedSourceIds={expandedSourceIds}
+        shouldRestoreFocusOnClose={() => !suppressDetailCloseFocusRef.current}
+        onClose={() => {
+          suppressDetailCloseFocusRef.current = false;
+          setDetailModalState(closeMemoryDetailModalState());
+        }}
+        onToggleExcerpt={toggleSourceExcerpt}
+        onSoftDeleteSource={handleSoftDeleteSource}
+        onOpenSpaceGrants={(spaceId) => {
+          setDetailModalState(closeMemoryDetailModalState());
+          onOpenSpaceGrants(spaceId);
+        }}
+        onVerifyItem={() => void handleVerifyItem()}
+        onTransitionToEdit={handleTransitionFromDetailToEdit}
+        onPreviewError={(detail) => setErrorBanner(t('memory.actionFailed', { detail }))}
+      />
 
       {/* 新建记忆分层弹窗（统一草稿关闭保护） */}
       {canReview && (
@@ -1794,6 +1714,11 @@ export function CurrentMemoriesTab({
           errorMessage={modalSaveError}
           isSaving={busyAction === 'append-revision'}
           shouldRestoreFocusOnClose={() => !suppressModalAutoFocusRef.current}
+          fallbackFocusSelector={
+            modalTargetItem
+              ? `[data-testid="memory-open-detail-${modalTargetItem.memoryId}"]:not([disabled]), [data-testid="memory-modal-edit-${modalTargetItem.memoryId}"]:not([disabled]), [data-testid="memory-search-input"]:not([disabled])`
+              : undefined
+          }
           onChangeDraft={setEditDraft}
           onSubmit={(draftToSubmit) => void submitModalItemRevision(draftToSubmit)}
           onClose={() => {

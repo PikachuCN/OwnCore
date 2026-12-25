@@ -82,6 +82,7 @@ export function AppShell(): React.JSX.Element {
   const [memorySnapshot, setMemorySnapshot] = useState<WorkspaceModuleOverviewSnapshot | null>(
     null,
   );
+  const [isDevSampleInstance, setIsDevSampleInstance] = useState(false);
   const pendingReqGenRef = useRef(0);
 
   // R12-01：按实时视口层级严格隔离桌面侧栏收起态与窄平板抽屉开关
@@ -116,6 +117,23 @@ export function AppShell(): React.JSX.Element {
 
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (!capabilities?.grantedCapabilities.includes('system.diagnostics.read')) {
+      setIsDevSampleInstance(false);
+      return;
+    }
+    const controller = new AbortController();
+    apiClient
+      .getDiagnostics(controller.signal)
+      .then((diag) => {
+        setIsDevSampleInstance(diag.instanceName === 'dev-workspace-demo');
+      })
+      .catch(() => {
+        setIsDevSampleInstance(false);
+      });
+    return () => controller.abort();
+  }, [capabilities]);
 
   // R12-01：监听窗口尺寸跨越 1000 / 680 断点，离开窄平板层级时立即关闭抽屉，防止宽屏或手机残留遮罩与错位
   useEffect(() => {
@@ -943,8 +961,21 @@ export function AppShell(): React.JSX.Element {
             </nav>
           </div>
 
-          {/* 顶栏右侧纯工具区：搜索、待审、中英切换、锁定退出 */}
+          {/* 顶栏右侧纯工具区：低干扰示例数据标识（仅独立开发实例）、搜索、待审、中英切换、锁定退出 */}
           <div className="oc-topbar-tools">
+            {isDevSampleInstance && (
+              <span
+                data-testid="shell-sample-data-badge"
+                className="hidden items-center rounded-full border border-oc-notice-warm-border bg-oc-notice-warm px-2.5 py-0.5 text-[11px] font-medium text-oc-notice-warm-ink tablet:inline-flex"
+                title={
+                  locale === 'zh-CN'
+                    ? '当前工作台读取独立开发实例示例数据（不影响生产数据）'
+                    : 'Isolated dev instance with pre-filled sample data'
+                }
+              >
+                {locale === 'zh-CN' ? '示例数据' : 'Sample Data'}
+              </span>
+            )}
             {canReadMemory && (
               <button
                 type="button"

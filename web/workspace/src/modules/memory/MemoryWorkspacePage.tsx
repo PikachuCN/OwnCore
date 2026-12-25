@@ -21,6 +21,11 @@ import {
   type SpaceFocusRequest,
 } from './memoryState';
 import { PendingReviewTab } from './PendingReviewTab';
+import {
+  createDefaultSpaceListQueryState,
+  type ControlledSpaceListQueryState,
+  type SpaceReturnPositionSnapshot,
+} from './spaceListModel';
 import { SpacesAndGrantsTab } from './SpacesAndGrantsTab';
 
 export default function MemoryWorkspacePage({
@@ -56,11 +61,23 @@ export default function MemoryWorkspacePage({
   const [fixtureModalOpen, setFixtureModalOpen] = useState(false);
   const [createSpaceModalNonce, setCreateSpaceModalNonce] = useState(0);
 
-  // 跨「待我确认 / 全部记忆 / 记忆空间」保持同一份受控查询、页码与选中记忆位置
+  // 跨「待我确认 / 全部记忆 / 记忆空间」保持各自的受控查询、筛选、排序、页码与返回定位快照
   const [memoryQueryState, setMemoryQueryState] = useState<ControlledMemoryQueryState>(() =>
     createDefaultMemoryQueryState(),
   );
+  const [spaceQueryState, setSpaceQueryState] = useState<ControlledSpaceListQueryState>(() =>
+    createDefaultSpaceListQueryState(),
+  );
   const [enteredCurrentFromSpaces, setEnteredCurrentFromSpaces] = useState(false);
+  const [lastEnteredFromSpaceSnapshot, setLastEnteredFromSpaceSnapshot] =
+    useState<SpaceReturnPositionSnapshot | null>(null);
+  const [pendingReturnToSpaceSnapshot, setPendingReturnToSpaceSnapshot] =
+    useState<SpaceReturnPositionSnapshot | null>(null);
+
+  // 当前会话代次内已核实的单空间记忆总数缓存（缺值不写成零；任何记忆增改、撤权或全局刷新立即清空过期计数）
+  const [verifiedSpaceCounts, setVerifiedSpaceCounts] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
 
   const sharedDataGenRef = useRef(0);
   const pendingReqGenRef = useRef(0);
@@ -77,6 +94,21 @@ export default function MemoryWorkspacePage({
 
   const handleQueryStatePatch = useCallback((patch: Partial<ControlledMemoryQueryState>) => {
     setMemoryQueryState((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleSpaceQueryPatch = useCallback((patch: Partial<ControlledSpaceListQueryState>) => {
+    setSpaceQueryState((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleVerifiedSpaceMemoryCount = useCallback((spaceId: string, count: number) => {
+    setVerifiedSpaceCounts((prev) => {
+      if (prev.get(spaceId) === count) {
+        return prev;
+      }
+      const next = new Map(prev);
+      next.set(spaceId, count);
+      return next;
+    });
   }, []);
 
   const requestSpaceFocus = useCallback((spaceId: string) => {
@@ -112,7 +144,9 @@ export default function MemoryWorkspacePage({
     try {
       const [spaceList, identityList, pendingList] = await Promise.all([
         memoryApi.listSpaces(false),
-        canManageIdentities ? apiClient.listHostIdentities().then((r) => r.identities) : Promise.resolve([]),
+        canManageIdentities
+          ? apiClient.listHostIdentities().then((r) => r.identities)
+          : Promise.resolve([]),
         canReview ? memoryApi.listProposals({ status: 'pending' }) : Promise.resolve(null),
       ]);
       if (sharedGen !== sharedDataGenRef.current) {
@@ -174,7 +208,7 @@ export default function MemoryWorkspacePage({
     }
   }, [intent, clearIntent, canManageSpaces, activeTab, navigate, requestSpaceFocus]);
 
-  // R12-02：审批、否决、队列刷新或撤权后，带代次防迟到响应更新页内与全局（左栏/顶栏/手机底栏）待审徽章
+  // R12-02：审批、否决、队列刷新或撤权后，带代次防迟到响应更新页内与全局待审徽章
   const handleRefreshPendingCount = useCallback(
     (knownCount?: number) => {
       if (!canReview) {
@@ -217,10 +251,14 @@ export default function MemoryWorkspacePage({
   );
 
   const handleOpenSpaceMemories = useCallback(
-    (spaceId: string) => {
+    (spaceId: string, scrollY = 0) => {
       setEnteredCurrentFromSpaces(true);
+      setLastEnteredFromSpaceSnapshot({ spaceId, scrollY });
       setMemoryQueryState((prev) => ({
         ...prev,
+        queryText: '',
+        lifecycleFilter: '',
+        onlyConfirmed: false,
         spaceFilter: spaceId,
         pageIndex: 0,
         selectedMemoryId: null,
@@ -230,9 +268,24 @@ export default function MemoryWorkspacePage({
     [navigate],
   );
 
+  const handleBackToSpacesList = useCallback(() => {
+    if (lastEnteredFromSpaceSnapshot) {
+      setPendingReturnToSpaceSnapshot(lastEnteredFromSpaceSnapshot);
+    }
+    setEnteredCurrentFromSpaces(false);
+    setMemoryQueryState((prev) => ({
+      ...prev,
+      spaceFilter: '',
+      pageIndex: 0,
+      selectedMemoryId: null,
+    }));
+    navigate(formatMemoryTabRoute('spaces'));
+  }, [lastEnteredFromSpaceSnapshot, navigate]);
+
   const handleGrantMutated = useCallback(
     (_spaceId: string, _principalId: string) => {
       setRevocationEpoch((prev) => prev + 1);
+      setVerifiedSpaceCounts(new Map());
       handleRefreshPendingCount();
     },
     [handleRefreshPendingCount],
@@ -240,9 +293,13 @@ export default function MemoryWorkspacePage({
 
   const handleMemoryMutated = useCallback(() => {
     setMemoryMutationEpoch((prev) => prev + 1);
+    setVerifiedSpaceCounts(new Map());
   }, []);
 
   function switchTab(next: MemoryTab): void {
+    if (next === 'spaces' && enteredCurrentFromSpaces && lastEnteredFromSpaceSnapshot) {
+      setPendingReturnToSpaceSnapshot(lastEnteredFromSpaceSnapshot);
+    }
     navigate(formatMemoryTabRoute(next));
   }
 
@@ -255,46 +312,34 @@ export default function MemoryWorkspacePage({
 
   return (
     <div className="oc-page-stack" data-testid="memory-workspace-page">
-      {/* 仅在独立合成演示实例（InstanceName = dev-workspace-demo）显眼标识，严格区分正常实例与前端夹具 */}
-      {isSyntheticDemoInstance && (
-        <div
-          role="region"
-          aria-label="Synthetic Demo Instance Notice"
-          data-testid="synthetic-demo-instance-banner"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-oc-md border border-oc-notice-warm-border bg-oc-notice-warm px-4 py-2.5 text-xs text-oc-notice-warm-ink"
-        >
-          <span>
-            <strong>
-              {isZh
-                ? '合成演示实例 · 独立演示库真实读写（未连接真实账号，不向真实助理开放）：'
-                : 'Isolated Synthetic Demo Instance (Real SQLite Read/Write, Disconnected from Real Accounts): '}
-            </strong>
-            {isZh
-              ? '当前所有查询、快改、弹窗编辑与空间授权均写入隔离目录 instances/dev-workspace-demo/。如需一键恢复初始 120 条核对基线，请运行重置脚本（重置-Workspace合成演示数据.cmd 或 dev-workspace-demo.ps1 -Reset）。'
-              : 'All edits write to isolated instances/dev-workspace-demo/. Run dev-workspace-demo.ps1 -Reset to restore the 120-item baseline.'}
-          </span>
-        </div>
-      )}
-
       <div className="oc-page-heading-row">
-        <div>
+        <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="oc-page-serif-title">{t('memory.title')}</h1>
+          {/* 低干扰示例数据标识（仅独立开发示例实例 dev-workspace-demo 显示，生产实例零显示） */}
+          {isSyntheticDemoInstance && (
+            <span
+              role="region"
+              aria-label="Sample Data Instance Notice"
+              data-testid="synthetic-demo-instance-banner"
+              className="inline-flex items-center rounded-full border border-oc-notice-warm-border bg-oc-notice-warm px-2.5 py-0.5 text-xs font-medium text-oc-notice-warm-ink"
+              title={
+                isZh
+                  ? '当前连接受保护的独立开发实例 instances/dev-workspace-demo/，所有修改真实写入本地 SQLite 且不影响正式数据。'
+                  : 'Connected to isolated dev instance instances/dev-workspace-demo/.'
+              }
+            >
+              {isZh ? '示例数据 · 独立开发实例' : 'Sample Data · Isolated Dev'}
+            </span>
+          )}
         </div>
         <div className="oc-inline-actions">
-          <button
-            type="button"
-            className="oc-btn"
-            data-testid="open-component-fixture-btn"
-            onClick={() => setFixtureModalOpen(true)}
-          >
-            {isZh ? '组件夹具演练（仅内存）' : 'Component Fixture (In-Memory)'}
-          </button>
           <button
             type="button"
             className="oc-btn"
             data-testid="memory-refresh-all-btn"
             onClick={() => {
               setSharedRefreshEpoch((n) => n + 1);
+              setVerifiedSpaceCounts(new Map());
               void loadSharedData();
             }}
           >
@@ -331,7 +376,11 @@ export default function MemoryWorkspacePage({
         <div className="oc-hero-copy">
           <h2 className="oc-hero-serif-heading">{t('memory.bannerHeading')}</h2>
           <p className="oc-hero-desc">{t('memory.bannerDesc')}</p>
-          <div className="oc-subnav oc-mt-0-subnav oc-mt-3" role="tablist" aria-label="Memory Center Sections">
+          <div
+            className="oc-subnav oc-mt-0-subnav oc-mt-3"
+            role="tablist"
+            aria-label="Memory Center Sections"
+          >
             {canReview && (
               <button
                 type="button"
@@ -410,10 +459,9 @@ export default function MemoryWorkspacePage({
           searchFocusNonce={searchFocusNonce}
           onOpenSpaceGrants={handleOpenSpaceGrants}
           onBackToSpacesList={
-            canManageSpaces && enteredCurrentFromSpaces
-              ? () => switchTab('spaces')
-              : undefined
+            canManageSpaces && enteredCurrentFromSpaces ? handleBackToSpacesList : undefined
           }
+          onVerifiedSpaceMemoryCount={handleVerifiedSpaceMemoryCount}
           onMemoryMutated={handleMemoryMutated}
         />
       )}
@@ -422,6 +470,11 @@ export default function MemoryWorkspacePage({
         <SpacesAndGrantsTab
           spaces={spaces}
           identities={identities}
+          queryState={spaceQueryState}
+          onQueryStateChange={handleSpaceQueryPatch}
+          verifiedMemoryCounts={verifiedSpaceCounts}
+          returnPositionSnapshot={pendingReturnToSpaceSnapshot}
+          onConsumeReturnPosition={() => setPendingReturnToSpaceSnapshot(null)}
           sharedRefreshEpoch={sharedRefreshEpoch}
           createSpaceModalNonce={createSpaceModalNonce}
           pendingSpaceFocus={pendingSpaceFocus}
@@ -431,6 +484,18 @@ export default function MemoryWorkspacePage({
           onGrantMutated={handleGrantMutated}
         />
       )}
+
+      {/* 研发补充：内存组件夹具演练入口移至页底辅助区，不干扰日常主操作栏 */}
+      <div className="flex items-center justify-end pt-1 text-xs text-oc-ink-muted">
+        <button
+          type="button"
+          className="cursor-pointer border-0 bg-transparent p-0 text-xs text-oc-ink-muted hover:text-oc-accent hover:underline"
+          data-testid="open-component-fixture-btn"
+          onClick={() => setFixtureModalOpen(true)}
+        >
+          {isZh ? '研发补充：组件夹具演练（仅内存）' : 'Dev Tool: Component Fixture (In-Memory)'}
+        </button>
+      </div>
 
       <MemoryFixtureSandboxModal
         open={fixtureModalOpen}

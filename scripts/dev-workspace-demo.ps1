@@ -8,6 +8,7 @@ param(
     [int]$Port = 5090,
     [switch]$Reset,
     [switch]$ResetOnly,
+    [switch]$ConfirmReset,
     [switch]$SeedAndVerifyExit,
     [switch]$Build,
     [switch]$NoBrowser,
@@ -351,7 +352,33 @@ if ($Reset -or $ResetOnly) {
     if (Test-Path -LiteralPath $instanceRoot) {
         Assert-ExistingNonEmptyDemoDirectoryOwnership "重置"
         Assert-DemoInstanceNotActive "重置" $false
-        Write-Host "=== 正在安全清空独立合成演示目录 instances/dev-workspace-demo/ ==="
+
+        $existingResetItems = @(Get-ChildItem -LiteralPath $instanceRoot -Force)
+        if (($existingResetItems.Count -gt 0) -and (-not $ConfirmReset)) {
+            $confirmToken = ""
+            if ([Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)) {
+                Write-Host ""
+                Write-Host "[确认重置] 即将清空独立开发实例 instances\dev-workspace-demo 的当前数据并恢复初始示例基线。" -ForegroundColor Yellow
+                Write-Host "请输入大写 RESET 并按回车确认（其他任意输入取消）：" -NoNewline
+                try {
+                    $confirmToken = [string]([Console]::In.ReadLine())
+                } catch {
+                    $confirmToken = ""
+                }
+            } elseif ([Console]::IsInputRedirected) {
+                try {
+                    $confirmToken = [string]([Console]::In.ReadLine())
+                } catch {
+                    $confirmToken = ""
+                }
+            }
+
+            if ($confirmToken.Trim() -cne "RESET") {
+                Fail-DemoGate "[FAIL] 拒绝重置：未收到显式确认（交互式请输入大写 RESET，非交互自动化请显式传入 -ConfirmReset），现有目录内容保持不变。"
+            }
+        }
+
+        Write-Host "=== 正在安全清空独立开发示例目录 instances/dev-workspace-demo/ ==="
         Remove-Item -LiteralPath $instanceRoot -Recurse -Force
     }
 
@@ -475,16 +502,29 @@ if ($lockAcquireFailed -or ($null -eq $activeLockStream)) {
 }
 
 try {
+    $seedStateFile = Join-Path $stateDir "demo-seed-state.json"
+    $seedCompleted = Test-Path -LiteralPath $seededMarker
+    if ((-not $seedCompleted) -and (Test-Path -LiteralPath $seedStateFile)) {
+        try {
+            $seedStateObj = ([System.IO.File]::ReadAllText($seedStateFile, $utf8NoBom)) | ConvertFrom-Json
+            if ($null -ne $seedStateObj -and ([string]$seedStateObj.status -ceq "completed")) {
+                $seedCompleted = $true
+            }
+        } catch {
+            $seedCompleted = $false
+        }
+    }
+
     $baseUrl = "http://127.0.0.1:$Port"
     Write-Host ""
     Write-Host "========================================================================"
-    Write-Host " OwnCore Workspace 独立合成演示实例（真实 SQLite 读写，零污染正式实例）"
+    Write-Host " OwnCore 开发体验工作台（默认开箱预填示例数据，独立隔离真实读写）"
     Write-Host "========================================================================"
-    Write-Host " 访问地址（仅本机回环） : $baseUrl/#/memory/current"
+    Write-Host " 访问地址（仅本机回环） : $baseUrl/"
     Write-Host " 独立隔离目录           : $instanceRoot"
     Write-Host " 本实例随机 Owner 口令  : $ownerCredential"
-    Write-Host " 标准核对表             : 初始 120 条 | 6 非空空间各 20 条 | 长短期各 60 | 搜直飞 10 / 叠加短期 0"
-    Write-Host " 安全重置命令           : powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev-workspace-demo.ps1 -Reset"
+    Write-Host " 开箱样本基线           : 120 条记忆 | 14 个空间（6×20 + 8 空跨页）| 搜直飞 10 / 短期 0"
+    Write-Host " 显式确认重置命令       : powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev-workspace-demo.ps1 -Reset"
     Write-Host "========================================================================"
     Write-Host ""
 
@@ -521,8 +561,7 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 exit $LASTEXITCODE
             }
-            [System.IO.File]::WriteAllText($seededMarker, "seeded`r`n", $utf8NoBom)
-            Write-Host "[PASS] 独立合成演示实例种子写入与 120 条对账校验通过。"
+            Write-Host "[PASS] 独立开发实例样本检查与初始化校验通过。"
             exit 0
         } finally {
             if (-not $hostProc.HasExited) {
@@ -531,40 +570,46 @@ try {
         }
     }
 
-    Start-Job -ScriptBlock {
-        param($targetUrl, $nodeSeedPath, $credPath, $markerFile, $skipBrowser)
-        $ready = $false
+    $hostProc = Start-Process -FilePath "dotnet" -ArgumentList @("`"$hostDll`"") -PassThru -NoNewWindow
+    try {
+        $healthy = $false
         for ($i = 0; $i -lt 80; $i++) {
+            if ($hostProc.HasExited) {
+                exit $hostProc.ExitCode
+            }
             try {
-                $r = Invoke-WebRequest -Uri "$targetUrl/api/system/health" -UseBasicParsing -TimeoutSec 2
+                $r = Invoke-WebRequest -Uri "$baseUrl/api/system/health" -UseBasicParsing -TimeoutSec 2
                 if ($r.StatusCode -eq 200) {
-                    $ready = $true
+                    $healthy = $true
                     break
                 }
             } catch {
             }
             Start-Sleep -Milliseconds 200
         }
-        if ($ready) {
-            if (-not (Test-Path -LiteralPath $markerFile)) {
-                & node $nodeSeedPath --base-url $targetUrl --secret-file $credPath
-                if ($LASTEXITCODE -eq 0) {
-                    $u8 = New-Object System.Text.UTF8Encoding($false)
-                    [System.IO.File]::WriteAllText($markerFile, "seeded`r`n", $u8)
-                }
-            }
-            if (-not $skipBrowser) {
-                try {
-                    Start-Process "$targetUrl/#/memory/current" | Out-Null
-                } catch {
-                }
+
+        if ($healthy -and (-not $seedCompleted)) {
+            Write-Host "=== 首次启动（或续传恢复）：正在预填工作台示例数据 ==="
+            & node $seedScript --base-url $baseUrl --secret-file $secretFile
+            if ($LASTEXITCODE -ne 0) {
+                exit $LASTEXITCODE
             }
         }
-    } -ArgumentList $baseUrl, $seedScript, $secretFile, $seededMarker, ([bool]$NoBrowser) | Out-Null
 
-    & dotnet $hostDll
-    $hostExit = $LASTEXITCODE
-    exit $hostExit
+        if ($healthy -and (-not $NoBrowser)) {
+            try {
+                Start-Process "$baseUrl/" | Out-Null
+            } catch {
+            }
+        }
+
+        $hostProc.WaitForExit()
+        exit $hostProc.ExitCode
+    } finally {
+        if (($null -ne $hostProc) -and (-not $hostProc.HasExited)) {
+            Stop-Process -Id $hostProc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
 } finally {
     if ($null -ne $activeLockStream) {
         $activeLockStream.Dispose()

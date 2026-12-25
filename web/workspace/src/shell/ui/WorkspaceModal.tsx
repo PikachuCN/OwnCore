@@ -22,6 +22,8 @@ export interface WorkspaceModalProps {
   readonly fallbackFocusSelector?: string;
   readonly testId?: string;
   readonly maxWidthClassName?: string;
+  readonly mobileFullscreen?: boolean;
+  readonly autoFocusPrimaryField?: boolean;
   readonly labels?: Partial<WorkspaceModalLabels>;
   readonly footer?: (controls: { readonly requestCancel: () => void }) => React.ReactNode;
   readonly children: React.ReactNode;
@@ -66,6 +68,8 @@ export function WorkspaceModal({
   fallbackFocusSelector,
   testId = 'workspace-modal',
   maxWidthClassName = 'max-w-xl',
+  mobileFullscreen = false,
+  autoFocusPrimaryField = true,
   labels,
   footer,
   children,
@@ -154,7 +158,7 @@ export function WorkspaceModal({
         !(targetToFocus as HTMLButtonElement).disabled &&
         typeof targetToFocus.focus === 'function'
       ) {
-        targetToFocus.focus();
+        targetToFocus.focus({ preventScroll: true });
         return;
       }
       const fallbackSel = fallbackFocusSelectorRef.current;
@@ -165,7 +169,7 @@ export function WorkspaceModal({
           document.contains(fallbackEl) &&
           !(fallbackEl as HTMLButtonElement).disabled
         ) {
-          fallbackEl.focus();
+          fallbackEl.focus({ preventScroll: true });
         }
       }
     });
@@ -186,15 +190,17 @@ export function WorkspaceModal({
       if (!root) {
         return;
       }
-      const primaryField = root.querySelector<HTMLElement>(
-        'input:not([disabled]):not([type="checkbox"]):not([type="radio"]), textarea:not([disabled]), select:not([disabled])',
-      );
-      if (primaryField) {
-        primaryField.focus();
-        return;
+      if (autoFocusPrimaryField) {
+        const primaryField = root.querySelector<HTMLElement>(
+          'input:not([disabled]):not([type="checkbox"]):not([type="radio"]), textarea:not([disabled]), select:not([disabled])',
+        );
+        if (primaryField) {
+          primaryField.focus();
+          return;
+        }
       }
       const focusables = getFocusableElements(root);
-      focusables[0]?.focus();
+      focusables[0]?.focus({ preventScroll: true });
     });
 
     return () => {
@@ -289,7 +295,11 @@ export function WorkspaceModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/30 p-3 tablet:items-center tablet:p-6"
+      className={
+        mobileFullscreen
+          ? 'fixed inset-0 z-[60] flex items-stretch justify-center overflow-y-auto bg-black/30 p-0 tablet:items-center tablet:p-6'
+          : 'fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto bg-black/30 p-3 tablet:items-center tablet:p-6'
+      }
       data-testid={`${testId}-backdrop`}
       onClick={() => attemptClose('backdrop')}
     >
@@ -299,7 +309,11 @@ export function WorkspaceModal({
         aria-modal="true"
         aria-labelledby={titleId}
         data-testid={testId}
-        className={`my-auto flex w-full ${maxWidthClassName} max-h-[calc(100vh-1.5rem)] flex-col overflow-hidden rounded-oc-xl border border-oc-border bg-oc-surface shadow-oc-drawer tablet:max-h-[calc(100vh-3rem)]`}
+        className={
+          mobileFullscreen
+            ? `flex w-full ${maxWidthClassName} h-[100dvh] max-h-[100dvh] flex-col overflow-hidden rounded-none border-0 bg-oc-surface shadow-oc-drawer tablet:my-auto tablet:h-auto tablet:max-h-[calc(100vh-3rem)] tablet:rounded-oc-xl tablet:border tablet:border-oc-border`
+            : `my-auto flex w-full ${maxWidthClassName} max-h-[calc(100vh-1.5rem)] flex-col overflow-hidden rounded-oc-xl border border-oc-border bg-oc-surface shadow-oc-drawer tablet:max-h-[calc(100vh-3rem)]`
+        }
         onClick={(e) => e.stopPropagation()}
         onCompositionStart={() => {
           imeComposingRef.current = true;

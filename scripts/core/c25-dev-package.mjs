@@ -149,9 +149,8 @@ export async function packageC25DevExperience({
 
     const rootWrappers = [
       '启动-C2.5开发体验.cmd',
-      '运行-C2.5双Agent演练.cmd',
-      '启动-Workspace合成演示体验.cmd',
       '重置-Workspace合成演示数据.cmd',
+      '运行-C2.5双Agent演练.cmd',
     ];
     for (const cmdName of rootWrappers) {
       const src = path.join(repoRoot, 'scripts', cmdName);
@@ -214,9 +213,11 @@ export async function packageC25DevExperience({
       archiveFile: zipFileName,
       archiveSizeBytes: zipSizeBytes,
       archiveSha256: zipSha256,
+      defaultStartupEntry: '启动-C2.5开发体验.cmd',
       securityBoundaries: {
         loopbackOnly: true,
-        isolatedInstanceDirectory: 'instances/dev-c25/',
+        isolatedInstanceDirectory: 'instances/dev-workspace-demo/',
+        productionDefaultAutoSeed: false,
         randomOwnerCredentialFileEnv: 'OWNCORE_OWNER_CREDENTIAL_FILE',
         zeroCliTokenArgs: true,
         zeroProductionMockBypass: true,
