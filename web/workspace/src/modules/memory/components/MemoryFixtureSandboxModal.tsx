@@ -1,8 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import type { MemoryLifecycle } from '../../../shell/contracts';
 import { useI18n } from '../../../shell/i18n';
 import {
   applyControlledListQuery,
+  createInlineEditSession,
+  evaluateInlineTransitionAttempt,
+  isInlineEditSessionDirty,
+  updateInlineEditDraft,
+  type InlineEditSessionState,
+  type InlineTransitionReason,
   type SortDirection,
 } from '../../../shell/ui/dataListModel';
 import {
@@ -16,6 +22,7 @@ import {
 import { ThumbnailCell } from '../../../shell/ui/ThumbnailCell';
 import {
   WorkspaceDataList,
+  type WorkspaceExternalInlineDiscardRequest,
   type WorkspaceListColumn,
 } from '../../../shell/ui/WorkspaceDataList';
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
@@ -62,10 +69,59 @@ export function MemoryFixtureSandboxModal({
   const [memSortDir, setMemSortDir] = useState<SortDirection>('desc');
   const [memPage, setMemPage] = useState(0);
   const [memPageSize, setMemPageSize] = useState(10);
-  const [memInlineRowKey, setMemInlineRowKey] = useState<string | null>(null);
-  const [memInlineInitial, setMemInlineInitial] = useState('');
-  const [memInlineDraft, setMemInlineDraft] = useState('');
+  const [memInlineSession, setMemInlineSession] = useState<InlineEditSessionState | null>(null);
+  const memInlineSessionRef = useRef<InlineEditSessionState | null>(null);
+  memInlineSessionRef.current = memInlineSession;
+  const memInlineEpochRef = useRef(0);
+  const memDiscardNonceRef = useRef(0);
+  const [memExternalDiscardReq, setMemExternalDiscardReq] =
+    useState<WorkspaceExternalInlineDiscardRequest | null>(null);
   const [recoveredThumbIds, setRecoveredThumbIds] = useState<Readonly<Record<string, boolean>>>({});
+
+  const memInlineRowKey = memInlineSession?.rowKey ?? null;
+  const memInlineInitial = memInlineSession?.initialText ?? '';
+  const memInlineDraft = memInlineSession?.draftText ?? '';
+
+  const runGuardedFixtureTransition = (
+    reason: InlineTransitionReason,
+    executeAfterClear: () => void,
+    targetRowKey: string | null = null,
+  ) => {
+    const cur = memInlineSessionRef.current;
+    const decision = evaluateInlineTransitionAttempt({
+      activeRowKey: cur?.rowKey ?? null,
+      targetRowKey,
+      isDirty: isInlineEditSessionDirty(cur),
+      isSaving: Boolean(cur?.isSaving),
+      reason,
+    });
+    if (
+      decision.action === 'ignore_ime_composing' ||
+      decision.action === 'block_while_saving' ||
+      decision.action === 'noop_same_row'
+    ) {
+      return;
+    }
+    if (decision.action === 'confirm_discard_required') {
+      memDiscardNonceRef.current += 1;
+      setMemExternalDiscardReq({
+        nonce: memDiscardNonceRef.current,
+        onConfirmDiscard: () => {
+          setMemExternalDiscardReq(null);
+          executeAfterClear();
+        },
+        onKeepEditing: () => {
+          setMemExternalDiscardReq(null);
+        },
+      });
+      return;
+    }
+    setMemExternalDiscardReq(null);
+    if (cur) {
+      setMemInlineSession(null);
+    }
+    executeAfterClear();
+  };
 
   // --- 夹具 B 状态（第二种非记忆记录，仅内存） ---
   const [catRecords, setCatRecords] = useState<readonly SyntheticCatalogRecord[]>(() =>
@@ -87,8 +143,8 @@ export function MemoryFixtureSandboxModal({
     setMemSortDir('desc');
     setMemPage(0);
     setMemPageSize(10);
-    setMemInlineRowKey(null);
-    setMemInlineDraft('');
+    setMemInlineSession(null);
+    setMemExternalDiscardReq(null);
     setRecoveredThumbIds({});
 
     setCatRecords(createInitialSyntheticCatalogRecords());
@@ -202,9 +258,20 @@ export function MemoryFixtureSandboxModal({
           data-testid={`fixture-mem-quick-edit-${item.memoryId}`}
           onClick={(e) => {
             e.stopPropagation();
-            setMemInlineRowKey(item.memoryId);
-            setMemInlineInitial(item.statement);
-            setMemInlineDraft(item.statement);
+            runGuardedFixtureTransition(
+              'switch_inline_row',
+              () => {
+                const nextSess = createInlineEditSession(
+                  memInlineEpochRef.current,
+                  item.memoryId,
+                  item.statement,
+                  item.revision,
+                );
+                memInlineEpochRef.current = nextSess.sessionEpoch;
+                setMemInlineSession(nextSess);
+              },
+              item.memoryId,
+            );
           }}
         >
           {isZh ? '快改（仅内存）' : 'Quick Edit'}
@@ -310,8 +377,7 @@ export function MemoryFixtureSandboxModal({
     },
   ];
 
-  const isInlineDirty =
-    memInlineRowKey !== null && memInlineDraft.trim() !== memInlineInitial.trim();
+  const isInlineDirty = isInlineEditSessionDirty(memInlineSession);
 
   return (
     <WorkspaceModal
@@ -341,7 +407,7 @@ export function MemoryFixtureSandboxModal({
             type="button"
             className="oc-btn"
             data-testid="fixture-reset-btn"
-            onClick={resetAllFixtures}
+            onClick={() => runGuardedFixtureTransition('change_filter', resetAllFixtures)}
           >
             {isZh ? '重置夹具数据' : 'Reset Fixture'}
           </button>
@@ -353,7 +419,9 @@ export function MemoryFixtureSandboxModal({
             type="button"
             data-testid="fixture-switch-memory-btn"
             className={datasetMode === 'memory_fixture' ? 'oc-btn oc-btn-primary' : 'oc-btn'}
-            onClick={() => setDatasetMode('memory_fixture')}
+            onClick={() =>
+              runGuardedFixtureTransition('change_filter', () => setDatasetMode('memory_fixture'))
+            }
           >
             {isZh ? '数据源 1：120 条合成记忆（完整四列排序 + 缩略图）' : 'Dataset 1: 120 Synthetic Memories'}
           </button>
@@ -361,7 +429,9 @@ export function MemoryFixtureSandboxModal({
             type="button"
             data-testid="fixture-switch-catalog-btn"
             className={datasetMode === 'second_catalog' ? 'oc-btn oc-btn-primary' : 'oc-btn'}
-            onClick={() => setDatasetMode('second_catalog')}
+            onClick={() =>
+              runGuardedFixtureTransition('change_filter', () => setDatasetMode('second_catalog'))
+            }
           >
             {isZh ? '数据源 2：非记忆整理摘记样表（换列 + 单格故障重试）' : 'Dataset 2: Non-Memory Reading Cards'}
           </button>
@@ -457,7 +527,11 @@ export function MemoryFixtureSandboxModal({
                 draftText: memInlineDraft,
                 isSaving: false,
                 errorMessage: null,
-                onChangeDraft: setMemInlineDraft,
+                externalDiscardRequest: memExternalDiscardReq,
+                onChangeDraft: (nextText) =>
+                  setMemInlineSession((prev) =>
+                    prev ? updateInlineEditDraft(prev, nextText) : null,
+                  ),
                 onSave: () => {
                   if (!memInlineRowKey || !memInlineDraft.trim()) {
                     return;
@@ -471,11 +545,12 @@ export function MemoryFixtureSandboxModal({
                         : it,
                     ),
                   }));
-                  setMemInlineRowKey(null);
+                  setMemInlineSession(null);
+                  setMemExternalDiscardReq(null);
                 },
                 onCancelConfirmed: () => {
-                  setMemInlineRowKey(null);
-                  setMemInlineDraft('');
+                  setMemInlineSession(null);
+                  setMemExternalDiscardReq(null);
                 },
               }}
               labels={{

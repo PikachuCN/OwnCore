@@ -371,6 +371,9 @@ async function launchCdpBrowser(browserBin, userDataDir) {
     const diag = await evaluate(`(() => ({
       hash: window.location.hash,
       totalText: document.querySelector('[data-testid="memory-list-total-count"]')?.textContent || '',
+      inlineInputId: document.querySelector('[data-testid^="memory-list-inline-input-"]')?.getAttribute('data-testid') || '',
+      inlineInputVal: document.querySelector('[data-testid^="memory-list-inline-input-"]')?.value || '',
+      discardBar: Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]')),
       inlineErr: document.querySelector('[data-testid^="memory-list-inline-error-"]')?.textContent || '',
       statusText: document.querySelector('[role="status"]')?.textContent || '',
       alertText: Array.from(document.querySelectorAll('[role="alert"]')).map(x => x.textContent).join(' | '),
@@ -469,6 +472,180 @@ await test('Tailwind CSS 构建门禁：锁定精确版本、零运行时 CDN、
 await test('通用列表纯模型、非记忆第二种记录、缩略图安全校验与空间四用途状态机单元测试全通', () => {
   const res = runCommand(process.execPath, [unitTestPath], { cwd: repoRoot });
   assert.equal(res.status, 0, res.stderr || res.stdout);
+});
+
+// --- 2.5 R13-03 演示目录归属检查与独立临时合成树正反实测 ---
+function copyDirSync(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, ent.name);
+    const d = path.join(dst, ent.name);
+    if (ent.isDirectory()) copyDirSync(s, d);
+    else if (ent.isFile()) fs.copyFileSync(s, d);
+  }
+}
+
+await test('R13-03 演示目录归属门禁：禁止启动自动接管无标记/错误标记非空目录、活动锁互斥与独立临时目录正反验证', async () => {
+  const demoPsPath = path.join(repoRoot, 'scripts', 'dev-workspace-demo.ps1');
+  const psRawBytes = fs.readFileSync(demoPsPath);
+  const psText = new TextDecoder('gbk').decode(psRawBytes);
+  assert.ok(psText.includes('Assert-DemoPathBoundary'), '演示脚本必须包含路径边界与重解析点校验');
+  assert.ok(
+    psText.includes('Assert-ExistingNonEmptyDemoDirectoryOwnership "重置"') &&
+      psText.includes('Assert-ExistingNonEmptyDemoDirectoryOwnership "启动"'),
+    '演示脚本必须在重置与普通启动写入前均核验非空目录归属标记',
+  );
+  assert.ok(
+    psText.includes('$actualMarker -cne $expectedMarkerContent'),
+    '演示脚本必须严格比对归属标记精确内容而非仅查文件存在',
+  );
+  assert.ok(
+    psText.includes('Assert-DemoInstanceNotActive'),
+    '演示脚本必须在启动与重置前校验活动实例互斥锁与端口',
+  );
+
+  if (
+    process.platform === 'win32' &&
+    fs.existsSync(hostDllPath) &&
+    fs.existsSync(path.join(webDistDir, 'index.html'))
+  ) {
+    const tempPkgRoot = createMarkedTempDir(testTempBase, 'task0013-r1303-pkg');
+    try {
+      const hostBuildDir = path.dirname(hostDllPath);
+      copyDirSync(hostBuildDir, path.join(tempPkgRoot, 'host'));
+      copyDirSync(webDistDir, path.join(tempPkgRoot, 'host', 'wwwroot'));
+      fs.mkdirSync(path.join(tempPkgRoot, 'scripts', 'core'), { recursive: true });
+      fs.copyFileSync(demoPsPath, path.join(tempPkgRoot, 'scripts', 'dev-workspace-demo.ps1'));
+      fs.copyFileSync(seedScriptPath, path.join(tempPkgRoot, 'scripts', 'core', 'workspace-synthetic-demo-seed.mjs'));
+
+      const tempDemoScript = path.join(tempPkgRoot, 'scripts', 'dev-workspace-demo.ps1');
+      const demoDir = path.join(tempPkgRoot, 'instances', 'dev-workspace-demo');
+      const demoMarker = path.join(demoDir, '.owncore-dev-workspace-demo-marker');
+      const adjacentDir = path.join(tempPkgRoot, 'instances', 'dev-c25');
+      const adjacentSentinel = path.join(adjacentDir, 'adjacent-c25-sentinel.txt');
+      fs.mkdirSync(adjacentDir, { recursive: true });
+      fs.writeFileSync(adjacentSentinel, 'ADJACENT-INSTANCE-MUST-STAY-UNTOUCHED\n', 'utf8');
+
+      const runDemoPs = (extraArgs) =>
+        spawnSync(
+          'powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', tempDemoScript, ...extraArgs],
+          { cwd: tempPkgRoot, encoding: 'utf8', timeout: 90_000 },
+        );
+
+      // 1) 反例 A：已存在的无标记非空目录（含哨兵文件）-> 普通启动必须拒绝且零写入补标记，紧接执行重置同样拒绝且哨兵原样保留！
+      fs.mkdirSync(demoDir, { recursive: true });
+      const sentinelFile = path.join(demoDir, 'preexisting-user-note.txt');
+      const sentinelPayload = 'PREEXISTING-UNMARKED-USER-FILE-DO-NOT-DELETE\r\n';
+      fs.writeFileSync(sentinelFile, sentinelPayload, 'utf8');
+
+      const p1 = await findFreePort();
+      const startUnmarked = runDemoPs(['-Port', String(p1), '-NoBrowser', '-SeedAndVerifyExit']);
+      assert.notEqual(startUnmarked.status, 0, '无标记非空目录执行普通启动必须拒绝并返回非零退出码');
+      assert.equal(fs.existsSync(demoMarker), false, '普通启动拒绝时严禁在无标记非空目录中补写归属标记');
+      assert.equal(fs.existsSync(path.join(demoDir, 'owncore.json')), false, '普通启动拒绝时严禁写入配置文件');
+      assert.deepEqual(fs.readdirSync(demoDir), ['preexisting-user-note.txt'], '无标记非空目录文件列表必须分毫未变');
+      assert.equal(fs.readFileSync(sentinelFile, 'utf8'), sentinelPayload, '哨兵文件内容必须原样保留');
+
+      const resetAfterFailedStart = runDemoPs(['-ResetOnly']);
+      assert.notEqual(resetAfterFailedStart.status, 0, '先启动后重置链路面对无标记非空目录必须继续拒绝删除');
+      const resetStartUnmarked = runDemoPs(['-Port', String(p1), '-Reset', '-NoBrowser', '-SeedAndVerifyExit']);
+      assert.notEqual(resetStartUnmarked.status, 0, '-Reset 启动面对无标记非空目录必须拒绝删除');
+      assert.equal(fs.readFileSync(sentinelFile, 'utf8'), sentinelPayload, '先启动后重置全过程不得误删原有哨兵文件');
+
+      // 2) 反例 B：存在同名标记文件但内容错误/不属于本演示实例 -> 普通启动与重置均拒绝且原样保留
+      fs.writeFileSync(demoMarker, 'foreign-or-wrong-marker-content\r\n', 'utf8');
+      const startWrongMarker = runDemoPs(['-Port', String(p1), '-NoBrowser', '-SeedAndVerifyExit']);
+      assert.notEqual(startWrongMarker.status, 0, '错误标记内容目录启动必须拒绝');
+      const resetWrongMarker = runDemoPs(['-ResetOnly']);
+      assert.notEqual(resetWrongMarker.status, 0, '错误标记内容目录重置必须拒绝');
+      assert.equal(fs.readFileSync(sentinelFile, 'utf8'), sentinelPayload, '错误标记拒绝后原有哨兵文件必须完好');
+      assert.equal(fs.readFileSync(demoMarker, 'utf8'), 'foreign-or-wrong-marker-content\r\n');
+
+      // 3) 正例 C：清空为确认空目录后，正常独立初始化 120 条演示数据，随后测试活动实例锁拦截，停机后重置恢复 120 条且相邻目录不变
+      fs.rmSync(demoDir, { recursive: true, force: true });
+      fs.mkdirSync(demoDir, { recursive: true }); // 空目录允许初始化
+      const p2 = await findFreePort();
+      const validInit = runDemoPs(['-Port', String(p2), '-NoBrowser', '-SeedAndVerifyExit']);
+      assert.equal(
+        validInit.status,
+        0,
+        `空目录正常初始化应成功退出 0，实际=${validInit.status}\n${validInit.stderr}\n${validInit.stdout}`,
+      );
+      assert.equal(
+        fs.readFileSync(demoMarker, 'utf8').trim(),
+        'owncore-workspace-isolated-synthetic-demo-instance',
+      );
+      assert.equal(fs.existsSync(path.join(demoDir, 'data', 'memory', 'memory.db')), true);
+
+      // 模拟活动实例持有独占锁期间发起重置：必须拒绝删除
+      const lockPath = path.join(demoDir, 'state', 'demo-host.lock');
+      const lockHolder = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          `$s = [System.IO.FileStream]::new(${JSON.stringify(lockPath)}, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None); Write-Output 'LOCKED'; [Console]::In.ReadLine() | Out-Null; $s.Dispose()`,
+        ],
+        { stdio: ['pipe', 'pipe', 'pipe'] },
+      );
+      try {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Lock holder startup timeout')), 10_000);
+          lockHolder.stdout.on('data', (chunk) => {
+            if (String(chunk).includes('LOCKED')) {
+              clearTimeout(timer);
+              resolve();
+            }
+          });
+        });
+
+        const resetWhileActive = runDemoPs(['-ResetOnly']);
+        assert.notEqual(resetWhileActive.status, 0, '活动实例持有独占锁期间必须拒绝重置');
+        assert.equal(fs.existsSync(path.join(demoDir, 'data', 'memory', 'memory.db')), true, '活动实例拒绝重置后数据库不得受损');
+      } finally {
+        try {
+          lockHolder.stdin.write('exit\n');
+          lockHolder.stdin.end();
+        } catch {
+          // ignore
+        }
+        await new Promise((resolve) => {
+          const t = setTimeout(() => {
+            try {
+              lockHolder.kill();
+            } catch {
+              // ignore
+            }
+            resolve();
+          }, 3000);
+          lockHolder.once('exit', () => {
+            clearTimeout(t);
+            resolve();
+          });
+        });
+      }
+
+      // 停机释放锁后，-Reset 安全清空并重新恢复 120 条基线，相邻 instances/dev-c25 分毫未动
+      const p3 = await findFreePort();
+      const validResetRecover = runDemoPs(['-Port', String(p3), '-Reset', '-NoBrowser', '-SeedAndVerifyExit']);
+      assert.equal(
+        validResetRecover.status,
+        0,
+        `停机后合法标记目录重置并恢复 120 条应成功，实际=${validResetRecover.status}\n${validResetRecover.stderr}`,
+      );
+      assert.equal(fs.existsSync(path.join(demoDir, 'data', 'memory', 'memory.db')), true);
+      assert.equal(
+        fs.readFileSync(adjacentSentinel, 'utf8'),
+        'ADJACENT-INSTANCE-MUST-STAY-UNTOUCHED\n',
+        '重置演示目录不得影响相邻 instances/dev-c25 目录中的任何文件',
+      );
+    } finally {
+      safeRemoveMarkedTempDir(testTempBase, tempPkgRoot);
+    }
+  }
 });
 
 // --- 3. 真实 OwnCore.Host 独立合成演示实例 + 真实浏览器 E2E 全景验收 ---
@@ -1016,6 +1193,218 @@ if (!browserBin) {
         `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-modal-edit-${locatedId}`)}`,
         'focus transitioned cleanly to located row edit button without dropping to body',
       );
+    });
+
+    await test('真实浏览器：R13-02 行内快改跨记录切换（A↔B 快改/弹窗编辑/筛选切换）统一草稿保护与慢响应保存异步状态隔离（读回零串写）', async () => {
+      await browser.clickTestId('memory-reset-filters');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120')`,
+        'reset back to 120 items before R13-02',
+      );
+      await browser.setInputValue('memory-search-input', '直飞');
+      await browser.clickTestId('memory-search-submit');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && !document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120') && document.querySelectorAll('[data-testid^="memory-quick-edit-"]:not([disabled])').length >= 2`,
+        'filtered 直飞 list settled with at least two quick-editable rows',
+      );
+
+      const pair = await browser.evaluate(`(() => {
+        const btns = Array.from(document.querySelectorAll('[data-testid^="memory-quick-edit-"]:not([disabled])')).slice(0, 2);
+        return btns.map((b) => {
+          const id = (b.getAttribute('data-testid') || '').replace('memory-quick-edit-', '');
+          const row = document.querySelector('[data-testid="memory-row-' + id + '"]');
+          const stmtEl = row?.querySelector('.break-words');
+          return { id, origText: (stmtEl?.textContent || '').trim() };
+        });
+      })()`);
+      assert.equal(pair.length, 2, '应能取到前两条可快改记录 A 与 B');
+      const [rowA, rowB] = pair;
+      assert.notEqual(rowA.id, rowB.id);
+
+      // 1) A 快改输入“未保存的改动甲” -> 点 B 快改、点 B 完整编辑、尝试改筛选，全部弹出放弃确认且绝不静默丢失草稿！
+      await browser.clickTestId(`memory-quick-edit-${rowA.id}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${rowA.id}"]'))`,
+        'row A inline input opened',
+      );
+      await browser.setInputValue(`memory-list-inline-input-${rowA.id}`, '未保存的改动甲');
+
+      // 1a) 点 B 快改 -> 拦截并显示放弃提示，点「继续修改」保留 A 草稿并归还输入框焦点
+      await browser.clickTestId(`memory-quick-edit-${rowB.id}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
+        'cross-row quick-edit A -> B guarded by discard bar',
+      );
+      const bOpenedDuringBlock = await browser.evaluate(
+        `((bId) => Boolean(document.querySelector('[data-testid="memory-list-inline-input-' + bId + '"]')))(${JSON.stringify(rowB.id)})`,
+      );
+      assert.equal(bOpenedDuringBlock, false, '未确认放弃 A 草稿前严禁打开 B 行编辑器');
+      await browser.clickTestId('memory-list-inline-keep-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-list-inline-discard-bar"]') && document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-list-inline-input-${rowA.id}`)}`,
+        'keep editing preserved A draft and returned focus to A inline input',
+      );
+      const aDraftAfterKeep1 = await browser.evaluate(
+        `((aId) => document.querySelector('[data-testid="memory-list-inline-input-' + aId + '"]')?.value || '')(${JSON.stringify(rowA.id)})`,
+      );
+      assert.equal(aDraftAfterKeep1, '未保存的改动甲', '选择继续修改后 A 未保存草稿必须原样保留');
+
+      // 1b) 点 B 完整编辑弹窗 -> 同样拦截，弹窗不开，点「继续修改」保留 A 草稿
+      await browser.clickTestId(`memory-modal-edit-${rowB.id}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
+        'inline A -> modal B guarded by discard bar',
+      );
+      const modalOpenedDuringBlock = await browser.evaluate(
+        `(() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]')))()`,
+      );
+      assert.equal(modalOpenedDuringBlock, false, '未确认放弃 A 快改草稿前严禁打开 B 完整编辑弹窗');
+      await browser.clickTestId('memory-list-inline-keep-btn');
+
+      // 1c) 尝试切换长短期筛选 -> 同样拦截，受控下拉维持原值，A 草稿不丢
+      await browser.setInputValue('memory-lifecycle-filter', 'short_term');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
+        'inline A -> lifecycle filter change guarded by discard bar',
+      );
+      const keptLifecycleVal = await browser.evaluate(
+        `(() => document.querySelector('[data-testid="memory-lifecycle-filter"]')?.value || '')()`,
+      );
+      assert.equal(keptLifecycleVal, '', '未确认放弃前筛选条件不得提前变更');
+      await browser.clickTestId('memory-list-inline-keep-btn');
+
+      // 1d) 再次点 B 快改并显式选择「放弃修改」 -> A 恢复原文并平稳切入 B 快改
+      await browser.clickTestId(`memory-quick-edit-${rowB.id}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
+        'discard bar shown before explicit A -> B switch',
+      );
+      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${rowB.id}"]')) && !document.querySelector('[data-testid="memory-list-inline-input-${rowA.id}"]')`,
+        'explicit discard closed A and opened B inline editor',
+      );
+
+      // 2) 反向 B -> A 快改拦截 + B -> A 完整编辑弹窗显式放弃切换
+      await browser.setInputValue(`memory-list-inline-input-${rowB.id}`, '未保存的改动乙');
+      await browser.clickTestId(`memory-quick-edit-${rowA.id}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
+        'reverse B -> A quick-edit guarded by discard bar',
+      );
+      await browser.clickTestId('memory-list-inline-keep-btn');
+      const bDraftAfterKeep = await browser.evaluate(
+        `((bId) => document.querySelector('[data-testid="memory-list-inline-input-' + bId + '"]')?.value || '')(${JSON.stringify(rowB.id)})`,
+      );
+      assert.equal(bDraftAfterKeep, '未保存的改动乙', '反向 B -> A 选择继续修改后 B 草稿必须保留');
+
+      await browser.clickTestId(`memory-modal-edit-${rowA.id}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
+        'reverse B inline -> A modal guarded by discard bar',
+      );
+      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]')) && !document.querySelector('[data-testid="memory-list-inline-input-${rowB.id}"]')`,
+        'explicit discard on B opened A full edit modal',
+      );
+      const modalAStmt = await browser.evaluate(
+        `(() => document.querySelector('[data-testid="item-edit-statement"]')?.value || '')()`,
+      );
+      assert.equal(modalAStmt, rowA.origText, 'A 弹窗打开时必须显示 A 自身未污染的服务端原文');
+      await browser.clickTestId('memory-edit-modal-close-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-edit-modal"]')`, 'modal A closed');
+
+      // 3) 单次暂缓 A 的真实 revisions 201 成功响应交给页面：验证保存中禁止切换 B、绝不把禁用的 B 混入，释放后 A 读回更新且 B 原文零串写
+      const delayedSaveTextA = '跨城出差优先选直飞早班次 · R13-02 慢响应隔离不串写核验';
+      await browser.evaluate(`((aId) => {
+        const orig = window.fetch.bind(window);
+        window.__origFetchR1302 = orig;
+        window.__revA201Held = false;
+        let holdOnce = true;
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          const method = (init && init.method) || 'GET';
+          if (holdOnce && method === 'POST' && url.includes('/api/memory/items/' + aId + '/revisions')) {
+            holdOnce = false;
+            const realRes = await orig(input, init);
+            window.__revA201Status = realRes.status;
+            window.__revA201Held = true;
+            await new Promise((resolve) => {
+              window.__releaseRevA201 = resolve;
+            });
+            return realRes;
+          }
+          return orig(input, init);
+        };
+      })(${JSON.stringify(rowA.id)})`);
+
+      await browser.clickTestId(`memory-quick-edit-${rowA.id}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${rowA.id}"]'))`,
+        'row A reopened for delayed save check',
+      );
+      await browser.setInputValue(`memory-list-inline-input-${rowA.id}`, delayedSaveTextA);
+      await browser.clickTestId(`memory-list-inline-save-${rowA.id}`);
+
+      await browser.waitFor(`() => window.__revA201Held === true`, 'real 201 response received and held at gate');
+      const whileHeldSnap = await browser.evaluate(`((aId, bId) => {
+        const bQuick = document.querySelector('[data-testid="memory-quick-edit-' + bId + '"]');
+        const bModal = document.querySelector('[data-testid="memory-modal-edit-' + bId + '"]');
+        const bQuickDisabled = Boolean(bQuick?.disabled);
+        const bModalDisabled = Boolean(bModal?.disabled);
+        // 即使强行触发 click，也不得切入 B 行或打开弹窗
+        bQuick?.click();
+        bModal?.click();
+        return {
+          revStatus: window.__revA201Status,
+          aInputDisabled: Boolean(document.querySelector('[data-testid="memory-list-inline-input-' + aId + '"]')?.disabled),
+          aInputVal: document.querySelector('[data-testid="memory-list-inline-input-' + aId + '"]')?.value || '',
+          bQuickDisabled,
+          bModalDisabled,
+          bInputExists: Boolean(document.querySelector('[data-testid="memory-list-inline-input-' + bId + '"]')),
+          modalExists: Boolean(document.querySelector('[data-testid="memory-edit-modal"]')),
+        };
+      })(${JSON.stringify(rowA.id)}, ${JSON.stringify(rowB.id)})`);
+
+      assert.equal(whileHeldSnap.revStatus, 201, 'A 的真实服务端追加修订应已返回 201');
+      assert.equal(whileHeldSnap.aInputDisabled, true, 'A 保存挂起期间输入框必须锁定禁用');
+      assert.equal(whileHeldSnap.aInputVal, delayedSaveTextA, 'A 保存挂起期间应保持 A 自身待保存文本');
+      assert.equal(whileHeldSnap.bQuickDisabled, true, 'A 保存进行中必须禁用 B 的快改入口防止跨行状态干扰');
+      assert.equal(whileHeldSnap.bModalDisabled, true, 'A 保存进行中必须禁用 B 的完整编辑入口');
+      assert.equal(whileHeldSnap.bInputExists, false, 'A 保存挂起期间点 B 严禁打开被禁用的 B 行输入框');
+      assert.equal(whileHeldSnap.modalExists, false, 'A 保存挂起期间点 B 严禁打开完整编辑弹窗');
+
+      await browser.evaluate(`(() => {
+        if (typeof window.__releaseRevA201 === 'function') window.__releaseRevA201();
+        if (window.__origFetchR1302) {
+          window.fetch = window.__origFetchR1302;
+          delete window.__origFetchR1302;
+        }
+      })()`);
+
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-list-inline-input-${rowA.id}"]') && Boolean(document.querySelector('[data-testid="memory-status-banner"]'))`,
+        'delayed A save settled cleanly',
+      );
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-quick-edit-${rowA.id}`)}`,
+        'focus returned to A quick-edit button after delayed save',
+      );
+
+      // 服务端真实读回：A 更新为新正文，B 严格保持原正文零串写
+      const verifyRecall = await ownerApi.request('POST', '/api/memory/recall', {
+        query: '直飞',
+        limit: 20,
+        offset: 0,
+      });
+      assert.equal(verifyRecall.status, 200);
+      const serverA = verifyRecall.json.items.find((x) => x.memoryId === rowA.id);
+      const serverB = verifyRecall.json.items.find((x) => x.memoryId === rowB.id);
+      assert.ok(serverA, '服务端召回结果应包含 A');
+      assert.ok(serverB, '服务端召回结果应包含 B');
+      assert.equal(serverA.statement, delayedSaveTextA, 'A 服务端落库正文应精确等于本次快改内容');
+      assert.equal(serverB.statement, rowB.origText, 'B 服务端正文必须分毫不差保持原文（零串写）');
     });
 
     await test('真实浏览器：MEM-06 四用途空间创建说明（零“显式 Deny”）与分步授权部分成功诚实恢复（重试不重复建空间）', async () => {

@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { registerRouteNavigationBlocker, useHashRoute } from '../hashRouter';
 import { CellErrorBoundary } from './CellErrorBoundary';
 import {
-  evaluateCloseAttempt,
   evaluateInlineKeyDown,
+  evaluateInlineTransitionAttempt,
   type SortDirection,
   type WorkspaceSortOption,
 } from './dataListModel';
@@ -24,6 +24,20 @@ export interface WorkspaceListColumn<TItem> {
   readonly renderCell: (item: TItem, context: WorkspaceListCellContext) => React.ReactNode;
 }
 
+export interface WorkspaceExternalInlineDiscardRequest {
+  readonly nonce: number;
+  readonly onConfirmDiscard: () => void;
+  readonly onKeepEditing?: () => void;
+}
+
+export type WorkspaceInlineCancelReason =
+  | 'cancel'
+  | 'page'
+  | 'pageSize'
+  | 'sort'
+  | 'route'
+  | 'external';
+
 export interface WorkspaceInlineEditController {
   readonly activeRowKey: string | null;
   readonly initialText: string;
@@ -31,9 +45,10 @@ export interface WorkspaceInlineEditController {
   readonly isSaving: boolean;
   readonly errorMessage: string | null;
   readonly placeholder?: string;
+  readonly externalDiscardRequest?: WorkspaceExternalInlineDiscardRequest | null;
   readonly onChangeDraft: (nextText: string) => void;
   readonly onSave: () => void;
-  readonly onCancelConfirmed: (reason?: 'cancel' | 'page' | 'pageSize' | 'route') => void;
+  readonly onCancelConfirmed: (reason?: WorkspaceInlineCancelReason) => void;
 }
 
 export interface WorkspaceDataListLabels {
@@ -133,19 +148,28 @@ export function WorkspaceDataList<TItem>({
   const imeComposingRef = useRef(false);
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
 
+  const inlineKeepBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastHandledExternalDiscardNonceRef = useRef(0);
+
   const [inlineDiscardPrompt, setInlineDiscardPrompt] = useState<{
     readonly pendingAction:
       | { readonly kind: 'cancel' }
       | { readonly kind: 'page'; readonly nextPage: number }
       | { readonly kind: 'pageSize'; readonly nextSize: number }
-      | { readonly kind: 'route'; readonly nextRoute: string };
+      | { readonly kind: 'sort'; readonly nextField: string; readonly nextDirection: SortDirection }
+      | { readonly kind: 'route'; readonly nextRoute: string }
+      | {
+          readonly kind: 'external';
+          readonly onConfirmDiscard: () => void;
+          readonly onKeepEditing?: () => void;
+        };
   } | null>(null);
 
   const activeInlineKey = inlineEdit?.activeRowKey ?? null;
   const isInlineDirty = Boolean(
     inlineEdit &&
       inlineEdit.activeRowKey &&
-      inlineEdit.draftText.trim() !== inlineEdit.initialText.trim(),
+      inlineEdit.draftText !== inlineEdit.initialText,
   );
   const isInlineSaving = Boolean(inlineEdit?.isSaving);
 
@@ -153,6 +177,35 @@ export function WorkspaceDataList<TItem>({
   isInlineDirtyRef.current = isInlineDirty;
   const isInlineSavingRef = useRef(isInlineSaving);
   isInlineSavingRef.current = isInlineSaving;
+
+  useEffect(() => {
+    const extReq = inlineEdit?.externalDiscardRequest;
+    if (!extReq || !activeInlineKey) {
+      return;
+    }
+    if (lastHandledExternalDiscardNonceRef.current === extReq.nonce) {
+      return;
+    }
+    lastHandledExternalDiscardNonceRef.current = extReq.nonce;
+    setInlineDiscardPrompt({
+      pendingAction: {
+        kind: 'external',
+        onConfirmDiscard: extReq.onConfirmDiscard,
+        onKeepEditing: extReq.onKeepEditing,
+      },
+    });
+  }, [activeInlineKey, inlineEdit?.externalDiscardRequest]);
+
+  useEffect(() => {
+    if (!inlineDiscardPrompt) {
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      inlineKeepBtnRef.current?.scrollIntoView({ block: 'nearest' });
+      inlineKeepBtnRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [inlineDiscardPrompt]);
 
   useEffect(() => {
     const syncViewport = () => {
@@ -212,7 +265,8 @@ export function WorkspaceDataList<TItem>({
       if (!inlineEdit || !inlineEdit.activeRowKey) {
         return;
       }
-      const decision = evaluateCloseAttempt({
+      const decision = evaluateInlineTransitionAttempt({
+        activeRowKey: inlineEdit.activeRowKey,
         isDirty: isInlineDirtyRef.current,
         isSaving: isInlineSavingRef.current,
         isComposing: imeComposingRef.current,
@@ -232,10 +286,16 @@ export function WorkspaceDataList<TItem>({
   );
 
   const handleGuardedPageChange = (nextPage: number) => {
-    if (isInlineSaving) {
+    const decision = evaluateInlineTransitionAttempt({
+      activeRowKey: activeInlineKey,
+      isDirty: isInlineDirty,
+      isSaving: isInlineSaving,
+      reason: 'change_page',
+    });
+    if (decision.action === 'block_while_saving') {
       return;
     }
-    if (activeInlineKey && isInlineDirty) {
+    if (decision.action === 'confirm_discard_required') {
       setInlineDiscardPrompt({ pendingAction: { kind: 'page', nextPage } });
       return;
     }
@@ -246,10 +306,19 @@ export function WorkspaceDataList<TItem>({
   };
 
   const handleGuardedPageSizeChange = (nextSize: number) => {
-    if (!onPageSizeChange || isInlineSaving) {
+    if (!onPageSizeChange) {
       return;
     }
-    if (activeInlineKey && isInlineDirty) {
+    const decision = evaluateInlineTransitionAttempt({
+      activeRowKey: activeInlineKey,
+      isDirty: isInlineDirty,
+      isSaving: isInlineSaving,
+      reason: 'change_page_size',
+    });
+    if (decision.action === 'block_while_saving') {
+      return;
+    }
+    if (decision.action === 'confirm_discard_required') {
       setInlineDiscardPrompt({ pendingAction: { kind: 'pageSize', nextSize } });
       return;
     }
@@ -259,18 +328,61 @@ export function WorkspaceDataList<TItem>({
     onPageSizeChange(nextSize);
   };
 
+  const handleGuardedSortChange = (nextField: string, nextDirection: SortDirection) => {
+    if (!onSortChange) {
+      return;
+    }
+    const decision = evaluateInlineTransitionAttempt({
+      activeRowKey: activeInlineKey,
+      isDirty: isInlineDirty,
+      isSaving: isInlineSaving,
+      reason: 'change_sort',
+    });
+    if (decision.action === 'block_while_saving') {
+      return;
+    }
+    if (decision.action === 'confirm_discard_required') {
+      setInlineDiscardPrompt({ pendingAction: { kind: 'sort', nextField, nextDirection } });
+      return;
+    }
+    if (activeInlineKey) {
+      inlineEdit?.onCancelConfirmed('sort');
+    }
+    onSortChange(nextField, nextDirection);
+  };
+
+  const handleKeepInlineEditing = () => {
+    const pending = inlineDiscardPrompt?.pendingAction;
+    setInlineDiscardPrompt(null);
+    if (pending?.kind === 'external') {
+      pending.onKeepEditing?.();
+    }
+    window.requestAnimationFrame(() => {
+      inlineInputRef.current?.focus();
+    });
+  };
+
   const confirmInlineDiscard = () => {
     const pending = inlineDiscardPrompt?.pendingAction;
     setInlineDiscardPrompt(null);
-    inlineEdit?.onCancelConfirmed(pending?.kind ?? 'cancel');
     if (!pending || pending.kind === 'cancel') {
+      inlineEdit?.onCancelConfirmed('cancel');
       return;
     }
-    if (pending.kind === 'page') {
+    if (pending.kind === 'external') {
+      inlineEdit?.onCancelConfirmed('external');
+      pending.onConfirmDiscard();
+    } else if (pending.kind === 'page') {
+      inlineEdit?.onCancelConfirmed('page');
       onPageChange(pending.nextPage);
     } else if (pending.kind === 'pageSize') {
+      inlineEdit?.onCancelConfirmed('pageSize');
       onPageSizeChange?.(pending.nextSize);
+    } else if (pending.kind === 'sort') {
+      inlineEdit?.onCancelConfirmed('sort');
+      onSortChange?.(pending.nextField, pending.nextDirection);
     } else if (pending.kind === 'route') {
+      inlineEdit?.onCancelConfirmed('route');
       window.requestAnimationFrame(() => {
         navigate(pending.nextRoute, { force: true });
       });
@@ -280,15 +392,18 @@ export function WorkspaceDataList<TItem>({
   const totalPages = totalCount <= 0 ? 1 : Math.ceil(totalCount / Math.max(1, pageSize));
   const currentDisplayPage = Math.min(Math.max(1, pageIndex + 1), totalPages);
   const canInteractiveSort = Boolean(onSortChange && sortOptions.length > 0);
+  const activeRowPresentInItems = Boolean(
+    activeInlineKey && items.some((item) => getRowKey(item) === activeInlineKey),
+  );
 
   const handleHeaderSortClick = (colSortKey: string) => {
     if (!canInteractiveSort || !onSortChange) {
       return;
     }
     if (sortField === colSortKey) {
-      onSortChange(colSortKey, sortDirection === 'asc' ? 'desc' : 'asc');
+      handleGuardedSortChange(colSortKey, sortDirection === 'asc' ? 'desc' : 'asc');
     } else {
-      onSortChange(colSortKey, 'desc');
+      handleGuardedSortChange(colSortKey, 'desc');
     }
   };
 
@@ -378,10 +493,11 @@ export function WorkspaceDataList<TItem>({
             <span>{labels.inlineDiscardPrompt}</span>
             <div className="flex items-center gap-2">
               <button
+                ref={inlineKeepBtnRef}
                 type="button"
                 className="oc-btn"
                 data-testid={`${testIdPrefix}-inline-keep-btn`}
-                onClick={() => setInlineDiscardPrompt(null)}
+                onClick={handleKeepInlineEditing}
               >
                 {labels.inlineKeepEditingLabel}
               </button>
@@ -430,8 +546,9 @@ export function WorkspaceDataList<TItem>({
                 aria-label={labels.sortFieldAriaLabel}
                 data-testid={`${testIdPrefix}-sort-field`}
                 className="oc-input w-auto min-w-[116px] py-1.5 text-sm"
+                disabled={isInlineSaving}
                 value={sortField ?? sortOptions[0]?.key ?? ''}
-                onChange={(e) => onSortChange?.(e.target.value, sortDirection)}
+                onChange={(e) => handleGuardedSortChange(e.target.value, sortDirection)}
               >
                 {sortOptions.map((opt) => (
                   <option key={opt.key} value={opt.key}>
@@ -443,10 +560,11 @@ export function WorkspaceDataList<TItem>({
                 type="button"
                 className="oc-btn py-1.5 text-sm"
                 data-testid={`${testIdPrefix}-sort-dir`}
+                disabled={isInlineSaving}
                 onClick={() => {
                   const field = sortField ?? sortOptions[0]?.key;
                   if (field) {
-                    onSortChange?.(field, sortDirection === 'asc' ? 'desc' : 'asc');
+                    handleGuardedSortChange(field, sortDirection === 'asc' ? 'desc' : 'asc');
                   }
                 }}
               >
@@ -464,6 +582,16 @@ export function WorkspaceDataList<TItem>({
           {sortExtraNote}
         </div>
       </div>
+
+      {/* 若异步列表刷新导致当前正在行内快改的行不在当前页结果中，置顶保留编辑器与放弃确认栏，杜绝草稿隐式丢失或不可见死锁 */}
+      {activeInlineKey && !activeRowPresentInItems && (
+        <div
+          className="border-b border-oc-divider bg-oc-surface-sage px-4 py-3 tablet:px-5"
+          data-testid={`${testIdPrefix}-inline-detached-host`}
+        >
+          {renderInlineEditorBar(activeInlineKey)}
+        </div>
+      )}
 
       {/* 列表加载失败提示与局部重试 */}
       {loadError && (

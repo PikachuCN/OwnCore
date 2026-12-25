@@ -15,9 +15,21 @@ import {
 } from '../../shell/displayLabels';
 import { useI18n } from '../../shell/i18n';
 import { TechnicalDetails, type TechnicalDetailItem } from '../../shell/TechnicalDetails';
+import {
+  beginInlineEditSave,
+  createInlineEditSession,
+  evaluateInlineTransitionAttempt,
+  isInlineEditSessionDirty,
+  settleInlineEditSaveFailure,
+  settleInlineEditSaveSuccess,
+  updateInlineEditDraft,
+  type InlineEditSessionState,
+  type InlineTransitionReason,
+} from '../../shell/ui/dataListModel';
 import { ThumbnailCell } from '../../shell/ui/ThumbnailCell';
 import {
   WorkspaceDataList,
+  type WorkspaceExternalInlineDiscardRequest,
   type WorkspaceListColumn,
 } from '../../shell/ui/WorkspaceDataList';
 import { ManualEntryCard } from './components/ManualEntryCard';
@@ -163,13 +175,24 @@ export function CurrentMemoriesTab({
   // 手动录入弹窗
   const [showManualModal, setShowManualModal] = useState(false);
 
-  // 行内快改状态（仅限安全单行已核实正文）
-  const [inlineRowId, setInlineRowId] = useState<string | null>(null);
-  const [inlineInitialText, setInlineInitialText] = useState('');
-  const [inlineDraftText, setInlineDraftText] = useState('');
-  const [inlineBaseRevision, setInlineBaseRevision] = useState<number>(1);
-  const [inlineSaving, setInlineSaving] = useState(false);
-  const [inlineError, setInlineError] = useState<string | null>(null);
+  // R13-02：统一行内快改原子会话状态（绑定 sessionEpoch + rowKey + savingReqId，杜绝跨行状态干扰与草稿静默丢失）
+  const [inlineSession, setInlineSession] = useState<InlineEditSessionState | null>(null);
+  const inlineSessionRef = useRef<InlineEditSessionState | null>(null);
+  inlineSessionRef.current = inlineSession;
+  const inlineSessionEpochRef = useRef(0);
+  const inlineSaveReqIdRef = useRef(0);
+  const inlineDiscardNonceRef = useRef(0);
+  const [externalInlineDiscardReq, setExternalInlineDiscardReq] =
+    useState<WorkspaceExternalInlineDiscardRequest | null>(null);
+
+  const inlineRowId = inlineSession?.rowKey ?? null;
+  const inlineInitialText = inlineSession?.initialText ?? '';
+  const inlineDraftText = inlineSession?.draftText ?? '';
+  const inlineSaving = Boolean(inlineSession?.isSaving);
+  const inlineError = inlineSession?.errorMessage ?? null;
+
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
 
   // 分层编辑弹窗状态（支持长文、复杂变更与 409 冲突保护）
   const [modalTargetItem, setModalTargetItem] = useState<MemoryRecallItemDto | null>(null);
@@ -275,12 +298,63 @@ export function CurrentMemoriesTab({
     }
   }, [pendingFocusPlan, items, statusBanner, modalTargetItem, inlineRowId]);
 
+  const runGuardedInlineTransition = useCallback(
+    (
+      reason: InlineTransitionReason,
+      executeAfterClear: () => void,
+      targetRowKey: string | null = null,
+    ) => {
+      const cur = inlineSessionRef.current;
+      const decision = evaluateInlineTransitionAttempt({
+        activeRowKey: cur?.rowKey ?? null,
+        targetRowKey,
+        isDirty: isInlineEditSessionDirty(cur),
+        isSaving: Boolean(cur?.isSaving),
+        reason,
+      });
+
+      if (decision.action === 'ignore_ime_composing' || decision.action === 'block_while_saving') {
+        return;
+      }
+      if (decision.action === 'noop_same_row') {
+        window.requestAnimationFrame(() => {
+          const inp = rootRef.current?.querySelector<HTMLInputElement>(
+            `[data-testid="memory-list-inline-input-${cur?.rowKey ?? ''}"]`,
+          );
+          inp?.focus();
+        });
+        return;
+      }
+      if (decision.action === 'confirm_discard_required') {
+        inlineDiscardNonceRef.current += 1;
+        setExternalInlineDiscardReq({
+          nonce: inlineDiscardNonceRef.current,
+          onConfirmDiscard: () => {
+            setExternalInlineDiscardReq(null);
+            executeAfterClear();
+          },
+          onKeepEditing: () => {
+            setExternalInlineDiscardReq(null);
+          },
+        });
+        return;
+      }
+
+      setExternalInlineDiscardReq(null);
+      if (cur) {
+        setInlineSession(null);
+      }
+      executeAfterClear();
+    },
+    [],
+  );
+
   useEffect(() => {
     if (manualRecordNonce > 0 && manualRecordNonce !== handledManualNonceRef.current && canReview) {
       handledManualNonceRef.current = manualRecordNonce;
-      setShowManualModal(true);
+      runGuardedInlineTransition('open_modal_edit', () => setShowManualModal(true));
     }
-  }, [manualRecordNonce, canReview]);
+  }, [manualRecordNonce, canReview, runGuardedInlineTransition]);
 
   useEffect(() => {
     if (searchFocusNonce > 0) {
@@ -315,9 +389,8 @@ export function CurrentMemoriesTab({
   const wipeSensitiveDetails = useCallback(
     (clearList: boolean) => {
       setExpandedSourceIds([]);
-      setInlineRowId(null);
-      setInlineDraftText('');
-      setInlineError(null);
+      setInlineSession(null);
+      setExternalInlineDiscardReq(null);
       if (clearList) {
         setItems([]);
         setTotalCount(0);
@@ -525,13 +598,19 @@ export function CurrentMemoriesTab({
     [isZh, onQueryStateChange, scheduleFocusPlan, wipeSensitiveDetails],
   );
 
-  // 外部记忆变更（如待我确认页批准新提议）时自动刷新；本组件内部保存动作自行带上下文调用 runSearch，跳过重复竞争取消
+  // 外部记忆变更（如待我确认页批准新提议或顶栏点击刷新）时自动刷新；若当前存在未保存快改草稿或正在保存，统一走草稿保护避免冲掉正在编辑的行
   const lastSeenMutationEpochRef = useRef(memoryMutationEpoch);
   useEffect(() => {
     if (lastSeenMutationEpochRef.current !== memoryMutationEpoch) {
       lastSeenMutationEpochRef.current = memoryMutationEpoch;
       if (selfMutatingCountRef.current > 0) {
         selfMutatingCountRef.current -= 1;
+        return;
+      }
+      if (inlineSessionRef.current) {
+        runGuardedInlineTransition('change_filter', () => {
+          void runSearch();
+        });
         return;
       }
     }
@@ -578,20 +657,21 @@ export function CurrentMemoriesTab({
     setErrorBanner(null);
   }
 
-  function handleResetFilters(selectMemoryId?: string | null, scopeSpaceId = ''): void {
+  function executeResetFiltersImmediate(selectMemoryId?: string | null, scopeSpaceId = ''): void {
     setDraftQueryInput('');
-    const nextPageSize = selectMemoryId ? Math.max(queryState.pageSize, 20) : queryState.pageSize;
+    const curQ = queryStateRef.current;
+    const nextPageSize = selectMemoryId ? Math.max(curQ.pageSize, 20) : curQ.pageSize;
     if (selectMemoryId) {
       pendingSelectMemoryIdRef.current = selectMemoryId;
       pendingLocateFocusIdRef.current = selectMemoryId;
       setStatusBanner(null);
     }
     const willTriggerWatchedEffect =
-      queryState.spaceFilter !== scopeSpaceId ||
-      queryState.lifecycleFilter !== '' ||
-      queryState.onlyConfirmed !== false ||
-      queryState.pageIndex !== 0 ||
-      queryState.pageSize !== nextPageSize;
+      curQ.spaceFilter !== scopeSpaceId ||
+      curQ.lifecycleFilter !== '' ||
+      curQ.onlyConfirmed !== false ||
+      curQ.pageIndex !== 0 ||
+      curQ.pageSize !== nextPageSize;
     if (willTriggerWatchedEffect) {
       skipNextFilterEffectRef.current = true;
     }
@@ -614,7 +694,13 @@ export function CurrentMemoriesTab({
     });
   }
 
-  function openEditModalForItem(
+  function handleResetFilters(selectMemoryId?: string | null, scopeSpaceId = ''): void {
+    runGuardedInlineTransition('change_filter', () => {
+      executeResetFiltersImmediate(selectMemoryId, scopeSpaceId);
+    });
+  }
+
+  function openEditModalForItemImmediate(
     item: MemoryRecallItemDto,
     presetDraft?: MemoryItemEditDraft,
     presetConflict?: ConflictNotice | null,
@@ -622,13 +708,28 @@ export function CurrentMemoriesTab({
   ): void {
     suppressModalAutoFocusRef.current = false;
     modalTriggerKindRef.current = triggerKind;
-    setInlineRowId(null);
-    setInlineError(null);
+    setInlineSession(null);
+    setExternalInlineDiscardReq(null);
     onQueryStateChange({ selectedMemoryId: item.memoryId });
     setModalTargetItem(item);
     setEditDraft(presetDraft ?? createItemEditDraft(item));
     setEditConflict(presetConflict ?? null);
     setModalSaveError(null);
+  }
+
+  function openEditModalForItem(
+    item: MemoryRecallItemDto,
+    presetDraft?: MemoryItemEditDraft,
+    presetConflict?: ConflictNotice | null,
+    triggerKind: MemoryEditTriggerKind = 'row-modal',
+  ): void {
+    runGuardedInlineTransition(
+      'open_modal_edit',
+      () => {
+        openEditModalForItemImmediate(item, presetDraft, presetConflict, triggerKind);
+      },
+      item.memoryId,
+    );
   }
 
   function startInlineQuickEdit(item: MemoryRecallItemDto): void {
@@ -639,28 +740,41 @@ export function CurrentMemoriesTab({
       }
       return;
     }
-    onQueryStateChange({ selectedMemoryId: item.memoryId });
-    setInlineRowId(item.memoryId);
-    setInlineInitialText(item.statement);
-    setInlineDraftText(item.statement);
-    setInlineBaseRevision(item.revision);
-    setInlineError(null);
-    setStatusBanner(null);
-    setErrorBanner(null);
+    runGuardedInlineTransition(
+      'switch_inline_row',
+      () => {
+        onQueryStateChange({ selectedMemoryId: item.memoryId });
+        const nextSess = createInlineEditSession(
+          inlineSessionEpochRef.current,
+          item.memoryId,
+          item.statement,
+          item.revision,
+        );
+        inlineSessionEpochRef.current = nextSess.sessionEpoch;
+        setInlineSession(nextSess);
+        setExternalInlineDiscardReq(null);
+        setStatusBanner(null);
+        setErrorBanner(null);
+      },
+      item.memoryId,
+    );
   }
 
   async function commitInlineQuickEdit(): Promise<void> {
-    if (!inlineRowId || inlineSaving) {
+    const curSession = inlineSessionRef.current;
+    if (!curSession || curSession.isSaving) {
       return;
     }
-    const targetId = inlineRowId;
-    const trimmed = inlineDraftText.trim();
+    const targetId = curSession.rowKey;
+    const capturedEpoch = curSession.sessionEpoch;
+    const capturedBaseRevision = curSession.baseRevision;
+    const trimmed = curSession.draftText.trim();
     if (!trimmed) {
       return;
     }
-    if (trimmed === inlineInitialText.trim()) {
-      setInlineRowId(null);
-      setInlineError(null);
+    if (trimmed === curSession.initialText.trim()) {
+      setInlineSession(null);
+      setExternalInlineDiscardReq(null);
       scheduleFocusPlan(
         resolveMemoryPostEditFocusCandidates({
           editedMemoryId: targetId,
@@ -673,13 +787,18 @@ export function CurrentMemoriesTab({
       return;
     }
 
-    setInlineSaving(true);
-    setInlineError(null);
+    const reqId = ++inlineSaveReqIdRef.current;
+    setExternalInlineDiscardReq(null);
+    setInlineSession((prev) =>
+      prev && prev.sessionEpoch === capturedEpoch && prev.rowKey === targetId
+        ? beginInlineEditSave(prev, reqId)
+        : prev,
+    );
     setErrorBanner(null);
     setStatusBanner(null);
     try {
       const updated = await memoryApi.appendRevision(targetId, {
-        expectedLatestRevision: inlineBaseRevision,
+        expectedLatestRevision: capturedBaseRevision,
         changeKind: 'wording_fix',
         statement: trimmed,
         details: null,
@@ -687,28 +806,38 @@ export function CurrentMemoriesTab({
         validFrom: null,
       });
 
-      const editedSpaceId = items.find((i) => i.memoryId === targetId)?.spaceId ?? '';
-      pendingEditedOutcomeRef.current = {
-        editedMemoryId: targetId,
-        triggerKind: 'row-quick',
-        editedSpaceId,
-        editedRevision: updated.revision,
-        editedKindLabel: t(`memory.changeKind.${updated.changeKind}`),
-      };
+      const editedSpaceId = itemsRef.current.find((i) => i.memoryId === targetId)?.spaceId ?? '';
+      const stillOwnsSession =
+        inlineSessionRef.current?.sessionEpoch === capturedEpoch &&
+        inlineSessionRef.current?.rowKey === targetId &&
+        inlineSessionRef.current?.savingReqId === reqId;
+
+      if (stillOwnsSession) {
+        pendingEditedOutcomeRef.current = {
+          editedMemoryId: targetId,
+          triggerKind: 'row-quick',
+          editedSpaceId,
+          editedRevision: updated.revision,
+          editedKindLabel: t(`memory.changeKind.${updated.changeKind}`),
+        };
+      }
       selfMutatingCountRef.current += 1;
       onMemoryMutated();
-      await runSearch({ selectMemoryId: targetId });
-      setInlineRowId(null);
-      setInlineDraftText('');
-      setInlineError(null);
+      await runSearch(stillOwnsSession ? { selectMemoryId: targetId } : undefined);
+
+      setInlineSession((prev) => settleInlineEditSaveSuccess(prev, capturedEpoch, targetId, reqId).nextSession);
     } catch (err) {
       if (err instanceof OwnCoreApiError && err.status === 409) {
-        // 409 并发冲突：不丢行内草稿，直接升级到分层编辑弹窗展示服务端最新正文与一键变基按钮！
-        const rowItem = items.find((i) => i.memoryId === targetId);
-        if (rowItem) {
+        // 409 并发冲突：仅当本会话仍归属该行时才升级到分层编辑弹窗展示服务端最新正文与一键变基按钮！
+        const stillOwnsSession =
+          inlineSessionRef.current?.sessionEpoch === capturedEpoch &&
+          inlineSessionRef.current?.rowKey === targetId &&
+          inlineSessionRef.current?.savingReqId === reqId;
+        const rowItem = itemsRef.current.find((i) => i.memoryId === targetId);
+        if (stillOwnsSession && rowItem) {
           const baseDraft: MemoryItemEditDraft = {
             ...createItemEditDraft(rowItem),
-            baseRevision: inlineBaseRevision,
+            baseRevision: capturedBaseRevision,
             changeKind: 'wording_fix',
             statement: trimmed,
             reason: isZh ? '工作台列表行内快改表述' : 'Workspace list inline wording quick-edit',
@@ -720,18 +849,30 @@ export function CurrentMemoriesTab({
             err.message,
             err.payload,
           );
-          openEditModalForItem(rowItem, preserved.preservedDraft, preserved.conflict, 'row-modal');
+          setInlineSession(null);
+          openEditModalForItemImmediate(rowItem, preserved.preservedDraft, preserved.conflict, 'row-modal');
         } else {
-          setInlineError(`${err.errorCode}: ${err.message}`);
+          setInlineSession(
+            (prev) =>
+              settleInlineEditSaveFailure(
+                prev,
+                capturedEpoch,
+                targetId,
+                reqId,
+                `${err.errorCode}: ${err.message}`,
+              ).nextSession,
+          );
         }
       } else if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
         wipeSensitiveDetails(true);
         setErrorBanner(t('memory.accessClearedNotice'));
       } else {
-        setInlineError(t('memory.actionFailed', { detail: formatError(err) }));
+        const failMsg = t('memory.actionFailed', { detail: formatError(err) });
+        setInlineSession(
+          (prev) =>
+            settleInlineEditSaveFailure(prev, capturedEpoch, targetId, reqId, failMsg).nextSession,
+        );
       }
-    } finally {
-      setInlineSaving(false);
     }
   }
 
@@ -980,7 +1121,7 @@ export function CurrentMemoriesTab({
               <button
                 type="button"
                 data-testid={`memory-quick-edit-${item.memoryId}`}
-                disabled={!eligibility.allowed}
+                disabled={!eligibility.allowed || inlineSaving}
                 title={disableQuickTitle}
                 className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline disabled:cursor-not-allowed disabled:text-oc-ink-muted disabled:no-underline"
                 onClick={(e) => {
@@ -993,7 +1134,8 @@ export function CurrentMemoriesTab({
               <button
                 type="button"
                 data-testid={`memory-modal-edit-${item.memoryId}`}
-                className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
+                disabled={inlineSaving}
+                className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline disabled:cursor-not-allowed disabled:text-oc-ink-muted disabled:no-underline"
                 onClick={(e) => {
                   e.stopPropagation();
                   openEditModalForItem(item);
@@ -1007,7 +1149,7 @@ export function CurrentMemoriesTab({
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [canReview, isZh, locale, spaceDisplayMap, t],
+    [canReview, inlineSaving, isZh, locale, spaceDisplayMap, t],
   );
 
   const modalSpaceObj = useMemo(
@@ -1039,7 +1181,8 @@ export function CurrentMemoriesTab({
                 type="button"
                 className="oc-btn py-1 text-xs"
                 data-testid="back-to-spaces-from-filter-btn"
-                onClick={onBackToSpacesList}
+                disabled={inlineSaving}
+                onClick={() => runGuardedInlineTransition('change_filter', onBackToSpacesList)}
               >
                 {isZh ? '← 返回记忆空间' : '← Back to Spaces'}
               </button>
@@ -1051,7 +1194,10 @@ export function CurrentMemoriesTab({
               type="button"
               className="oc-btn oc-btn-primary"
               data-testid="toggle-manual-entry-btn"
-              onClick={() => setShowManualModal(true)}
+              disabled={inlineSaving}
+              onClick={() =>
+                runGuardedInlineTransition('open_modal_edit', () => setShowManualModal(true))
+              }
             >
               {isZh ? '+ 记一条' : '+ Record Memory'}
             </button>
@@ -1062,8 +1208,11 @@ export function CurrentMemoriesTab({
           className="flex flex-wrap items-end gap-2.5"
           onSubmit={(e) => {
             e.preventDefault();
-            onQueryStateChange({ queryText: draftQueryInput, pageIndex: 0 });
-            void runSearch({ queryText: draftQueryInput, pageIndex: 0 });
+            const submittedQuery = draftQueryInput;
+            runGuardedInlineTransition('change_filter', () => {
+              onQueryStateChange({ queryText: submittedQuery, pageIndex: 0 });
+              void runSearch({ queryText: submittedQuery, pageIndex: 0 });
+            });
           }}
         >
           <label className="flex min-w-[200px] flex-1 flex-col gap-1">
@@ -1072,6 +1221,7 @@ export function CurrentMemoriesTab({
               type="text"
               className="oc-input"
               data-testid="memory-search-input"
+              disabled={inlineSaving}
               value={draftQueryInput}
               onChange={(e) => setDraftQueryInput(e.target.value)}
               placeholder={isZh ? '搜索记忆内容' : t('memory.current.searchPlaceholder')}
@@ -1083,13 +1233,17 @@ export function CurrentMemoriesTab({
             <select
               className="oc-input w-auto min-w-[148px]"
               data-testid="memory-space-filter"
+              disabled={inlineSaving}
               value={queryState.spaceFilter}
               onChange={(e) => {
                 const nextSp = e.target.value;
-                onQueryStateChange({
-                  queryText: draftQueryInput,
-                  spaceFilter: nextSp,
-                  pageIndex: 0,
+                const nextQuery = draftQueryInput;
+                runGuardedInlineTransition('change_filter', () => {
+                  onQueryStateChange({
+                    queryText: nextQuery,
+                    spaceFilter: nextSp,
+                    pageIndex: 0,
+                  });
                 });
               }}
             >
@@ -1108,13 +1262,17 @@ export function CurrentMemoriesTab({
             <select
               className="oc-input w-auto min-w-[132px]"
               data-testid="memory-lifecycle-filter"
+              disabled={inlineSaving}
               value={queryState.lifecycleFilter}
               onChange={(e) => {
                 const nextLc = e.target.value as MemoryLifecycle | '';
-                onQueryStateChange({
-                  queryText: draftQueryInput,
-                  lifecycleFilter: nextLc,
-                  pageIndex: 0,
+                const nextQuery = draftQueryInput;
+                runGuardedInlineTransition('change_filter', () => {
+                  onQueryStateChange({
+                    queryText: nextQuery,
+                    lifecycleFilter: nextLc,
+                    pageIndex: 0,
+                  });
                 });
               }}
             >
@@ -1128,12 +1286,17 @@ export function CurrentMemoriesTab({
             <input
               type="checkbox"
               data-testid="memory-only-confirmed-checkbox"
+              disabled={inlineSaving}
               checked={queryState.onlyConfirmed}
               onChange={(e) => {
-                onQueryStateChange({
-                  queryText: draftQueryInput,
-                  onlyConfirmed: e.target.checked,
-                  pageIndex: 0,
+                const nextChecked = e.target.checked;
+                const nextQuery = draftQueryInput;
+                runGuardedInlineTransition('change_filter', () => {
+                  onQueryStateChange({
+                    queryText: nextQuery,
+                    onlyConfirmed: nextChecked,
+                    pageIndex: 0,
+                  });
                 });
               }}
             />
@@ -1145,6 +1308,7 @@ export function CurrentMemoriesTab({
               type="submit"
               className="oc-btn oc-btn-primary"
               data-testid="memory-search-submit"
+              disabled={inlineSaving}
             >
               {isZh ? '查询' : t('memory.current.searchBtn')}
             </button>
@@ -1152,6 +1316,7 @@ export function CurrentMemoriesTab({
               type="button"
               className="oc-btn"
               data-testid="memory-reset-filters"
+              disabled={inlineSaving}
               onClick={() => handleResetFilters()}
             >
               {isZh ? '清空筛选' : t('memory.current.resetSearchBtn')}
@@ -1231,13 +1396,14 @@ export function CurrentMemoriesTab({
           draftText: inlineDraftText,
           isSaving: inlineSaving,
           errorMessage: inlineError,
-          onChangeDraft: setInlineDraftText,
+          externalDiscardRequest: externalInlineDiscardReq,
+          onChangeDraft: (nextText) =>
+            setInlineSession((prev) => (prev ? updateInlineEditDraft(prev, nextText) : null)),
           onSave: () => void commitInlineQuickEdit(),
           onCancelConfirmed: (reason) => {
-            const canceledId = inlineRowId;
-            setInlineRowId(null);
-            setInlineDraftText('');
-            setInlineError(null);
+            const canceledId = inlineSessionRef.current?.rowKey ?? null;
+            setInlineSession(null);
+            setExternalInlineDiscardReq(null);
             if (canceledId && (!reason || reason === 'cancel')) {
               scheduleFocusPlan(
                 resolveMemoryPostEditFocusCandidates({
@@ -1330,6 +1496,7 @@ export function CurrentMemoriesTab({
                 type="button"
                 className="oc-btn py-1 text-xs"
                 data-testid="demo-shortcut-all-120"
+                disabled={inlineSaving}
                 onClick={() => handleResetFilters()}
               >
                 {isZh ? '查看全部（初始 120 条）' : 'All (120)'}
@@ -1338,23 +1505,26 @@ export function CurrentMemoriesTab({
                 type="button"
                 className="oc-btn py-1 text-xs"
                 data-testid="demo-shortcut-direct-flight"
-                onClick={() => {
-                  setDraftQueryInput('直飞');
-                  onQueryStateChange({
-                    queryText: '直飞',
-                    spaceFilter: '',
-                    lifecycleFilter: '',
-                    onlyConfirmed: false,
-                    pageIndex: 0,
-                  });
-                  void runSearch({
-                    queryText: '直飞',
-                    spaceFilter: '',
-                    lifecycleFilter: '',
-                    onlyConfirmed: false,
-                    pageIndex: 0,
-                  });
-                }}
+                disabled={inlineSaving}
+                onClick={() =>
+                  runGuardedInlineTransition('change_filter', () => {
+                    setDraftQueryInput('直飞');
+                    onQueryStateChange({
+                      queryText: '直飞',
+                      spaceFilter: '',
+                      lifecycleFilter: '',
+                      onlyConfirmed: false,
+                      pageIndex: 0,
+                    });
+                    void runSearch({
+                      queryText: '直飞',
+                      spaceFilter: '',
+                      lifecycleFilter: '',
+                      onlyConfirmed: false,
+                      pageIndex: 0,
+                    });
+                  })
+                }
               >
                 {isZh ? '搜“直飞”（验 10 条）' : 'Query "直飞" (10)'}
               </button>
@@ -1362,23 +1532,26 @@ export function CurrentMemoriesTab({
                 type="button"
                 className="oc-btn py-1 text-xs"
                 data-testid="demo-shortcut-direct-flight-short"
-                onClick={() => {
-                  setDraftQueryInput('直飞');
-                  onQueryStateChange({
-                    queryText: '直飞',
-                    spaceFilter: '',
-                    lifecycleFilter: 'short_term',
-                    onlyConfirmed: false,
-                    pageIndex: 0,
-                  });
-                  void runSearch({
-                    queryText: '直飞',
-                    spaceFilter: '',
-                    lifecycleFilter: 'short_term',
-                    onlyConfirmed: false,
-                    pageIndex: 0,
-                  });
-                }}
+                disabled={inlineSaving}
+                onClick={() =>
+                  runGuardedInlineTransition('change_filter', () => {
+                    setDraftQueryInput('直飞');
+                    onQueryStateChange({
+                      queryText: '直飞',
+                      spaceFilter: '',
+                      lifecycleFilter: 'short_term',
+                      onlyConfirmed: false,
+                      pageIndex: 0,
+                    });
+                    void runSearch({
+                      queryText: '直飞',
+                      spaceFilter: '',
+                      lifecycleFilter: 'short_term',
+                      onlyConfirmed: false,
+                      pageIndex: 0,
+                    });
+                  })
+                }
               >
                 {isZh ? '“直飞”+短期（验 0 条）' : '"直飞" + Short-term (0)'}
               </button>
@@ -1386,25 +1559,28 @@ export function CurrentMemoriesTab({
                 type="button"
                 className="oc-btn py-1 text-xs"
                 data-testid="demo-shortcut-page-6"
-                onClick={() => {
-                  setDraftQueryInput('');
-                  onQueryStateChange({
-                    queryText: '',
-                    spaceFilter: '',
-                    lifecycleFilter: '',
-                    onlyConfirmed: false,
-                    pageSize: 10,
-                    pageIndex: 5,
-                  });
-                  void runSearch({
-                    queryText: '',
-                    spaceFilter: '',
-                    lifecycleFilter: '',
-                    onlyConfirmed: false,
-                    pageSize: 10,
-                    pageIndex: 5,
-                  });
-                }}
+                disabled={inlineSaving}
+                onClick={() =>
+                  runGuardedInlineTransition('change_filter', () => {
+                    setDraftQueryInput('');
+                    onQueryStateChange({
+                      queryText: '',
+                      spaceFilter: '',
+                      lifecycleFilter: '',
+                      onlyConfirmed: false,
+                      pageSize: 10,
+                      pageIndex: 5,
+                    });
+                    void runSearch({
+                      queryText: '',
+                      spaceFilter: '',
+                      lifecycleFilter: '',
+                      onlyConfirmed: false,
+                      pageSize: 10,
+                      pageIndex: 5,
+                    });
+                  })
+                }
               >
                 {isZh ? '跳至第 6 页（跨第 50 条）' : 'Jump Page 6 (Items 51-60)'}
               </button>
@@ -1544,6 +1720,7 @@ export function CurrentMemoriesTab({
                       type="button"
                       className="oc-btn"
                       data-testid="toggle-edit-revision-btn"
+                      disabled={inlineSaving}
                       onClick={() =>
                         openEditModalForItem(selectedItem, undefined, null, 'detail-modal')
                       }

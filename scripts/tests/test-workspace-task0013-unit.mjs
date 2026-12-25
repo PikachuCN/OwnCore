@@ -556,5 +556,155 @@ await test('8. R13-01 编辑保存后行保留与行离开双分支焦点回归�
   }
 });
 
+await test('9. R13-02 行内快改跨记录切换/弹窗/筛选统一草稿保护与异步保存代次隔离状态机', async () => {
+  const model = await import(pathToFileURL(dataListModelPath).href);
+  assert.equal(
+    typeof model.evaluateInlineTransitionAttempt,
+    'function',
+    'dataListModel.ts 必须导出统一行内切换决策函数 evaluateInlineTransitionAttempt',
+  );
+  assert.equal(
+    typeof model.createInlineEditSession,
+    'function',
+    'dataListModel.ts 必须导出行内编辑会话构造函数 createInlineEditSession',
+  );
+
+  // 1) 无活动行内编辑时，任何切换直接放行
+  assert.equal(
+    model.evaluateInlineTransitionAttempt({
+      activeRowKey: null,
+      targetRowKey: 'mem_B',
+      isDirty: false,
+      isSaving: false,
+      reason: 'switch_inline_row',
+    }).action,
+    'allow_immediately',
+  );
+
+  // 2) 中文输入法合成中按 Escape 忽略不误关
+  assert.equal(
+    model.evaluateInlineTransitionAttempt({
+      activeRowKey: 'mem_A',
+      isDirty: true,
+      isSaving: false,
+      isComposing: true,
+      reason: 'escape_key',
+    }).action,
+    'ignore_ime_composing',
+  );
+
+  // 3) 重复点击当前活动行的「快改」绝不重置或清空已有草稿
+  assert.equal(
+    model.evaluateInlineTransitionAttempt({
+      activeRowKey: 'mem_A',
+      targetRowKey: 'mem_A',
+      isDirty: true,
+      isSaving: false,
+      reason: 'switch_inline_row',
+    }).action,
+    'noop_same_row',
+  );
+
+  // 4) 行内存在未保存草稿时：切另一行快改、打开任意完整编辑弹窗、修改筛选、翻页、改页大小、切路由、取消/Esc 全部统一要求显式放弃确认
+  for (const reason of [
+    'switch_inline_row',
+    'open_modal_edit',
+    'change_filter',
+    'change_page',
+    'change_page_size',
+    'route_navigation',
+    'cancel_button',
+    'escape_key',
+  ]) {
+    const res = model.evaluateInlineTransitionAttempt({
+      activeRowKey: 'mem_A',
+      targetRowKey: reason === 'switch_inline_row' ? 'mem_B' : null,
+      isDirty: true,
+      isSaving: false,
+      reason,
+    });
+    assert.equal(
+      res.action,
+      'confirm_discard_required',
+      `存在未保存快改草稿时触发 ${reason} 必须要求显式确认，绝不可静默丢失草稿`,
+    );
+  }
+
+  // 5) 行内未做任何文字修改（isDirty=false）时，切另一行快改或打开弹窗直接顺畅切换
+  for (const reason of ['switch_inline_row', 'open_modal_edit', 'change_filter']) {
+    assert.equal(
+      model.evaluateInlineTransitionAttempt({
+        activeRowKey: 'mem_A',
+        targetRowKey: 'mem_B',
+        isDirty: false,
+        isSaving: false,
+        reason,
+      }).action,
+      'allow_immediately',
+    );
+  }
+
+  // 6) 保存请求进行中（isSaving=true）：所有跨行快改、弹窗编辑、筛选、翻页、取消与切路由一律阻断，禁止在慢响应期间混入第二行编辑状态
+  for (const reason of [
+    'switch_inline_row',
+    'open_modal_edit',
+    'change_filter',
+    'change_page',
+    'change_page_size',
+    'route_navigation',
+    'cancel_button',
+    'escape_key',
+  ]) {
+    assert.equal(
+      model.evaluateInlineTransitionAttempt({
+        activeRowKey: 'mem_A',
+        targetRowKey: 'mem_B',
+        isDirty: true,
+        isSaving: true,
+        reason,
+      }).action,
+      'block_while_saving',
+      `保存进行中触发 ${reason} 必须阻断，防止跨行状态干扰`,
+    );
+  }
+
+  // 7) 按 (sessionEpoch, rowKey, savingReqId) 三元组隔离异步保存结算：即使旧请求迟到，绝不可关闭或污染新会话 B
+  const sessA0 = model.createInlineEditSession(0, 'mem_A', '原文甲', 1);
+  const sessA1 = model.updateInlineEditDraft(sessA0, '改后甲');
+  const sessASaving = model.beginInlineEditSave(sessA1, 101);
+  assert.equal(sessASaving.isSaving, true);
+  assert.equal(sessASaving.savingReqId, 101);
+
+  // 模拟会话已被替换为 B（例如异常重置后新开会话 epoch=2, rowKey=mem_B）
+  const sessB = model.updateInlineEditDraft(
+    model.createInlineEditSession(sessASaving.sessionEpoch, 'mem_B', '原文乙', 3),
+    'B 正在输入的草稿',
+  );
+  const lateSuccessOnB = model.settleInlineEditSaveSuccess(sessB, sessASaving.sessionEpoch, 'mem_A', 101);
+  assert.equal(lateSuccessOnB.matched, false, '旧会话 A 的迟到成功响应不得匹配新会话 B');
+  assert.equal(lateSuccessOnB.nextSession, sessB, '旧会话 A 的迟到成功响应不得关闭或清空 B 的编辑器');
+
+  const lateFailOnB = model.settleInlineEditSaveFailure(
+    sessB,
+    sessASaving.sessionEpoch,
+    'mem_A',
+    101,
+    'A 的网络超时错误',
+  );
+  assert.equal(lateFailOnB.matched, false, '旧会话 A 的迟到失败响应不得匹配新会话 B');
+  assert.equal(lateFailOnB.nextSession.errorMessage, null, '旧会话 A 的错误不得挂载到 B 行上');
+  assert.equal(lateFailOnB.nextSession.draftText, 'B 正在输入的草稿');
+
+  // 正常同代次同 rowKey 同 reqId 结算成功 -> 清空会话
+  const validSuccess = model.settleInlineEditSaveSuccess(
+    sessASaving,
+    sessASaving.sessionEpoch,
+    'mem_A',
+    101,
+  );
+  assert.equal(validSuccess.matched, true);
+  assert.equal(validSuccess.nextSession, null);
+});
+
 console.log(`\nSummary [task0013-unit]: executed=${executed}, failures=${failures}`);
 process.exitCode = failures === 0 ? 0 : 1;

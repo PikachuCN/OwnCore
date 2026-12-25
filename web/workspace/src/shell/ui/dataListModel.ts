@@ -230,3 +230,163 @@ export function evaluateInlineKeyDown(input: {
   }
   return 'passthrough';
 }
+
+export type InlineTransitionReason =
+  | 'cancel_button'
+  | 'escape_key'
+  | 'switch_inline_row'
+  | 'open_modal_edit'
+  | 'change_filter'
+  | 'change_page'
+  | 'change_page_size'
+  | 'change_sort'
+  | 'route_navigation';
+
+export type InlineTransitionDecision =
+  | { readonly action: 'allow_immediately' }
+  | { readonly action: 'noop_same_row' }
+  | { readonly action: 'ignore_ime_composing' }
+  | { readonly action: 'block_while_saving' }
+  | { readonly action: 'confirm_discard_required'; readonly reason: InlineTransitionReason };
+
+/**
+ * R13-02 统一行内快改离开与切换决策器：
+ * 无论是取消/Esc、切换另一行的快改、切换完整弹窗编辑、修改搜索/空间/长短期筛选、翻页、改页大小、排序还是切路由，
+ * 全部走同一套草稿保护与保存期互斥规则，绝不静默丢失未保存草稿，也绝不在慢保存期间混入第二行的编辑状态。
+ */
+export function evaluateInlineTransitionAttempt(input: {
+  readonly activeRowKey: string | null;
+  readonly targetRowKey?: string | null;
+  readonly isDirty: boolean;
+  readonly isSaving: boolean;
+  readonly isComposing?: boolean;
+  readonly reason: InlineTransitionReason;
+}): InlineTransitionDecision {
+  if (input.reason === 'escape_key' && input.isComposing) {
+    return { action: 'ignore_ime_composing' };
+  }
+  if (!input.activeRowKey) {
+    return { action: 'allow_immediately' };
+  }
+  if (input.isSaving) {
+    return { action: 'block_while_saving' };
+  }
+  if (
+    input.reason === 'switch_inline_row' &&
+    input.targetRowKey &&
+    input.targetRowKey === input.activeRowKey
+  ) {
+    return { action: 'noop_same_row' };
+  }
+  if (input.isDirty) {
+    return { action: 'confirm_discard_required', reason: input.reason };
+  }
+  return { action: 'allow_immediately' };
+}
+
+export interface InlineEditSessionState {
+  readonly sessionEpoch: number;
+  readonly rowKey: string;
+  readonly initialText: string;
+  readonly draftText: string;
+  readonly baseRevision: number;
+  readonly isSaving: boolean;
+  readonly savingReqId: number | null;
+  readonly errorMessage: string | null;
+}
+
+export function createInlineEditSession(
+  previousEpoch: number,
+  rowKey: string,
+  initialText: string,
+  baseRevision = 1,
+): InlineEditSessionState {
+  return {
+    sessionEpoch: previousEpoch + 1,
+    rowKey,
+    initialText,
+    draftText: initialText,
+    baseRevision,
+    isSaving: false,
+    savingReqId: null,
+    errorMessage: null,
+  };
+}
+
+export function isInlineEditSessionDirty(session: InlineEditSessionState | null): boolean {
+  if (!session) {
+    return false;
+  }
+  return session.draftText !== session.initialText;
+}
+
+export function updateInlineEditDraft(
+  session: InlineEditSessionState,
+  nextDraftText: string,
+): InlineEditSessionState {
+  return {
+    ...session,
+    draftText: nextDraftText,
+  };
+}
+
+export function beginInlineEditSave(
+  session: InlineEditSessionState,
+  savingReqId: number,
+): InlineEditSessionState {
+  return {
+    ...session,
+    isSaving: true,
+    savingReqId,
+    errorMessage: null,
+  };
+}
+
+export function settleInlineEditSaveSuccess(
+  currentSession: InlineEditSessionState | null,
+  expectedEpoch: number,
+  expectedRowKey: string,
+  expectedReqId: number,
+): {
+  readonly matched: boolean;
+  readonly nextSession: InlineEditSessionState | null;
+} {
+  if (
+    !currentSession ||
+    currentSession.sessionEpoch !== expectedEpoch ||
+    currentSession.rowKey !== expectedRowKey ||
+    currentSession.savingReqId !== expectedReqId
+  ) {
+    return { matched: false, nextSession: currentSession };
+  }
+  return { matched: true, nextSession: null };
+}
+
+export function settleInlineEditSaveFailure(
+  currentSession: InlineEditSessionState | null,
+  expectedEpoch: number,
+  expectedRowKey: string,
+  expectedReqId: number,
+  errorMessage: string,
+): {
+  readonly matched: boolean;
+  readonly nextSession: InlineEditSessionState | null;
+} {
+  if (
+    !currentSession ||
+    currentSession.sessionEpoch !== expectedEpoch ||
+    currentSession.rowKey !== expectedRowKey ||
+    currentSession.savingReqId !== expectedReqId
+  ) {
+    return { matched: false, nextSession: currentSession };
+  }
+  return {
+    matched: true,
+    nextSession: {
+      ...currentSession,
+      isSaving: false,
+      savingReqId: null,
+      errorMessage,
+    },
+  };
+}
