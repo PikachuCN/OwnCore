@@ -113,6 +113,41 @@ export interface MemorySensitiveDetailCache {
   readonly proposalDraft: ProposalReviewDraft | null;
 }
 
+export type MemoryViewScope = 'directory' | 'all_spaces';
+
+export interface MemoryRouteEntryMode {
+  readonly viewScope: MemoryViewScope;
+  readonly openPendingModal: boolean;
+}
+
+/**
+ * WS-06 / MEM-07 统一入口与旧深链兼容映射：
+ * - /memory 与旧 /memory/spaces：进入「我的记忆」目录视图（根层展示真实空间文件夹）；
+ * - 旧 /memory/current：映射为「我的记忆」全局获准记忆搜索范围（all_spaces）；
+ * - 旧 /memory/pending：进入「我的记忆」并自动打开「待我确认」列表浮窗（仅当当前主体具备 memory.review 时）。
+ */
+export function resolveMemoryRouteEntryMode(
+  routePath: string,
+  canReview: boolean,
+): MemoryRouteEntryMode {
+  if (routePath === '/memory/pending') {
+    return {
+      viewScope: 'directory',
+      openPendingModal: Boolean(canReview),
+    };
+  }
+  if (routePath === '/memory/current') {
+    return {
+      viewScope: 'all_spaces',
+      openPendingModal: false,
+    };
+  }
+  return {
+    viewScope: 'directory',
+    openPendingModal: false,
+  };
+}
+
 export function parseMemorySubRoute(
   routePath: string,
   canReview: boolean,
@@ -128,9 +163,9 @@ export function parseMemorySubRoute(
     return 'current';
   }
   if (routePath === '/memory') {
-    return canReview ? 'pending' : 'current';
+    return canManageSpaces ? 'spaces' : 'current';
   }
-  return canReview ? 'pending' : 'current';
+  return canManageSpaces ? 'spaces' : 'current';
 }
 
 export function formatMemoryTabRoute(tab: MemoryTab): string {
@@ -356,8 +391,11 @@ export function isAccessRevocationStatus(status: number, errorCode: string): boo
   return false;
 }
 
+export type SourceContentKind = 'excerpt_only' | 'locator_only' | 'restricted' | 'deleted';
+
 export interface SourcePresentation {
   readonly availability: MemorySourceViewDto['availability'];
+  readonly contentKind: SourceContentKind;
   readonly canShowExcerpt: boolean;
   readonly safeExcerpt: string | null;
   readonly safeLocatorLabel: string | null;
@@ -554,16 +592,123 @@ export function resolveSpaceGrantSubmission(
 }
 
 /**
- * 严格执行来源可见性展示不变量：restricted 与 deleted 绝不展示任何摘录或定位器文本。
+ * 严格执行来源可见性展示不变量与 MEM-08 诚实标注原则：
+ * - restricted 与 deleted 绝不展示任何摘录或定位器文本；
+ * - visible 且存在摘录时明确标为 'excerpt_only'（原文摘录，绝不冒充完整原文全文）；
+ * - visible 但无摘录时标为 'locator_only'（仅定位，无摘录）。
  */
 export function resolveSourcePresentation(source: MemorySourceViewDto): SourcePresentation {
-  const canShowExcerpt = source.availability === 'visible';
+  if (source.availability === 'restricted') {
+    return {
+      availability: 'restricted',
+      contentKind: 'restricted',
+      canShowExcerpt: false,
+      safeExcerpt: null,
+      safeLocatorLabel: null,
+      shareMode: source.excerptShareMode,
+    };
+  }
+  if (source.availability === 'deleted') {
+    return {
+      availability: 'deleted',
+      contentKind: 'deleted',
+      canShowExcerpt: false,
+      safeExcerpt: null,
+      safeLocatorLabel: null,
+      shareMode: source.excerptShareMode,
+    };
+  }
+  const cleanExcerpt = source.excerpt && source.excerpt.trim().length > 0 ? source.excerpt : null;
   return {
-    availability: source.availability,
-    canShowExcerpt,
-    safeExcerpt: canShowExcerpt ? source.excerpt : null,
-    safeLocatorLabel: canShowExcerpt ? source.locatorRedactedLabel : null,
+    availability: 'visible',
+    contentKind: cleanExcerpt ? 'excerpt_only' : 'locator_only',
+    canShowExcerpt: Boolean(cleanExcerpt),
+    safeExcerpt: cleanExcerpt,
+    safeLocatorLabel: source.locatorRedactedLabel,
     shareMode: source.excerptShareMode,
+  };
+}
+
+export interface MemoryConcisePresentation {
+  readonly displayTitle: string;
+  readonly isShortSingleSentence: boolean;
+  readonly remainderPreview: string | null;
+  readonly hasProminentRiskOrConflict: boolean;
+  readonly defaultFoldHistory: true;
+  readonly defaultFoldSimulation: true;
+  readonly defaultFoldTechnicalIds: true;
+}
+
+/**
+ * MEM-08 简洁详情与列表标题纯推导（零 AI 伪造摘要）：
+ * - 现有持久模型无独立标题字段时，取陈述首句（按换行或中文/英文句末标点切分）作为可读展示名；
+ * - 短单句记忆标记 isShortSingleSentence = true，详情首屏直接展示「记住了什么」正文一次，避免标题与正文生硬重复；
+ * - 长记忆或多句记忆提取首句作标题，正文原样完整展示；
+ * - 历史版本、可见性模拟及内部技术标识默认全部折叠，但未经核实、冲突、计划变更或历史撤回等必要风险保持首屏可见。
+ */
+export function deriveMemoryConcisePresentation(
+  item: Pick<
+    MemoryRecallItemDto,
+    | 'statement'
+    | 'verificationState'
+    | 'hasConfirmedFactConflict'
+    | 'hasPendingCompetingProposal'
+    | 'hasScheduledUpdate'
+    | 'postHocAudit'
+    | 'validityCertainty'
+    | 'isApproximateBound'
+  >,
+): MemoryConcisePresentation {
+  const raw = (item.statement ?? '').trim();
+  const firstLine = (raw.split(/\r?\n/)[0] ?? '').trim();
+  const sentenceMatch = firstLine.match(/^(.+?[。！？!?；;])(?:\s*|$)(.*)$/);
+
+  let firstClause = sentenceMatch ? (sentenceMatch[1] ?? firstLine).trim() : firstLine;
+  const afterFirst = sentenceMatch ? (sentenceMatch[2] ?? '').trim() : '';
+  const hasMoreLines = raw.includes('\n');
+
+  firstClause = firstClause.replace(/[。；;]+$/u, '').trim();
+  if (!firstClause) {
+    firstClause = raw;
+  }
+
+  let displayTitle = firstClause;
+  let wasTruncated = false;
+  if (Array.from(displayTitle).length > 46) {
+    displayTitle = `${Array.from(displayTitle).slice(0, 44).join('')}…`;
+    wasTruncated = true;
+  }
+
+  const normalizedRawWithoutEndPeriod = raw.replace(/[。；;]+$/u, '').trim();
+  const isShortSingleSentence =
+    !wasTruncated &&
+    !hasMoreLines &&
+    afterFirst.length === 0 &&
+    normalizedRawWithoutEndPeriod === displayTitle &&
+    Array.from(normalizedRawWithoutEndPeriod).length <= 56;
+
+  const remainderRaw = hasMoreLines
+    ? raw.slice(firstLine.length).trim()
+    : afterFirst;
+
+  const hasProminentRiskOrConflict = Boolean(
+    item.verificationState !== 'owner_confirmed' ||
+      item.hasConfirmedFactConflict ||
+      item.hasPendingCompetingProposal ||
+      item.hasScheduledUpdate ||
+      item.postHocAudit !== null ||
+      item.validityCertainty === 'unknown_start_prior_to_record' ||
+      item.isApproximateBound,
+  );
+
+  return {
+    displayTitle,
+    isShortSingleSentence,
+    remainderPreview: !isShortSingleSentence && remainderRaw.length > 0 ? remainderRaw : null,
+    hasProminentRiskOrConflict,
+    defaultFoldHistory: true,
+    defaultFoldSimulation: true,
+    defaultFoldTechnicalIds: true,
   };
 }
 

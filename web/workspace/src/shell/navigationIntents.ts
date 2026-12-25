@@ -13,6 +13,8 @@ export interface MemorySpaceAccessIntent {
 export type WorkspaceNavigationIntent =
   | { readonly kind: 'none' }
   | { readonly kind: 'memory-space-access'; readonly payload: MemorySpaceAccessIntent }
+  | { readonly kind: 'memory-open-space-folder'; readonly payload: { readonly spaceId: string } }
+  | { readonly kind: 'memory-open-pending-modal' }
   | { readonly kind: 'memory-open-manual-entry' }
   | { readonly kind: 'memory-focus-search' };
 

@@ -125,32 +125,13 @@ export const REGISTERED_WORKSPACE_MODULES: readonly WorkspaceNavModuleDescriptor
     moduleId: 'memory',
     navLabelKey: 'memory.navLabel',
     routePath: '/memory',
+    legacyRouteAliases: ['/memory/current', '/memory/spaces', '/memory/pending'],
     navSection: 'my-space',
     extensionSlot: 'memory-governance',
     icon: 'memory',
     requiredFeatures: ['memory.core'],
     requiredCapabilities: ['memory.read'],
-    navChildren: [
-      {
-        id: 'memory-pending',
-        labelKey: 'memory.tabPendingNav',
-        routePath: '/memory/pending',
-        badgeKind: 'memory-pending',
-        requiredCapabilities: ['memory.review'],
-      },
-      {
-        id: 'memory-current',
-        labelKey: 'memory.tabCurrentNav',
-        routePath: '/memory/current',
-        requiredCapabilities: ['memory.read'],
-      },
-      {
-        id: 'memory-spaces',
-        labelKey: 'memory.tabSpacesNav',
-        routePath: '/memory/spaces',
-        requiredCapabilities: ['memory.space.manage'],
-      },
-    ],
+    navChildren: [],
   },
 ];
 

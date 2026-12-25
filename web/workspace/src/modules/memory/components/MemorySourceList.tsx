@@ -10,14 +10,18 @@ interface MemorySourceListProps {
   readonly onToggleExcerpt: (sourceId: string) => void;
   readonly testIdPrefix: 'proposal' | 'memory';
   readonly emptyMessage: string;
+  readonly defaultExpandVisibleExcerpts?: boolean;
   readonly canSoftDelete?: boolean;
   readonly busy?: boolean;
   readonly onSoftDeleteSource?: (sourceId: string, humanLabel: string) => Promise<void>;
 }
 
 /**
- * 通用来源状态展示组件（复用自待审核与当前记忆详情）。
- * 严格遵循来源可见性不变量与 WS-05：restricted 与 deleted 绝不渲染原文摘录或定位器文本，原始 sourceId 收进技术详情。
+ * 通用来源状态展示组件（复用自待我确认与记忆简洁详情）。
+ * 严格遵循来源可见性不变量、WS-05 与 MEM-08：
+ * - restricted 与 deleted 绝不渲染原文摘录或定位器文本；
+ * - 仅保存摘录片段时明确标注「原文摘录」（绝不冒充完整原件全文）；
+ * - 原始 sourceId 默认收进折叠技术详情。
  */
 export function MemorySourceList({
   sources,
@@ -25,22 +29,41 @@ export function MemorySourceList({
   onToggleExcerpt,
   testIdPrefix,
   emptyMessage,
+  defaultExpandVisibleExcerpts = false,
   canSoftDelete = false,
   busy = false,
   onSoftDeleteSource,
 }: MemorySourceListProps): React.JSX.Element {
   const { t } = useI18n();
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [collapsedOverrideIds, setCollapsedOverrideIds] = useState<readonly string[]>([]);
 
   if (sources.length === 0) {
     return <p className="oc-muted">{emptyMessage}</p>;
+  }
+
+  function isExcerptVisible(sourceId: string): boolean {
+    if (!defaultExpandVisibleExcerpts) {
+      return expandedSourceIds.includes(sourceId);
+    }
+    return !collapsedOverrideIds.includes(sourceId);
+  }
+
+  function handleToggle(sourceId: string): void {
+    if (!defaultExpandVisibleExcerpts) {
+      onToggleExcerpt(sourceId);
+      return;
+    }
+    setCollapsedOverrideIds((prev) =>
+      prev.includes(sourceId) ? prev.filter((id) => id !== sourceId) : [...prev, sourceId],
+    );
   }
 
   return (
     <div className="oc-source-list">
       {sources.map((src, index) => {
         const view = resolveSourcePresentation(src);
-        const expanded = expandedSourceIds.includes(src.sourceId);
+        const expanded = isExcerptVisible(src.sourceId);
         const humanTitle =
           view.safeLocatorLabel ?? t('memory.source.unlabeledTitle', { index: index + 1 });
         const availClass =
@@ -60,6 +83,14 @@ export function MemorySourceList({
             <div className="oc-identity-row-top">
               <strong>{humanTitle}</strong>
               <div className="oc-inline-actions">
+                {view.contentKind === 'excerpt_only' && (
+                  <span
+                    className="oc-pill oc-pill-info"
+                    data-testid={`${testIdPrefix}-source-excerpt-badge-${src.sourceId}`}
+                  >
+                    {t('memory.detail.excerptOnlyBadge')}
+                  </span>
+                )}
                 <span className={availClass}>{t(`memory.sourceAvail.${view.availability}`)}</span>
                 <span className="oc-pill oc-pill-neutral">
                   {t(`memory.shareMode.${view.shareMode}`)}
@@ -67,11 +98,14 @@ export function MemorySourceList({
               </div>
             </div>
 
-            {view.availability === 'restricted' && (
+            {view.contentKind === 'restricted' && (
               <p className="oc-muted">{t('memory.current.sourceRestrictedNote')}</p>
             )}
-            {view.availability === 'deleted' && (
+            {view.contentKind === 'deleted' && (
               <p className="oc-muted">{t('memory.current.sourceDeletedNote')}</p>
+            )}
+            {view.contentKind === 'locator_only' && (
+              <p className="oc-muted">{t('memory.detail.locatorOnlyNote')}</p>
             )}
 
             <div className="oc-inline-actions">
@@ -80,7 +114,7 @@ export function MemorySourceList({
                   type="button"
                   className="oc-btn"
                   data-testid={`${testIdPrefix}-source-toggle-${src.sourceId}`}
-                  onClick={() => onToggleExcerpt(src.sourceId)}
+                  onClick={() => handleToggle(src.sourceId)}
                 >
                   {expanded
                     ? t('memory.current.sourceHideExcerpt')

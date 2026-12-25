@@ -17,6 +17,7 @@ import { useI18n } from '../../shell/i18n';
 import { TechnicalDetails, type TechnicalDetailItem } from '../../shell/TechnicalDetails';
 import {
   beginInlineEditSave,
+  buildPaginationModel,
   createInlineEditSession,
   evaluateInlineTransitionAttempt,
   isInlineEditSessionDirty,
@@ -26,6 +27,7 @@ import {
   type InlineEditSessionState,
   type InlineTransitionReason,
 } from '../../shell/ui/dataListModel';
+import type { ExplorerViewMode } from '../../shell/ui/resourceExplorerModel';
 import { ThumbnailCell } from '../../shell/ui/ThumbnailCell';
 import {
   WorkspaceDataList,
@@ -40,6 +42,7 @@ import {
   closeMemoryDetailModalState,
   createInitialMemoryDetailModalState,
   createItemEditDraft,
+  deriveMemoryConcisePresentation,
   evaluateMemoryInlineQuickEditEligibility,
   isAccessRevocationStatus,
   openMemoryDetailModalState,
@@ -60,6 +63,8 @@ interface CurrentMemoriesTabProps {
   readonly canReview: boolean;
   readonly canManageSpaces: boolean;
   readonly isSyntheticDemoInstance?: boolean;
+  readonly lockedFolderSpaceId?: string | null;
+  readonly viewMode?: ExplorerViewMode;
   readonly queryState: ControlledMemoryQueryState;
   readonly onQueryStateChange: (patch: Partial<ControlledMemoryQueryState>) => void;
   readonly revocationEpoch: number;
@@ -67,6 +72,11 @@ interface CurrentMemoriesTabProps {
   readonly manualRecordNonce?: number;
   readonly searchFocusNonce?: number;
   readonly onOpenSpaceGrants: (spaceId: string) => void;
+  readonly onEditSpaceBasic?: (spaceId: string) => void;
+  readonly onJumpToSpaceFolder?: (spaceId: string) => void;
+  readonly onRegisterInlineGuard?: (
+    guard: ((executeAfterClear: () => void) => void) | null,
+  ) => void;
   readonly onBackToSpacesList?: () => void;
   readonly onVerifiedSpaceMemoryCount?: (spaceId: string, totalCount: number) => void;
   readonly onMemoryMutated: () => void;
@@ -130,6 +140,8 @@ export function CurrentMemoriesTab({
   canReview,
   canManageSpaces,
   isSyntheticDemoInstance = false,
+  lockedFolderSpaceId = null,
+  viewMode = 'list',
   queryState,
   onQueryStateChange,
   revocationEpoch,
@@ -137,6 +149,9 @@ export function CurrentMemoriesTab({
   manualRecordNonce = 0,
   searchFocusNonce = 0,
   onOpenSpaceGrants,
+  onEditSpaceBasic,
+  onJumpToSpaceFolder,
+  onRegisterInlineGuard,
   onBackToSpacesList,
   onVerifiedSpaceMemoryCount,
   onMemoryMutated,
@@ -343,6 +358,18 @@ export function CurrentMemoriesTab({
     },
     [],
   );
+
+  useEffect(() => {
+    if (!onRegisterInlineGuard) {
+      return;
+    }
+    onRegisterInlineGuard((executeAfterClear: () => void) => {
+      runGuardedInlineTransition('change_filter', executeAfterClear);
+    });
+    return () => {
+      onRegisterInlineGuard(null);
+    };
+  }, [onRegisterInlineGuard, runGuardedInlineTransition]);
 
   useEffect(() => {
     if (manualRecordNonce > 0 && manualRecordNonce !== handledManualNonceRef.current && canReview) {
@@ -718,9 +745,15 @@ export function CurrentMemoriesTab({
     });
   }
 
-  function handleResetFilters(selectMemoryId?: string | null, scopeSpaceId = ''): void {
+  function handleResetFilters(selectMemoryId?: string | null, scopeSpaceId?: string): void {
+    const targetSpace =
+      scopeSpaceId !== undefined
+        ? scopeSpaceId
+        : selectMemoryId
+          ? ''
+          : lockedFolderSpaceId ?? '';
     runGuardedInlineTransition('change_filter', () => {
-      executeResetFiltersImmediate(selectMemoryId, scopeSpaceId);
+      executeResetFiltersImmediate(selectMemoryId, targetSpace);
     });
   }
 
@@ -1048,65 +1081,94 @@ export function CurrentMemoriesTab({
     () => [
       {
         key: 'statement',
-        title: isZh ? '记忆内容' : 'Memory Content',
+        title: isZh ? '标题与记忆内容' : 'Title & Statement',
         mobileRole: 'primary',
         headerClassName: 'min-w-[260px]',
-        renderCell: (item) => (
-          <div className="flex items-start gap-3">
-            <div onClick={(e) => e.stopPropagation()}>
-              <ThumbnailCell rowKey={item.memoryId} src={null} alt={item.statement} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <button
-                type="button"
-                data-testid={`memory-open-detail-${item.memoryId}`}
-                disabled={inlineSaving || loadingList}
-                className="m-0 block w-full cursor-pointer border-0 bg-transparent p-0 text-left font-medium leading-relaxed break-words text-oc-ink-strong hover:text-oc-accent focus-visible:rounded-oc-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent disabled:cursor-not-allowed"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openDetailModalForItem(item, 'row-statement');
-                }}
-              >
-                {item.statement}
-              </button>
-              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-oc-ink-muted">
-                <span>v{item.revision}</span>
-                <span>· {t(`memory.kind.${item.memoryKind}`)}</span>
-                {item.sources.length > 0 && (
-                  <span>· {t('memory.current.sourceCountTag', { count: item.sources.length })}</span>
-                )}
-                {item.verificationState !== 'owner_confirmed' && (
-                  <span className="oc-pill oc-pill-warn">
-                    {t(`memory.verification.${item.verificationState}`)}
-                  </span>
-                )}
-                {item.hasScheduledUpdate && (
-                  <span className="oc-pill oc-pill-info">{t('memory.current.badgeScheduled')}</span>
-                )}
-                {item.hasPendingCompetingProposal && (
-                  <span className="oc-pill oc-pill-warn">
-                    {t('memory.current.badgePendingConflict')}
-                  </span>
-                )}
-                {item.hasConfirmedFactConflict && (
-                  <span className="oc-pill oc-pill-danger">
-                    {t('memory.current.badgeConfirmedConflict')}
-                  </span>
-                )}
+        renderCell: (item) => {
+          const concise = deriveMemoryConcisePresentation(item);
+          return (
+            <div className="flex items-start gap-3">
+              <div onClick={(e) => e.stopPropagation()}>
+                <ThumbnailCell rowKey={item.memoryId} src={null} alt={item.statement} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <button
+                  type="button"
+                  data-testid={`memory-open-detail-${item.memoryId}`}
+                  disabled={inlineSaving || loadingList}
+                  className="m-0 block w-full cursor-pointer border-0 bg-transparent p-0 text-left font-medium leading-relaxed break-words text-oc-ink-strong hover:text-oc-accent focus-visible:rounded-oc-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent disabled:cursor-not-allowed"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openDetailModalForItem(item, 'row-statement');
+                  }}
+                >
+                  {concise.isShortSingleSentence ? (
+                    <span>{item.statement}</span>
+                  ) : (
+                    <>
+                      <span className="block font-semibold text-oc-ink-strong">
+                        {concise.displayTitle}
+                      </span>
+                      <span className="mt-0.5 block text-xs font-normal text-oc-ink-secondary">
+                        {item.statement}
+                      </span>
+                    </>
+                  )}
+                </button>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-oc-ink-muted">
+                  <span>{t(`memory.kind.${item.memoryKind}`)}</span>
+                  {item.sources.length > 0 && (
+                    <span>· {t('memory.current.sourceCountTag', { count: item.sources.length })}</span>
+                  )}
+                  {item.verificationState !== 'owner_confirmed' && (
+                    <span className="oc-pill oc-pill-warn">
+                      {t(`memory.verification.${item.verificationState}`)}
+                    </span>
+                  )}
+                  {item.hasScheduledUpdate && (
+                    <span className="oc-pill oc-pill-info">{t('memory.current.badgeScheduled')}</span>
+                  )}
+                  {item.hasPendingCompetingProposal && (
+                    <span className="oc-pill oc-pill-warn">
+                      {t('memory.current.badgePendingConflict')}
+                    </span>
+                  )}
+                  {item.hasConfirmedFactConflict && (
+                    <span className="oc-pill oc-pill-danger">
+                      {t('memory.current.badgeConfirmedConflict')}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
-        ),
+          );
+        },
       },
       {
         key: 'space',
-        title: isZh ? '所在空间' : 'Space',
+        title: isZh ? '所在路径' : 'Folder Path',
         mobileRole: 'meta',
         headerClassName: 'whitespace-nowrap',
         cellClassName: 'whitespace-nowrap text-oc-ink-secondary',
-        renderCell: (item) => (
-          <span>{formatSpaceReference(item.spaceId, spaceDisplayMap, locale)}</span>
-        ),
+        renderCell: (item) => {
+          const spLabel = formatSpaceReference(item.spaceId, spaceDisplayMap, locale);
+          if (!lockedFolderSpaceId && onJumpToSpaceFolder) {
+            return (
+              <button
+                type="button"
+                data-testid={`memory-jump-folder-${item.memoryId}`}
+                className="cursor-pointer border-0 bg-transparent p-0 text-left text-xs font-medium text-oc-accent hover:underline"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  runGuardedInlineTransition('change_filter', () => onJumpToSpaceFolder(item.spaceId));
+                }}
+              >
+                {t('memory.title')} / {spLabel}
+              </button>
+            );
+          }
+          return <span>{spLabel}</span>;
+        },
       },
       {
         key: 'lifecycle',
@@ -1195,8 +1257,16 @@ export function CurrentMemoriesTab({
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [canReview, inlineSaving, isZh, loadingList, locale, spaceDisplayMap, t],
+    [canReview, inlineSaving, isZh, loadingList, locale, lockedFolderSpaceId, onJumpToSpaceFolder, spaceDisplayMap, t],
   );
+
+  const memoryGridPagination = buildPaginationModel({
+    totalCount,
+    pageIndex: queryState.pageIndex,
+    pageSize: queryState.pageSize,
+    compact: typeof window !== 'undefined' && window.innerWidth < 680,
+  });
+  const showMemoryCardGrid = viewMode === 'grid' && inlineRowId === null;
 
   const modalSpaceObj = useMemo(
     () => (modalTargetItem ? spaces.find((s) => s.spaceId === modalTargetItem.spaceId) ?? null : null),
@@ -1211,16 +1281,16 @@ export function CurrentMemoriesTab({
 
   return (
     <div ref={rootRef} className="flex flex-col gap-4" data-testid="memory-current-tab">
-      {/* 顶部紧凑查询筛选栏（列表优先，不在首屏堆叠录入长表单） */}
-      <section className="rounded-oc-lg border border-oc-border bg-oc-surface p-4 shadow-oc-sm tablet:px-5">
+      {/* 顶部紧凑查询筛选栏（支持单目录直属浏览与全局范围检索） */}
+      <section className="rounded-oc-lg border border-oc-border bg-oc-surface-warm/50 p-3.5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="m-0 font-serif text-lg font-bold text-oc-ink-strong">
+            <h2 className="m-0 font-serif text-base font-bold text-oc-ink-strong">
               {activeFilteredSpace
-                ? `${isZh ? '空间记忆' : 'Space Memories'} · ${formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)}`
+                ? formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)
                 : isZh
-                  ? '全部记忆'
-                  : 'All Memories'}
+                  ? '全部获准记忆（全局搜索范围）'
+                  : 'All Authorized Memories (Global Scope)'}
             </h2>
             {activeFilteredSpace && onBackToSpacesList && (
               <button
@@ -1230,24 +1300,56 @@ export function CurrentMemoriesTab({
                 disabled={inlineSaving}
                 onClick={() => runGuardedInlineTransition('change_filter', onBackToSpacesList)}
               >
-                {isZh ? '← 返回记忆空间' : '← Back to Spaces'}
+                {isZh ? '← 返回空间根目录' : '← Back to Folders'}
               </button>
             )}
           </div>
 
-          {canReview && (
-            <button
-              type="button"
-              className="oc-btn oc-btn-primary"
-              data-testid="toggle-manual-entry-btn"
-              disabled={inlineSaving}
-              onClick={() =>
-                runGuardedInlineTransition('open_modal_edit', () => setShowManualModal(true))
-              }
-            >
-              {isZh ? '+ 记一条' : '+ Record Memory'}
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {activeFilteredSpace && canManageSpaces && onEditSpaceBasic && (
+              <button
+                type="button"
+                className="oc-btn py-1 text-xs"
+                data-testid={`folder-header-edit-basic-${activeFilteredSpace.spaceId}`}
+                disabled={inlineSaving}
+                onClick={() =>
+                  runGuardedInlineTransition('open_modal_edit', () =>
+                    onEditSpaceBasic(activeFilteredSpace.spaceId),
+                  )
+                }
+              >
+                {isZh ? '文件夹信息' : 'Folder Info'}
+              </button>
+            )}
+            {activeFilteredSpace && canManageSpaces && (
+              <button
+                type="button"
+                className="oc-btn py-1 text-xs"
+                data-testid={`folder-header-grants-${activeFilteredSpace.spaceId}`}
+                disabled={inlineSaving}
+                onClick={() =>
+                  runGuardedInlineTransition('open_modal_edit', () =>
+                    onOpenSpaceGrants(activeFilteredSpace.spaceId),
+                  )
+                }
+              >
+                {isZh ? '成员与权限' : 'Members & Access'}
+              </button>
+            )}
+            {canReview && (
+              <button
+                type="button"
+                className="oc-btn oc-btn-primary py-1 text-xs"
+                data-testid="toggle-manual-entry-btn"
+                disabled={inlineSaving}
+                onClick={() =>
+                  runGuardedInlineTransition('open_modal_edit', () => setShowManualModal(true))
+                }
+              >
+                {isZh ? '+ 记一条' : '+ Record Memory'}
+              </button>
+            )}
+          </div>
         </div>
 
         <form
@@ -1274,34 +1376,36 @@ export function CurrentMemoriesTab({
             />
           </label>
 
-          <label className="flex min-w-0 max-w-full flex-col gap-1">
-            <span className="sr-only">{t('memory.pending.filterSpace')}</span>
-            <select
-              className="oc-input w-full max-w-full min-w-0 truncate tablet:w-auto tablet:max-w-[260px] tablet:min-w-[148px]"
-              data-testid="memory-space-filter"
-              disabled={inlineSaving}
-              value={queryState.spaceFilter}
-              onChange={(e) => {
-                const nextSp = e.target.value;
-                const nextQuery = draftQueryInput;
-                runGuardedInlineTransition('change_filter', () => {
-                  onQueryStateChange({
-                    queryText: nextQuery,
-                    spaceFilter: nextSp,
-                    pageIndex: 0,
+          {!lockedFolderSpaceId && (
+            <label className="flex min-w-0 max-w-full flex-col gap-1">
+              <span className="sr-only">{t('memory.pending.filterSpace')}</span>
+              <select
+                className="oc-input w-full max-w-full min-w-0 truncate tablet:w-auto tablet:max-w-[260px] tablet:min-w-[148px]"
+                data-testid="memory-space-filter"
+                disabled={inlineSaving}
+                value={queryState.spaceFilter}
+                onChange={(e) => {
+                  const nextSp = e.target.value;
+                  const nextQuery = draftQueryInput;
+                  runGuardedInlineTransition('change_filter', () => {
+                    onQueryStateChange({
+                      queryText: nextQuery,
+                      spaceFilter: nextSp,
+                      pageIndex: 0,
+                    });
                   });
-                });
-              }}
-            >
-              <option value="">{isZh ? '所有空间' : t('memory.pending.allSpaces')}</option>
-              {spaces.map((s) => (
-                <option key={s.spaceId} value={s.spaceId}>
-                  {spaceDisplayMap.get(s.spaceId)?.optionLabel ??
-                    formatSpaceReference(s.spaceId, spaceDisplayMap, locale)}
-                </option>
-              ))}
-            </select>
-          </label>
+                }}
+              >
+                <option value="">{isZh ? '所有获准空间' : t('memory.pending.allSpaces')}</option>
+                {spaces.map((s) => (
+                  <option key={s.spaceId} value={s.spaceId}>
+                    {spaceDisplayMap.get(s.spaceId)?.optionLabel ??
+                      formatSpaceReference(s.spaceId, spaceDisplayMap, locale)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <label className="flex flex-col gap-1">
             <span className="sr-only">{t('memory.current.lifecycleLabel')}</span>
@@ -1416,7 +1520,189 @@ export function CurrentMemoriesTab({
         )}
       </section>
 
-      {/* 主区域：全宽受控分页查询表格（消除 limit 50 / offset 0 单页限制，不把局部排序伪装成全局） */}
+      {showMemoryCardGrid ? (
+        /* 记忆卡片网格视图（与详细列表展示同一份服务端分页结果，切换不重置查询） */
+        <section
+          className="overflow-hidden rounded-oc-lg border border-oc-border bg-oc-surface shadow-oc-sm"
+          data-testid="memory-list-card"
+          data-loading={loadingList ? 'true' : 'false'}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-oc-divider px-4 py-3">
+            <strong
+              className="text-sm font-semibold text-oc-ink-strong"
+              data-testid="memory-list-total-count"
+            >
+              {isZh
+                ? `共 ${totalCount} 条记忆`
+                : t('memory.current.resultCount', { count: totalCount })}
+            </strong>
+          </div>
+
+          {loadingList && items.length === 0 ? (
+            <div className="px-5 py-10 text-center text-sm text-oc-ink-muted">
+              {t('shell.loading')}
+            </div>
+          ) : items.length === 0 ? (
+            <div
+              data-testid="memory-list-empty"
+              className="flex flex-col items-center justify-center gap-3 px-5 py-10 text-center text-sm text-oc-ink-secondary"
+            >
+              <div>
+                {activeFilteredSpace
+                  ? isZh
+                    ? `文件夹「${formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)}」当前条件下暂无记忆（0 条）。`
+                    : `No memories in folder "${formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)}".`
+                  : t('memory.current.empty')}
+              </div>
+            </div>
+          ) : (
+            <div
+              data-testid="memory-card-grid"
+              className="grid grid-cols-1 gap-3 p-3.5 tablet:grid-cols-2 wide:grid-cols-3"
+            >
+              {items.map((item) => {
+                const concise = deriveMemoryConcisePresentation(item);
+                const eligibility = evaluateMemoryInlineQuickEditEligibility(item, canReview);
+                const spLabel = formatSpaceReference(item.spaceId, spaceDisplayMap, locale);
+                return (
+                  <article
+                    key={item.memoryId}
+                    data-testid={`memory-row-${item.memoryId}`}
+                    data-row-key={item.memoryId}
+                    className="flex flex-col justify-between gap-3 rounded-oc-lg border border-oc-border bg-oc-surface p-3.5 transition-colors hover:border-oc-accent-border hover:bg-oc-surface-warm/50"
+                  >
+                    <button
+                      type="button"
+                      data-testid={`memory-open-detail-${item.memoryId}`}
+                      className="m-0 block w-full cursor-pointer border-0 bg-transparent p-0 text-left"
+                      onClick={() => openDetailModalForItem(item, 'row-statement')}
+                    >
+                      <div className="line-clamp-2 break-words text-sm font-semibold text-oc-ink-strong">
+                        {concise.isShortSingleSentence ? item.statement : concise.displayTitle}
+                      </div>
+                      {!concise.isShortSingleSentence && (
+                        <div className="mt-1 line-clamp-3 break-words text-xs text-oc-ink-secondary">
+                          {item.statement}
+                        </div>
+                      )}
+                    </button>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-oc-divider pt-2.5 text-xs">
+                      <span className="truncate text-oc-ink-muted">{spLabel}</span>
+                      {canReview ? (
+                        <div className="inline-flex items-center gap-2.5">
+                          <button
+                            type="button"
+                            data-testid={`memory-quick-edit-${item.memoryId}`}
+                            disabled={!eligibility.allowed || inlineSaving}
+                            className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline disabled:text-oc-ink-muted"
+                            onClick={() => startInlineQuickEdit(item)}
+                          >
+                            {isZh ? '快改' : 'Quick Edit'}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`memory-modal-edit-${item.memoryId}`}
+                            disabled={inlineSaving}
+                            className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
+                            onClick={() => openEditModalForItem(item)}
+                          >
+                            {isZh ? '编辑' : 'Edit'}
+                          </button>
+                        </div>
+                      ) : (
+                        <span
+                          className="text-xs text-oc-ink-muted"
+                          data-testid={`memory-readonly-tag-${item.memoryId}`}
+                        >
+                          {isZh ? '只读' : 'Read-only'}
+                        </span>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-oc-divider bg-oc-surface-warm/50 px-4 py-3 text-xs text-oc-ink-secondary">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span data-testid="memory-list-page-indicator">
+                {memoryGridPagination.totalPages <= 0
+                  ? isZh
+                    ? '第 0 / 0 页'
+                    : 'Page 0 / 0'
+                  : isZh
+                    ? `第 ${memoryGridPagination.currentPage} / ${memoryGridPagination.totalPages} 页`
+                    : `Page ${memoryGridPagination.currentPage} / ${memoryGridPagination.totalPages}`}
+              </span>
+              <select
+                aria-label={isZh ? '每页条数' : 'Items per page'}
+                data-testid="memory-list-page-size"
+                className="oc-input w-auto py-1 text-xs"
+                value={queryState.pageSize}
+                onChange={(e) =>
+                  onQueryStateChange({ pageSize: Number(e.target.value), pageIndex: 0 })
+                }
+              >
+                {[10, 20, 50, 100].map((sz) => (
+                  <option key={sz} value={sz}>
+                    {isZh ? `每页 ${sz} 条` : `${sz} / page`}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <nav
+              aria-label={isZh ? '记忆列表分页导航' : 'Memory grid pagination'}
+              data-testid="memory-list-pagination-nav"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <button
+                type="button"
+                className="oc-btn px-2.5 py-1 text-xs"
+                data-testid="memory-list-prev-page"
+                disabled={!memoryGridPagination.canPrev}
+                onClick={() => onQueryStateChange({ pageIndex: memoryGridPagination.safePageIndex - 1 })}
+              >
+                {isZh ? '上一页' : 'Prev'}
+              </button>
+              {memoryGridPagination.tokens.map((tok) =>
+                tok.kind === 'ellipsis' ? (
+                  <span key={tok.key} aria-hidden="true" className="px-1.5 text-xs text-oc-ink-muted">
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={tok.page}
+                    type="button"
+                    data-testid={`memory-list-page-btn-${tok.page}`}
+                    aria-current={tok.isCurrent ? 'page' : undefined}
+                    className={
+                      tok.isCurrent
+                        ? 'oc-btn oc-btn-primary px-2.5 py-1 text-xs'
+                        : 'oc-btn px-2.5 py-1 text-xs'
+                    }
+                    onClick={() => onQueryStateChange({ pageIndex: tok.pageIndex })}
+                  >
+                    {tok.page}
+                  </button>
+                ),
+              )}
+              <button
+                type="button"
+                className="oc-btn px-2.5 py-1 text-xs"
+                data-testid="memory-list-next-page"
+                disabled={!memoryGridPagination.canNext}
+                onClick={() => onQueryStateChange({ pageIndex: memoryGridPagination.safePageIndex + 1 })}
+              >
+                {isZh ? '下一页' : 'Next'}
+              </button>
+            </nav>
+          </div>
+        </section>
+      ) : (
+      /* 主区域：全宽受控分页查询表格（消除 limit 50 / offset 0 单页限制，不把局部排序伪装成全局） */
       <WorkspaceDataList
         testIdPrefix="memory-list"
         items={items}
@@ -1534,6 +1820,7 @@ export function CurrentMemoriesTab({
           cellRetryLabel: isZh ? '重试' : 'Retry',
         }}
       />
+      )}
 
       {/* 仅在独立合成演示实例中展示：对账核对表与一键验证入口 */}
       {isSyntheticDemoInstance && (

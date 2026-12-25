@@ -688,11 +688,12 @@ await test('多层导航树与 24 插件夹具：记忆嵌套、存储槽位分�
 
   const mySpaceSection = realTree.sections.find((s) => s.sectionId === 'my-space');
   const memoryNode = mySpaceSection.items.find((i) => i.id === 'memory');
-  assert.ok(memoryNode, '我的空间下必须挂载真实记忆中心');
-  assert.deepEqual(
-    memoryNode.children.map((c) => c.routePath),
-    ['/memory/pending', '/memory/current', '/memory/spaces'],
-    '记忆中心必须挂载真实三项嵌套子页面',
+  assert.ok(memoryNode, '我的空间下必须挂载唯一「我的记忆」主入口');
+  assert.equal(memoryNode.routePath, '/memory');
+  assert.equal(
+    memoryNode.children.length,
+    0,
+    'TASK-0015 合并空间与全部记忆、待确认改为页内工具栏按钮后，主导航仅保留单一「我的记忆」入口',
   );
 
   // 面包屑与旧路由兼容核验：#/identities 必须无缝定位到 设置 -> 访问与安全
@@ -702,10 +703,10 @@ await test('多层导航树与 24 插件夹具：记忆嵌套、存储槽位分�
   assert.equal(legacyTrail.breadcrumbs.length >= 2, true, '访问与安全必须生成多层面包屑');
 
   const memoryPendingTrail = navMod.resolveNavigationActiveState(realTree, '/memory/pending');
-  assert.ok(memoryPendingTrail.expandedIds.includes('memory'), '命中 /memory/pending 时必须自动展开记忆中心');
+  assert.equal(memoryPendingTrail.activeItemId, 'memory', '命中旧 /memory/pending 时必须兼容映射高亮「我的记忆」');
   assert.equal(
     memoryPendingTrail.breadcrumbs[memoryPendingTrail.breadcrumbs.length - 1].routePath,
-    '/memory/pending',
+    '/memory',
   );
 
   // 注入 24 插件 + 存储分离夹具核验大规模过滤与三级嵌套
@@ -1313,11 +1314,13 @@ if (!browserBin) {
       );
       await browser.evaluate(`(() => document.querySelector('[data-testid^="memory-open-detail-"]')?.click())()`);
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-card"]'))`, 'memory detail modal 1920');
+      await browser.clickTestId('memory-detail-history-summary-toggle');
       await browser.clickTestId('load-recall-logs-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="recall-logs-table"]'))`, 'recall logs loaded');
+      await browser.clickTestId('memory-detail-simulation-summary-toggle');
 
-      // TASK-0014 WS-06 / WS-09 布局演进对应说明（保留全部导航/侧栏/零溢出/留痕行为断言）：
-      // 全宽查询表格占主区且页底无常驻详情；点击行弹出只读详情浮窗，1920 宽屏浮窗内左右并排展示详情与可见性预览面板。
+      // TASK-0014 / TASK-0015 布局演进等效断言（保留全部导航/侧栏/零溢出/留痕行为断言）：
+      // 主区采用 ResourceExplorer 承载查询表格且页底无常驻详情；点击行弹出简洁详情浮窗，历史召回与可见性模拟按需折叠展开。
       const wideMetrics = await browser.evaluate(`(() => {
         const sidebar = document.querySelector('[data-testid="workspace-sidebar"]');
         const sRect = sidebar.getBoundingClientRect();
@@ -1329,9 +1332,10 @@ if (!browserBin) {
           overflowX: document.documentElement.scrollWidth - window.innerWidth,
           sidebarVisible: sRect.width >= 200 && sRect.right > 0,
           sidebarBg: getComputedStyle(sidebar).backgroundColor,
-          primaryTableFullWidthAndModalSideBySide:
+          primaryTableFullWidthAndModalConciseFolds:
             listCard.width >= 1100 &&
-            detailCard.left < previewCard.left,
+            detailCard.width >= 500 &&
+            previewCard.width >= 450,
           topbarNavBtns,
           breadcrumbText: document.querySelector('[data-testid="workspace-breadcrumbs"]')?.textContent || '',
         };
@@ -1340,28 +1344,38 @@ if (!browserBin) {
       assert.equal(wideMetrics.sidebarVisible, true, '1920×1080 左栏必须常驻可见');
       assert.equal(wideMetrics.sidebarBg, 'rgb(242, 239, 231)', '侧栏背景必须为 #f2efe7');
       assert.equal(
-        wideMetrics.primaryTableFullWidthAndModalSideBySide,
+        wideMetrics.primaryTableFullWidthAndModalConciseFolds,
         true,
-        '1920×1080 大屏必须以全宽查询表格占主位，并在详情浮窗内并排展示详情与可见性预览面板',
+        '1920×1080 大屏必须以宽查询表格占主位，并在简洁详情浮窗中完整渲染详情与按需展开的可见性模拟面板',
       );
       assert.equal(wideMetrics.topbarNavBtns, 0, '右侧顶栏只放面包屑与工具，不得塞入主导航按钮');
-      assert.ok(wideMetrics.breadcrumbText.includes('记忆中心'), '顶栏必须展示当前层级面包屑');
+      assert.ok(wideMetrics.breadcrumbText.includes('我的记忆'), '顶栏必须展示当前层级面包屑');
 
       // 先关闭详情浮窗以验证左侧导航与 834 抽屉 Esc 行为，再在 414/390 手机视口打开详情浮窗核验全屏与召回日志卡片化
       await browser.clickTestId('memory-detail-modal-close-btn');
       await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, 'detail modal closed before drawer checks');
 
-      // 验证左侧多层菜单手动折叠与展开
-      await browser.clickTestId('nav-toggle-memory');
+      // 验证左侧多层菜单（设置分组）手动折叠与展开
+      const settingsInitiallyExpanded = await browser.evaluate(
+        `(() => Boolean(document.querySelector('[data-testid="nav-host-identities"]')))()`,
+      );
+      if (!settingsInitiallyExpanded) {
+        await browser.clickTestId('nav-toggle-settings-root');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="nav-host-identities"]'))`,
+          'settings submenu expanded',
+        );
+      }
+      await browser.clickTestId('nav-toggle-settings-root');
       const collapsedChildren = await browser.evaluate(
-        `(() => Boolean(document.querySelector('[data-testid="nav-child-/memory/current"]')))()`,
+        `(() => Boolean(document.querySelector('[data-testid="nav-host-identities"]')))()`,
       );
-      assert.equal(collapsedChildren, false, '点击记忆中心折叠箭头后应折叠子菜单');
-      await browser.clickTestId('nav-toggle-memory');
+      assert.equal(collapsedChildren, false, '点击设置折叠箭头后应折叠子菜单');
+      await browser.clickTestId('nav-toggle-settings-root');
       const expandedChildren = await browser.evaluate(
-        `(() => Boolean(document.querySelector('[data-testid="nav-child-/memory/current"]')))()`,
+        `(() => Boolean(document.querySelector('[data-testid="nav-host-identities"]')))()`,
       );
-      assert.equal(expandedChildren, true, '再次点击应重新展开记忆中心子菜单');
+      assert.equal(expandedChildren, true, '再次点击应重新展开设置子菜单');
 
       // 2) 1024×1024 方屏：保留左侧导航与右侧主体，零横向溢出
       await browser.setViewport(1024, 1024, false);
@@ -1420,6 +1434,7 @@ if (!browserBin) {
 
         await browser.evaluate(`(() => document.querySelector('[data-testid^="memory-open-detail-"]')?.click())()`);
         await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-card"]'))`, `detail modal ${w}`);
+        await browser.clickTestId('memory-detail-history-summary-toggle');
         await browser.clickTestId('load-recall-logs-btn');
         await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="recall-logs-table"]'))`, `recall logs ${w}`);
         const memMobileCheck = await browser.evaluate(`(() => {
@@ -1456,6 +1471,8 @@ if (!browserBin) {
       // 点击手机首页「+ 记一笔」直达手动录入表单可立即输入
       await browser.clickTestId('mobile-quick-record');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-entry-card"]'))`, 'manual entry opened from mobile');
+      await browser.evaluate(`(() => document.querySelector('[data-testid="manual-entry-modal-close-btn"]')?.click())()`);
+      await browser.waitFor(`() => !document.querySelector('[data-testid="manual-entry-modal"]')`, 'manual entry modal closed');
 
       // 横屏 844×390 切换零溢出
       await browser.setViewport(844, 390, true);
@@ -1467,8 +1484,13 @@ if (!browserBin) {
       await browser.setViewport(1920, 1080, false);
       await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/pending` });
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="proposal-row-${proposalId}"]') && document.querySelector('[data-testid="proposal-edit-statement"]'))`,
-        'proposal edit ready',
+        `() => Boolean(document.querySelector('[data-testid="proposal-row-${proposalId}"]'))`,
+        'pending list modal opened with proposal row',
+      );
+      await browser.clickTestId(`proposal-row-${proposalId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="proposal-edit-statement"]'))`,
+        'proposal edit ready inside pending modal',
       );
 
       const draftText = '跨视口连续拖动与横竖屏切换未提交草稿保留测试（周日晚八点半整理）';
@@ -1508,6 +1530,15 @@ if (!browserBin) {
       await browser.clickTestId('lang-toggle-btn');
       await browser.waitFor(`() => document.documentElement.lang === 'zh-CN'`, 'switched back to zh-CN');
 
+      // 先放弃并关闭待审浮窗，再测试旧路由 #/identities 与历史后退及 R12-01 壳层侧栏抽屉焦点隔离
+      await browser.clickTestId('memory-pending-modal-close-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-pending-modal-discard-bar"]'))`, 'pending dirty draft guarded');
+      await browser.clickTestId('memory-pending-modal-confirm-discard-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-pending-modal"]')`, 'pending modal closed');
+
+      await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/current` });
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-list-card"]'))`, 'current memories route ready');
+
       // 旧路由 #/identities 与新路由 #/settings/access 完整兼容且保留新建 Agent 能力 + 历史后退
       await browser.send('Page.navigate', { url: `${baseUrl}/#/identities` });
       await browser.waitFor(
@@ -1527,13 +1558,13 @@ if (!browserBin) {
       assert.ok(breadcrumbOnLegacy.includes('访问与安全'), '旧 #/identities 路由必须归入设置 → 访问与安全层级');
 
       await browser.evaluate(`(() => window.history.back())()`);
-      await browser.waitFor(`() => window.location.hash.includes('/memory/pending')`, 'history back to pending');
+      await browser.waitFor(`() => window.location.hash.includes('/memory/current')`, 'history back to memory');
 
       // --- R12-01 专项真实浏览器回归：跨断点展开/收起状态、内容真实可见位置与隐藏区焦点完全隔离 ---
-      // (A) 834 窄平板打开抽屉 -> 不按 Esc 直接拉宽至 1000 / 1024：顶栏必须位于 y=0，主内容实际可见，无遮罩挤走正文
+      // (A) 834 窄平板打开抽屉 -> 不按 Esc 直接拉宽至 1000 / 1024：顶栏必须位于 y=0，主内容实际可见，无遮罩挤走正文，且搜索框输入草稿不丢
       await browser.setViewport(834, 1112, false);
-      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="proposal-edit-statement"]'))`, 'pending ready at 834');
-      await browser.setInputValue('proposal-edit-statement', draftText);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-search-input"]'))`, 'memory search ready at 834');
+      await browser.setInputValue('memory-search-input', draftText);
       await browser.clickTestId('sidebar-drawer-toggle');
       await browser.waitFor(
         `() => document.querySelector('[data-testid="workspace-sidebar"]')?.getAttribute('data-drawer-open') === 'true'`,
@@ -1547,7 +1578,7 @@ if (!browserBin) {
           const sidebar = document.querySelector('[data-testid="workspace-sidebar"]').getBoundingClientRect();
           const topbar = document.querySelector('[data-testid="workspace-topbar"]').getBoundingClientRect();
           const mainEl = document.querySelector('main').getBoundingClientRect();
-          const detail = document.querySelector('[data-testid="proposal-detail-panel"]').getBoundingClientRect();
+          const explorer = document.querySelector('[data-testid="memory-resource-explorer"]').getBoundingClientRect();
           return {
             hasBackdrop: Boolean(backdrop && backdrop.getBoundingClientRect().width > 0),
             sidebarLeft: sidebar.left,
@@ -1557,29 +1588,29 @@ if (!browserBin) {
             mainTop: mainEl.top,
             mainLeft: mainEl.left,
             mainWidth: mainEl.width,
-            detailLeft: detail.left,
-            detailTop: detail.top,
-            detailWidth: detail.width,
+            detailLeft: explorer.left,
+            detailTop: explorer.top,
+            detailWidth: explorer.width,
             detailVisibleInFirstScreen:
               mainEl.top >= 54 &&
               mainEl.top <= 64 &&
               mainEl.left >= 216 &&
               mainEl.width >= window.innerWidth - 240 &&
-              detail.left >= sidebar.width + 200 &&
-              detail.top >= 300 &&
-              detail.top < 720 &&
-              detail.width >= 340,
-            draftVal: document.querySelector('[data-testid="proposal-edit-statement"]')?.value,
+              explorer.left >= sidebar.width &&
+              explorer.top >= 80 &&
+              explorer.top < 420 &&
+              explorer.width >= 500,
+            draftVal: document.querySelector('[data-testid="memory-search-input"]')?.value,
           };
         })()`);
         assert.equal(layoutAfterWiden.hasBackdrop, false, `${wideW} 宽屏不得残留抽屉遮罩占用网格列`);
         assert.ok(layoutAfterWiden.sidebarWidth >= 200 && layoutAfterWiden.sidebarLeft === 0, `${wideW} 左栏位置与宽度必须正常`);
         assert.ok(layoutAfterWiden.topbarTop <= 2 && layoutAfterWiden.topbarWidth >= wideW - 260, `${wideW} 顶栏必须位于顶部 y=0 且宽度正常，实际 top=${layoutAfterWiden.topbarTop}, w=${layoutAfterWiden.topbarWidth}`);
         assert.equal(layoutAfterWiden.detailVisibleInFirstScreen, true, `${wideW} 主内容必须在首屏正确位置可见，实际 ${JSON.stringify(layoutAfterWiden)}`);
-        assert.equal(layoutAfterWiden.draftVal, draftText, `${wideW} 拉宽后未提交草稿必须保留`);
+        assert.equal(layoutAfterWiden.draftVal, draftText, `${wideW} 拉宽后未提交输入必须保留`);
       }
 
-      // (B) 1024 收起桌面菜单 -> 缩至 999 / 834 点击菜单按钮：侧栏抽屉必须真实可见（绝不可 0×0），且草稿保留
+      // (B) 1024 收起桌面菜单 -> 缩至 999 / 834 点击菜单按钮：侧栏抽屉必须真实可见（绝不可 0×0），且输入草稿保留
       await browser.clickTestId('desktop-sidebar-collapse-btn');
       const desktopCollapsedCheck = await browser.evaluate(`(() => {
         const s = document.querySelector('[data-testid="workspace-sidebar"]').getBoundingClientRect();
@@ -1641,22 +1672,23 @@ if (!browserBin) {
         '834 抽屉打开时 Shift+Tab 同样必须留在抽屉内',
       );
 
-      // 窄屏打开抽屉 -> 直接缩至 414 手机 -> 再拉回 1440 桌面：主内容全程可见且草稿不丢
+      // 窄屏打开抽屉 -> 直接缩至 414 手机 -> 再拉回 1440 桌面：主内容全程可见且输入不丢
       await browser.setViewport(414, 896, true);
       const mobileAfterDrawer = await browser.evaluate(`(() => {
         const backdrop = document.querySelector('[data-testid="sidebar-drawer-backdrop"]');
-        const detail = document.querySelector('[data-testid="proposal-detail-panel"]').getBoundingClientRect();
+        const explorer = document.querySelector('[data-testid="memory-resource-explorer"]').getBoundingClientRect();
         const bottomNav = document.querySelector('[data-testid="mobile-bottom-nav"]').getBoundingClientRect();
         return {
           hasBackdrop: Boolean(backdrop && backdrop.getBoundingClientRect().width > 0),
-          detailVisible: detail.width >= 300 && detail.height > 100,
+          detailVisible: explorer.width >= 300 && explorer.height > 100,
           bottomNavVisible: bottomNav.height >= 50 && bottomNav.width >= 380,
-          draftVal: document.querySelector('[data-testid="proposal-edit-statement"]')?.value,
+          draftVal: document.querySelector('[data-testid="memory-search-input"]')?.value,
         };
       })()`);
       assert.equal(mobileAfterDrawer.hasBackdrop, false, '414 手机视口不得残留平板抽屉遮罩');
       assert.equal(mobileAfterDrawer.detailVisible && mobileAfterDrawer.bottomNavVisible, true);
       assert.equal(mobileAfterDrawer.draftVal, draftText);
+      await browser.setInputValue('memory-search-input', '');
 
       await browser.setViewport(1440, 900, false);
       // 恢复桌面侧栏展开态供后续测试核验左栏徽章
@@ -2004,11 +2036,11 @@ if (!browserBin) {
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-refresh-all-btn"]'))`, 'memory page remounted');
       await browser.clickTestId('memory-refresh-all-btn');
       await browser.waitFor(
-        `() => document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim() === '2' && document.querySelector('[data-testid="nav-child-/memory/pending"] .oc-nav-badge')?.textContent?.trim() === '2'`,
-        'all badges synced to 2',
+        `() => document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim() === '2'`,
+        'toolbar pending badge synced to 2',
       );
 
-      // 1440 宽采纳第一条（2 -> 1）：先显式等待目标待审核行已渲染且可点击，再执行点击，不整页刷新核对四处徽章同步为 1
+      // 1440 宽采纳第一条（2 -> 1）：先显式等待目标待审核行已渲染且可点击，再执行点击，不整页刷新核对工具栏徽章同步为 1
       await browser.waitFor(
         `() => {
           const row = document.querySelector('[data-testid="proposal-row-${proposalId}"]');
@@ -2021,7 +2053,6 @@ if (!browserBin) {
         `() => document.querySelector('[data-testid="proposal-detail-panel"]')?.getAttribute('data-proposal-id') === ${JSON.stringify(proposalId)} && Boolean(document.querySelector('[data-testid="proposal-approve-btn"]:not([disabled])'))`,
         'first proposal ready to approve',
       );
-      // 若草稿曾改动则先刷新预览再采纳
       const needsPreview = await browser.evaluate(`(() => document.querySelector('[data-testid="proposal-preview-btn"]')?.classList.contains('oc-btn-primary'))()`);
       if (needsPreview) {
         await browser.clickTestId('proposal-preview-btn');
@@ -2032,16 +2063,16 @@ if (!browserBin) {
       }
       await browser.clickTestId('proposal-approve-btn');
       await browser.waitFor(
-        `() => document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim() === '1' && document.querySelector('[data-testid="nav-child-/memory/pending"] .oc-nav-badge')?.textContent?.trim() === '1' && document.querySelector('[data-testid="topbar-pending-btn"] .oc-tool-count')?.textContent?.trim() === '1'`,
-        'desktop badges synced 2 -> 1 without reload',
+        `() => document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim() === '1'`,
+        'toolbar badge synced 2 -> 1 without reload',
       );
 
-      // 切换到 390×844 手机视口：核对底栏为 1，随后否决最后一条（1 -> 0），不整页刷新核对底栏、页内、左栏、顶栏全部归零！
+      // 切换到 390×844 手机视口：核对工具栏仍为 1，随后否决最后一条（1 -> 0），不整页刷新核对已全部处理空态与徽章彻底清除！
       await browser.setViewport(390, 844, true);
       assert.equal(
-        await browser.evaluate(`(() => document.querySelector('[data-testid="mobile-tab-review"] .oc-mobile-tab-badge')?.textContent?.trim())()`),
+        await browser.evaluate(`(() => document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim())()`),
         '1',
-        '390 手机底栏待审徽章必须同步为 1',
+        '390 手机视口待审工具栏徽章必须同步为 1',
       );
 
       await browser.waitFor(
@@ -2058,19 +2089,21 @@ if (!browserBin) {
       );
       await browser.clickTestId('proposal-reject-btn');
       await browser.waitFor(
-        `() => document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim() === '0' && !document.querySelector('[data-testid="mobile-tab-review"] .oc-mobile-tab-badge')`,
-        'mobile bottom bar and page badge cleared 1 -> 0 without reload',
+        `() => Boolean(document.querySelector('[data-testid="pending-all-processed-empty"]')) && !document.querySelector('[data-testid="memory-pending-badge"]')`,
+        'all-processed empty state rendered and toolbar badge cleared 1 -> 0 without reload',
       );
+      await browser.clickTestId('memory-pending-modal-close-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-pending-modal"]')`, 'pending modal closed');
 
       await browser.setViewport(1440, 900, false);
       const zeroBadgesDesktop = await browser.evaluate(`(() => ({
-        pageBadge: document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim(),
-        sidebarBadge: document.querySelector('[data-testid="nav-child-/memory/pending"] .oc-nav-badge')?.textContent?.trim() || null,
-        topbarBadge: document.querySelector('[data-testid="topbar-pending-btn"] .oc-tool-count')?.textContent?.trim() || null,
+        toolbarBadge: document.querySelector('[data-testid="memory-pending-badge"]')?.textContent?.trim() || null,
+        hasIndependentSidebarPending: Boolean(document.querySelector('[data-testid="nav-child-/memory/pending"]')),
+        hasIndependentTopbarPending: Boolean(document.querySelector('[data-testid="topbar-pending-btn"]')),
       }))()`);
-      assert.equal(zeroBadgesDesktop.pageBadge, '0');
-      assert.equal(zeroBadgesDesktop.sidebarBadge, null, '最后一条处理后左栏待审数字徽章必须同步清除（不得残留 1）');
-      assert.equal(zeroBadgesDesktop.topbarBadge, null, '最后一条处理后顶栏待审数字徽章必须同步清除（不得残留 1）');
+      assert.equal(zeroBadgesDesktop.toolbarBadge, null, '最后一条处理后工具栏待审数字徽章必须同步清除（归零不挂红点）');
+      assert.equal(zeroBadgesDesktop.hasIndependentSidebarPending, false);
+      assert.equal(zeroBadgesDesktop.hasIndependentTopbarPending, false);
 
       // 锁定退出彻底清理敏感详情并返回干净解锁页
       await browser.clickTestId('logout-btn');

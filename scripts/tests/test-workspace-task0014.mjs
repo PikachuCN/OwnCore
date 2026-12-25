@@ -989,8 +989,13 @@ if (!browserBin) {
       );
       await browser.saveScreenshot('01-home-1920x1080.png');
 
-      // 2) 进入全部记忆：核对 120 条、无底部常驻详情、详情浮窗未自动弹出、无页码数字输入框、分页按钮 1..5 … 12 完整
-      await browser.clickTestId('overview-link-memory-current');
+      // 2) 从首页进入我的记忆并切换至全局记忆范围：核对 120 条、无底部常驻详情、详情浮窗未自动弹出、无页码数字输入框、分页按钮 1..5 … 12 完整
+      await browser.clickTestId('overview-link-memory');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="explorer-scope-all-memories-btn"]'))`,
+        'unified My Memories explorer loaded',
+      );
+      await browser.clickTestId('explorer-scope-all-memories-btn');
       await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120')`,
         'all 120 memories loaded',
@@ -1229,9 +1234,14 @@ if (!browserBin) {
         };
       })()`);
 
-      await browser.clickTestId('memory-tab-spaces');
+      await browser.clickTestId('explorer-scope-folder-btn');
       await browser.waitFor(
-        `() => document.querySelector('[data-testid="space-list-total-count"]')?.textContent?.includes('14') && document.querySelector('[data-testid="space-list-page-btn-1"]')?.getAttribute('aria-current') === 'page'`,
+        `() => Boolean(document.querySelector('[data-testid="explorer-view-list-btn"]'))`,
+        'explorer root toolbar ready',
+      );
+      await browser.clickTestId('explorer-view-list-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="space-list-total-count"]')?.textContent?.includes('14') && document.querySelector('[data-testid="space-list-page-btn-1"]')?.getAttribute('aria-current') === 'page' && Boolean(document.querySelector('[data-testid="space-list-desktop-table"]'))`,
         '14 spaces rendered in WorkspaceDataList page 1',
       );
       await sleep(150);
@@ -1280,13 +1290,13 @@ if (!browserBin) {
 
       await browser.clickTestId(`space-open-memories-${page2TargetId}`);
       await browser.waitFor(
-        `() => window.location.hash.includes('/memory/current') && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('0')`,
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(page2TargetId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('0')`,
         'entered empty space from page 2 showing 0 memories',
       );
 
       await browser.clickTestId('back-to-spaces-from-filter-btn');
       await browser.waitFor(
-        `() => window.location.hash.includes('/memory/spaces') && document.querySelector('[data-testid="space-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && document.querySelector('[data-testid="space-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,
         'returned to space list page 2',
       );
       await browser.waitFor(

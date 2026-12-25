@@ -927,8 +927,12 @@ try {
     assert.ok(pendingApi.json.proposals.some((p) => p.proposalId === p1Id), 'P1 必须仍为 pending 状态');
     assert.ok(!pendingApi.json.proposals.some((p) => p.proposalId === p2Id), 'P2 必须已离开 pending 队列');
 
-    // 切到当前记忆页面：按 TASK-0014 交互规范详情浮窗默认不自动弹出，点击目标行打开详情浮窗核对 UI 与数据库落库正文严格为周五（绝非周二）
-    await browser.clickTestId('memory-tab-current');
+    // 关闭待我确认浮窗并切换到全局记忆视图：点击目标行打开详情浮窗核对 UI 与数据库落库正文严格为周五（绝非周二）
+    await browser.clickTestId('memory-pending-modal-close-btn');
+    await browser.waitFor(`() => !document.querySelector('[data-testid="memory-pending-modal"]')`, {
+      label: 'pending modal closed after P2 approval',
+    });
+    await browser.clickTestId('explorer-scope-all-memories-btn');
     await browser.waitFor(
       `() => {
         const btns = Array.from(document.querySelectorAll('[data-testid^="memory-open-detail-"]'));
@@ -1004,7 +1008,7 @@ try {
     });
 
     try {
-      await browser.clickTestId('memory-tab-pending');
+      await browser.clickTestId('memory-toolbar-pending-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="proposal-row-${p3Id}"]'))`, {
         label: 'P3 row visible',
       });
@@ -1071,7 +1075,8 @@ try {
       agentBToken,
     });
 
-    // 整页刷新列表确保新提交的 P5 与原 P1 同在待审队列（当前已在 #/memory/pending，调用 Page.reload 强制拉取最新队列）
+    // 定位到 #/memory/pending 并整页刷新确保新提交的 P5 与原 P1 同在待审队列
+    await browser.navigate(`${baseUrl}/#/memory/pending`);
     await browser.send('Page.reload', { ignoreCache: true });
     await browser.waitFor(
       `() => Boolean(document.querySelector('[data-testid="proposal-row-${p1Id}"]') && document.querySelector('[data-testid="proposal-row-${p5Id}"]'))`,
@@ -1262,10 +1267,10 @@ try {
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-card"]'))`, {
       label: 'overview card',
     });
-    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-link-memory-spaces"]'))`, {
-      label: 'overview memory spaces entry',
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-link-memory"]'))`, {
+      label: 'overview memory unified entry',
     });
-    await browser.clickTestId('overview-link-memory-spaces');
+    await browser.clickTestId('overview-link-memory');
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-manage-grants-${orionId}"]'))`, {
       label: 'Orion row visible',
     });
@@ -1391,6 +1396,10 @@ try {
     })()`);
     assert.ok(firstMemOpenId && secondMemOpenId, '当前记忆列表应至少有 2 条已确认记忆');
     await browser.clickTestId(firstMemOpenId);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-simulation-summary-toggle"]'))`, {
+      label: 'concise detail modal simulation fold toggle visible',
+    });
+    await browser.clickTestId('memory-detail-simulation-summary-toggle');
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-preview-section"]'))`, {
       label: 'current memories preview section visible in detail modal',
     });
@@ -1451,6 +1460,10 @@ try {
       label: 'first memory detail modal closed',
     });
     await browser.clickTestId(secondMemOpenId);
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-simulation-summary-toggle"]'))`, {
+      label: 'second memory detail modal simulation fold toggle visible',
+    });
+    await browser.clickTestId('memory-detail-simulation-summary-toggle');
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-preview-section"]'))`, {
       label: 'second memory detail modal opened',
     });
@@ -1555,10 +1568,10 @@ try {
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-card"]'))`, {
       label: 'back to overview',
     });
-    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-link-memory-spaces"]'))`, {
-      label: 'overview link to spaces',
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-link-memory"]'))`, {
+      label: 'overview link to unified My Memories',
     });
-    await browser.clickTestId('overview-link-memory-spaces');
+    await browser.clickTestId('overview-link-memory');
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="space-manage-grants-${apolloId}"]'))`, {
       label: 'normal entry spaces loaded',
     });

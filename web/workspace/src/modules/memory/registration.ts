@@ -53,9 +53,7 @@ async function loadMemoryOverviewSnapshot(
       title: disp?.label ?? sp.displayName,
       subtitle: disp?.contextSummary ?? sp.spaceKind,
       meta: sp.spaceKind,
-      routePath: capabilities.grantedCapabilities.includes('memory.space.manage')
-        ? '/memory/spaces'
-        : '/memory/current',
+      routePath: '/memory',
       actionLabelKey: 'shell.openAction',
       icon: 'memory' as const,
     };
@@ -85,33 +83,14 @@ export const memoryModuleRegistration: WorkspaceModuleRegistration = {
   moduleId: 'memory',
   navLabelKey: 'memory.navLabel',
   routePath: '/memory',
+  legacyRouteAliases: ['/memory/current', '/memory/spaces', '/memory/pending'],
   navSection: 'my-space',
   extensionSlot: 'memory-governance',
   icon: 'memory',
   widthTier: 'workspace',
   requiredFeatures: ['memory.core'],
   requiredCapabilities: ['memory.read'],
-  navChildren: [
-    {
-      id: 'memory-pending',
-      labelKey: 'memory.tabPendingNav',
-      routePath: '/memory/pending',
-      badgeKind: 'memory-pending',
-      requiredCapabilities: ['memory.review'],
-    },
-    {
-      id: 'memory-current',
-      labelKey: 'memory.tabCurrentNav',
-      routePath: '/memory/current',
-      requiredCapabilities: ['memory.read'],
-    },
-    {
-      id: 'memory-spaces',
-      labelKey: 'memory.tabSpacesNav',
-      routePath: '/memory/spaces',
-      requiredCapabilities: ['memory.space.manage'],
-    },
-  ],
+  navChildren: [],
   loadMessages: loadMemoryMessages,
   loadPage: () => import('./MemoryWorkspacePage'),
   overviewEntry: {
@@ -120,21 +99,16 @@ export const memoryModuleRegistration: WorkspaceModuleRegistration = {
     loadOverviewSnapshot: loadMemoryOverviewSnapshot,
     quickLinks: [
       {
+        labelKey: 'memory.quickBrowseAll',
+        routePath: '/memory',
+        requiredCapabilities: ['memory.read'],
+        primary: true,
+      },
+      {
         labelKey: 'memory.quickPending',
         countLabelKey: 'memory.quickPendingWithCount',
         routePath: '/memory/pending',
         requiredCapabilities: ['memory.review'],
-        primary: true,
-      },
-      {
-        labelKey: 'memory.quickCurrent',
-        routePath: '/memory/current',
-        requiredCapabilities: ['memory.read'],
-      },
-      {
-        labelKey: 'memory.quickSpaces',
-        routePath: '/memory/spaces',
-        requiredCapabilities: ['memory.space.manage'],
       },
     ],
   },

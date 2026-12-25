@@ -18,6 +18,7 @@ interface PrincipalPreviewSectionProps {
   readonly memoryId: string;
   readonly agentIdentities: readonly HostIdentityItemDto[];
   readonly revocationEpoch: number;
+  readonly mode?: 'both' | 'simulation_only' | 'recall_logs_only';
   readonly onError: (detail: string) => void;
 }
 
@@ -69,6 +70,7 @@ export function PrincipalPreviewSection({
   memoryId,
   agentIdentities,
   revocationEpoch,
+  mode = 'both',
   onError,
 }: PrincipalPreviewSectionProps): React.JSX.Element {
   const { locale, t } = useI18n();
@@ -274,217 +276,231 @@ export function PrincipalPreviewSection({
     }
   }
 
+  const showSimulation = mode === 'both' || mode === 'simulation_only';
+  const showRecallLogs = mode === 'both' || mode === 'recall_logs_only';
+
   return (
-    <section className="oc-card" data-testid="memory-preview-section">
-      <h4 className="oc-subsection-title">{t('memory.current.previewHeading')}</h4>
-      <p className="oc-muted">{t('memory.current.previewDesc')}</p>
-
-      {agentIdentities.length === 0 ? (
-        <p className="oc-muted">{t('memory.spaces.noAgentsHint')}</p>
-      ) : (
+    <section
+      className="oc-card"
+      data-testid={showSimulation ? 'memory-preview-section' : 'memory-recall-logs-section'}
+    >
+      {showSimulation && (
         <>
-          <div className="oc-form-grid-2">
-            <label className="oc-field">
-              <span className="oc-field-label">{t('memory.current.previewSelectPrincipal')}</span>
-              <select
-                className="oc-input"
-                data-testid="preview-principal-select"
-                value={principalId}
-                onChange={(e) => {
-                  const nextPrincipal = e.target.value;
-                  principalIdRef.current = nextPrincipal;
-                  credentialIdRef.current = '';
-                  setPrincipalId(nextPrincipal);
-                  setCredentialId('');
-                  invalidatePreview();
-                }}
-              >
-                {agentIdentities.map((a) => (
-                  <option key={a.principalId} value={a.principalId}>
-                    {principalDisplayMap.get(a.principalId)?.label ?? a.displayName}
-                  </option>
-                ))}
-              </select>
-            </label>
+          <h4 className="oc-subsection-title">{t('memory.current.previewHeading')}</h4>
+          <p className="oc-muted">{t('memory.current.previewDesc')}</p>
 
-            <label className="oc-field">
-              <span className="oc-field-label">{t('memory.current.previewSelectCred')}</span>
-              <select
-                className="oc-input"
-                data-testid="preview-credential-select"
-                value={credentialId}
-                onChange={(e) => {
-                  const nextCred = e.target.value;
-                  credentialIdRef.current = nextCred;
-                  setCredentialId(nextCred);
-                  invalidatePreview();
-                }}
-              >
-                <option value="">{t('memory.current.previewCredCeiling')}</option>
-                {(selectedAgent?.credentials ?? [])
-                  .filter((c) => c.status === 'active')
-                  .map((c) => (
-                    <option key={c.credentialId} value={c.credentialId}>
-                      {activeCredDisplayMap.get(c.credentialId) ?? c.label}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          </div>
+          {agentIdentities.length === 0 ? (
+            <p className="oc-muted">{t('memory.spaces.noAgentsHint')}</p>
+          ) : (
+            <>
+              <div className="oc-form-grid-2">
+                <label className="oc-field">
+                  <span className="oc-field-label">{t('memory.current.previewSelectPrincipal')}</span>
+                  <select
+                    className="oc-input"
+                    data-testid="preview-principal-select"
+                    value={principalId}
+                    onChange={(e) => {
+                      const nextPrincipal = e.target.value;
+                      principalIdRef.current = nextPrincipal;
+                      credentialIdRef.current = '';
+                      setPrincipalId(nextPrincipal);
+                      setCredentialId('');
+                      invalidatePreview();
+                    }}
+                  >
+                    {agentIdentities.map((a) => (
+                      <option key={a.principalId} value={a.principalId}>
+                        {principalDisplayMap.get(a.principalId)?.label ?? a.displayName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-          <div className="oc-inline-actions oc-mt-4">
-            <button
-              type="button"
-              className="oc-btn oc-btn-primary"
-              data-testid="run-principal-preview-btn"
-              disabled={loadingPreview || !principalId}
-              onClick={() => void handleRunPreview()}
-            >
-              {loadingPreview ? t('memory.current.previewLoading') : t('memory.current.previewBtn')}
-            </button>
-          </div>
-
-          {alignedPreviewError && (
-            <div className="oc-alert-error" role="alert" data-testid="principal-preview-error">
-              {alignedPreviewError}
-            </div>
-          )}
-
-          {alignedPreviewResult && (
-            <div
-              className="oc-detail-section oc-mt-4"
-              data-testid="principal-preview-result"
-              data-memory-id={memoryId}
-              data-principal-id={alignedPreviewResult.targetPrincipalId}
-            >
-              <div className="oc-meta-line">
-                {t('memory.current.previewScopeLabel', {
-                  principal: formatPrincipalReference(
-                    alignedPreviewResult.targetPrincipalId,
-                    principalDisplayMap,
-                    locale,
-                  ),
-                  scope:
-                    alignedPreviewResult.resolvedCredentialLabel ?? t('memory.current.previewCredCeiling'),
-                })}
+                <label className="oc-field">
+                  <span className="oc-field-label">{t('memory.current.previewSelectCred')}</span>
+                  <select
+                    className="oc-input"
+                    data-testid="preview-credential-select"
+                    value={credentialId}
+                    onChange={(e) => {
+                      const nextCred = e.target.value;
+                      credentialIdRef.current = nextCred;
+                      setCredentialId(nextCred);
+                      invalidatePreview();
+                    }}
+                  >
+                    <option value="">{t('memory.current.previewCredCeiling')}</option>
+                    {(selectedAgent?.credentials ?? [])
+                      .filter((c) => c.status === 'active')
+                      .map((c) => (
+                        <option key={c.credentialId} value={c.credentialId}>
+                          {activeCredDisplayMap.get(c.credentialId) ?? c.label}
+                        </option>
+                      ))}
+                  </select>
+                </label>
               </div>
-              {alignedPreviewResult.items.length > 0 ? (
-                <>
-                  <span className="oc-pill oc-pill-success" data-testid="principal-preview-visible-badge">
-                    {t('memory.current.previewVisibleBadge', {
-                      rev: alignedPreviewResult.items[0]?.revision ?? 0,
-                    })}
-                  </span>
-                  <div className="oc-statement-box">{alignedPreviewResult.items[0]?.statement}</div>
-                  {(alignedPreviewResult.items[0]?.sources ?? []).map((src, idx) => (
-                    <div key={src.sourceId} className="oc-meta-line">
-                      <strong>
-                        {src.availability === 'visible' && src.locatorRedactedLabel
-                          ? src.locatorRedactedLabel
-                          : t('memory.source.unlabeledTitle', { index: idx + 1 })}
-                      </strong>
-                      ：{t(`memory.sourceAvail.${src.availability}`)}（
-                      {t(`memory.shareMode.${src.excerptShareMode}`)}）
-                    </div>
-                  ))}
-                </>
-              ) : (
-                <>
-                  <span className="oc-pill oc-pill-warn" data-testid="principal-preview-invisible-badge">
-                    {t('memory.current.previewInvisibleBadge')}
-                  </span>
-                  <p className="oc-muted">{t('memory.current.previewInvisibleExplain')}</p>
-                </>
+
+              <div className="oc-inline-actions oc-mt-4">
+                <button
+                  type="button"
+                  className="oc-btn oc-btn-primary"
+                  data-testid="run-principal-preview-btn"
+                  disabled={loadingPreview || !principalId}
+                  onClick={() => void handleRunPreview()}
+                >
+                  {loadingPreview ? t('memory.current.previewLoading') : t('memory.current.previewBtn')}
+                </button>
+              </div>
+
+              {alignedPreviewError && (
+                <div className="oc-alert-error" role="alert" data-testid="principal-preview-error">
+                  {alignedPreviewError}
+                </div>
               )}
-              <TechnicalDetails
-                compact
-                testId="principal-preview-tech-details"
-                items={[
-                  {
-                    label: t('memory.tech.principalId'),
-                    value: alignedPreviewResult.targetPrincipalId,
-                  },
-                  ...(alignedPreviewResult.resolvedCredentialId
-                    ? [
-                        {
-                          label: t('memory.tech.credentialId'),
-                          value: alignedPreviewResult.resolvedCredentialId,
-                        },
-                      ]
-                    : []),
-                ]}
-              />
-            </div>
+
+              {alignedPreviewResult && (
+                <div
+                  className="oc-detail-section oc-mt-4"
+                  data-testid="principal-preview-result"
+                  data-memory-id={memoryId}
+                  data-principal-id={alignedPreviewResult.targetPrincipalId}
+                >
+                  <div className="oc-meta-line">
+                    {t('memory.current.previewScopeLabel', {
+                      principal: formatPrincipalReference(
+                        alignedPreviewResult.targetPrincipalId,
+                        principalDisplayMap,
+                        locale,
+                      ),
+                      scope:
+                        alignedPreviewResult.resolvedCredentialLabel ?? t('memory.current.previewCredCeiling'),
+                    })}
+                  </div>
+                  {alignedPreviewResult.items.length > 0 ? (
+                    <>
+                      <span className="oc-pill oc-pill-success" data-testid="principal-preview-visible-badge">
+                        {t('memory.current.previewVisibleBadge', {
+                          rev: alignedPreviewResult.items[0]?.revision ?? 0,
+                        })}
+                      </span>
+                      <div className="oc-statement-box">{alignedPreviewResult.items[0]?.statement}</div>
+                      {(alignedPreviewResult.items[0]?.sources ?? []).map((src, idx) => (
+                        <div key={src.sourceId} className="oc-meta-line">
+                          <strong>
+                            {src.availability === 'visible' && src.locatorRedactedLabel
+                              ? src.locatorRedactedLabel
+                              : t('memory.source.unlabeledTitle', { index: idx + 1 })}
+                          </strong>
+                          ：{t(`memory.sourceAvail.${src.availability}`)}（
+                          {t(`memory.shareMode.${src.excerptShareMode}`)}）
+                        </div>
+                      ))}
+                    </>
+                  ) : (
+                    <>
+                      <span className="oc-pill oc-pill-warn" data-testid="principal-preview-invisible-badge">
+                        {t('memory.current.previewInvisibleBadge')}
+                      </span>
+                      <p className="oc-muted">{t('memory.current.previewInvisibleExplain')}</p>
+                    </>
+                  )}
+                  <TechnicalDetails
+                    compact
+                    testId="principal-preview-tech-details"
+                    items={[
+                      {
+                        label: t('memory.tech.principalId'),
+                        value: alignedPreviewResult.targetPrincipalId,
+                      },
+                      ...(alignedPreviewResult.resolvedCredentialId
+                        ? [
+                            {
+                              label: t('memory.tech.credentialId'),
+                              value: alignedPreviewResult.resolvedCredentialId,
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                </div>
+              )}
+            </>
           )}
         </>
       )}
 
-      <div className="oc-divider" />
+      {showSimulation && showRecallLogs && <div className="oc-divider" />}
 
-      <h4 className="oc-subsection-title">{t('memory.current.recallLogsHeading')}</h4>
-      <div className="oc-inline-actions">
-        <button
-          type="button"
-          className="oc-btn"
-          data-testid="load-recall-logs-btn"
-          disabled={loadingLogs}
-          onClick={() => void handleLoadLogs()}
-        >
-          {t('memory.current.loadRecallLogsBtn')}
-        </button>
-      </div>
-      {alignedRecallLogs !== null &&
-        (alignedRecallLogs.length === 0 ? (
-          <p className="oc-muted oc-mt-4" data-testid="recall-logs-empty">
-            {t('memory.current.recallLogsEmpty')}
-          </p>
-        ) : (
-          <>
-            <table className="oc-log-table" data-testid="recall-logs-table" data-memory-id={memoryId}>
-              <thead>
-                <tr>
-                  <th>UTC</th>
-                  <th>{t('memory.pending.submittedBy')}</th>
-                  <th>{t('memory.current.previewSelectCred')}</th>
-                  <th>{t('memory.current.metaRevision')}</th>
-                  <th>Outcome</th>
-                  <th>Trace</th>
-                </tr>
-              </thead>
-              <tbody>
-                {alignedRecallLogs.map((entry) => (
-                  <tr key={entry.log.logId}>
-                    <td data-label="UTC">{formatUtc(entry.log.calledAtUtc)}</td>
-                    <td data-label={t('memory.pending.submittedBy')}>
-                      {formatPrincipalReference(entry.log.principalId, principalDisplayMap, locale)}
-                    </td>
-                    <td data-label={t('memory.current.previewSelectCred')}>
-                      {entry.log.credentialId
-                        ? credentialLabelMap.get(entry.log.credentialId) ??
-                          t('memory.recallCredFallback')
-                        : t('memory.recallCredFallback')}
-                    </td>
-                    <td data-label={t('memory.current.metaRevision')}>v{entry.log.revision}</td>
-                    <td data-label="Outcome">
-                      {t(`memory.recallOutcome.${entry.log.deliveryOutcome}`)}
-                    </td>
-                    <td data-label="Trace">
-                      {t(`memory.recallTrace.${entry.effectiveTraceabilityLevel}`)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <TechnicalDetails
-              compact
-              testId="recall-logs-tech-details"
-              items={alignedRecallLogs.map((entry) => ({
-                label: formatUtc(entry.log.calledAtUtc),
-                value: `${entry.log.logId} · ${entry.log.principalId}${entry.log.credentialId ? ` · ${entry.log.credentialId}` : ''}`,
-              }))}
-            />
-          </>
-        ))}
+      {showRecallLogs && (
+        <>
+          <h4 className="oc-subsection-title">{t('memory.current.recallLogsHeading')}</h4>
+          <div className="oc-inline-actions">
+            <button
+              type="button"
+              className="oc-btn"
+              data-testid="load-recall-logs-btn"
+              disabled={loadingLogs}
+              onClick={() => void handleLoadLogs()}
+            >
+              {t('memory.current.loadRecallLogsBtn')}
+            </button>
+          </div>
+          {alignedRecallLogs !== null &&
+            (alignedRecallLogs.length === 0 ? (
+              <p className="oc-muted oc-mt-4" data-testid="recall-logs-empty">
+                {t('memory.current.recallLogsEmpty')}
+              </p>
+            ) : (
+              <>
+                <table className="oc-log-table" data-testid="recall-logs-table" data-memory-id={memoryId}>
+                  <thead>
+                    <tr>
+                      <th>UTC</th>
+                      <th>{t('memory.pending.submittedBy')}</th>
+                      <th>{t('memory.current.previewSelectCred')}</th>
+                      <th>{t('memory.current.metaRevision')}</th>
+                      <th>Outcome</th>
+                      <th>Trace</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {alignedRecallLogs.map((entry) => (
+                      <tr key={entry.log.logId}>
+                        <td data-label="UTC">{formatUtc(entry.log.calledAtUtc)}</td>
+                        <td data-label={t('memory.pending.submittedBy')}>
+                          {formatPrincipalReference(entry.log.principalId, principalDisplayMap, locale)}
+                        </td>
+                        <td data-label={t('memory.current.previewSelectCred')}>
+                          {entry.log.credentialId
+                            ? credentialLabelMap.get(entry.log.credentialId) ??
+                              t('memory.recallCredFallback')
+                            : t('memory.recallCredFallback')}
+                        </td>
+                        <td data-label={t('memory.current.metaRevision')}>v{entry.log.revision}</td>
+                        <td data-label="Outcome">
+                          {t(`memory.recallOutcome.${entry.log.deliveryOutcome}`)}
+                        </td>
+                        <td data-label="Trace">
+                          {t(`memory.recallTrace.${entry.effectiveTraceabilityLevel}`)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <TechnicalDetails
+                  compact
+                  testId="recall-logs-tech-details"
+                  items={alignedRecallLogs.map((entry) => ({
+                    label: formatUtc(entry.log.calledAtUtc),
+                    value: `${entry.log.logId} · ${entry.log.principalId}${entry.log.credentialId ? ` · ${entry.log.credentialId}` : ''}`,
+                  }))}
+                />
+              </>
+            ))}
+        </>
+      )}
     </section>
   );
 }

@@ -894,23 +894,24 @@ if (!browserBin) {
     });
 
     await test('真实浏览器：空空间点入带条件、长文禁用快改引导弹窗、行内快改中文输入法（IME）保护及移出筛选结果解释', async () => {
-      // 1) 从「记忆空间」点击空空间「空白备用空间」的「查看本空间记忆 →」：带条件进入 0 条空状态，并可返回
-      await browser.clickTestId('memory-tab-spaces');
+      // 1) 从「我的记忆」空间根目录点击空空间「空白备用空间」的「打开 / 查看记忆 →」：进入该空间文件夹 0 条空状态
+      await browser.clickTestId('explorer-scope-folder-btn');
       await browser.waitFor(
         `() => Boolean(document.querySelector('[data-testid="space-open-memories-${emptyBackupSpace.spaceId}"]'))`,
-        'empty backup space visible in spaces list',
+        'empty backup space visible in spaces root',
       );
       await browser.clickTestId(`space-open-memories-${emptyBackupSpace.spaceId}`);
       await browser.waitFor(
-        `() => window.location.hash.includes('/memory/current') && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('0')`,
-        'filtered to empty space 0 items',
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(emptyBackupSpace.spaceId)} && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('0')`,
+        'entered empty space folder with 0 items',
       );
-      const selectedFilterVal = await browser.evaluate(
-        `(() => document.querySelector('[data-testid="memory-space-filter"]')?.value)()`,
-      );
-      assert.equal(selectedFilterVal, emptyBackupSpace.spaceId, '点入空空间必须自动携带该空间过滤条件');
 
-      // 2) 筛选「写作素材」空间（20 条），找到超长文记录（>120 字）：验证行内「快改」禁用，仅允许走「编辑」弹窗
+      // 2) 切换到全局记忆范围并筛选「写作素材」空间（20 条），找到超长文记录（>120 字）：验证行内「快改」禁用，仅允许走「编辑」弹窗
+      await browser.clickTestId('explorer-scope-all-memories-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-space-filter"]'))`,
+        'global memory space filter visible',
+      );
       await browser.setInputValue('memory-space-filter', writingSpace.spaceId);
       await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('20')`,
@@ -1524,8 +1525,8 @@ if (!browserBin) {
     });
 
     await test('真实浏览器：MEM-06 四用途空间创建说明（零“显式 Deny”）与分步授权部分成功诚实恢复（重试不重复建空间）', async () => {
-      await browser.clickTestId('memory-tab-spaces');
-      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="header-new-space-btn"]'))`, 'spaces tab ready');
+      await browser.clickTestId('memory-tree-node-root');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="header-new-space-btn"]'))`, 'spaces root ready');
       await browser.clickTestId('header-new-space-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="create-space-modal"]'))`, 'create space modal open');
 
@@ -1607,7 +1608,7 @@ if (!browserBin) {
     });
 
     await test('真实浏览器：隔离内存组件夹具（四列全局排序、缩略图预览与重试、第二种非记忆记录与单格崩溃重试）及多端切屏保草稿与只读权限', async () => {
-      await browser.clickTestId('memory-tab-current');
+      await browser.clickTestId('explorer-scope-all-memories-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="open-component-fixture-btn"]'))`, 'fixture btn ready');
       await browser.clickTestId('open-component-fixture-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="fixture-isolation-banner"]'))`, 'fixture modal open');

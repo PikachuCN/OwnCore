@@ -16,7 +16,16 @@ import {
 } from '../../shell/displayLabels';
 import { useI18n } from '../../shell/i18n';
 import { TechnicalDetails } from '../../shell/TechnicalDetails';
-import type { SortDirection } from '../../shell/ui/dataListModel';
+import { buildPaginationModel, type SortDirection } from '../../shell/ui/dataListModel';
+import {
+  ExplorerFolderGridTile,
+  type FolderTileRenderContext,
+} from '../../shell/ui/ResourceExplorer';
+import type {
+  ExplorerNodeDescriptor,
+  ExplorerNodeIconKind,
+  ExplorerViewMode,
+} from '../../shell/ui/resourceExplorerModel';
 import { WorkspaceDataList, type WorkspaceListColumn } from '../../shell/ui/WorkspaceDataList';
 import { WorkspaceModal } from '../../shell/ui/WorkspaceModal';
 import { CreateSpaceCard } from './components/CreateSpaceCard';
@@ -49,6 +58,11 @@ import type { SpacePurposeMode } from './spacePurposeModel';
 interface SpacesAndGrantsTabProps {
   readonly spaces: readonly MemorySpaceViewDto[];
   readonly identities: readonly HostIdentityItemDto[];
+  readonly canManageSpaces?: boolean;
+  readonly viewMode?: ExplorerViewMode;
+  readonly selectedFolderKey?: string | null;
+  readonly createFolderHandlers?: (spaceId: string) => FolderTileRenderContext;
+  readonly editBasicSpaceRequestNonce?: { readonly spaceId: string; readonly nonce: number } | null;
   readonly queryState: ControlledSpaceListQueryState;
   readonly onQueryStateChange: (patch: Partial<ControlledSpaceListQueryState>) => void;
   readonly verifiedMemoryCounts: ReadonlyMap<string, number>;
@@ -132,6 +146,11 @@ function formatPurposeLabel(purpose: SpacePurposeMode, isZh: boolean): string {
 export function SpacesAndGrantsTab({
   spaces,
   identities,
+  canManageSpaces = true,
+  viewMode = 'list',
+  selectedFolderKey = null,
+  createFolderHandlers,
+  editBasicSpaceRequestNonce = null,
   queryState,
   onQueryStateChange,
   verifiedMemoryCounts,
@@ -169,6 +188,19 @@ export function SpacesAndGrantsTab({
   const [editingBasicSpaceId, setEditingBasicSpaceId] = useState<string | null>(null);
   const [basicEditError, setBasicEditError] = useState<string | null>(null);
   const [basicEditConflictCode, setBasicEditConflictCode] = useState<string | null>(null);
+  const handledEditBasicNonceRef = useRef(0);
+
+  useEffect(() => {
+    if (
+      editBasicSpaceRequestNonce &&
+      editBasicSpaceRequestNonce.nonce !== handledEditBasicNonceRef.current
+    ) {
+      handledEditBasicNonceRef.current = editBasicSpaceRequestNonce.nonce;
+      setBasicEditError(null);
+      setBasicEditConflictCode(null);
+      setEditingBasicSpaceId(editBasicSpaceRequestNonce.spaceId);
+    }
+  }, [editBasicSpaceRequestNonce]);
 
   // 独立打开的「成员与权限」弹窗状态（不再在列表右侧常驻三栏）
   const [grantsModalOpen, setGrantsModalOpen] = useState(false);
@@ -272,7 +304,7 @@ export function SpacesAndGrantsTab({
     }
   }, [listResult.safePageIndex, queryState.pageIndex, onQueryStateChange]);
 
-  // 从「全部记忆」返回「记忆空间」时还原页码（已保留在 queryState）、滚动位置与触发行焦点
+  // 从子空间返回根目录时还原页码、滚动位置与触发控件焦点（兼容网格与详细列表双视图）
   useLayoutEffect(() => {
     if (!returnPositionSnapshot || spaces.length === 0) {
       return;
@@ -282,7 +314,7 @@ export function SpacesAndGrantsTab({
     window.scrollTo({ top: scrollY, left: 0 });
     window.requestAnimationFrame(() => {
       const targetBtn = rootRef.current?.querySelector<HTMLElement>(
-        `[data-testid="space-open-memories-${spaceId}"]:not([disabled])`,
+        `[data-testid="space-grid-tile-${spaceId}"], [data-testid="space-open-memories-${spaceId}"]:not([disabled])`,
       );
       targetBtn?.focus({ preventScroll: true });
     });
@@ -1014,34 +1046,40 @@ export function SpacesAndGrantsTab({
         mobileRole: 'actions',
         headerClassName: 'whitespace-nowrap text-right',
         cellClassName: 'whitespace-nowrap text-right',
-        renderCell: (s) => (
-          <div className="inline-flex flex-wrap items-center justify-end gap-3">
-            <button
-              type="button"
-              data-testid={`space-edit-basic-${s.spaceId}`}
-              className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
-              onClick={(e) => {
-                e.stopPropagation();
-                setBasicEditError(null);
-                setBasicEditConflictCode(null);
-                setEditingBasicSpaceId(s.spaceId);
-              }}
+        renderCell: (s) =>
+          canManageSpaces ? (
+            <div
+              className="inline-flex flex-wrap items-center justify-end gap-3"
+              onDoubleClick={(e) => e.stopPropagation()}
             >
-              {isZh ? '编辑信息' : 'Edit Info'}
-            </button>
-            <button
-              type="button"
-              data-testid={`space-manage-grants-${s.spaceId}`}
-              className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
-              onClick={(e) => {
-                e.stopPropagation();
-                openGrantsModalForSpace(s.spaceId);
-              }}
-            >
-              {isZh ? '成员与权限' : 'Members & Access'}
-            </button>
-          </div>
-        ),
+              <button
+                type="button"
+                data-testid={`space-edit-basic-${s.spaceId}`}
+                className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setBasicEditError(null);
+                  setBasicEditConflictCode(null);
+                  setEditingBasicSpaceId(s.spaceId);
+                }}
+              >
+                {isZh ? '编辑信息' : 'Edit Info'}
+              </button>
+              <button
+                type="button"
+                data-testid={`space-manage-grants-${s.spaceId}`}
+                className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openGrantsModalForSpace(s.spaceId);
+                }}
+              >
+                {isZh ? '成员与权限' : 'Members & Access'}
+              </button>
+            </div>
+          ) : (
+            <span className="text-xs text-oc-ink-muted">{isZh ? '可浏览' : 'Browse'}</span>
+          ),
       },
     ],
     [
@@ -1057,102 +1095,107 @@ export function SpacesAndGrantsTab({
   );
 
   const isGrantsDraftDirty = isSpaceGrantFormDirty(grantForm);
+  const gridPagination = buildPaginationModel({
+    totalCount: listResult.totalCount,
+    pageIndex: listResult.safePageIndex,
+    pageSize: queryState.pageSize,
+    compact: typeof window !== 'undefined' && window.innerWidth < 680,
+  });
+
+  function resolveFolderIconKind(purpose: SpacePurposeMode): ExplorerNodeIconKind {
+    if (purpose === 'for_myself') return 'folder-private';
+    if (purpose === 'for_one_assistant') return 'folder-assistant';
+    if (purpose === 'for_all_enabled_assistants') return 'folder-public';
+    return 'folder-shared';
+  }
 
   return (
-    <div ref={rootRef} className="flex flex-col gap-4" data-testid="memory-spaces-tab">
-      {/* 顶部空间查询与用途筛选栏（列表占主区，右上角由页眉统一提供 + 新建记忆空间） */}
-      <section className="rounded-oc-lg border border-oc-border bg-oc-surface p-4 shadow-oc-sm tablet:px-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="m-0 font-serif text-lg font-bold text-oc-ink-strong">
-              {t('memory.spaces.heading')}
-            </h2>
-            <p className="mt-0.5 mb-0 text-xs text-oc-ink-secondary">
-              {isZh
-                ? '点击空间名称进入查看该空间记忆；编辑空间信息与管理成员权限分别按需打开。'
-                : 'Click a space name to view its memories; edit basic settings or manage members on demand.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="oc-btn oc-btn-primary"
-            data-testid="spaces-toolbar-new-space-btn"
-            onClick={() => setShowCreateSpaceModal(true)}
-          >
-            {t('memory.headerNewSpaceBtn')}
-          </button>
-        </div>
-
+    <div ref={rootRef} className="flex flex-col gap-3.5" data-testid="memory-spaces-tab">
+      {/* 空间文件夹查询与四用途筛选栏 */}
+      <section className="rounded-oc-lg border border-oc-border bg-oc-surface-warm/50 p-3.5">
         <form
-          className="flex flex-wrap items-end gap-2.5"
+          className="flex flex-wrap items-end justify-between gap-2.5"
           onSubmit={(e) => {
             e.preventDefault();
             onQueryStateChange({ queryText: draftQueryInput, pageIndex: 0 });
           }}
         >
-          <label className="flex min-w-[200px] flex-1 flex-col gap-1">
-            <span className="sr-only">{isZh ? '搜索记忆空间名称' : 'Search spaces'}</span>
-            <input
-              type="text"
-              className="oc-input"
-              data-testid="space-search-input"
-              value={draftQueryInput}
-              onChange={(e) => {
-                const val = e.target.value;
-                setDraftQueryInput(val);
-                onQueryStateChange({ queryText: val, pageIndex: 0 });
-              }}
-              placeholder={isZh ? '搜索空间名称…' : 'Search space name…'}
-            />
-          </label>
+          <div className="flex min-w-0 flex-1 flex-wrap items-end gap-2.5">
+            <label className="flex min-w-[180px] flex-1 flex-col gap-1">
+              <span className="sr-only">{isZh ? '搜索空间文件夹名称' : 'Search space folders'}</span>
+              <input
+                type="text"
+                className="oc-input py-1.5 text-sm"
+                data-testid="space-search-input"
+                value={draftQueryInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDraftQueryInput(val);
+                  onQueryStateChange({ queryText: val, pageIndex: 0 });
+                }}
+                placeholder={isZh ? '筛选空间文件夹名称…' : 'Filter space folders…'}
+              />
+            </label>
 
-          <label className="flex flex-col gap-1">
-            <span className="sr-only">{isZh ? '按空间用途筛选' : 'Filter by purpose'}</span>
-            <select
-              className="oc-input w-auto min-w-[168px]"
-              data-testid="space-purpose-filter"
-              value={queryState.purposeFilter}
-              onChange={(e) =>
-                onQueryStateChange({
-                  purposeFilter: e.target.value as '' | SpacePurposeMode,
-                  pageIndex: 0,
-                })
-              }
-            >
-              <option value="">{isZh ? '全部空间用途' : 'All Space Purposes'}</option>
-              <option value="for_myself">{isZh ? '留给自己' : 'For Myself'}</option>
-              <option value="for_one_assistant">
-                {isZh ? '给一位助理' : 'For One Assistant'}
-              </option>
-              <option value="for_selected_assistants">
-                {isZh ? '和指定助理共享' : 'Selected Assistants'}
-              </option>
-              <option value="for_all_enabled_assistants">
-                {isZh ? '和所有启用的助理共享' : 'All Enabled Assistants'}
-              </option>
-            </select>
-          </label>
+            <label className="flex min-w-0 max-w-full flex-col gap-1">
+              <span className="sr-only">{isZh ? '按空间用途筛选' : 'Filter by purpose'}</span>
+              <select
+                className="oc-input w-full max-w-full min-w-0 py-1.5 text-sm tablet:w-auto tablet:min-w-[168px]"
+                data-testid="space-purpose-filter"
+                value={queryState.purposeFilter}
+                onChange={(e) =>
+                  onQueryStateChange({
+                    purposeFilter: e.target.value as '' | SpacePurposeMode,
+                    pageIndex: 0,
+                  })
+                }
+              >
+                <option value="">{isZh ? '全部空间用途' : 'All Space Purposes'}</option>
+                <option value="for_myself">{isZh ? '留给自己' : 'For Myself'}</option>
+                <option value="for_one_assistant">
+                  {isZh ? '给一位助理' : 'For One Assistant'}
+                </option>
+                <option value="for_selected_assistants">
+                  {isZh ? '和指定助理共享' : 'Selected Assistants'}
+                </option>
+                <option value="for_all_enabled_assistants">
+                  {isZh ? '和所有启用的助理共享' : 'All Enabled Assistants'}
+                </option>
+              </select>
+            </label>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="submit"
-              className="oc-btn oc-btn-primary"
-              data-testid="space-search-submit"
-            >
-              {isZh ? '查询' : 'Search'}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="oc-btn oc-btn-primary py-1.5 text-sm"
+                data-testid="space-search-submit"
+              >
+                {isZh ? '查询' : 'Filter'}
+              </button>
+              <button
+                type="button"
+                className="oc-btn py-1.5 text-sm"
+                data-testid="space-reset-filters"
+                onClick={() => {
+                  setDraftQueryInput('');
+                  onQueryStateChange({ queryText: '', purposeFilter: '', pageIndex: 0 });
+                }}
+              >
+                {isZh ? '清空筛选' : 'Clear'}
+              </button>
+            </div>
+          </div>
+
+          {canManageSpaces && (
             <button
               type="button"
-              className="oc-btn"
-              data-testid="space-reset-filters"
-              onClick={() => {
-                setDraftQueryInput('');
-                onQueryStateChange({ queryText: '', purposeFilter: '', pageIndex: 0 });
-              }}
+              className="oc-btn oc-btn-primary py-1.5 text-sm"
+              data-testid="spaces-toolbar-new-space-btn"
+              onClick={() => setShowCreateSpaceModal(true)}
             >
-              {isZh ? '清空筛选' : 'Clear'}
+              {t('memory.headerNewSpaceBtn')}
             </button>
-          </div>
+          )}
         </form>
 
         {errorBanner && (
@@ -1167,104 +1210,355 @@ export function SpacesAndGrantsTab({
         )}
       </section>
 
-      {/* 主区域：共享 WorkspaceDataList（一行一个空间含空空间，支持排序与通用数字分页） */}
-      <WorkspaceDataList
-        testIdPrefix="space-list"
-        items={listResult.pageItems}
-        totalCount={listResult.totalCount}
-        getRowKey={(s) => s.spaceId}
-        getRowTestId={(s) => `space-row-${s.spaceId}`}
-        columns={columns}
-        sortOptions={[
-          { key: 'updatedAtUtc', label: isZh ? '按最近更新' : 'Last Updated' },
-          { key: 'displayName', label: isZh ? '按空间名称' : 'Space Name' },
-          { key: 'purpose', label: isZh ? '按空间用途' : 'Purpose' },
-          { key: 'createdAtUtc', label: isZh ? '按创建时间' : 'Created Time' },
-        ]}
-        sortField={queryState.sortField}
-        sortDirection={queryState.sortDirection}
-        onSortChange={(nextField: string, nextDirection: SortDirection) =>
-          onQueryStateChange({
-            sortField: nextField as SpaceSortField,
-            sortDirection: nextDirection,
-            pageIndex: 0,
-          })
-        }
-        pageIndex={listResult.safePageIndex}
-        pageSize={queryState.pageSize}
-        pageSizeOptions={[10, 20, 50, 100]}
-        onPageChange={(nextPage) => onQueryStateChange({ pageIndex: nextPage })}
-        onPageSizeChange={(nextSize) =>
-          onQueryStateChange({ pageSize: nextSize, pageIndex: 0 })
-        }
-        emptyAction={
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            {(queryState.queryText || queryState.purposeFilter) && (
+      {viewMode === 'grid' ? (
+        /* WS-11 空间文件夹图标网格视图：与详细列表展示同一份授权过滤排序结果，桌面单击选中、双击/Enter 进一级，触屏单击进入 */
+        <section
+          className="overflow-hidden rounded-oc-lg border border-oc-border bg-oc-surface shadow-oc-sm"
+          data-testid="space-list-card"
+          data-loading="false"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-oc-divider px-4 py-3">
+            <strong
+              className="text-sm font-semibold text-oc-ink-strong"
+              data-testid="space-list-total-count"
+            >
+              {isZh
+                ? `共 ${listResult.totalCount} 个空间文件夹`
+                : `${listResult.totalCount} Space Folders`}
+            </strong>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label={isZh ? '空间排序方式' : 'Sort spaces by'}
+                data-testid="space-list-sort-field"
+                className="oc-input w-auto min-w-[116px] py-1 text-xs"
+                value={queryState.sortField}
+                onChange={(e) =>
+                  onQueryStateChange({
+                    sortField: e.target.value as SpaceSortField,
+                    pageIndex: 0,
+                  })
+                }
+              >
+                <option value="updatedAtUtc">{isZh ? '按最近更新' : 'Last Updated'}</option>
+                <option value="displayName">{isZh ? '按空间名称' : 'Space Name'}</option>
+                <option value="purpose">{isZh ? '按空间用途' : 'Purpose'}</option>
+                <option value="createdAtUtc">{isZh ? '按创建时间' : 'Created Time'}</option>
+              </select>
               <button
                 type="button"
-                className="oc-btn"
-                onClick={() => {
-                  setDraftQueryInput('');
-                  onQueryStateChange({ queryText: '', purposeFilter: '', pageIndex: 0 });
-                }}
+                className="oc-btn py-1 text-xs"
+                data-testid="space-list-sort-dir"
+                onClick={() =>
+                  onQueryStateChange({
+                    sortDirection: queryState.sortDirection === 'asc' ? 'desc' : 'asc',
+                    pageIndex: 0,
+                  })
+                }
               >
-                {isZh ? '显示全部空间' : 'Show All Spaces'}
+                {queryState.sortDirection === 'asc'
+                  ? isZh
+                    ? '↑ 升序'
+                    : '↑ Asc'
+                  : isZh
+                    ? '↓ 降序'
+                    : '↓ Desc'}
               </button>
-            )}
-            <button
-              type="button"
-              className="oc-btn oc-btn-primary"
-              onClick={() => setShowCreateSpaceModal(true)}
-            >
-              {t('memory.headerNewSpaceBtn')}
-            </button>
+            </div>
           </div>
-        }
-        labels={{
-          totalSummary: isZh
-            ? `共 ${listResult.totalCount} 个记忆空间`
-            : `${listResult.totalCount} Memory Spaces`,
-          sortFieldAriaLabel: isZh ? '空间排序方式' : 'Sort spaces by',
-          sortAscLabel: isZh ? '↑ 升序' : '↑ Asc',
-          sortDescLabel: isZh ? '↓ 降序' : '↓ Desc',
-          loadingLabel: t('shell.loading'),
-          emptyLabel:
-            queryState.queryText || queryState.purposeFilter
-              ? isZh
-                ? '当前筛选条件下没有匹配的记忆空间。'
-                : 'No memory spaces match the current filters.'
-              : t('memory.spaces.selectPrompt'),
-          retryLoadLabel: isZh ? '重试' : 'Retry',
-          pageSummary: (cur, tot) =>
-            tot <= 0
-              ? isZh
-                ? '第 0 / 0 页'
-                : 'Page 0 / 0'
-              : isZh
-                ? `第 ${cur} / ${tot} 页`
-                : `Page ${cur} / ${tot}`,
-          pageSizeLabel: (sz) => (isZh ? `每页 ${sz} 个` : `${sz} / page`),
-          paginationAriaLabel: isZh ? '记忆空间列表分页导航' : 'Space list pagination',
-          pageNumberAriaLabel: (page, current) =>
-            isZh
-              ? current
-                ? `当前空间第 ${page} 页`
-                : `跳转到空间第 ${page} 页`
-              : current
-                ? `Current space page ${page}`
-                : `Go to space page ${page}`,
-          prevPageLabel: isZh ? '上一页' : 'Prev',
-          nextPageLabel: isZh ? '下一页' : 'Next',
-          inlineSaveLabel: isZh ? '保存' : 'Save',
-          inlineSavingLabel: isZh ? '保存中…' : 'Saving…',
-          inlineCancelLabel: isZh ? '取消' : 'Cancel',
-          inlineDiscardPrompt: '',
-          inlineKeepEditingLabel: '',
-          inlineConfirmDiscardLabel: '',
-          cellErrorLabel: isZh ? '单元格加载异常' : 'Cell error',
-          cellRetryLabel: isZh ? '重试' : 'Retry',
-        }}
-      />
+
+          {listResult.pageItems.length === 0 ? (
+            <div
+              data-testid="space-list-empty"
+              className="flex flex-col items-center justify-center gap-3 px-5 py-10 text-center text-sm text-oc-ink-secondary"
+            >
+              <div>
+                {queryState.queryText || queryState.purposeFilter
+                  ? isZh
+                    ? '当前筛选条件下没有匹配的空间文件夹。'
+                    : 'No space folders match the current filters.'
+                  : t('memory.spaces.selectPrompt')}
+              </div>
+            </div>
+          ) : (
+            <div
+              role="listbox"
+              aria-label={isZh ? '记忆空间文件夹网格' : 'Memory Space Folders Grid'}
+              data-testid="space-folder-grid"
+              className="grid grid-cols-1 gap-3 p-3.5 tablet:grid-cols-2 wide:grid-cols-3"
+            >
+              {listResult.pageItems.map((s) => {
+                const spaceDisp = spaceDisplayMap.get(s.spaceId);
+                const purpose = deriveSpacePurposeMode(s);
+                const trusted = resolveTrustedSpaceMemoryCount(s.spaceId, verifiedMemoryCounts);
+                const folderDesc: ExplorerNodeDescriptor = {
+                  nodeKey: s.spaceId,
+                  parentKey: 'root',
+                  label: spaceDisp?.label ?? s.displayName,
+                  subtitle: renderTrustedAudienceSummary(s),
+                  badgeText: formatPurposeLabel(purpose, isZh),
+                  badgeTone:
+                    purpose === 'for_all_enabled_assistants'
+                      ? 'info'
+                      : purpose === 'for_myself'
+                        ? 'neutral'
+                        : 'success',
+                  iconKind: resolveFolderIconKind(purpose),
+                  hasChildren: false,
+                  itemCount: trusted,
+                };
+                const fallbackCtx: FolderTileRenderContext = {
+                  isSelected: selectedFolderKey === s.spaceId,
+                  isTouchViewport: false,
+                  onSingleClick: () => {},
+                  onDoubleClick: () => onOpenSpaceMemories?.(s.spaceId, window.scrollY),
+                  onExplicitOpen: () => onOpenSpaceMemories?.(s.spaceId, window.scrollY),
+                  onKeyDown: (ev) => {
+                    if (ev.key === 'Enter') {
+                      ev.preventDefault();
+                      onOpenSpaceMemories?.(s.spaceId, window.scrollY);
+                    }
+                  },
+                };
+                const tileCtx = createFolderHandlers
+                  ? createFolderHandlers(s.spaceId)
+                  : fallbackCtx;
+
+                return (
+                  <ExplorerFolderGridTile
+                    key={s.spaceId}
+                    folder={folderDesc}
+                    testId={`space-grid-tile-${s.spaceId}`}
+                    openButtonTestId={`space-open-memories-${s.spaceId}`}
+                    countTestId={`space-memory-count-${s.spaceId}`}
+                    locale={locale}
+                    countUnitZh="条"
+                    countUnitEn="items"
+                    openLabel={isZh ? '打开' : 'Open'}
+                    context={tileCtx}
+                    extraActions={
+                      canManageSpaces ? (
+                        <>
+                          <button
+                            type="button"
+                            data-testid={`space-edit-basic-${s.spaceId}`}
+                            className="cursor-pointer rounded border border-oc-border bg-oc-surface px-2 py-0.5 text-xs text-oc-ink-secondary hover:border-oc-accent-border hover:text-oc-accent"
+                            onClick={() => {
+                              setBasicEditError(null);
+                              setBasicEditConflictCode(null);
+                              setEditingBasicSpaceId(s.spaceId);
+                            }}
+                          >
+                            {isZh ? '编辑信息' : 'Edit'}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`space-manage-grants-${s.spaceId}`}
+                            className="cursor-pointer rounded border border-oc-border bg-oc-surface px-2 py-0.5 text-xs text-oc-ink-secondary hover:border-oc-accent-border hover:text-oc-accent"
+                            onClick={() => openGrantsModalForSpace(s.spaceId)}
+                          >
+                            {isZh ? '成员与权限' : 'Access'}
+                          </button>
+                        </>
+                      ) : null
+                    }
+                  />
+                );
+              })}
+            </div>
+          )}
+
+          {/* 网格与列表共用完全一致的数字分页底栏 */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-oc-divider bg-oc-surface-warm/50 px-4 py-3 text-xs text-oc-ink-secondary">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span data-testid="space-list-page-indicator">
+                {gridPagination.totalPages <= 0
+                  ? isZh
+                    ? '第 0 / 0 页'
+                    : 'Page 0 / 0'
+                  : isZh
+                    ? `第 ${gridPagination.currentPage} / ${gridPagination.totalPages} 页`
+                    : `Page ${gridPagination.currentPage} / ${gridPagination.totalPages}`}
+              </span>
+              <select
+                aria-label={isZh ? '每页空间数' : 'Spaces per page'}
+                data-testid="space-list-page-size"
+                className="oc-input w-auto py-1 text-xs"
+                value={queryState.pageSize}
+                onChange={(e) =>
+                  onQueryStateChange({ pageSize: Number(e.target.value), pageIndex: 0 })
+                }
+              >
+                {[10, 20, 50, 100].map((sz) => (
+                  <option key={sz} value={sz}>
+                    {isZh ? `每页 ${sz} 个` : `${sz} / page`}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <nav
+              aria-label={isZh ? '记忆空间分页导航' : 'Space folders pagination'}
+              data-testid="space-list-pagination-nav"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <button
+                type="button"
+                className="oc-btn px-2.5 py-1 text-xs"
+                data-testid="space-list-prev-page"
+                disabled={!gridPagination.canPrev}
+                onClick={() => onQueryStateChange({ pageIndex: gridPagination.safePageIndex - 1 })}
+              >
+                {isZh ? '上一页' : 'Prev'}
+              </button>
+              {gridPagination.tokens.map((tok) =>
+                tok.kind === 'ellipsis' ? (
+                  <span
+                    key={tok.key}
+                    data-testid={`space-list-${tok.key}`}
+                    aria-hidden="true"
+                    className="px-1.5 text-xs text-oc-ink-muted"
+                  >
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={tok.page}
+                    type="button"
+                    data-testid={`space-list-page-btn-${tok.page}`}
+                    aria-current={tok.isCurrent ? 'page' : undefined}
+                    className={
+                      tok.isCurrent
+                        ? 'oc-btn oc-btn-primary px-2.5 py-1 text-xs'
+                        : 'oc-btn px-2.5 py-1 text-xs'
+                    }
+                    onClick={() => onQueryStateChange({ pageIndex: tok.pageIndex })}
+                  >
+                    {tok.page}
+                  </button>
+                ),
+              )}
+              <button
+                type="button"
+                className="oc-btn px-2.5 py-1 text-xs"
+                data-testid="space-list-next-page"
+                disabled={!gridPagination.canNext}
+                onClick={() => onQueryStateChange({ pageIndex: gridPagination.safePageIndex + 1 })}
+              >
+                {isZh ? '下一页' : 'Next'}
+              </button>
+            </nav>
+          </div>
+        </section>
+      ) : (
+        /* 详细列表视图：共享 WorkspaceDataList */
+        <WorkspaceDataList
+          testIdPrefix="space-list"
+          items={listResult.pageItems}
+          totalCount={listResult.totalCount}
+          getRowKey={(s) => s.spaceId}
+          getRowTestId={(s) => `space-row-${s.spaceId}`}
+          selectedRowKey={selectedFolderKey}
+          onSelectRow={(s) => {
+            const h = createFolderHandlers ? createFolderHandlers(s.spaceId) : null;
+            if (h) {
+              h.onSingleClick();
+            }
+          }}
+          columns={columns}
+          sortOptions={[
+            { key: 'updatedAtUtc', label: isZh ? '按最近更新' : 'Last Updated' },
+            { key: 'displayName', label: isZh ? '按空间名称' : 'Space Name' },
+            { key: 'purpose', label: isZh ? '按空间用途' : 'Purpose' },
+            { key: 'createdAtUtc', label: isZh ? '按创建时间' : 'Created Time' },
+          ]}
+          sortField={queryState.sortField}
+          sortDirection={queryState.sortDirection}
+          onSortChange={(nextField: string, nextDirection: SortDirection) =>
+            onQueryStateChange({
+              sortField: nextField as SpaceSortField,
+              sortDirection: nextDirection,
+              pageIndex: 0,
+            })
+          }
+          pageIndex={listResult.safePageIndex}
+          pageSize={queryState.pageSize}
+          pageSizeOptions={[10, 20, 50, 100]}
+          onPageChange={(nextPage) => onQueryStateChange({ pageIndex: nextPage })}
+          onPageSizeChange={(nextSize) =>
+            onQueryStateChange({ pageSize: nextSize, pageIndex: 0 })
+          }
+          emptyAction={
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {(queryState.queryText || queryState.purposeFilter) && (
+                <button
+                  type="button"
+                  className="oc-btn"
+                  onClick={() => {
+                    setDraftQueryInput('');
+                    onQueryStateChange({ queryText: '', purposeFilter: '', pageIndex: 0 });
+                  }}
+                >
+                  {isZh ? '显示全部空间' : 'Show All Spaces'}
+                </button>
+              )}
+              {canManageSpaces && (
+                <button
+                  type="button"
+                  className="oc-btn oc-btn-primary"
+                  onClick={() => setShowCreateSpaceModal(true)}
+                >
+                  {t('memory.headerNewSpaceBtn')}
+                </button>
+              )}
+            </div>
+          }
+          labels={{
+            totalSummary: isZh
+              ? `共 ${listResult.totalCount} 个记忆空间`
+              : `${listResult.totalCount} Memory Spaces`,
+            sortFieldAriaLabel: isZh ? '空间排序方式' : 'Sort spaces by',
+            sortAscLabel: isZh ? '↑ 升序' : '↑ Asc',
+            sortDescLabel: isZh ? '↓ 降序' : '↓ Desc',
+            loadingLabel: t('shell.loading'),
+            emptyLabel:
+              queryState.queryText || queryState.purposeFilter
+                ? isZh
+                  ? '当前筛选条件下没有匹配的记忆空间。'
+                  : 'No memory spaces match the current filters.'
+                : t('memory.spaces.selectPrompt'),
+            retryLoadLabel: isZh ? '重试' : 'Retry',
+            pageSummary: (cur, tot) =>
+              tot <= 0
+                ? isZh
+                  ? '第 0 / 0 页'
+                  : 'Page 0 / 0'
+                : isZh
+                  ? `第 ${cur} / ${tot} 页`
+                  : `Page ${cur} / ${tot}`,
+            pageSizeLabel: (sz) => (isZh ? `每页 ${sz} 个` : `${sz} / page`),
+            paginationAriaLabel: isZh ? '记忆空间列表分页导航' : 'Space list pagination',
+            pageNumberAriaLabel: (page, current) =>
+              isZh
+                ? current
+                  ? `当前空间第 ${page} 页`
+                  : `跳转到空间第 ${page} 页`
+                : current
+                  ? `Current space page ${page}`
+                  : `Go to space page ${page}`,
+            prevPageLabel: isZh ? '上一页' : 'Prev',
+            nextPageLabel: isZh ? '下一页' : 'Next',
+            inlineSaveLabel: isZh ? '保存' : 'Save',
+            inlineSavingLabel: isZh ? '保存中…' : 'Saving…',
+            inlineCancelLabel: isZh ? '取消' : 'Cancel',
+            inlineDiscardPrompt: '',
+            inlineKeepEditingLabel: '',
+            inlineConfirmDiscardLabel: '',
+            cellErrorLabel: isZh ? '单元格加载异常' : 'Cell error',
+            cellRetryLabel: isZh ? '重试' : 'Retry',
+          }}
+        />
+      )}
 
       {/* 按需打开 1：新建记忆空间弹窗（保留四用途后果说明与部分成功单独重试） */}
       <CreateSpaceCard

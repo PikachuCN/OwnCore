@@ -12,3 +12,4 @@
 | [ADR-008](ADR-008-sdk-s1-docker-noble-and-verification-discipline.md) | SDK 方案 S1、Ubuntu Noble 运行镜像与四态可重复验收 | 已批准 |
 | [ADR-009](ADR-009-multi-agent-memory-contracts-and-core-isolation.md) | 多 Agent 记忆契约换代、Core 去业务化与宿主集中能力目录 | 已批准 |
 | [ADR-010](ADR-010-host-resource-scope-calibration-and-memory-contract-alignment.md) | 宿主三态资源范围校准、扩大确认门禁、V1→V2 零扩大迁移与记忆契约预对齐 | 已批准 |
+| [ADR-011](ADR-011-workspace-resource-explorer-and-memory-folder-title-contract-proposal.md) | 工作台通用资源浏览器（Resource Explorer）边界与记忆持久子目录/展示标题最小契约提案 | 前端基础边界已实施；后端持久目录与标题契约提案待审 |

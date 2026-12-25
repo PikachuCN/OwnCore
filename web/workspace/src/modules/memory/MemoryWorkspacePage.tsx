@@ -1,32 +1,66 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, OwnCoreApiError } from '../../shell/apiClient';
 import type {
   HostIdentityItemDto,
   MemorySpaceViewDto,
+  OwnerMemoryItemResponse,
 } from '../../shell/contracts';
+import {
+  buildPrincipalDisplayMap,
+  buildSpaceDisplayMap,
+} from '../../shell/displayLabels';
 import { useHashRoute } from '../../shell/hashRouter';
 import { useI18n } from '../../shell/i18n';
 import type { WorkspacePageProps } from '../../shell/moduleRegistry';
 import { useNavigationIntent } from '../../shell/navigationIntents';
-import { WorkspaceHeroArtwork } from '../../shell/WorkspaceIcons';
+import { ResourceExplorer } from '../../shell/ui/ResourceExplorer';
+import {
+  buildExplorerNodeIndex,
+  createInitialExplorerState,
+  ensureExplorerScopeIsolation,
+  goExplorerBack,
+  goExplorerForward,
+  goExplorerUp,
+  navigateToExplorerLocation,
+  pruneUnauthorizedExplorerState,
+  selectExplorerContentItem,
+  setExplorerTreeCollapsed,
+  setExplorerTreeWidth,
+  setExplorerViewMode,
+  toggleExplorerTreeExpand,
+  type ExplorerNodeDescriptor,
+  type ExplorerNodeIconKind,
+  type ExplorerState,
+  type ExplorerViewMode,
+} from '../../shell/ui/resourceExplorerModel';
+import { ManualEntryCard } from './components/ManualEntryCard';
 import { MemoryFixtureSandboxModal } from './components/MemoryFixtureSandboxModal';
+import { PendingReviewModal } from './components/PendingReviewModal';
 import { CurrentMemoriesTab } from './CurrentMemoriesTab';
 import { memoryApi } from './memoryApi';
 import {
   createDefaultMemoryQueryState,
-  formatMemoryTabRoute,
-  parseMemorySubRoute,
+  resolveMemoryRouteEntryMode,
   type ControlledMemoryQueryState,
-  type MemoryTab,
+  type MemoryViewScope,
   type SpaceFocusRequest,
 } from './memoryState';
-import { PendingReviewTab } from './PendingReviewTab';
 import {
   createDefaultSpaceListQueryState,
+  deriveSpacePurposeMode,
+  resolveTrustedSpaceMemoryCount,
   type ControlledSpaceListQueryState,
   type SpaceReturnPositionSnapshot,
 } from './spaceListModel';
 import { SpacesAndGrantsTab } from './SpacesAndGrantsTab';
+
+function resolveSpaceTreeIcon(space: MemorySpaceViewDto): ExplorerNodeIconKind {
+  const purpose = deriveSpacePurposeMode(space);
+  if (purpose === 'for_myself') return 'folder-private';
+  if (purpose === 'for_one_assistant') return 'folder-assistant';
+  if (purpose === 'for_all_enabled_assistants') return 'folder-public';
+  return 'folder-shared';
+}
 
 export default function MemoryWorkspacePage({
   capabilities,
@@ -52,37 +86,88 @@ export default function MemoryWorkspacePage({
     capabilities?.grantedCapabilities.includes('system.diagnostics.read'),
   );
 
-  const activeTab: MemoryTab = parseMemorySubRoute(route, canReview, canManageSpaces);
+  const initialEntry = useMemo(
+    () => resolveMemoryRouteEntryMode(route, canReview),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   const [spaces, setSpaces] = useState<readonly MemorySpaceViewDto[]>([]);
   const [identities, setIdentities] = useState<readonly HostIdentityItemDto[]>([]);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const [isSyntheticDemoInstance, setIsSyntheticDemoInstance] = useState(false);
-  const [fixtureModalOpen, setFixtureModalOpen] = useState(false);
-  const [createSpaceModalNonce, setCreateSpaceModalNonce] = useState(0);
 
-  // 跨「待我确认 / 全部记忆 / 记忆空间」保持各自的受控查询、筛选、排序、页码与返回定位快照
+  // 待我确认列表浮窗与隔离多级原型沙盒状态
+  const [pendingModalOpen, setPendingModalOpen] = useState<boolean>(initialEntry.openPendingModal);
+  const [fixtureModalOpen, setFixtureModalOpen] = useState(false);
+  const [fixtureInitialTab, setFixtureInitialTab] = useState<'explorer_proto' | 'datalist_fixture'>(
+    'datalist_fixture',
+  );
+  const [rootManualModalOpen, setRootManualModalOpen] = useState(false);
+  const [rootManualBusy, setRootManualBusy] = useState<string | null>(null);
+  const [createSpaceModalNonce, setCreateSpaceModalNonce] = useState(0);
+  const [editBasicRequestNonce, setEditBasicRequestNonce] = useState<{
+    readonly spaceId: string;
+    readonly nonce: number;
+  } | null>(null);
+  const editBasicNonceCounterRef = useRef(0);
+
+  // 搜索/浏览范围：'directory'（当前文件夹：根层=空间文件夹，空间层=直属记忆） vs 'all_spaces'（全部获准记忆全局范围）
+  const [viewScope, setViewScope] = useState<MemoryViewScope>(initialEntry.viewScope);
+
+  const scopeIsolationKey = useMemo(() => {
+    const principal = capabilities?.principalId ?? capabilities?.principalKind ?? 'anonymous';
+    return `${principal}::memory`;
+  }, [capabilities?.principalId, capabilities?.principalKind]);
+
+  const rootPreferredViewModeRef = useRef<ExplorerViewMode>(
+    route === '/memory/spaces' ? 'list' : 'grid',
+  );
+
+  const [explorerState, setExplorerState] = useState<ExplorerState>(() =>
+    createInitialExplorerState({
+      scopeKey: scopeIsolationKey,
+      rootKey: 'root',
+      initialViewMode:
+        initialEntry.viewScope === 'all_spaces' || route === '/memory/spaces' ? 'list' : 'grid',
+    }),
+  );
+
+  // 切换身份时立即隔离重建干净浏览状态
+  useEffect(() => {
+    setExplorerState((prev) =>
+      ensureExplorerScopeIsolation(prev, {
+        scopeKey: scopeIsolationKey,
+        rootKey: 'root',
+        initialViewMode:
+          viewScope === 'all_spaces' || route === '/memory/spaces'
+            ? 'list'
+            : rootPreferredViewModeRef.current,
+      }),
+    );
+  }, [route, scopeIsolationKey, viewScope]);
+
   const [memoryQueryState, setMemoryQueryState] = useState<ControlledMemoryQueryState>(() =>
     createDefaultMemoryQueryState(),
   );
   const [spaceQueryState, setSpaceQueryState] = useState<ControlledSpaceListQueryState>(() =>
     createDefaultSpaceListQueryState(),
   );
-  const [enteredCurrentFromSpaces, setEnteredCurrentFromSpaces] = useState(false);
   const [lastEnteredFromSpaceSnapshot, setLastEnteredFromSpaceSnapshot] =
     useState<SpaceReturnPositionSnapshot | null>(null);
   const [pendingReturnToSpaceSnapshot, setPendingReturnToSpaceSnapshot] =
     useState<SpaceReturnPositionSnapshot | null>(null);
 
-  // 当前会话代次内已核实的单空间记忆总数缓存（缺值不写成零；任何记忆增改、撤权或全局刷新立即清空过期计数）
   const [verifiedSpaceCounts, setVerifiedSpaceCounts] = useState<ReadonlyMap<string, number>>(
     () => new Map(),
   );
 
   const sharedDataGenRef = useRef(0);
   const pendingReqGenRef = useRef(0);
+  const inlineGuardRef = useRef<((executeAfterClear: () => void) => void) | null>(null);
+  const suppressedTargetRouteRef = useRef<string | null>(null);
+  const lastHandledRouteRef = useRef<string>(route);
 
-  // R10-03：一次性可消费的空间定位意图，绝不在用户手动切换空间后重新施加
   const [pendingSpaceFocus, setPendingSpaceFocus] = useState<SpaceFocusRequest | null>(null);
   const spaceFocusNonceRef = useRef(0);
   const [manualRecordNonce, setManualRecordNonce] = useState(0);
@@ -91,6 +176,63 @@ export default function MemoryWorkspacePage({
   const [memoryMutationEpoch, setMemoryMutationEpoch] = useState(0);
   const [sharedRefreshEpoch, setSharedRefreshEpoch] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const principalDisplayMap = useMemo(
+    () => buildPrincipalDisplayMap(identities, locale),
+    [identities, locale],
+  );
+  const spaceDisplayMap = useMemo(
+    () => buildSpaceDisplayMap(spaces, principalDisplayMap, locale),
+    [spaces, principalDisplayMap, locale],
+  );
+
+  // 构建真实空间根目录树索引（零无权泄露，未知计数不写 0）
+  const memoryNodeIndex = useMemo(() => {
+    const nodes: ExplorerNodeDescriptor[] = [
+      {
+        nodeKey: 'root',
+        parentKey: null,
+        label: t('memory.title'),
+        iconKind: 'root',
+        hasChildren: spaces.length > 0,
+      },
+      ...spaces.map((sp) => {
+        const disp = spaceDisplayMap.get(sp.spaceId);
+        return {
+          nodeKey: sp.spaceId,
+          parentKey: 'root',
+          label: disp?.label ?? sp.displayName,
+          iconKind: resolveSpaceTreeIcon(sp),
+          hasChildren: false,
+          itemCount: resolveTrustedSpaceMemoryCount(sp.spaceId, verifiedSpaceCounts),
+        };
+      }),
+    ];
+    return buildExplorerNodeIndex(nodes, 'root');
+  }, [spaces, spaceDisplayMap, verifiedSpaceCounts, t]);
+
+  // 空间列表发生权限变化或撤权后立即剔除已不在获准集中的当前位置与历史栈
+  useEffect(() => {
+    if (spaces.length === 0) {
+      return;
+    }
+    setExplorerState((prev) => pruneUnauthorizedExplorerState(prev, memoryNodeIndex));
+  }, [spaces, memoryNodeIndex]);
+
+  const runWithInlineGuard = useCallback((action: () => void) => {
+    if (inlineGuardRef.current) {
+      inlineGuardRef.current(action);
+    } else {
+      action();
+    }
+  }, []);
+
+  const handleRegisterInlineGuard = useCallback(
+    (guard: ((executeAfterClear: () => void) => void) | null) => {
+      inlineGuardRef.current = guard;
+    },
+    [],
+  );
 
   const handleQueryStatePatch = useCallback((patch: Partial<ControlledMemoryQueryState>) => {
     setMemoryQueryState((prev) => ({ ...prev, ...patch }));
@@ -185,30 +327,192 @@ export default function MemoryWorkspacePage({
     void loadSharedData();
   }, [loadSharedData]);
 
-  // 消费来自壳层或跨视图的安全导航意图（严禁传递记忆正文或凭据）
+  // 监听旧路由深链（#/memory/pending、#/memory/current、#/memory/spaces、#/memory）兼容映射
+  useEffect(() => {
+    if (lastHandledRouteRef.current === route) {
+      return;
+    }
+    lastHandledRouteRef.current = route;
+    if (suppressedTargetRouteRef.current === route) {
+      suppressedTargetRouteRef.current = null;
+      return;
+    }
+    suppressedTargetRouteRef.current = null;
+
+    if (route === '/memory/pending') {
+      if (canReview) {
+        setPendingModalOpen(true);
+      }
+      return;
+    }
+
+    setPendingModalOpen(false);
+    if (route === '/memory/current') {
+      runWithInlineGuard(() => {
+        setViewScope('all_spaces');
+        setMemoryQueryState((prev) => ({
+          ...prev,
+          spaceFilter: '',
+          pageIndex: 0,
+        }));
+        setExplorerState((prev) => setExplorerViewMode(prev, 'list'));
+      });
+    } else if (route === '/memory/spaces') {
+      runWithInlineGuard(() => {
+        rootPreferredViewModeRef.current = 'list';
+        setViewScope('directory');
+        setExplorerState((prev) =>
+          prev.currentLocationKey === 'root'
+            ? setExplorerViewMode(prev, 'list')
+            : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', {
+                nextViewMode: 'list',
+              }),
+        );
+      });
+    } else if (route === '/memory') {
+      runWithInlineGuard(() => {
+        setViewScope('directory');
+        setExplorerState((prev) =>
+          prev.currentLocationKey === 'root'
+            ? prev
+            : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', {
+                nextViewMode: rootPreferredViewModeRef.current,
+              }),
+        );
+      });
+    }
+  }, [route, canReview, memoryNodeIndex, runWithInlineGuard]);
+
+  const navigateExplorerToKey = useCallback(
+    (targetKey: string, originScrollY?: number) => {
+      runWithInlineGuard(() => {
+        const isRootTarget = targetKey === 'root';
+        setViewScope('directory');
+
+        setExplorerState((prev) => {
+          const fromRoot = prev.currentLocationKey === 'root';
+          if (fromRoot && !isRootTarget) {
+            setLastEnteredFromSpaceSnapshot({
+              spaceId: targetKey,
+              scrollY: originScrollY ?? window.scrollY,
+            });
+          }
+          const nextMode: ExplorerViewMode = isRootTarget
+            ? rootPreferredViewModeRef.current
+            : 'list';
+          return navigateToExplorerLocation(prev, memoryNodeIndex, targetKey, {
+            nextViewMode: nextMode,
+            currentSnapshotPatch: {
+              scrollY: originScrollY ?? window.scrollY,
+              focusedItemKey: fromRoot ? targetKey : memoryQueryState.selectedMemoryId,
+              pageIndex: fromRoot ? spaceQueryState.pageIndex : memoryQueryState.pageIndex,
+              queryText: fromRoot ? spaceQueryState.queryText : memoryQueryState.queryText,
+            },
+          });
+        });
+
+        if (isRootTarget) {
+          if (lastEnteredFromSpaceSnapshot) {
+            setPendingReturnToSpaceSnapshot(lastEnteredFromSpaceSnapshot);
+          }
+          setMemoryQueryState((prev) => ({
+            ...prev,
+            spaceFilter: '',
+            pageIndex: 0,
+            selectedMemoryId: null,
+          }));
+        } else {
+          setMemoryQueryState((prev) => ({
+            ...prev,
+            queryText: '',
+            lifecycleFilter: '',
+            onlyConfirmed: false,
+            spaceFilter: targetKey,
+            pageIndex: 0,
+            selectedMemoryId: null,
+          }));
+        }
+      });
+    },
+    [
+      lastEnteredFromSpaceSnapshot,
+      memoryNodeIndex,
+      memoryQueryState.pageIndex,
+      memoryQueryState.queryText,
+      memoryQueryState.selectedMemoryId,
+      runWithInlineGuard,
+      spaceQueryState.pageIndex,
+      spaceQueryState.queryText,
+    ],
+  );
+
+  // 消费来自壳层或首页的安全导航意图（严禁传递记忆正文或凭据）
   useEffect(() => {
     if (intent.kind === 'memory-space-access') {
-      requestSpaceFocus(intent.payload.spaceId);
+      const sid = intent.payload.spaceId;
       clearIntent();
-      if (canManageSpaces && activeTab !== 'spaces') {
-        navigate(formatMemoryTabRoute('spaces'));
+      if (canManageSpaces) {
+        setViewScope('directory');
+        setExplorerState((prev) =>
+          prev.currentLocationKey === 'root'
+            ? prev
+            : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', { nextViewMode: 'grid' }),
+        );
+        requestSpaceFocus(sid);
+      }
+    } else if (intent.kind === 'memory-open-space-folder') {
+      const sid = intent.payload.spaceId;
+      clearIntent();
+      if (spaces.some((s) => s.spaceId === sid)) {
+        navigateExplorerToKey(sid);
+      } else {
+        setViewScope('directory');
+        setMemoryQueryState((prev) => ({ ...prev, spaceFilter: sid, pageIndex: 0 }));
+        setExplorerState((prev) => ({
+          ...prev,
+          currentLocationKey: sid,
+          viewMode: 'list',
+        }));
+      }
+    } else if (intent.kind === 'memory-open-pending-modal') {
+      clearIntent();
+      if (canReview) {
+        setPendingModalOpen(true);
       }
     } else if (intent.kind === 'memory-open-manual-entry') {
       clearIntent();
-      setManualRecordNonce((n) => n + 1);
-      if (activeTab !== 'current') {
-        navigate(formatMemoryTabRoute('current'));
+      if (canReview) {
+        const showingSpacesRoot =
+          viewScope === 'directory' && explorerState.currentLocationKey === 'root';
+        if (showingSpacesRoot) {
+          setRootManualModalOpen(true);
+        } else {
+          setManualRecordNonce((n) => n + 1);
+        }
       }
     } else if (intent.kind === 'memory-focus-search') {
       clearIntent();
-      setSearchFocusNonce((n) => n + 1);
-      if (activeTab !== 'current') {
-        navigate(formatMemoryTabRoute('current'));
-      }
+      runWithInlineGuard(() => {
+        setViewScope('all_spaces');
+        setMemoryQueryState((prev) => ({ ...prev, spaceFilter: '', pageIndex: 0 }));
+        setExplorerState((prev) => setExplorerViewMode(prev, 'list'));
+        setSearchFocusNonce((n) => n + 1);
+      });
     }
-  }, [intent, clearIntent, canManageSpaces, activeTab, navigate, requestSpaceFocus]);
+  }, [
+    intent,
+    clearIntent,
+    canManageSpaces,
+    canReview,
+    explorerState.currentLocationKey,
+    memoryNodeIndex,
+    navigateExplorerToKey,
+    requestSpaceFocus,
+    runWithInlineGuard,
+    spaces,
+    viewScope,
+  ]);
 
-  // R12-02：审批、否决、队列刷新或撤权后，带代次防迟到响应更新页内与全局待审徽章
   const handleRefreshPendingCount = useCallback(
     (knownCount?: number) => {
       if (!canReview) {
@@ -244,43 +548,143 @@ export default function MemoryWorkspacePage({
   const handleOpenSpaceGrants = useCallback(
     (spaceId: string) => {
       clearIntent();
+      setViewScope('directory');
+      setExplorerState((prev) =>
+        prev.currentLocationKey === 'root'
+          ? prev
+          : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', { nextViewMode: 'grid' }),
+      );
       requestSpaceFocus(spaceId);
-      navigate(formatMemoryTabRoute('spaces'));
+      suppressedTargetRouteRef.current = '/memory/spaces';
+      navigate('/memory/spaces');
     },
-    [clearIntent, navigate, requestSpaceFocus],
+    [clearIntent, memoryNodeIndex, navigate, requestSpaceFocus],
   );
 
-  const handleOpenSpaceMemories = useCallback(
-    (spaceId: string, scrollY = 0) => {
-      setEnteredCurrentFromSpaces(true);
-      setLastEnteredFromSpaceSnapshot({ spaceId, scrollY });
-      setMemoryQueryState((prev) => ({
-        ...prev,
-        queryText: '',
-        lifecycleFilter: '',
-        onlyConfirmed: false,
-        spaceFilter: spaceId,
-        pageIndex: 0,
-        selectedMemoryId: null,
+  const handleEditSpaceBasicFromFolder = useCallback(
+    (spaceId: string) => {
+      setViewScope('directory');
+      setExplorerState((prev) =>
+        prev.currentLocationKey === 'root'
+          ? prev
+          : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', { nextViewMode: 'grid' }),
+      );
+      editBasicNonceCounterRef.current += 1;
+      setEditBasicRequestNonce({ spaceId, nonce: editBasicNonceCounterRef.current });
+    },
+    [memoryNodeIndex],
+  );
+
+  const handleGoBack = useCallback(() => {
+    runWithInlineGuard(() => {
+      setViewScope('directory');
+      const fromRoot = explorerState.currentLocationKey === 'root';
+      const res = goExplorerBack(explorerState, {
+        currentSnapshotPatch: {
+          scrollY: window.scrollY,
+          pageIndex: fromRoot ? spaceQueryState.pageIndex : memoryQueryState.pageIndex,
+          queryText: fromRoot ? spaceQueryState.queryText : memoryQueryState.queryText,
+        },
+      });
+      setExplorerState(res.state);
+      const snap = res.restoredSnapshot;
+      if (!snap) {
+        return;
+      }
+      if (snap.locationKey === 'root') {
+        if (snap.focusedItemKey) {
+          setPendingReturnToSpaceSnapshot({
+            spaceId: snap.focusedItemKey,
+            scrollY: snap.scrollY,
+          });
+        }
+        setSpaceQueryState((prev) => ({
+          ...prev,
+          pageIndex: snap.pageIndex,
+          queryText: snap.queryText,
+        }));
+      } else {
+        setMemoryQueryState((prev) => ({
+          ...prev,
+          spaceFilter: snap.locationKey,
+          pageIndex: snap.pageIndex,
+          queryText: snap.queryText,
+        }));
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: snap.scrollY, left: 0 });
+        });
+      }
+    });
+  }, [
+    explorerState,
+    memoryQueryState.pageIndex,
+    memoryQueryState.queryText,
+    runWithInlineGuard,
+    spaceQueryState.pageIndex,
+    spaceQueryState.queryText,
+  ]);
+
+  const handleGoForward = useCallback(() => {
+    runWithInlineGuard(() => {
+      setViewScope('directory');
+      const res = goExplorerForward(explorerState);
+      setExplorerState(res.state);
+      const snap = res.restoredSnapshot;
+      if (!snap) {
+        return;
+      }
+      if (snap.locationKey === 'root') {
+        setSpaceQueryState((prev) => ({
+          ...prev,
+          pageIndex: snap.pageIndex,
+          queryText: snap.queryText,
+        }));
+      } else {
+        setMemoryQueryState((prev) => ({
+          ...prev,
+          spaceFilter: snap.locationKey,
+          pageIndex: snap.pageIndex,
+          queryText: snap.queryText,
+        }));
+      }
+    });
+  }, [explorerState, runWithInlineGuard]);
+
+  const handleGoUp = useCallback(() => {
+    runWithInlineGuard(() => {
+      setViewScope('directory');
+      const next = goExplorerUp(explorerState, memoryNodeIndex, {
+        currentSnapshotPatch: {
+          scrollY: window.scrollY,
+          pageIndex: memoryQueryState.pageIndex,
+          queryText: memoryQueryState.queryText,
+        },
+      });
+      setExplorerState((prev) => ({
+        ...next,
+        viewMode:
+          next.currentLocationKey === 'root' ? rootPreferredViewModeRef.current : prev.viewMode,
       }));
-      navigate(formatMemoryTabRoute('current'));
-    },
-    [navigate],
-  );
-
-  const handleBackToSpacesList = useCallback(() => {
-    if (lastEnteredFromSpaceSnapshot) {
-      setPendingReturnToSpaceSnapshot(lastEnteredFromSpaceSnapshot);
-    }
-    setEnteredCurrentFromSpaces(false);
-    setMemoryQueryState((prev) => ({
-      ...prev,
-      spaceFilter: '',
-      pageIndex: 0,
-      selectedMemoryId: null,
-    }));
-    navigate(formatMemoryTabRoute('spaces'));
-  }, [lastEnteredFromSpaceSnapshot, navigate]);
+      if (next.currentLocationKey === 'root') {
+        if (lastEnteredFromSpaceSnapshot) {
+          setPendingReturnToSpaceSnapshot(lastEnteredFromSpaceSnapshot);
+        }
+        setMemoryQueryState((prev) => ({
+          ...prev,
+          spaceFilter: '',
+          pageIndex: 0,
+          selectedMemoryId: null,
+        }));
+      }
+    });
+  }, [
+    explorerState,
+    lastEnteredFromSpaceSnapshot,
+    memoryNodeIndex,
+    memoryQueryState.pageIndex,
+    memoryQueryState.queryText,
+    runWithInlineGuard,
+  ]);
 
   const handleGrantMutated = useCallback(
     (_spaceId: string, _principalId: string) => {
@@ -296,11 +700,18 @@ export default function MemoryWorkspacePage({
     setVerifiedSpaceCounts(new Map());
   }, []);
 
-  function switchTab(next: MemoryTab): void {
-    if (next === 'spaces' && enteredCurrentFromSpaces && lastEnteredFromSpaceSnapshot) {
-      setPendingReturnToSpaceSnapshot(lastEnteredFromSpaceSnapshot);
+  const handleClosePendingModal = useCallback(() => {
+    setPendingModalOpen(false);
+    if (route === '/memory/pending') {
+      suppressedTargetRouteRef.current = '/memory';
+      navigate('/memory', { replace: true, force: true });
     }
-    navigate(formatMemoryTabRoute(next));
+  }, [navigate, route]);
+
+  async function handleRootManualCreated(_created: OwnerMemoryItemResponse): Promise<void> {
+    setRootManualModalOpen(false);
+    handleMemoryMutated();
+    await loadSharedData();
   }
 
   const effectivePendingBadge =
@@ -309,13 +720,17 @@ export default function MemoryWorkspacePage({
       : shellPendingState?.status === 'error'
         ? null
         : pendingCount;
+  const isPendingError = shellPendingState?.status === 'error';
+
+  const isAtRootFolders =
+    viewScope === 'directory' && explorerState.currentLocationKey === 'root';
 
   return (
     <div className="oc-page-stack" data-testid="memory-workspace-page">
+      {/* 简洁页头：唯一主页面「我的记忆」+ 低干扰示例标识 + 隔离多级原型入口 */}
       <div className="oc-page-heading-row">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="oc-page-serif-title">{t('memory.title')}</h1>
-          {/* 低干扰示例数据标识（仅独立开发示例实例 dev-workspace-demo 显示，生产实例零显示） */}
           {isSyntheticDemoInstance && (
             <span
               role="region"
@@ -324,7 +739,7 @@ export default function MemoryWorkspacePage({
               className="inline-flex items-center rounded-full border border-oc-notice-warm-border bg-oc-notice-warm px-2.5 py-0.5 text-xs font-medium text-oc-notice-warm-ink"
               title={
                 isZh
-                  ? '当前连接受保护的独立开发实例 instances/dev-workspace-demo/，所有修改真实写入本地 SQLite 且不影响正式数据。'
+                  ? '当前连接受保护的独立开发实例 instances/dev-workspace-demo/，所有空间与记忆操作真实写入本地 SQLite 且不影响正式数据。'
                   : 'Connected to isolated dev instance instances/dev-workspace-demo/.'
               }
             >
@@ -332,7 +747,20 @@ export default function MemoryWorkspacePage({
             </span>
           )}
         </div>
+
         <div className="oc-inline-actions">
+          <button
+            type="button"
+            className="oc-btn"
+            data-testid="open-explorer-prototype-btn"
+            onClick={() => {
+              setFixtureInitialTab('explorer_proto');
+              setFixtureModalOpen(true);
+            }}
+          >
+            {t('memory.explorer.prototypeBtn')}
+          </button>
+
           <button
             type="button"
             className="oc-btn"
@@ -345,7 +773,31 @@ export default function MemoryWorkspacePage({
           >
             {t('memory.refreshAll')}
           </button>
-          {activeTab === 'spaces' && canManageSpaces ? (
+
+          {canReview && (
+            <button
+              type="button"
+              className="oc-btn"
+              data-testid="memory-toolbar-pending-btn"
+              onClick={() => setPendingModalOpen(true)}
+            >
+              <span>{t('memory.explorer.pendingToolbarBtn')}</span>
+              {isPendingError ? (
+                <span
+                  className="ml-1.5 inline-flex items-center justify-center rounded-full bg-oc-danger px-1.5 py-0.5 text-[11px] font-bold text-white"
+                  data-testid="memory-pending-error-badge"
+                >
+                  !
+                </span>
+              ) : effectivePendingBadge !== null && effectivePendingBadge > 0 ? (
+                <span className="oc-badge-count" data-testid="memory-pending-badge">
+                  {effectivePendingBadge}
+                </span>
+              ) : null}
+            </button>
+          )}
+
+          {isAtRootFolders && canManageSpaces ? (
             <button
               type="button"
               className="oc-btn oc-btn-primary"
@@ -354,78 +806,26 @@ export default function MemoryWorkspacePage({
             >
               {t('memory.headerNewSpaceBtn')}
             </button>
-          ) : canReview ? (
+          ) : null}
+
+          {canReview && (
             <button
               type="button"
               className="oc-btn oc-btn-primary"
               data-testid="header-new-memory-btn"
               onClick={() => {
-                setManualRecordNonce((n) => n + 1);
-                if (activeTab !== 'current') {
-                  navigate(formatMemoryTabRoute('current'));
+                if (isAtRootFolders) {
+                  setRootManualModalOpen(true);
+                } else {
+                  setManualRecordNonce((n) => n + 1);
                 }
               }}
             >
               {t('memory.headerNewMemoryBtn')}
             </button>
-          ) : null}
+          )}
         </div>
       </div>
-
-      <section className="oc-hero-banner">
-        <div className="oc-hero-copy">
-          <h2 className="oc-hero-serif-heading">{t('memory.bannerHeading')}</h2>
-          <p className="oc-hero-desc">{t('memory.bannerDesc')}</p>
-          <div
-            className="oc-subnav oc-mt-0-subnav oc-mt-3"
-            role="tablist"
-            aria-label="Memory Center Sections"
-          >
-            {canReview && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'pending'}
-                data-testid="memory-tab-pending"
-                className={activeTab === 'pending' ? 'oc-subtab oc-subtab-active' : 'oc-subtab'}
-                onClick={() => switchTab('pending')}
-              >
-                <span>{t('memory.tabPending')}</span>
-                {effectivePendingBadge !== null && (
-                  <span className="oc-badge-count" data-testid="memory-pending-badge">
-                    {effectivePendingBadge}
-                  </span>
-                )}
-              </button>
-            )}
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'current'}
-              data-testid="memory-tab-current"
-              className={activeTab === 'current' ? 'oc-subtab oc-subtab-active' : 'oc-subtab'}
-              onClick={() => switchTab('current')}
-            >
-              <span>{t('memory.tabCurrent')}</span>
-            </button>
-
-            {canManageSpaces && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'spaces'}
-                data-testid="memory-tab-spaces"
-                className={activeTab === 'spaces' ? 'oc-subtab oc-subtab-active' : 'oc-subtab'}
-                onClick={() => switchTab('spaces')}
-              >
-                <span>{t('memory.tabSpaces')}</span>
-              </button>
-            )}
-          </div>
-        </div>
-        <WorkspaceHeroArtwork />
-      </section>
 
       {loadError && (
         <div className="oc-alert-error" role="alert">
@@ -433,72 +833,229 @@ export default function MemoryWorkspacePage({
         </div>
       )}
 
-      {activeTab === 'pending' && canReview && (
-        <PendingReviewTab
+      {/* 通用 Windows 资源管理器式「我的记忆」主视图 */}
+      <ResourceExplorer
+        testId="memory-resource-explorer"
+        actionPrefix="explorer"
+        treeTestIdPrefix="memory-tree"
+        state={explorerState}
+        index={memoryNodeIndex}
+        locale={locale}
+        onToggleTreeCollapsed={() =>
+          setExplorerState((prev) => setExplorerTreeCollapsed(prev, !prev.treeCollapsed))
+        }
+        onResizeTreeWidth={(nextW) =>
+          setExplorerState((prev) => setExplorerTreeWidth(prev, nextW))
+        }
+        onToggleTreeExpand={(nodeKey) =>
+          setExplorerState((prev) => toggleExplorerTreeExpand(prev, nodeKey))
+        }
+        onNavigateLocation={(targetKey) => navigateExplorerToKey(targetKey)}
+        onGoBack={handleGoBack}
+        onGoForward={handleGoForward}
+        onGoUp={handleGoUp}
+        onSelectContentItem={(itemKey) =>
+          setExplorerState((prev) => selectExplorerContentItem(prev, itemKey))
+        }
+        onChangeViewMode={(nextMode) =>
+          runWithInlineGuard(() => {
+            if (viewScope === 'directory' && explorerState.currentLocationKey === 'root') {
+              rootPreferredViewModeRef.current = nextMode;
+            }
+            setExplorerState((prev) => setExplorerViewMode(prev, nextMode));
+          })
+        }
+        pathBarRightSlot={
+          <div
+            role="group"
+            aria-label={isZh ? '浏览与检索范围' : 'Browse & Search Scope'}
+            className="inline-flex overflow-hidden rounded-oc-sm border border-oc-border bg-oc-surface p-0.5"
+          >
+            <button
+              type="button"
+              data-testid="explorer-scope-folder-btn"
+              aria-pressed={viewScope === 'directory'}
+              className={[
+                'cursor-pointer rounded-oc-xs border-0 px-2.5 py-1 text-xs font-medium transition-colors',
+                viewScope === 'directory'
+                  ? 'bg-oc-accent text-white'
+                  : 'bg-transparent text-oc-ink-secondary hover:text-oc-ink-strong',
+              ].join(' ')}
+              onClick={() =>
+                runWithInlineGuard(() => {
+                  setViewScope('directory');
+                  if (explorerState.currentLocationKey !== 'root') {
+                    setMemoryQueryState((prev) => ({
+                      ...prev,
+                      spaceFilter: explorerState.currentLocationKey,
+                      pageIndex: 0,
+                    }));
+                  } else {
+                    setExplorerState((prev) =>
+                      setExplorerViewMode(prev, rootPreferredViewModeRef.current),
+                    );
+                  }
+                })
+              }
+            >
+              {t('memory.explorer.scopeFolder')}
+            </button>
+            <button
+              type="button"
+              data-testid="explorer-scope-all-memories-btn"
+              aria-pressed={viewScope === 'all_spaces'}
+              className={[
+                'cursor-pointer rounded-oc-xs border-0 px-2.5 py-1 text-xs font-medium transition-colors',
+                viewScope === 'all_spaces'
+                  ? 'bg-oc-accent text-white'
+                  : 'bg-transparent text-oc-ink-secondary hover:text-oc-ink-strong',
+              ].join(' ')}
+              onClick={() =>
+                runWithInlineGuard(() => {
+                  setViewScope('all_spaces');
+                  setMemoryQueryState((prev) => ({
+                    ...prev,
+                    spaceFilter: '',
+                    pageIndex: 0,
+                  }));
+                  setExplorerState((prev) => setExplorerViewMode(prev, 'list'));
+                })
+              }
+            >
+              {t('memory.explorer.scopeAll')}
+            </button>
+          </div>
+        }
+        labels={{
+          backLabel: isZh ? '后退（按访问历史）' : 'Back (visit history)',
+          forwardLabel: isZh ? '前进（按访问历史）' : 'Forward (visit history)',
+          upLabel: isZh ? '上一级' : 'Up',
+          toggleTreeShowLabel: isZh ? '目录树' : 'Folders',
+          toggleTreeHideLabel: isZh ? '收起目录' : 'Hide Tree',
+          widenTreeLabel: isZh ? '切换目录树宽度' : 'Cycle tree width',
+          breadcrumbsAriaLabel: isZh ? '我的记忆目录路径' : 'Memory folder path',
+          viewGridLabel: isZh ? '图标网格' : 'Grid',
+          viewListLabel: isZh ? '详细列表' : 'List',
+          openFolderLabel: isZh ? '打开' : 'Open',
+          previewTitle: isZh ? '预览' : 'Preview',
+          previewPrevLabel: isZh ? '上一项' : 'Prev',
+          previewNextLabel: isZh ? '下一项' : 'Next',
+          previewCloseLabel: isZh ? '关闭预览' : 'Close',
+          previewLoadingLabel: isZh ? '加载中…' : 'Loading…',
+          previewNoImageLabel: isZh ? '无缩略图' : 'No preview',
+          previewRetryImageLabel: isZh ? '重试' : 'Retry',
+          treeLabels: {
+            treeAriaLabel: isZh ? '空间目录树' : 'Space Folders',
+            expandBranchAriaLabel: (lbl) => (isZh ? `展开 ${lbl}` : `Expand ${lbl}`),
+            collapseBranchAriaLabel: (lbl) => (isZh ? `收起 ${lbl}` : `Collapse ${lbl}`),
+            loadingBranchLabel: isZh ? '加载中…' : 'Loading…',
+            retryBranchLabel: isZh ? '局部重试' : 'Retry',
+            countUnitZh: '条',
+            countUnitEn: 'items',
+          },
+        }}
+      >
+        {({ viewMode, createFolderHandlers }) =>
+          isAtRootFolders ? (
+            <SpacesAndGrantsTab
+              spaces={spaces}
+              identities={identities}
+              canManageSpaces={canManageSpaces}
+              viewMode={viewMode}
+              selectedFolderKey={explorerState.selectedContentKey}
+              createFolderHandlers={createFolderHandlers}
+              editBasicSpaceRequestNonce={editBasicRequestNonce}
+              queryState={spaceQueryState}
+              onQueryStateChange={handleSpaceQueryPatch}
+              verifiedMemoryCounts={verifiedSpaceCounts}
+              returnPositionSnapshot={pendingReturnToSpaceSnapshot}
+              onConsumeReturnPosition={() => setPendingReturnToSpaceSnapshot(null)}
+              sharedRefreshEpoch={sharedRefreshEpoch}
+              createSpaceModalNonce={createSpaceModalNonce}
+              pendingSpaceFocus={pendingSpaceFocus}
+              onConsumeSpaceFocus={handleConsumeSpaceFocus}
+              onOpenSpaceMemories={(spaceId, scrollY) => navigateExplorerToKey(spaceId, scrollY)}
+              onSpacesChanged={loadSharedData}
+              onGrantMutated={handleGrantMutated}
+            />
+          ) : (
+            <CurrentMemoriesTab
+              spaces={spaces}
+              identities={identities}
+              canReview={canReview}
+              canManageSpaces={canManageSpaces}
+              isSyntheticDemoInstance={isSyntheticDemoInstance}
+              lockedFolderSpaceId={
+                viewScope === 'directory' ? explorerState.currentLocationKey : null
+              }
+              viewMode={viewMode}
+              queryState={memoryQueryState}
+              onQueryStateChange={handleQueryStatePatch}
+              revocationEpoch={revocationEpoch}
+              memoryMutationEpoch={memoryMutationEpoch + sharedRefreshEpoch}
+              manualRecordNonce={manualRecordNonce}
+              searchFocusNonce={searchFocusNonce}
+              onOpenSpaceGrants={handleOpenSpaceGrants}
+              onEditSpaceBasic={canManageSpaces ? handleEditSpaceBasicFromFolder : undefined}
+              onJumpToSpaceFolder={(spaceId) => navigateExplorerToKey(spaceId)}
+              onRegisterInlineGuard={handleRegisterInlineGuard}
+              onBackToSpacesList={() => navigateExplorerToKey('root')}
+              onVerifiedSpaceMemoryCount={handleVerifiedSpaceMemoryCount}
+              onMemoryMutated={handleMemoryMutated}
+            />
+          )
+        }
+      </ResourceExplorer>
+
+      {/* 在空间根目录直接点「+ 记一笔」时挂载新建记忆弹窗（进入子目录或全局记忆视图时由 CurrentMemoriesTab 承载，确保全页唯一） */}
+      {isAtRootFolders && canReview && (
+        <ManualEntryCard
+          spaces={spaces}
+          identities={identities}
+          defaultSpaceId=""
+          modalOpen={rootManualModalOpen}
+          onCloseModal={() => setRootManualModalOpen(false)}
+          busy={rootManualBusy !== null}
+          onBusyChange={setRootManualBusy}
+          onCreated={handleRootManualCreated}
+          onError={() => {}}
+        />
+      )}
+
+      {/* 待我确认单层列表与详情对照浮窗（关闭不丢原目录、页码、筛选与滚动位置） */}
+      {canReview && (
+        <PendingReviewModal
+          open={pendingModalOpen}
           spaces={spaces}
           identities={identities}
           revocationEpoch={revocationEpoch}
           sharedRefreshEpoch={sharedRefreshEpoch}
+          onClose={handleClosePendingModal}
           onProposalsChanged={handleRefreshPendingCount}
           onMemoryMutated={handleMemoryMutated}
         />
       )}
 
-      {activeTab === 'current' && (
-        <CurrentMemoriesTab
-          spaces={spaces}
-          identities={identities}
-          canReview={canReview}
-          canManageSpaces={canManageSpaces}
-          isSyntheticDemoInstance={isSyntheticDemoInstance}
-          queryState={memoryQueryState}
-          onQueryStateChange={handleQueryStatePatch}
-          revocationEpoch={revocationEpoch}
-          memoryMutationEpoch={memoryMutationEpoch + sharedRefreshEpoch}
-          manualRecordNonce={manualRecordNonce}
-          searchFocusNonce={searchFocusNonce}
-          onOpenSpaceGrants={handleOpenSpaceGrants}
-          onBackToSpacesList={
-            canManageSpaces && enteredCurrentFromSpaces ? handleBackToSpacesList : undefined
-          }
-          onVerifiedSpaceMemoryCount={handleVerifiedSpaceMemoryCount}
-          onMemoryMutated={handleMemoryMutated}
-        />
-      )}
-
-      {activeTab === 'spaces' && canManageSpaces && (
-        <SpacesAndGrantsTab
-          spaces={spaces}
-          identities={identities}
-          queryState={spaceQueryState}
-          onQueryStateChange={handleSpaceQueryPatch}
-          verifiedMemoryCounts={verifiedSpaceCounts}
-          returnPositionSnapshot={pendingReturnToSpaceSnapshot}
-          onConsumeReturnPosition={() => setPendingReturnToSpaceSnapshot(null)}
-          sharedRefreshEpoch={sharedRefreshEpoch}
-          createSpaceModalNonce={createSpaceModalNonce}
-          pendingSpaceFocus={pendingSpaceFocus}
-          onConsumeSpaceFocus={handleConsumeSpaceFocus}
-          onOpenSpaceMemories={handleOpenSpaceMemories}
-          onSpacesChanged={loadSharedData}
-          onGrantMutated={handleGrantMutated}
-        />
-      )}
-
-      {/* 研发补充：内存组件夹具演练入口移至页底辅助区，不干扰日常主操作栏 */}
+      {/* 页脚研发补充入口：兼容 TASK-0013 组件夹具演练 */}
       <div className="flex items-center justify-end pt-1 text-xs text-oc-ink-muted">
         <button
           type="button"
           className="cursor-pointer border-0 bg-transparent p-0 text-xs text-oc-ink-muted hover:text-oc-accent hover:underline"
           data-testid="open-component-fixture-btn"
-          onClick={() => setFixtureModalOpen(true)}
+          onClick={() => {
+            setFixtureInitialTab('datalist_fixture');
+            setFixtureModalOpen(true);
+          }}
         >
-          {isZh ? '研发补充：组件夹具演练（仅内存）' : 'Dev Tool: Component Fixture (In-Memory)'}
+          {isZh
+            ? '研发补充：组件夹具与多级资源浏览器演练（仅内存）'
+            : 'Dev Tool: Component & Multi-Level Explorer Fixtures (In-Memory)'}
         </button>
       </div>
 
       <MemoryFixtureSandboxModal
         open={fixtureModalOpen}
+        initialSandboxTab={fixtureInitialTab}
         onClose={() => setFixtureModalOpen(false)}
       />
     </div>

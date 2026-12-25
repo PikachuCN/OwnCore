@@ -445,13 +445,21 @@ export function AppShell(): React.JSX.Element {
 
   const handleOpenManualRecord = useCallback(() => {
     setIntent({ kind: 'memory-open-manual-entry' });
-    navigate('/memory/current');
+    navigate('/memory');
   }, [setIntent, navigate]);
 
   const handleOpenMemorySearch = useCallback(() => {
     setIntent({ kind: 'memory-focus-search' });
-    navigate('/memory/current');
+    navigate('/memory');
   }, [setIntent, navigate]);
+
+  const handleOpenSpaceFolder = useCallback(
+    (spaceId: string) => {
+      setIntent({ kind: 'memory-open-space-folder', payload: { spaceId } });
+      navigate('/memory');
+    },
+    [setIntent, navigate],
+  );
 
   const isNodeExpanded = useCallback(
     (nodeId: string): boolean => {
@@ -988,24 +996,6 @@ export function AppShell(): React.JSX.Element {
               </button>
             )}
 
-            {canReviewMemory && (
-              <button
-                type="button"
-                className="oc-tool-btn oc-desktop-tablet-tool"
-                data-testid="topbar-pending-btn"
-                onClick={() => navigate('/memory/pending')}
-              >
-                <span>
-                  {pendingBadge.isError
-                    ? t('shell.pendingToolError')
-                    : t('shell.pendingTool')}
-                </span>
-                {pendingBadge.numericCount !== null && pendingBadge.numericCount > 0 && (
-                  <span className="oc-tool-count">{pendingBadge.numericCount}</span>
-                )}
-              </button>
-            )}
-
             <button
               type="button"
               className="oc-tool-btn"
@@ -1042,6 +1032,7 @@ export function AppShell(): React.JSX.Element {
               onNavigate={(next) => navigate(next)}
               onOpenManualRecord={handleOpenManualRecord}
               onOpenMemorySearch={handleOpenMemorySearch}
+              onOpenSpaceFolder={handleOpenSpaceFolder}
             />
           ) : LazyRoutePage ? (
             <Suspense
@@ -1113,11 +1104,11 @@ export function AppShell(): React.JSX.Element {
             type="button"
             data-testid="mobile-tab-find"
             className={
-              activeRoute === '/memory/current'
+              activeRoute === '/memory' || activeRoute.startsWith('/memory/')
                 ? 'oc-mobile-tab oc-mobile-tab-active'
                 : 'oc-mobile-tab'
             }
-            onClick={() => navigate('/memory/current')}
+            onClick={() => navigate('/memory')}
           >
             <span>{t('shell.mobileTabFind')}</span>
           </button>
@@ -1131,26 +1122,6 @@ export function AppShell(): React.JSX.Element {
             onClick={handleOpenManualRecord}
           >
             <span>{t('shell.mobileTabRecord')}</span>
-          </button>
-        )}
-
-        {canReviewMemory && (
-          <button
-            type="button"
-            data-testid="mobile-tab-review"
-            className={
-              activeRoute === '/memory/pending' || activeRoute === '/memory'
-                ? 'oc-mobile-tab oc-mobile-tab-active'
-                : 'oc-mobile-tab'
-            }
-            onClick={() => navigate('/memory/pending')}
-          >
-            <span>{t('shell.mobileTabReview')}</span>
-            {pendingBadge.isError ? (
-              <span className="oc-mobile-tab-badge oc-mobile-tab-badge-warn">!</span>
-            ) : pendingBadge.numericCount !== null && pendingBadge.numericCount > 0 ? (
-              <span className="oc-mobile-tab-badge">{pendingBadge.numericCount}</span>
-            ) : null}
           </button>
         )}
 

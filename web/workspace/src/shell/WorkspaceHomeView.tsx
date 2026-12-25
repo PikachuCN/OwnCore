@@ -23,6 +23,7 @@ interface WorkspaceHomeViewProps {
   readonly onNavigate: (routePath: string) => void;
   readonly onOpenManualRecord: () => void;
   readonly onOpenMemorySearch: () => void;
+  readonly onOpenSpaceFolder?: (spaceId: string) => void;
 }
 
 export function WorkspaceHomeView({
@@ -35,6 +36,7 @@ export function WorkspaceHomeView({
   onNavigate,
   onOpenManualRecord,
   onOpenMemorySearch,
+  onOpenSpaceFolder,
 }: WorkspaceHomeViewProps): React.JSX.Element {
   const { t } = useI18n();
   const grantedCapSet = new Set(capabilities.grantedCapabilities);
@@ -144,7 +146,7 @@ export function WorkspaceHomeView({
             type="button"
             className="oc-mobile-quick-tile"
             data-testid="mobile-quick-find"
-            onClick={onOpenMemorySearch}
+            onClick={() => onNavigate('/memory')}
           >
             <span className="oc-mobile-quick-icon">
               <SearchIcon />
@@ -190,7 +192,7 @@ export function WorkspaceHomeView({
             type="button"
             className="oc-mobile-quick-tile"
             data-testid="mobile-quick-spaces"
-            onClick={() => onNavigate('/memory/spaces')}
+            onClick={() => onNavigate('/memory')}
           >
             <span className="oc-mobile-quick-icon">
               <WorkspaceNavIcon icon="memory" />
@@ -289,7 +291,7 @@ export function WorkspaceHomeView({
                   <button
                     type="button"
                     className="oc-text-link-btn"
-                    onClick={() => onNavigate('/memory/spaces')}
+                    onClick={() => onNavigate('/memory')}
                   >
                     {t('shell.homeSpacesManageLink')} ›
                   </button>
@@ -316,7 +318,9 @@ export function WorkspaceHomeView({
                       <button
                         type="button"
                         className="oc-text-link-btn"
-                        onClick={() => onNavigate(sp.routePath)}
+                        onClick={() =>
+                          onOpenSpaceFolder ? onOpenSpaceFolder(sp.id) : onNavigate(sp.routePath)
+                        }
                       >
                         {t(sp.actionLabelKey)}
                       </button>
