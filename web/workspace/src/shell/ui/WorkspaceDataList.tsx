@@ -33,7 +33,7 @@ export interface WorkspaceInlineEditController {
   readonly placeholder?: string;
   readonly onChangeDraft: (nextText: string) => void;
   readonly onSave: () => void;
-  readonly onCancelConfirmed: () => void;
+  readonly onCancelConfirmed: (reason?: 'cancel' | 'page' | 'pageSize' | 'route') => void;
 }
 
 export interface WorkspaceDataListLabels {
@@ -226,7 +226,7 @@ export function WorkspaceDataList<TItem>({
         return;
       }
       setInlineDiscardPrompt(null);
-      inlineEdit.onCancelConfirmed();
+      inlineEdit.onCancelConfirmed('cancel');
     },
     [inlineEdit],
   );
@@ -240,7 +240,7 @@ export function WorkspaceDataList<TItem>({
       return;
     }
     if (activeInlineKey) {
-      inlineEdit?.onCancelConfirmed();
+      inlineEdit?.onCancelConfirmed('page');
     }
     onPageChange(nextPage);
   };
@@ -254,7 +254,7 @@ export function WorkspaceDataList<TItem>({
       return;
     }
     if (activeInlineKey) {
-      inlineEdit?.onCancelConfirmed();
+      inlineEdit?.onCancelConfirmed('pageSize');
     }
     onPageSizeChange(nextSize);
   };
@@ -262,7 +262,7 @@ export function WorkspaceDataList<TItem>({
   const confirmInlineDiscard = () => {
     const pending = inlineDiscardPrompt?.pendingAction;
     setInlineDiscardPrompt(null);
-    inlineEdit?.onCancelConfirmed();
+    inlineEdit?.onCancelConfirmed(pending?.kind ?? 'cancel');
     if (!pending || pending.kind === 'cancel') {
       return;
     }
@@ -412,6 +412,7 @@ export function WorkspaceDataList<TItem>({
           <strong
             className="text-sm font-semibold text-oc-ink-strong"
             data-testid={`${testIdPrefix}-total-count`}
+            tabIndex={-1}
           >
             {labels.totalSummary}
           </strong>

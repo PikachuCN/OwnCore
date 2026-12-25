@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { OwnCoreApiError } from '../../shell/apiClient';
 import type {
   FuzzyTimeValueDto,
@@ -30,8 +30,10 @@ import {
   evaluateMemoryInlineQuickEditEligibility,
   isAccessRevocationStatus,
   preserveItemEditDraftOnConflict,
+  resolveMemoryPostEditFocusCandidates,
   type ConflictNotice,
   type ControlledMemoryQueryState,
+  type MemoryEditTriggerKind,
   type MemoryItemEditDraft,
 } from './memoryState';
 
@@ -110,6 +112,21 @@ interface CurrentStatusBannerState {
   readonly techItems?: readonly TechnicalDetailItem[];
 }
 
+interface PendingEditedOutcome {
+  readonly editedMemoryId: string;
+  readonly triggerKind: MemoryEditTriggerKind;
+  readonly editedSpaceId: string;
+  readonly editedRevision: number;
+  readonly editedKindLabel: string;
+}
+
+interface PendingFocusPlan {
+  readonly nonce: number;
+  readonly candidates: readonly string[];
+  readonly scrollRowId: string | null;
+  readonly preserveActiveFilterFocus: boolean;
+}
+
 export function CurrentMemoriesTab({
   spaces,
   identities,
@@ -163,14 +180,100 @@ export function CurrentMemoriesTab({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<CurrentStatusBannerState | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [pendingFocusPlan, setPendingFocusPlan] = useState<PendingFocusPlan | null>(null);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const queryStateRef = useRef(queryState);
   queryStateRef.current = queryState;
   const searchReqGenRef = useRef(0);
   const searchAbortRef = useRef<AbortController | null>(null);
   const handledManualNonceRef = useRef(0);
   const selfMutatingCountRef = useRef(0);
+  const skipNextFilterEffectRef = useRef(false);
   const pendingSelectMemoryIdRef = useRef<string | null>(null);
+  const pendingLocateFocusIdRef = useRef<string | null>(null);
+  const pendingEditedOutcomeRef = useRef<PendingEditedOutcome | null>(null);
+  const modalTriggerKindRef = useRef<MemoryEditTriggerKind>('row-modal');
+  const suppressModalAutoFocusRef = useRef(false);
+  const focusPlanNonceRef = useRef(0);
+  const lastAppliedFocusNonceRef = useRef(0);
+
+  const scheduleFocusPlan = useCallback(
+    (
+      candidates: readonly string[],
+      scrollRowId: string | null = null,
+      preserveActiveFilterFocus = false,
+    ) => {
+      focusPlanNonceRef.current += 1;
+      setPendingFocusPlan({
+        nonce: focusPlanNonceRef.current,
+        candidates,
+        scrollRowId,
+        preserveActiveFilterFocus,
+      });
+    },
+    [],
+  );
+
+  // R13-01：在列表数据、状态横幅及编辑弹窗/行内输入框卸载统一提交到 DOM 后，同步将键盘焦点移至稳定可见目标
+  useLayoutEffect(() => {
+    if (!pendingFocusPlan || lastAppliedFocusNonceRef.current === pendingFocusPlan.nonce) {
+      return;
+    }
+    if (modalTargetItem !== null || inlineRowId !== null) {
+      return;
+    }
+    lastAppliedFocusNonceRef.current = pendingFocusPlan.nonce;
+
+    const root = rootRef.current;
+    if (!root || !document.contains(root)) {
+      return;
+    }
+    if (document.querySelector('[role="dialog"]')) {
+      return;
+    }
+
+    if (pendingFocusPlan.preserveActiveFilterFocus) {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const activeTestId = activeEl?.getAttribute('data-testid') ?? '';
+      if (
+        activeEl &&
+        root.contains(activeEl) &&
+        (activeTestId === 'memory-search-input' ||
+          activeTestId === 'memory-space-filter' ||
+          activeTestId === 'memory-lifecycle-filter' ||
+          activeTestId === 'memory-only-confirmed-checkbox')
+      ) {
+        return;
+      }
+    }
+
+    if (pendingFocusPlan.scrollRowId) {
+      const rowEl = root.querySelector<HTMLElement>(
+        `[data-testid="memory-row-${pendingFocusPlan.scrollRowId}"]`,
+      );
+      rowEl?.scrollIntoView({ block: 'nearest' });
+    }
+
+    for (const selector of pendingFocusPlan.candidates) {
+      const candidate = root.querySelector<HTMLElement>(selector);
+      if (!candidate || !document.contains(candidate)) {
+        continue;
+      }
+      if ((candidate as HTMLButtonElement).disabled) {
+        continue;
+      }
+      const style = window.getComputedStyle(candidate);
+      if (style.display === 'none' || style.visibility === 'hidden') {
+        continue;
+      }
+      candidate.scrollIntoView({ block: 'nearest' });
+      candidate.focus({ preventScroll: true });
+      if (document.activeElement === candidate) {
+        break;
+      }
+    }
+  }, [pendingFocusPlan, items, statusBanner, modalTargetItem, inlineRowId]);
 
   useEffect(() => {
     if (manualRecordNonce > 0 && manualRecordNonce !== handledManualNonceRef.current && canReview) {
@@ -237,10 +340,6 @@ export function CurrentMemoriesTab({
       readonly pageIndex?: number;
       readonly pageSize?: number;
       readonly selectMemoryId?: string | null;
-      readonly expectEditedMemoryId?: string;
-      readonly expectEditedSpaceId?: string;
-      readonly editedRevision?: number;
-      readonly editedKindLabel?: string;
     }) => {
       const gen = ++searchReqGenRef.current;
       searchAbortRef.current?.abort();
@@ -333,39 +432,70 @@ export function CurrentMemoriesTab({
           selectedMemoryId: nextSelectedId,
         });
 
-        // 若刚保存编辑的记忆不再命中当前筛选结果（或移动到其他页），向用户明确解释原因！
-        if (overrides?.expectEditedMemoryId) {
-          const editedId = overrides.expectEditedMemoryId;
+        // 若刚保存编辑的记忆不再命中当前筛选结果（或移动到其他页），向用户明确解释原因并规划稳定回焦目标（R13-01）！
+        const editedOutcome = pendingEditedOutcomeRef.current;
+        if (editedOutcome) {
+          pendingEditedOutcomeRef.current = null;
+        }
+        const locatedTargetId = pendingLocateFocusIdRef.current;
+        if (locatedTargetId) {
+          pendingLocateFocusIdRef.current = null;
+        }
+
+        if (editedOutcome) {
+          const editedId = editedOutcome.editedMemoryId;
           const onCurrentPage = res.items.some((i) => i.memoryId === editedId);
           if (!onCurrentPage) {
             setStatusBanner({
               text: isZh
-                ? `已保存修改（版本 v${overrides.editedRevision ?? ''}）。该记忆更新后不再符合当前筛选条件（或已移至其他页），因此已离开当前列表视图。`
-                : `Saved revision v${overrides.editedRevision ?? ''}. Because the updated item no longer matches the current filter (or moved to another page), it left the current view.`,
+                ? `已保存修改（版本 v${editedOutcome.editedRevision}）。该记忆更新后不再符合当前筛选条件（或已移至其他页），因此已离开当前列表视图。`
+                : `Saved revision v${editedOutcome.editedRevision}. Because the updated item no longer matches the current filter (or moved to another page), it left the current view.`,
               movedOutMemoryId: editedId,
-              movedOutSpaceId: overrides.expectEditedSpaceId,
+              movedOutSpaceId: editedOutcome.editedSpaceId,
               techItems: [{ label: tRef.current('memory.tech.memoryId'), value: editedId }],
             });
           } else {
             setStatusBanner({
               text: tRef.current('memory.current.editSuccess', {
-                revision: overrides.editedRevision ?? '',
-                changeKind: overrides.editedKindLabel ?? '',
+                revision: editedOutcome.editedRevision,
+                changeKind: editedOutcome.editedKindLabel,
               }),
               techItems: [{ label: tRef.current('memory.tech.memoryId'), value: editedId }],
             });
-            window.requestAnimationFrame(() => {
-              const rowEl = document.querySelector<HTMLElement>(
-                `[data-testid="memory-row-${editedId}"]`,
-              );
-              rowEl?.scrollIntoView({ block: 'nearest' });
-            });
           }
+          scheduleFocusPlan(
+            resolveMemoryPostEditFocusCandidates({
+              editedMemoryId: editedId,
+              triggerKind: editedOutcome.triggerKind,
+              rowStillInList: onCurrentPage,
+            }),
+            onCurrentPage ? editedId : null,
+            true,
+          );
+        } else if (locatedTargetId) {
+          const locatedOnPage = res.items.some((i) => i.memoryId === locatedTargetId);
+          scheduleFocusPlan(
+            locatedOnPage
+              ? [
+                  `[data-testid="memory-modal-edit-${locatedTargetId}"]:not([disabled])`,
+                  `[data-testid="memory-quick-edit-${locatedTargetId}"]:not([disabled])`,
+                  '[data-testid="memory-search-input"]:not([disabled])',
+                ]
+              : [
+                  '[data-testid="memory-search-input"]:not([disabled])',
+                  '[data-testid="memory-list-total-count"]',
+                ],
+            locatedOnPage ? locatedTargetId : null,
+            true,
+          );
         }
       } catch (err) {
         if (gen !== searchReqGenRef.current || isAbortError(err)) {
           return;
         }
+        const hadPendingEditFocus = pendingEditedOutcomeRef.current !== null;
+        pendingEditedOutcomeRef.current = null;
+        pendingLocateFocusIdRef.current = null;
         if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
           wipeSensitiveDetails(true);
           const msg = tRef.current('memory.accessClearedNotice');
@@ -376,13 +506,23 @@ export function CurrentMemoriesTab({
           setListLoadError(msg);
           setErrorBanner(msg);
         }
+        if (hadPendingEditFocus) {
+          scheduleFocusPlan(
+            [
+              '[data-testid="memory-list-retry-btn"]:not([disabled])',
+              '[data-testid="memory-search-input"]:not([disabled])',
+            ],
+            null,
+            true,
+          );
+        }
       } finally {
         if (gen === searchReqGenRef.current) {
           setLoadingList(false);
         }
       }
     },
-    [isZh, onQueryStateChange, wipeSensitiveDetails],
+    [isZh, onQueryStateChange, scheduleFocusPlan, wipeSensitiveDetails],
   );
 
   // 外部记忆变更（如待我确认页批准新提议）时自动刷新；本组件内部保存动作自行带上下文调用 runSearch，跳过重复竞争取消
@@ -394,6 +534,10 @@ export function CurrentMemoriesTab({
         selfMutatingCountRef.current -= 1;
         return;
       }
+    }
+    if (skipNextFilterEffectRef.current) {
+      skipNextFilterEffectRef.current = false;
+      return;
     }
     void runSearch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -439,7 +583,17 @@ export function CurrentMemoriesTab({
     const nextPageSize = selectMemoryId ? Math.max(queryState.pageSize, 20) : queryState.pageSize;
     if (selectMemoryId) {
       pendingSelectMemoryIdRef.current = selectMemoryId;
+      pendingLocateFocusIdRef.current = selectMemoryId;
       setStatusBanner(null);
+    }
+    const willTriggerWatchedEffect =
+      queryState.spaceFilter !== scopeSpaceId ||
+      queryState.lifecycleFilter !== '' ||
+      queryState.onlyConfirmed !== false ||
+      queryState.pageIndex !== 0 ||
+      queryState.pageSize !== nextPageSize;
+    if (willTriggerWatchedEffect) {
+      skipNextFilterEffectRef.current = true;
     }
     onQueryStateChange({
       queryText: '',
@@ -460,7 +614,14 @@ export function CurrentMemoriesTab({
     });
   }
 
-  function openEditModalForItem(item: MemoryRecallItemDto, presetDraft?: MemoryItemEditDraft, presetConflict?: ConflictNotice | null): void {
+  function openEditModalForItem(
+    item: MemoryRecallItemDto,
+    presetDraft?: MemoryItemEditDraft,
+    presetConflict?: ConflictNotice | null,
+    triggerKind: MemoryEditTriggerKind = 'row-modal',
+  ): void {
+    suppressModalAutoFocusRef.current = false;
+    modalTriggerKindRef.current = triggerKind;
     setInlineRowId(null);
     setInlineError(null);
     onQueryStateChange({ selectedMemoryId: item.memoryId });
@@ -474,7 +635,7 @@ export function CurrentMemoriesTab({
     const eligibility = evaluateMemoryInlineQuickEditEligibility(item, canReview);
     if (!eligibility.allowed) {
       if (canReview) {
-        openEditModalForItem(item);
+        openEditModalForItem(item, undefined, null, 'row-modal');
       }
       return;
     }
@@ -500,6 +661,15 @@ export function CurrentMemoriesTab({
     if (trimmed === inlineInitialText.trim()) {
       setInlineRowId(null);
       setInlineError(null);
+      scheduleFocusPlan(
+        resolveMemoryPostEditFocusCandidates({
+          editedMemoryId: targetId,
+          triggerKind: 'row-quick',
+          rowStillInList: true,
+        }),
+        targetId,
+        true,
+      );
       return;
     }
 
@@ -518,18 +688,19 @@ export function CurrentMemoriesTab({
       });
 
       const editedSpaceId = items.find((i) => i.memoryId === targetId)?.spaceId ?? '';
+      pendingEditedOutcomeRef.current = {
+        editedMemoryId: targetId,
+        triggerKind: 'row-quick',
+        editedSpaceId,
+        editedRevision: updated.revision,
+        editedKindLabel: t(`memory.changeKind.${updated.changeKind}`),
+      };
+      selfMutatingCountRef.current += 1;
+      onMemoryMutated();
+      await runSearch({ selectMemoryId: targetId });
       setInlineRowId(null);
       setInlineDraftText('');
       setInlineError(null);
-      selfMutatingCountRef.current += 1;
-      onMemoryMutated();
-      await runSearch({
-        selectMemoryId: targetId,
-        expectEditedMemoryId: targetId,
-        expectEditedSpaceId: editedSpaceId,
-        editedRevision: updated.revision,
-        editedKindLabel: t(`memory.changeKind.${updated.changeKind}`),
-      });
     } catch (err) {
       if (err instanceof OwnCoreApiError && err.status === 409) {
         // 409 并发冲突：不丢行内草稿，直接升级到分层编辑弹窗展示服务端最新正文与一键变基按钮！
@@ -549,7 +720,7 @@ export function CurrentMemoriesTab({
             err.message,
             err.payload,
           );
-          openEditModalForItem(rowItem, preserved.preservedDraft, preserved.conflict);
+          openEditModalForItem(rowItem, preserved.preservedDraft, preserved.conflict, 'row-modal');
         } else {
           setInlineError(`${err.errorCode}: ${err.message}`);
         }
@@ -612,19 +783,21 @@ export function CurrentMemoriesTab({
       });
 
       const editedSpaceId = modalTargetItem?.spaceId ?? '';
+      pendingEditedOutcomeRef.current = {
+        editedMemoryId: draftToSubmit.memoryId,
+        triggerKind: modalTriggerKindRef.current,
+        editedSpaceId,
+        editedRevision: updated.revision,
+        editedKindLabel: t(`memory.changeKind.${updated.changeKind}`),
+      };
+      selfMutatingCountRef.current += 1;
+      onMemoryMutated();
+      await runSearch({ selectMemoryId: draftToSubmit.memoryId });
+      suppressModalAutoFocusRef.current = true;
       setModalTargetItem(null);
       setEditDraft(null);
       setEditConflict(null);
       setModalSaveError(null);
-      selfMutatingCountRef.current += 1;
-      onMemoryMutated();
-      await runSearch({
-        selectMemoryId: draftToSubmit.memoryId,
-        expectEditedMemoryId: draftToSubmit.memoryId,
-        expectEditedSpaceId: editedSpaceId,
-        editedRevision: updated.revision,
-        editedKindLabel: t(`memory.changeKind.${updated.changeKind}`),
-      });
     } catch (err) {
       if (err instanceof OwnCoreApiError && err.status === 409) {
         const preserved = preserveItemEditDraftOnConflict(
@@ -849,7 +1022,7 @@ export function CurrentMemoriesTab({
     : '';
 
   return (
-    <div className="flex flex-col gap-4" data-testid="memory-current-tab">
+    <div ref={rootRef} className="flex flex-col gap-4" data-testid="memory-current-tab">
       {/* 顶部紧凑查询筛选栏（列表优先，不在首屏堆叠录入长表单） */}
       <section className="rounded-oc-lg border border-oc-border bg-oc-surface p-4 shadow-oc-sm tablet:px-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -990,17 +1163,24 @@ export function CurrentMemoriesTab({
           <div
             className="oc-alert-success mt-3"
             role="status"
+            aria-live="polite"
+            tabIndex={-1}
             data-testid={
               statusBanner.movedOutMemoryId ? 'memory-moved-out-notice' : 'memory-status-banner'
             }
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>{statusBanner.text}</span>
+              <span
+                id={statusBanner.movedOutMemoryId ? 'memory-moved-out-notice-text' : undefined}
+              >
+                {statusBanner.text}
+              </span>
               {statusBanner.movedOutMemoryId && (
                 <button
                   type="button"
                   className="oc-btn py-1 text-xs"
                   data-testid="memory-locate-moved-out-btn"
+                  aria-describedby="memory-moved-out-notice-text"
                   onClick={() =>
                     handleResetFilters(
                       statusBanner.movedOutMemoryId!,
@@ -1053,10 +1233,22 @@ export function CurrentMemoriesTab({
           errorMessage: inlineError,
           onChangeDraft: setInlineDraftText,
           onSave: () => void commitInlineQuickEdit(),
-          onCancelConfirmed: () => {
+          onCancelConfirmed: (reason) => {
+            const canceledId = inlineRowId;
             setInlineRowId(null);
             setInlineDraftText('');
             setInlineError(null);
+            if (canceledId && (!reason || reason === 'cancel')) {
+              scheduleFocusPlan(
+                resolveMemoryPostEditFocusCandidates({
+                  editedMemoryId: canceledId,
+                  triggerKind: 'row-quick',
+                  rowStillInList: true,
+                }),
+                canceledId,
+                true,
+              );
+            }
           },
         }}
         emptyAction={
@@ -1352,7 +1544,9 @@ export function CurrentMemoriesTab({
                       type="button"
                       className="oc-btn"
                       data-testid="toggle-edit-revision-btn"
-                      onClick={() => openEditModalForItem(selectedItem)}
+                      onClick={() =>
+                        openEditModalForItem(selectedItem, undefined, null, 'detail-modal')
+                      }
                     >
                       {t('memory.current.editToggleBtn')}
                     </button>
@@ -1422,9 +1616,11 @@ export function CurrentMemoriesTab({
           conflict={editConflict}
           errorMessage={modalSaveError}
           isSaving={busyAction === 'append-revision'}
+          shouldRestoreFocusOnClose={() => !suppressModalAutoFocusRef.current}
           onChangeDraft={setEditDraft}
           onSubmit={(draftToSubmit) => void submitModalItemRevision(draftToSubmit)}
           onClose={() => {
+            suppressModalAutoFocusRef.current = false;
             setModalTargetItem(null);
             setEditDraft(null);
             setEditConflict(null);

@@ -482,5 +482,79 @@ await test('记忆行内快改资格判定与 120 条核对演示数据集精确
   assert.equal(new Set(pagedIds).size, 120, '跨第 50 条至全部 12 页 120 条必须无重复无遗漏');
 });
 
+await test('8. R13-01 编辑保存后行保留与行离开双分支焦点回归候选选择器规划', async () => {
+  const ms = await import(pathToFileURL(memoryStatePath).href);
+  assert.equal(
+    typeof ms.resolveMemoryPostEditFocusCandidates,
+    'function',
+    'memoryState.ts 必须导出纯函数 resolveMemoryPostEditFocusCandidates',
+  );
+
+  // 1) 弹窗由行「编辑」按钮打开且保存后该行仍在当前列表：优先归还原行「编辑」按钮
+  const stayModal = ms.resolveMemoryPostEditFocusCandidates({
+    editedMemoryId: 'mem_stay_01',
+    triggerKind: 'row-modal',
+    rowStillInList: true,
+  });
+  assert.equal(
+    stayModal[0],
+    '[data-testid="memory-modal-edit-mem_stay_01"]:not([disabled])',
+    '行仍在列表时弹窗保存应优先聚焦原行编辑按钮',
+  );
+  assert.ok(
+    stayModal.includes('[data-testid="memory-search-input"]:not([disabled])'),
+    '应包含搜索输入框作为无写权降级兜底焦点目标',
+  );
+
+  // 2) 行内「快改」保存后该行仍在当前列表：优先归还原行「快改」按钮，若变长文禁用则回退同行「编辑」按钮
+  const stayQuick = ms.resolveMemoryPostEditFocusCandidates({
+    editedMemoryId: 'mem_stay_02',
+    triggerKind: 'row-quick',
+    rowStillInList: true,
+  });
+  assert.equal(
+    stayQuick[0],
+    '[data-testid="memory-quick-edit-mem_stay_02"]:not([disabled])',
+    '行仍在列表时快改保存应优先聚焦原行快改按钮',
+  );
+  assert.equal(
+    stayQuick[1],
+    '[data-testid="memory-modal-edit-mem_stay_02"]:not([disabled])',
+    '原行快改若因长度变为禁用，应回退聚焦同行弹窗编辑按钮而非落入 body',
+  );
+
+  // 3) 底部详情卡「编辑」打开弹窗且保存后行仍在列表：优先归还详情卡编辑按钮，折叠时回退行编辑按钮
+  const stayDetail = ms.resolveMemoryPostEditFocusCandidates({
+    editedMemoryId: 'mem_stay_03',
+    triggerKind: 'detail-modal',
+    rowStillInList: true,
+  });
+  assert.equal(stayDetail[0], '[data-testid="toggle-edit-revision-btn"]:not([disabled])');
+  assert.equal(stayDetail[1], '[data-testid="memory-modal-edit-mem_stay_03"]:not([disabled])');
+
+  // 4) 行离开当前筛选列表（如搜“直飞”时改掉关键词）：绝不可再等待已卸载的旧行按钮，必须指向可见且可继续操作的稳定控件
+  for (const triggerKind of ['row-modal', 'row-quick', 'detail-modal']) {
+    const movedOut = ms.resolveMemoryPostEditFocusCandidates({
+      editedMemoryId: 'mem_left_99',
+      triggerKind,
+      rowStillInList: false,
+    });
+    assert.ok(
+      !movedOut.some((sel) => sel.includes('mem_left_99')),
+      `行已离开列表（${triggerKind}）时候选选择器严禁指向已卸载的旧行按钮`,
+    );
+    assert.equal(
+      movedOut[0],
+      '[data-testid="memory-locate-moved-out-btn"]:not([disabled])',
+      '行离开列表时应优先聚焦状态提示条内可见且可立即回车/Tab 继续操作的定位按钮',
+    );
+    assert.equal(
+      movedOut[1],
+      '[data-testid="memory-search-input"]:not([disabled])',
+      '若状态提示条被筛选变更替换，应回退至稳定可见的搜索输入框',
+    );
+  }
+});
+
 console.log(`\nSummary [task0013-unit]: executed=${executed}, failures=${failures}`);
 process.exitCode = failures === 0 ? 0 : 1;

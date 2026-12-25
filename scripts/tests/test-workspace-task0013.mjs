@@ -700,16 +700,42 @@ if (!browserBin) {
         'item moved out of 直飞 filter with explicit notice and total updated to 9',
       );
 
-      const keptSearchVal = await browser.evaluate(
-        `(() => document.querySelector('[data-testid="memory-search-input"]')?.value)()`,
+      // R13-01（行内快改行消失分支）：原行已卸载，焦点不得留在死按钮或 body，必须落在稳定、可见且可继续操作的目标上
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === 'memory-locate-moved-out-btn'`,
+        'inline save moved-out focus landed on operable locate button',
       );
-      assert.equal(keptSearchVal, '直飞', '保存后必须保持当前筛选条件不变');
+      const inlineMovedOutSnap = await browser.evaluate(`((removedId) => {
+        const active = document.activeElement;
+        const rect = active?.getBoundingClientRect();
+        return {
+          oldRowExists: Boolean(document.querySelector('[data-testid="memory-row-' + removedId + '"]')),
+          oldQuickBtnExists: Boolean(document.querySelector('[data-testid="memory-quick-edit-' + removedId + '"]')),
+          activeTag: active?.tagName || '',
+          activeTestId: active?.getAttribute('data-testid') || '',
+          activeDisabled: Boolean(active && 'disabled' in active && active.disabled),
+          activeVisible: Boolean(rect && rect.width > 0 && rect.height > 0),
+          searchVal: document.querySelector('[data-testid="memory-search-input"]')?.value || '',
+          noticeRole: document.querySelector('[data-testid="memory-moved-out-notice"]')?.getAttribute('role') || '',
+        };
+      })(${JSON.stringify(firstFlightId)})`);
+      assert.equal(inlineMovedOutSnap.oldRowExists, false, '移出当前筛选结果的旧行必须已从列表卸载');
+      assert.equal(inlineMovedOutSnap.oldQuickBtnExists, false, '旧行快改按钮必须已卸载');
+      assert.equal(inlineMovedOutSnap.activeTestId, 'memory-locate-moved-out-btn', '行离开列表时焦点必须移至稳定可操作的定位按钮');
+      assert.equal(inlineMovedOutSnap.activeDisabled, false, '回焦目标必须处于可操作（非禁用）状态');
+      assert.equal(inlineMovedOutSnap.activeVisible, true, '回焦目标必须在视口中真实可见');
+      assert.equal(inlineMovedOutSnap.searchVal, '直飞', '保存后必须保持当前筛选条件不变');
+      assert.equal(inlineMovedOutSnap.noticeRole, 'status', '移出提示必须保留 role=status 状态语义');
 
-      // 点击「清空筛选查看该条」：定位到刚保存的 v2 记录，验证真实 SQLite 持久化读回
+      // 点击「清空筛选查看该条」：定位到刚保存的 v2 记录，验证真实 SQLite 持久化读回与定位后稳定回焦
       await browser.clickTestId('memory-locate-moved-out-btn');
       await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-detail-statement"]')?.textContent?.includes('已快改出行交通方式')`,
         'located updated v2 memory from server readback',
+      );
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-modal-edit-${firstFlightId}`)}`,
+        'focus moved cleanly to located row edit button after locate notice unmounted',
       );
     });
 
@@ -824,6 +850,171 @@ if (!browserBin) {
       await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-detail-statement"]')?.textContent?.trim() === ${JSON.stringify(draftStatement)}`,
         'server readback reflects rebased modal edit',
+      );
+    });
+
+    await test('真实浏览器：R13-01 筛选条件下保存后「行仍在列表回原编辑按钮」与「行离开列表移至稳定可见可操作目标」双分支核验', async () => {
+      // 设定筛选条件“直飞”（当前共 9 条命中记录），零整页刷新、零固定等待
+      await browser.clickTestId('memory-reset-filters');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120')`,
+        'reset back to all 120 memories',
+      );
+      await browser.setInputValue('memory-search-input', '直飞');
+      await browser.clickTestId('memory-search-submit');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('9')`,
+        'filtered to 9 直飞 items',
+      );
+
+      const filteredRowId = await browser.evaluate(
+        `(() => document.querySelector('[data-testid^="memory-row-"]')?.getAttribute('data-row-key'))()`,
+      );
+      assert.ok(filteredRowId, '当前筛选列表必须存在可编辑的首行记录');
+
+      // 分支 1A：筛选条件下行内快改保存后，该行【仍在】当前筛选列表中 -> 焦点返回原行「快改」按钮
+      await browser.evaluate(
+        `((id) => document.querySelector('[data-testid="memory-quick-edit-' + id + '"]')?.focus())(${JSON.stringify(filteredRowId)})`,
+      );
+      await browser.clickTestId(`memory-quick-edit-${filteredRowId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${filteredRowId}"]'))`,
+        'inline editor opened under active filter',
+      );
+      await browser.setInputValue(
+        `memory-list-inline-input-${filteredRowId}`,
+        '跨城出差优先选直飞早班航班 · 筛选保留行内回焦核验',
+      );
+      await browser.clickTestId(`memory-list-inline-save-${filteredRowId}`);
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-list-inline-input-${filteredRowId}"]') && Boolean(document.querySelector('[data-testid="memory-status-banner"]'))`,
+        'inline save completed while keeping row in filtered list',
+      );
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-quick-edit-${filteredRowId}`)}`,
+        'focus returned to original quick-edit button when row remained in filtered list',
+      );
+
+      // 分支 1B：筛选条件下通过行「编辑」弹窗保存后，该行【仍在】当前筛选列表中 -> 焦点返回原行「编辑」按钮
+      await browser.evaluate(
+        `((id) => document.querySelector('[data-testid="memory-modal-edit-' + id + '"]')?.focus())(${JSON.stringify(filteredRowId)})`,
+      );
+      await browser.clickTestId(`memory-modal-edit-${filteredRowId}`);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`, 'edit modal opened under filter (stay branch)');
+      await browser.setInputValue(
+        'item-edit-statement',
+        '跨城出差优先选直飞早班航班 · 筛选保留弹窗回焦核验',
+      );
+      await browser.clickTestId('item-edit-submit-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-edit-modal"]')`, 'edit modal closed (stay branch)');
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-modal-edit-${filteredRowId}`)}`,
+        'focus returned to original modal-edit button when row remained in filtered list',
+      );
+      const staySnap = await browser.evaluate(`(() => ({
+        totalText: document.querySelector('[data-testid="memory-list-total-count"]')?.textContent || '',
+        searchVal: document.querySelector('[data-testid="memory-search-input"]')?.value || '',
+        hasStatus: Boolean(document.querySelector('[data-testid="memory-status-banner"]')),
+      }))()`);
+      assert.ok(staySnap.totalText.includes('9'), `行保留分支总数应维持 9 条，实际 ${staySnap.totalText}`);
+      assert.equal(staySnap.searchVal, '直飞', '行保留分支筛选条件必须保持为“直飞”');
+      assert.equal(staySnap.hasStatus, true, '行保留分支必须展示保存成功状态提示');
+
+      // 分支 1C：从底部核对卡「编辑」按钮打开弹窗，保存后行仍在列表 -> 焦点返回底部核对卡原「编辑」按钮
+      await browser.evaluate(`(() => document.querySelector('[data-testid="toggle-edit-revision-btn"]')?.focus())()`);
+      await browser.clickTestId('toggle-edit-revision-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`, 'edit modal opened from detail card');
+      await browser.setInputValue(
+        'item-edit-statement',
+        '跨城出差优先选直飞早班航班 · 详情入口弹窗回焦核验',
+      );
+      await browser.clickTestId('item-edit-submit-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-edit-modal"]')`, 'detail edit modal closed');
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === 'toggle-edit-revision-btn'`,
+        'focus returned to detail card edit button when opened from detail card',
+      );
+
+      // 分支 2A（R13-01 核心复现）：筛选条件下通过行「编辑」弹窗修改正文使其不再含该关键词，保存后行从列表卸载消失（9 -> 8）
+      await browser.evaluate(
+        `((id) => document.querySelector('[data-testid="memory-modal-edit-' + id + '"]')?.focus())(${JSON.stringify(filteredRowId)})`,
+      );
+      await browser.clickTestId(`memory-modal-edit-${filteredRowId}`);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`, 'edit modal opened under filter (move-out branch)');
+
+      const movedOutStatement = '跨城差旅改选傍晚城际动车一等座 · 弹窗保存移出当前航线筛选稳定回焦核验';
+      await browser.setInputValue('item-edit-statement', movedOutStatement);
+      await browser.clickTestId('item-edit-submit-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-edit-modal"]')`, 'edit modal closed after move-out save');
+
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('8') && Boolean(document.querySelector('[data-testid="memory-moved-out-notice"]')) && document.activeElement?.getAttribute('data-testid') === 'memory-locate-moved-out-btn'`,
+        'modal save moved-out updated total to 8, kept status notice, and moved focus to stable operable target',
+      );
+
+      const modalMovedOutSnap = await browser.evaluate(`((removedId) => {
+        const active = document.activeElement;
+        const rect = active?.getBoundingClientRect();
+        const notice = document.querySelector('[data-testid="memory-moved-out-notice"]');
+        return {
+          hash: window.location.hash,
+          oldRowExists: Boolean(document.querySelector('[data-testid="memory-row-' + removedId + '"]')),
+          oldModalBtnExists: Boolean(document.querySelector('[data-testid="memory-modal-edit-' + removedId + '"]')),
+          activeIsBody: active === document.body || active === document.documentElement || !active,
+          activeTestId: active?.getAttribute('data-testid') || '',
+          activeTagName: active?.tagName || '',
+          activeDisabled: Boolean(active && 'disabled' in active && active.disabled),
+          activeDescribesNotice: active?.getAttribute('aria-describedby') === 'memory-moved-out-notice-text',
+          activeVisible: Boolean(rect && rect.width > 0 && rect.height > 0),
+          searchVal: document.querySelector('[data-testid="memory-search-input"]')?.value || '',
+          noticeRole: notice?.getAttribute('role') || '',
+          noticeText: notice?.innerText || '',
+        };
+      })(${JSON.stringify(filteredRowId)})`);
+
+      assert.ok(modalMovedOutSnap.hash.includes('/memory/current'), '路由必须稳定保持在当前记忆列表视图');
+      assert.equal(modalMovedOutSnap.oldRowExists, false, '不再符合筛选条件的行必须已从当前列表卸载');
+      assert.equal(modalMovedOutSnap.oldModalBtnExists, false, '旧行编辑按钮必须已卸载');
+      assert.equal(modalMovedOutSnap.activeIsBody, false, '焦点严禁遗留在 document.body 或空节点');
+      assert.equal(
+        modalMovedOutSnap.activeTestId,
+        'memory-locate-moved-out-btn',
+        '行离开列表时焦点必须移至稳定可操作的「清空筛选查看该条」按钮',
+      );
+      assert.equal(modalMovedOutSnap.activeTagName, 'BUTTON', '回焦目标必须为原生可交互按钮控件');
+      assert.equal(modalMovedOutSnap.activeDisabled, false, '回焦目标不得处于禁用态');
+      assert.equal(modalMovedOutSnap.activeVisible, true, '回焦目标必须真实可见');
+      assert.equal(modalMovedOutSnap.activeDescribesNotice, true, '回焦按钮应通过 aria-describedby 关联移出状态说明');
+      assert.equal(modalMovedOutSnap.searchVal, '直飞', '行离开列表后必须保留当前筛选条件“直飞”');
+      assert.equal(modalMovedOutSnap.noticeRole, 'status', '状态提示条必须保留 role=status');
+      assert.ok(modalMovedOutSnap.noticeText.includes('已离开当前列表视图'), '状态提示条必须清晰解释记录离开当前视图的原因');
+
+      // 分支 2B：从底部详情卡「编辑」打开弹窗，修改后使该行离开当前“直飞”筛选（8 -> 7）：焦点仍须移至移出提示定位按钮，不误焦到下一条记忆的详情编辑按钮
+      await browser.evaluate(`(() => document.querySelector('[data-testid="toggle-edit-revision-btn"]')?.focus())()`);
+      await browser.clickTestId('toggle-edit-revision-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`, 'detail modal opened (move-out branch)');
+      const detailMovedOutStatement = '跨城差旅改选上午直达高铁商务座 · 详情弹窗移出当前航线筛选回焦核验';
+      await browser.setInputValue('item-edit-statement', detailMovedOutStatement);
+      await browser.clickTestId('item-edit-submit-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-edit-modal"]')`, 'detail modal closed after move-out save');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('7') && document.activeElement?.getAttribute('data-testid') === 'memory-locate-moved-out-btn'`,
+        'detail modal save moved-out updated total to 7 and focused operable locate button',
+      );
+
+      // 直接操作当前焦点控件（document.activeElement.click()）证明无需鼠标寻路即可立即继续后续动作，且提示条卸载后焦点平稳转移至定位行编辑按钮
+      await browser.evaluate(`(() => (document.activeElement instanceof HTMLElement) && document.activeElement.click())()`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-detail-statement"]')?.textContent?.trim() === ${JSON.stringify(detailMovedOutStatement)}`,
+        'operable focused button located updated memory from server readback',
+      );
+      const locatedId = await browser.evaluate(
+        `(() => document.querySelector('[data-testid="memory-detail-card"]')?.getAttribute('data-memory-id') || '')()`,
+      );
+      assert.ok(locatedId, '定位后详情卡必须绑定该更新记忆');
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-modal-edit-${locatedId}`)}`,
+        'focus transitioned cleanly to located row edit button without dropping to body',
       );
     });
 

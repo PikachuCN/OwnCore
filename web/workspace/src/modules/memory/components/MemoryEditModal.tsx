@@ -17,6 +17,8 @@ export interface MemoryEditModalProps {
   readonly conflict: ConflictNotice | null;
   readonly errorMessage: string | null;
   readonly isSaving: boolean;
+  readonly shouldRestoreFocusOnClose?: () => boolean;
+  readonly fallbackFocusSelector?: string;
   readonly onChangeDraft: (next: MemoryItemEditDraft) => void;
   readonly onSubmit: (draftToSubmit: MemoryItemEditDraft) => void;
   readonly onClose: () => void;
@@ -31,6 +33,8 @@ export function MemoryEditModal({
   conflict,
   errorMessage,
   isSaving,
+  shouldRestoreFocusOnClose,
+  fallbackFocusSelector = '[data-testid="memory-search-input"]:not([disabled])',
   onChangeDraft,
   onSubmit,
   onClose,
@@ -78,6 +82,8 @@ export function MemoryEditModal({
       isDirty={isDirty}
       isSaving={isSaving}
       onClose={onClose}
+      shouldRestoreFocusOnClose={shouldRestoreFocusOnClose}
+      fallbackFocusSelector={fallbackFocusSelector}
       labels={{
         closeAriaLabel: isZh ? '关闭编辑记忆弹窗' : 'Close edit memory dialog',
         discardPrompt: isZh

@@ -638,3 +638,53 @@ export function createDefaultMemoryQueryState(): ControlledMemoryQueryState {
     selectedMemoryId: null,
   };
 }
+
+export type MemoryEditTriggerKind = 'row-quick' | 'row-modal' | 'detail-modal';
+
+export interface MemoryPostEditFocusInput {
+  readonly editedMemoryId: string;
+  readonly triggerKind: MemoryEditTriggerKind;
+  readonly rowStillInList: boolean;
+}
+
+/**
+ * R13-01 编辑/快改保存后焦点回归选择器规划：
+ * - 当被编辑记忆仍在当前列表（rowStillInList = true）时，优先将键盘焦点归还原编辑触发按钮；
+ *   若行内快改后正文变长导致「快改」按钮转为禁用，自动回退至同行的「编辑」按钮，绝不把焦点放到禁用控件或 body 上。
+ * - 当被编辑记忆因不再匹配当前筛选条件（或移至其他页）而离开当前列表（rowStillInList = false）时，
+ *   绝不等待已卸载的旧行按钮，优先将焦点移至移出提示条内的可操作按钮「清空筛选查看该条」，并依次以搜索输入框与状态提示区兜底。
+ */
+export function resolveMemoryPostEditFocusCandidates(
+  input: MemoryPostEditFocusInput,
+): readonly string[] {
+  const { editedMemoryId, triggerKind, rowStillInList } = input;
+  if (!rowStillInList) {
+    return [
+      '[data-testid="memory-locate-moved-out-btn"]:not([disabled])',
+      '[data-testid="memory-search-input"]:not([disabled])',
+      '[data-testid="memory-moved-out-notice"]',
+      '[data-testid="memory-list-total-count"]',
+    ];
+  }
+
+  if (triggerKind === 'row-quick') {
+    return [
+      `[data-testid="memory-quick-edit-${editedMemoryId}"]:not([disabled])`,
+      `[data-testid="memory-modal-edit-${editedMemoryId}"]:not([disabled])`,
+      '[data-testid="memory-search-input"]:not([disabled])',
+    ];
+  }
+
+  if (triggerKind === 'detail-modal') {
+    return [
+      '[data-testid="toggle-edit-revision-btn"]:not([disabled])',
+      `[data-testid="memory-modal-edit-${editedMemoryId}"]:not([disabled])`,
+      '[data-testid="memory-search-input"]:not([disabled])',
+    ];
+  }
+
+  return [
+    `[data-testid="memory-modal-edit-${editedMemoryId}"]:not([disabled])`,
+    '[data-testid="memory-search-input"]:not([disabled])',
+  ];
+}

@@ -18,6 +18,8 @@ export interface WorkspaceModalProps {
   readonly isDirty: boolean;
   readonly isSaving?: boolean;
   readonly onClose: () => void;
+  readonly shouldRestoreFocusOnClose?: () => boolean;
+  readonly fallbackFocusSelector?: string;
   readonly testId?: string;
   readonly maxWidthClassName?: string;
   readonly labels?: Partial<WorkspaceModalLabels>;
@@ -60,6 +62,8 @@ export function WorkspaceModal({
   isDirty,
   isSaving = false,
   onClose,
+  shouldRestoreFocusOnClose,
+  fallbackFocusSelector,
   testId = 'workspace-modal',
   maxWidthClassName = 'max-w-xl',
   labels,
@@ -122,6 +126,10 @@ export function WorkspaceModal({
   const wasOpenRef = useRef(false);
   const pendingRouteRef = useRef<string | null>(null);
   pendingRouteRef.current = pendingRouteAfterDiscard;
+  const shouldRestoreFocusOnCloseRef = useRef(shouldRestoreFocusOnClose);
+  shouldRestoreFocusOnCloseRef.current = shouldRestoreFocusOnClose;
+  const fallbackFocusSelectorRef = useRef(fallbackFocusSelector);
+  fallbackFocusSelectorRef.current = fallbackFocusSelector;
 
   const restoreTriggerFocusIfAppropriate = useCallback(() => {
     if (!wasOpenRef.current) {
@@ -130,13 +138,37 @@ export function WorkspaceModal({
     wasOpenRef.current = false;
     const targetToFocus = previousFocusRef.current;
     previousFocusRef.current = null;
-    if (!pendingRouteRef.current && targetToFocus && typeof targetToFocus.focus === 'function') {
-      window.requestAnimationFrame(() => {
-        if (document.contains(targetToFocus)) {
-          targetToFocus.focus();
-        }
-      });
+    if (pendingRouteRef.current) {
+      return;
     }
+    if (
+      shouldRestoreFocusOnCloseRef.current &&
+      shouldRestoreFocusOnCloseRef.current() === false
+    ) {
+      return;
+    }
+    window.requestAnimationFrame(() => {
+      if (
+        targetToFocus &&
+        document.contains(targetToFocus) &&
+        !(targetToFocus as HTMLButtonElement).disabled &&
+        typeof targetToFocus.focus === 'function'
+      ) {
+        targetToFocus.focus();
+        return;
+      }
+      const fallbackSel = fallbackFocusSelectorRef.current;
+      if (fallbackSel) {
+        const fallbackEl = document.querySelector<HTMLElement>(fallbackSel);
+        if (
+          fallbackEl &&
+          document.contains(fallbackEl) &&
+          !(fallbackEl as HTMLButtonElement).disabled
+        ) {
+          fallbackEl.focus();
+        }
+      }
+    });
   }, []);
 
   useEffect(() => {
