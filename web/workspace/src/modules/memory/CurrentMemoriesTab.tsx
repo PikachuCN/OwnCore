@@ -39,6 +39,7 @@ import { MemoryDetailModal } from './components/MemoryDetailModal';
 import { MemoryEditModal } from './components/MemoryEditModal';
 import { memoryApi } from './memoryApi';
 import {
+  buildMemoryQuerySignature,
   closeMemoryDetailModalState,
   createInitialMemoryDetailModalState,
   createItemEditDraft,
@@ -53,6 +54,7 @@ import {
   type ControlledMemoryQueryState,
   type MemoryDetailModalState,
   type MemoryDetailOpenSource,
+  type MemoryDirectoryReturnSnapshot,
   type MemoryEditTriggerKind,
   type MemoryItemEditDraft,
 } from './memoryState';
@@ -78,6 +80,8 @@ interface CurrentMemoriesTabProps {
     guard: ((executeAfterClear: () => void) => void) | null,
   ) => void;
   readonly onBackToSpacesList?: () => void;
+  readonly returnPositionSnapshot?: MemoryDirectoryReturnSnapshot | null;
+  readonly onConsumeReturnPosition?: (nonce: number) => void;
   readonly onVerifiedSpaceMemoryCount?: (spaceId: string, totalCount: number) => void;
   readonly onMemoryMutated: () => void;
 }
@@ -153,6 +157,8 @@ export function CurrentMemoriesTab({
   onJumpToSpaceFolder,
   onRegisterInlineGuard,
   onBackToSpacesList,
+  returnPositionSnapshot = null,
+  onConsumeReturnPosition,
   onVerifiedSpaceMemoryCount,
   onMemoryMutated,
 }: CurrentMemoriesTabProps): React.JSX.Element {
@@ -171,6 +177,7 @@ export function CurrentMemoriesTab({
   const [totalCount, setTotalCount] = useState(0);
   const [items, setItems] = useState<readonly MemoryRecallItemDto[]>([]);
   const [loadingList, setLoadingList] = useState(true);
+  const [settledQuerySignature, setSettledQuerySignature] = useState<string>('');
   const [listLoadError, setListLoadError] = useState<string | null>(null);
   const [expandedSourceIds, setExpandedSourceIds] = useState<readonly string[]>([]);
 
@@ -504,6 +511,16 @@ export function CurrentMemoriesTab({
 
         setTotalCount(res.totalCount);
         setItems(res.items);
+        setSettledQuerySignature(
+          buildMemoryQuerySignature({
+            spaceFilter: sp,
+            queryText: q,
+            lifecycleFilter: lc,
+            onlyConfirmed: oc,
+            pageIndex: pIdx,
+            pageSize: pSize,
+          }),
+        );
 
         // 仅在无关键词、无长短期与仅已核实过滤的纯单空间查询下回传服务端真实可信记忆总数（缺值不写零，绝不全量逐空间拉取）
         if (sp && !q.trim() && !lc && !oc) {
@@ -659,11 +676,58 @@ export function CurrentMemoriesTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     memoryMutationEpoch,
+    queryState.queryText,
     queryState.spaceFilter,
     queryState.lifecycleFilter,
     queryState.onlyConfirmed,
     queryState.pageIndex,
     queryState.pageSize,
+  ]);
+
+  // R15-01：当历史前进/后退还原目录查询状态后，严格等待本次列表查询完成且 DOM 行已挂载后再恢复滚动位置与焦点
+  useLayoutEffect(() => {
+    if (!returnPositionSnapshot || loadingList) {
+      return;
+    }
+    const currentSignature = buildMemoryQuerySignature(queryState);
+    if (settledQuerySignature !== currentSignature) {
+      return;
+    }
+    const { nonce, scrollY, focusedItemKey, focusedElementTestId } = returnPositionSnapshot;
+    onConsumeReturnPosition?.(nonce);
+    window.scrollTo({ top: scrollY, left: 0 });
+
+    const root = rootRef.current;
+    if (!root || document.querySelector('[role="dialog"]')) {
+      return;
+    }
+    const candidates: string[] = [];
+    if (focusedElementTestId) {
+      candidates.push(`[data-testid="${focusedElementTestId}"]:not([disabled])`);
+    }
+    if (focusedItemKey) {
+      candidates.push(
+        `[data-testid="memory-open-detail-${focusedItemKey}"]:not([disabled])`,
+        `[data-testid="memory-modal-edit-${focusedItemKey}"]:not([disabled])`,
+      );
+    }
+    for (const sel of candidates) {
+      const el = root.querySelector<HTMLElement>(sel);
+      if (!el) continue;
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') continue;
+      el.focus({ preventScroll: true });
+      if (document.activeElement === el) {
+        break;
+      }
+    }
+  }, [
+    returnPositionSnapshot,
+    loadingList,
+    settledQuerySignature,
+    queryState,
+    items,
+    onConsumeReturnPosition,
   ]);
 
   useEffect(() => {
@@ -1358,6 +1422,10 @@ export function CurrentMemoriesTab({
             e.preventDefault();
             const submittedQuery = draftQueryInput;
             runGuardedInlineTransition('change_filter', () => {
+              const curQ = queryStateRef.current;
+              if (submittedQuery !== curQ.queryText || curQ.pageIndex !== 0) {
+                skipNextFilterEffectRef.current = true;
+              }
               onQueryStateChange({ queryText: submittedQuery, pageIndex: 0 });
               void runSearch({ queryText: submittedQuery, pageIndex: 0 });
             });

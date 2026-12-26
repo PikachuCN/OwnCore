@@ -425,7 +425,15 @@ async function launchCdpBrowser(browserBin, userDataDir) {
       if (ok) return;
       await sleep(80);
     }
-    throw new Error(`Timed out waiting for: ${label}`);
+    const diag = await evaluate(`(() => ({
+      loc: document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key'),
+      mode: document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-view-mode'),
+      spacePage: document.querySelector('[data-testid="space-list-page-indicator"]')?.textContent,
+      spacePs: document.querySelector('[data-testid="space-list-page-size"]')?.value,
+      p2Aria: document.querySelector('[data-testid="space-list-page-btn-2"]')?.getAttribute('aria-current'),
+      active: document.activeElement?.getAttribute('data-testid'),
+    }))()`).catch(() => null);
+    throw new Error(`Timed out waiting for: ${label} (diag=${JSON.stringify(diag)})`);
   }
 
   async function setViewport(width, height, mobile = false) {
@@ -485,7 +493,8 @@ async function launchCdpBrowser(browserBin, userDataDir) {
     const keyMap = {
       Tab: { code: 'Tab', keyCode: 9 },
       Escape: { code: 'Escape', keyCode: 27 },
-      Enter: { code: 'Enter', keyCode: 13 },
+      Enter: { code: 'Enter', keyCode: 13, text: '\r' },
+      ' ': { code: 'Space', keyCode: 32, text: ' ' },
       ArrowDown: { code: 'ArrowDown', keyCode: 40 },
       ArrowUp: { code: 'ArrowUp', keyCode: 38 },
       ArrowRight: { code: 'ArrowRight', keyCode: 39 },
@@ -494,13 +503,25 @@ async function launchCdpBrowser(browserBin, userDataDir) {
     const meta = keyMap[key] ?? { code: key, keyCode: 0 };
     const modifiers = shift ? 8 : 0;
     await send('Input.dispatchKeyEvent', {
-      type: 'rawKeyDown',
+      type: meta.text ? 'rawKeyDown' : 'keyDown',
       key,
       code: meta.code,
       windowsVirtualKeyCode: meta.keyCode,
       nativeVirtualKeyCode: meta.keyCode,
       modifiers,
     });
+    if (meta.text) {
+      await send('Input.dispatchKeyEvent', {
+        type: 'char',
+        key,
+        code: meta.code,
+        text: meta.text,
+        unmodifiedText: meta.text,
+        windowsVirtualKeyCode: meta.keyCode,
+        nativeVirtualKeyCode: meta.keyCode,
+        modifiers,
+      });
+    }
     await send('Input.dispatchKeyEvent', {
       type: 'keyUp',
       key,
@@ -508,6 +529,48 @@ async function launchCdpBrowser(browserBin, userDataDir) {
       windowsVirtualKeyCode: meta.keyCode,
       nativeVirtualKeyCode: meta.keyCode,
       modifiers,
+    });
+    await evaluate(`new Promise((r) => requestAnimationFrame(r))`);
+  }
+
+  async function dispatchMouseClickAt(x, y, clickCount = 1) {
+    await send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x,
+      y,
+      pointerType: 'mouse',
+    });
+    for (let c = 1; c <= clickCount; c++) {
+      await send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x,
+        y,
+        button: 'left',
+        buttons: 1,
+        clickCount: c,
+        pointerType: 'mouse',
+      });
+      await send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x,
+        y,
+        button: 'left',
+        buttons: 0,
+        clickCount: c,
+        pointerType: 'mouse',
+      });
+    }
+    await evaluate(`new Promise((r) => requestAnimationFrame(r))`);
+  }
+
+  async function dispatchTouchTapAt(x, y) {
+    await send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: Math.round(x), y: Math.round(y), radiusX: 4, radiusY: 4, force: 1 }],
+    });
+    await send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
     });
     await evaluate(`new Promise((r) => requestAnimationFrame(r))`);
   }
@@ -547,6 +610,8 @@ async function launchCdpBrowser(browserBin, userDataDir) {
     doubleClickTestId,
     setInputValue,
     pressKey,
+    dispatchMouseClickAt,
+    dispatchTouchTapAt,
     saveScreenshot,
     close,
   };
@@ -1187,6 +1252,405 @@ if (!browserBin) {
         assert.ok(snap.overflowX <= 0, `${w}×${h} 不得横向溢出: ${snap.overflowX}`);
         assert.equal(snap.loc, activeLocBeforeSweep, `${w}×${h} 跨断点切换不得丢失当前所在目录`);
       }
+    });
+
+    await test('6. 首审退修真实浏览器专项回归（R15-01 前进后退完整恢复筛选/页码/容量/滚动/焦点、R15-02 卡片子按钮键盘 Enter/Space 隔离、R15-03 同宽真实触控与鼠标对照及跨断点旋转）', async () => {
+      await browser.setViewport(1920, 1080, false);
+      await browser.send('Page.navigate', { url: `${baseUrl}/#/memory` });
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="explorer-scope-folder-btn"]'))`,
+        'My Memories ready for R15 regression',
+      );
+      await browser.clickTestId('explorer-scope-folder-btn');
+      await browser.clickTestId('memory-tree-node-root');
+      await browser.clickTestId('explorer-view-grid-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-view-mode') === 'grid'`,
+        'at root grid view',
+      );
+      await browser.setInputValue('space-list-page-size', '20');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="space-grid-tile-${travelSpace.spaceId}"]') && document.querySelector('[data-testid="space-grid-tile-${writingSpace.spaceId}"]'))`,
+        'all 14 space tiles visible',
+      );
+
+      // =====================================================================
+      // (A) R15-02：根目录网格文件夹卡片内部子按钮（「编辑信息」「成员与权限」「打开」）与卡片本体键盘焦点隔离
+      // =====================================================================
+      // 1) 聚焦「出行偏好」卡片内的「编辑信息」按钮并按真实 CDP Enter：必须留在 root 且仅打开 space-basic-edit-modal！
+      await browser.evaluate(
+        `((id) => document.querySelector('[data-testid="space-edit-basic-' + id + '"]')?.focus())(${JSON.stringify(travelSpace.spaceId)})`,
+      );
+      assert.equal(
+        await browser.evaluate(`document.activeElement?.getAttribute('data-testid')`),
+        `space-edit-basic-${travelSpace.spaceId}`,
+      );
+      await browser.pressKey('Enter');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+        'R15-02 Enter on Edit Info opened space-basic-edit-modal',
+      );
+      assert.equal(
+        await browser.evaluate(
+          `document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key')`,
+        ),
+        'root',
+        'R15-02 在「编辑信息」按钮上按 Enter 严禁误进文件夹',
+      );
+      assert.equal(await browser.evaluate(`document.querySelectorAll('[role="dialog"]').length`), 1);
+      await browser.clickTestId('space-basic-edit-modal-close-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="space-basic-edit-modal"]') && document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`space-edit-basic-${travelSpace.spaceId}`)}`,
+        'space-basic-edit-modal closed and restored focus to space-edit-basic button',
+      );
+
+      // 2) 聚焦「出行偏好」卡片内的「成员与权限」按钮并按真实 CDP Enter：必须留在 root 且仅打开 space-grants-modal！
+      await browser.evaluate(
+        `((id) => document.querySelector('[data-testid="space-manage-grants-' + id + '"]')?.focus())(${JSON.stringify(travelSpace.spaceId)})`,
+      );
+      assert.equal(
+        await browser.evaluate(`document.activeElement?.getAttribute('data-testid')`),
+        `space-manage-grants-${travelSpace.spaceId}`,
+      );
+      await browser.pressKey('Enter');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="space-grants-modal"]'))`,
+        'R15-02 Enter on Members & Access opened space-grants-modal',
+      );
+      assert.equal(
+        await browser.evaluate(
+          `document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key')`,
+        ),
+        'root',
+        'R15-02 在「成员与权限」按钮上按 Enter 严禁误进文件夹',
+      );
+      assert.equal(await browser.evaluate(`document.querySelectorAll('[role="dialog"]').length`), 1);
+      await browser.clickTestId('space-grants-modal-close-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="space-grants-modal"]') && document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`space-manage-grants-${travelSpace.spaceId}`)}`,
+        'space-grants-modal closed and restored focus to space-manage-grants button',
+      );
+
+      // 3) 聚焦文件夹卡片本体：Space 仅选中留在 root，Enter 正常进入该文件夹
+      await browser.evaluate(
+        `((id) => document.querySelector('[data-testid="space-grid-tile-' + id + '"]')?.focus())(${JSON.stringify(writingSpace.spaceId)})`,
+      );
+      assert.equal(
+        await browser.evaluate(`document.activeElement?.getAttribute('data-testid')`),
+        `space-grid-tile-${writingSpace.spaceId}`,
+      );
+      await browser.pressKey(' ');
+      assert.equal(
+        await browser.evaluate(
+          `document.querySelector('[data-testid="space-grid-tile-${writingSpace.spaceId}"]')?.getAttribute('aria-selected')`,
+        ),
+        'true',
+        '卡片本体按空格键应选中文件夹',
+      );
+      assert.equal(
+        await browser.evaluate(
+          `document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key')`,
+        ),
+        'root',
+      );
+      await browser.pressKey('Enter');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(writingSpace.spaceId)}`,
+        'R15-02 Enter directly on folder card entered writing space',
+      );
+      await browser.clickTestId('explorer-up-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root'`,
+        'returned to root via Up after direct card Enter',
+      );
+
+      // 4) 聚焦卡片内部「打开」按钮按 Enter：正常进入一次（单次后退即回 root，绝不双重推栈）
+      await browser.evaluate(
+        `((id) => document.querySelector('[data-testid="space-open-memories-' + id + '"]')?.focus())(${JSON.stringify(writingSpace.spaceId)})`,
+      );
+      assert.equal(
+        await browser.evaluate(`document.activeElement?.getAttribute('data-testid')`),
+        `space-open-memories-${writingSpace.spaceId}`,
+      );
+      await browser.pressKey('Enter');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(writingSpace.spaceId)}`,
+        'R15-02 Enter on inner Open button entered writing space once',
+      );
+      await browser.clickTestId('explorer-back-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root'`,
+        'single Back returned directly to root (no double push)',
+      );
+
+      // =====================================================================
+      // (B) R15-01：前进与后退对称完整恢复筛选条件、关键词、页码、分页容量、滚动位置及焦点（且不影响上一级与草稿保护）
+      // =====================================================================
+      // 先在根目录设定非默认条件（每页 10 个 + 第 2 页），然后从左树进入写作素材
+      await browser.setInputValue('space-list-page-size', '10');
+      await browser.clickTestId('space-list-page-btn-2');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="space-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,
+        'root switched to page 2 at pageSize=10',
+      );
+
+      // 进入「写作素材」（20 条记忆）
+      await browser.clickTestId(`memory-tree-node-${writingSpace.spaceId}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(writingSpace.spaceId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('20')`,
+        'entered writing space with 20 memories',
+      );
+
+      // 场景 1（Hermes 首审精确复现 + 叠加关键词/仅已核实/容量）：
+      // 在「写作素材」选长期（long_term -> 10 条）+ 勾选仅主人已核实 + 搜索词“标题”（5 条）+ 每页 20 条 -> 左树跳「出行偏好」（恢复默认无筛选，22 条）-> 点「后退」
+      await browser.setInputValue('memory-lifecycle-filter', 'long_term');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
+        'writing space filtered to 10 long_term items',
+      );
+      await browser.clickTestId('memory-only-confirmed-checkbox');
+      await browser.setInputValue('memory-list-page-size', '20');
+      await browser.setInputValue('memory-search-input', '标题');
+      await browser.clickTestId('memory-search-submit');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('5')`,
+        'writing space filtered by long_term + onlyConfirmed + keyword 标题 = 5 items',
+      );
+      const expectedFilteredRowIds = await browser.evaluate(
+        `Array.from(document.querySelectorAll('[data-testid^="memory-row-"]')).map((r) => r.getAttribute('data-row-key'))`,
+      );
+      assert.equal(expectedFilteredRowIds.length, 5);
+      const targetFilteredFocusTestId = `memory-open-detail-${expectedFilteredRowIds[2]}`;
+      await browser.evaluate(
+        `((tid) => document.querySelector('[data-testid="' + tid + '"]')?.focus())(${JSON.stringify(targetFilteredFocusTestId)})`,
+      );
+
+      // 左树跳到「出行偏好」（注：Test 3 已向出行偏好采纳 1 条提议，故为 21 条；新进目录必须清空旧筛选）
+      await browser.clickTestId(`memory-tree-node-${travelSpace.spaceId}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(travelSpace.spaceId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && !document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes(' 5 ')`,
+        'jumped to travel space with clean default filters',
+      );
+      const travelCleanSnap = await browser.evaluate(`(() => ({
+        lc: document.querySelector('[data-testid="memory-lifecycle-filter"]')?.value,
+        oc: document.querySelector('[data-testid="memory-only-confirmed-checkbox"]')?.checked,
+        q: document.querySelector('[data-testid="memory-search-input"]')?.value,
+        ps: document.querySelector('[data-testid="memory-list-page-size"]')?.value,
+      }))()`);
+      assert.deepEqual(travelCleanSnap, { lc: '', oc: false, q: '', ps: '10' });
+
+      // 点击「后退」回写作素材：必须完整恢复长期、仅已核实、关键词“标题”、每页 20、5 条结果行键与焦点！
+      await browser.clickTestId('explorer-back-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(writingSpace.spaceId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('5')`,
+        'R15-01 Back restored writing space filtered 5 items',
+      );
+      const restoredFilterSnap = await browser.evaluate(`(() => ({
+        lc: document.querySelector('[data-testid="memory-lifecycle-filter"]')?.value,
+        oc: document.querySelector('[data-testid="memory-only-confirmed-checkbox"]')?.checked,
+        q: document.querySelector('[data-testid="memory-search-input"]')?.value,
+        ps: document.querySelector('[data-testid="memory-list-page-size"]')?.value,
+        rowIds: Array.from(document.querySelectorAll('[data-testid^="memory-row-"]')).map((r) => r.getAttribute('data-row-key')),
+        activeTestId: document.activeElement?.getAttribute('data-testid') || '',
+      }))()`);
+      assert.equal(restoredFilterSnap.lc, 'long_term', 'R15-01 后退必须恢复长短期筛选');
+      assert.equal(restoredFilterSnap.oc, true, 'R15-01 后退必须恢复仅主人已核实勾选');
+      assert.equal(restoredFilterSnap.q, '标题', 'R15-01 后退必须恢复关键词');
+      assert.equal(restoredFilterSnap.ps, '20', 'R15-01 后退必须恢复分页容量');
+      assert.deepEqual(restoredFilterSnap.rowIds, expectedFilteredRowIds, 'R15-01 后退恢复的行键必须与离开前完全一致');
+      assert.equal(restoredFilterSnap.activeTestId, targetFilteredFocusTestId, 'R15-01 列表加载完成后必须恢复离开前焦点控件');
+
+      // 场景 2（Hermes 首审第二段精确复现）：
+      // 在写作素材重置条件 + 设每页 10 条（共 20 条 2 页）-> 翻到第 2 页 + 纵向滚动 + 聚焦第 2 页中间行 -> 点「前进」去出行偏好 -> 再点「后退」必须回到第 2 页原滚动与原焦点！
+      await browser.setViewport(1280, 680, false);
+      await browser.clickTestId('memory-reset-filters');
+      await browser.setInputValue('memory-list-page-size', '10');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('20') && document.querySelectorAll('[data-testid^="memory-row-"]').length === 10`,
+        'writing space reset to 20 items at 10/page',
+      );
+      await browser.clickTestId('memory-list-page-btn-2');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,
+        'writing space flipped to page 2',
+      );
+      const expectedWritingPage2Ids = await browser.evaluate(
+        `Array.from(document.querySelectorAll('[data-testid^="memory-row-"]')).map((r) => r.getAttribute('data-row-key'))`,
+      );
+      assert.equal(expectedWritingPage2Ids.length, 10);
+      const page2FocusTestId = `memory-open-detail-${expectedWritingPage2Ids[4]}`;
+      await browser.evaluate(`(() => window.scrollTo(0, 190))()`);
+      await sleep(60);
+      const scrollBeforeForward = await browser.evaluate(`window.scrollY`);
+      assert.ok(scrollBeforeForward > 40, `Expected non-zero scrollY on page 2, got ${scrollBeforeForward}`);
+      await browser.evaluate(
+        `((tid) => document.querySelector('[data-testid="' + tid + '"]')?.focus({ preventScroll: true }))(${JSON.stringify(page2FocusTestId)})`,
+      );
+
+      // 点「前进」到出行偏好，再点「后退」回写作素材！
+      await browser.clickTestId('explorer-forward-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(travelSpace.spaceId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false'`,
+        'Forwarded to travel space',
+      );
+
+      await browser.clickTestId('explorer-back-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(writingSpace.spaceId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,
+        'R15-01 Back after Forward restored writing space Page 2',
+      );
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(page2FocusTestId)}`,
+        'R15-01 focus restored to Page 2 middle row after list load',
+      );
+      const page2AfterBack = await browser.evaluate(`(() => ({
+        p2Aria: document.querySelector('[data-testid="memory-list-page-btn-2"]')?.getAttribute('aria-current'),
+        lc: document.querySelector('[data-testid="memory-lifecycle-filter"]')?.value,
+        rowIds: Array.from(document.querySelectorAll('[data-testid^="memory-row-"]')).map((r) => r.getAttribute('data-row-key')),
+        scrollY: window.scrollY,
+      }))()`);
+      assert.equal(page2AfterBack.p2Aria, 'page', '必须恢复到第 2 页');
+      assert.equal(page2AfterBack.lc, '', '重置后的空筛选不得回退成旧长期筛选');
+      assert.deepEqual(page2AfterBack.rowIds, expectedWritingPage2Ids, '第 2 页 10 条行键必须完全一致');
+      assert.ok(
+        Math.abs(page2AfterBack.scrollY - scrollBeforeForward) <= 8,
+        `列表加载完后滚动位置必须恢复：预期=${scrollBeforeForward}, 实际=${page2AfterBack.scrollY}`,
+      );
+
+      // 再点一次「后退」回到根目录：验证根目录之前的第 2 页（pageSize=10）同样完整恢复！
+      await browser.clickTestId('explorer-back-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && document.querySelector('[data-testid="space-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,
+        'Back to root restored root page 2',
+      );
+      await browser.clickTestId('space-list-page-btn-1');
+      await browser.setInputValue('space-list-page-size', '20');
+
+      // =====================================================================
+      // (C) R15-03：同一视口宽度下（1024×1024 desktop / 1920×1080 desktop / 834×1024 tablet）
+      //     启用 5 点触控能力后，按真实指针事件区分鼠标与触控，旋转跨断点不失效、子按钮不误触
+      // =====================================================================
+      for (const [vw, vh] of [
+        [1024, 1024],
+        [834, 1024],
+        [1024, 834],
+        [1920, 1080],
+      ]) {
+        await browser.send('Emulation.setDeviceMetricsOverride', {
+          width: vw,
+          height: vh,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await browser.send('Emulation.setTouchEmulationEnabled', {
+          enabled: true,
+          maxTouchPoints: 5,
+        });
+        await browser.evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && Boolean(document.querySelector('[data-testid="space-grid-tile-${travelSpace.spaceId}"]'))`,
+          `root grid ready at ${vw}x${vh}`,
+        );
+
+        // 先清除选中态（点另一卡片或空白），再取「出行偏好」文件夹卡片左侧图标区坐标
+        const iconCoords = await browser.evaluate(`((spId) => {
+          const tile = document.querySelector('[data-testid="space-grid-tile-' + spId + '"]');
+          if (!tile) return null;
+          tile.scrollIntoView({ block: 'center' });
+          const svg = tile.querySelector('svg') || tile;
+          const r = svg.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })(${JSON.stringify(travelSpace.spaceId)})`);
+        assert.ok(iconCoords, `Expected icon coords at ${vw}x${vh}`);
+
+        // 1) 同一宽度下真实【鼠标单击】（pointerType='mouse'）：仅选中（aria-selected=true），绝不进入文件夹！
+        await browser.dispatchMouseClickAt(iconCoords.x, iconCoords.y, 1);
+        const afterMouseSingle = await browser.evaluate(`((spId) => ({
+          loc: document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key'),
+          selected: document.querySelector('[data-testid="space-grid-tile-' + spId + '"]')?.getAttribute('aria-selected'),
+        }))(${JSON.stringify(travelSpace.spaceId)})`);
+        assert.equal(
+          afterMouseSingle.loc,
+          'root',
+          `R15-03 ${vw}×${vh} 带触屏设备上真实鼠标单击严禁误进目录`,
+        );
+        assert.equal(
+          afterMouseSingle.selected,
+          'true',
+          `R15-03 ${vw}×${vh} 真实鼠标单击应正常选中文件夹`,
+        );
+
+        // 2) 同一宽度下真实【触控轻点】（touchStart + touchEnd）：必须直接进入文件夹！
+        await browser.dispatchTouchTapAt(iconCoords.x, iconCoords.y);
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(travelSpace.spaceId)}`,
+          `R15-03 ${vw}x${vh} real touch tap directly entered travel folder`,
+        );
+
+        // 点「上一级」返回根目录继续下一分辨率旋转对照
+        await browser.clickTestId('explorer-up-btn');
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root'`,
+          `returned to root via Up at ${vw}x${vh}`,
+        );
+      }
+
+      // 3) 宽屏触控轻点卡片内部「编辑信息」按钮：打开弹窗而不误进文件夹；鼠标双击文件夹只进一级！
+      const editBtnCoords = await browser.evaluate(`((spId) => {
+        const btn = document.querySelector('[data-testid="space-edit-basic-' + spId + '"]');
+        if (!btn) return null;
+        btn.scrollIntoView({ block: 'center' });
+        const r = btn.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })(${JSON.stringify(travelSpace.spaceId)})`);
+      assert.ok(editBtnCoords);
+      await browser.dispatchTouchTapAt(editBtnCoords.x, editBtnCoords.y);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
+        'R15-03 touch tap on inner Edit Info button opened modal without entering folder',
+      );
+      assert.equal(
+        await browser.evaluate(
+          `document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key')`,
+        ),
+        'root',
+      );
+      await browser.clickTestId('space-basic-edit-modal-close-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`, 'edit modal closed');
+
+      // 隔离 4 级多级目录中用真实鼠标双击文件夹：严格只进入一级（mfx_root -> mfx_travel，不跳进第 2 级 mfx_travel_flights）
+      await browser.clickTestId('open-explorer-prototype-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="proto-dataset-memory-btn"]'))`,
+        'proto explorer modal opened',
+      );
+      await browser.clickTestId('proto-dataset-memory-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="proto-folder-grid-tile-mfx_travel"]'))`,
+        'proto explorer ready for mouse double-click 1-level check',
+      );
+      const protoIconCoords = await browser.evaluate(`(() => {
+        const tile = document.querySelector('[data-testid="proto-folder-grid-tile-mfx_travel"]');
+        const svg = tile?.querySelector('svg') || tile;
+        const r = svg.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await browser.dispatchMouseClickAt(protoIconCoords.x, protoIconCoords.y, 2);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key') === 'mfx_travel'`,
+        'mouse double-click entered level 1 mfx_travel',
+      );
+      await sleep(120);
+      assert.equal(
+        await browser.evaluate(
+          `document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key')`,
+        ),
+        'mfx_travel',
+        '真实鼠标双击多级文件夹必须严格只进一级，不得穿透进入孙目录',
+      );
+      await browser.clickTestId('component-fixture-modal-close-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="component-fixture-modal"]')`, 'proto modal closed');
+      await browser.setViewport(1920, 1080, false);
     });
   } finally {
     if (browser) await browser.close();

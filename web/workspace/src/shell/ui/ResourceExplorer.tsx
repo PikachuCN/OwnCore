@@ -5,6 +5,7 @@ import {
   clampExplorerTreeWidth,
   evaluateFolderInteraction,
   formatTrustedCountBadge,
+  resolveFolderPointerKind,
   type BranchLoadTracker,
   type ExplorerNodeDescriptor,
   type ExplorerNodeIndex,
@@ -43,8 +44,10 @@ export interface ResourceExplorerLabels {
 export interface FolderTileRenderContext {
   readonly isSelected: boolean;
   readonly isTouchViewport: boolean;
-  readonly onSingleClick: () => void;
-  readonly onDoubleClick: () => void;
+  readonly onPointerDown?: (event: React.PointerEvent<HTMLElement>) => void;
+  readonly onTouchStart?: (event: React.TouchEvent<HTMLElement>) => void;
+  readonly onSingleClick: (event?: React.MouseEvent<HTMLElement>) => void;
+  readonly onDoubleClick: (event?: React.MouseEvent<HTMLElement>) => void;
   readonly onExplicitOpen: () => void;
   readonly onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void;
 }
@@ -102,14 +105,31 @@ function detectExplorerTier(): ExplorerTier {
   return 'mobile';
 }
 
-function detectTouchInteractionMode(tier: ExplorerTier): boolean {
-  if (tier === 'mobile') {
-    return true;
+function detectCoarseOnlyPointerFallback(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
   }
-  if (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 && tier !== 'desktop') {
-    return true;
+  const hasCoarse = window.matchMedia('(pointer: coarse)').matches;
+  const hasAnyFine = window.matchMedia('(any-pointer: fine)').matches;
+  return hasCoarse && !hasAnyFine;
+}
+
+function isEventFromNestedInteractiveChild(
+  target: EventTarget | null,
+  cardCurrentTarget: EventTarget | null,
+): boolean {
+  if (!(target instanceof Element) || !(cardCurrentTarget instanceof Element)) {
+    return false;
   }
-  return false;
+  if (target === cardCurrentTarget) {
+    return false;
+  }
+  const interactive = target.closest(
+    'button, a, input, select, textarea, summary, [role="button"], [data-folder-action-zone="true"]',
+  );
+  return Boolean(
+    interactive && interactive !== cardCurrentTarget && cardCurrentTarget.contains(interactive),
+  );
 }
 
 /**
@@ -162,8 +182,10 @@ export function ExplorerFolderGridTile({
       data-testid={testId}
       data-folder-key={folder.nodeKey}
       title={fullName}
-      onClick={() => context.onSingleClick()}
-      onDoubleClick={() => context.onDoubleClick()}
+      onPointerDown={(e) => context.onPointerDown?.(e)}
+      onTouchStart={(e) => context.onTouchStart?.(e)}
+      onClick={(e) => context.onSingleClick(e)}
+      onDoubleClick={(e) => context.onDoubleClick(e)}
       onKeyDown={(e) => context.onKeyDown(e)}
       className={[
         'group flex cursor-pointer select-none flex-col justify-between gap-3 rounded-oc-lg border p-3.5 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent',
@@ -206,7 +228,12 @@ export function ExplorerFolderGridTile({
         </div>
 
         <div
+          data-folder-action-zone="true"
           className="flex flex-wrap items-center gap-1.5"
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchEnd={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           onDoubleClick={(e) => e.stopPropagation()}
         >
@@ -428,6 +455,10 @@ export function ResourceExplorer({
   const [tier, setTier] = useState<ExplorerTier>(() => detectExplorerTier());
   const [tabletTreeOpen, setTabletTreeOpen] = useState(false);
   const dragStartRef = useRef<{ readonly startX: number; readonly startW: number } | null>(null);
+  const lastPointerDownRef = useRef<{
+    readonly pointerType: string;
+    readonly timestampMs: number;
+  } | null>(null);
 
   useEffect(() => {
     const sync = () => {
@@ -442,7 +473,7 @@ export function ResourceExplorer({
     return () => window.removeEventListener('resize', sync);
   }, []);
 
-  const isTouchViewport = detectTouchInteractionMode(tier);
+  const isTouchViewport = detectCoarseOnlyPointerFallback();
   const isMobileSingleLayer = tier === 'mobile';
   const breadcrumbs = buildExplorerBreadcrumbs(index, state.currentLocationKey);
   const upEnabled = canGoExplorerUp(state, index);
@@ -479,11 +510,46 @@ export function ResourceExplorer({
     return {
       isSelected,
       isTouchViewport,
-      onSingleClick: () => {
+      onPointerDown: (event) => {
+        if (isEventFromNestedInteractiveChild(event.target, event.currentTarget)) {
+          return;
+        }
+        if (event.pointerType) {
+          lastPointerDownRef.current = {
+            pointerType: event.pointerType,
+            timestampMs: Date.now(),
+          };
+        }
+      },
+      onTouchStart: (event) => {
+        if (isEventFromNestedInteractiveChild(event.target, event.currentTarget)) {
+          return;
+        }
+        lastPointerDownRef.current = {
+          pointerType: 'touch',
+          timestampMs: Date.now(),
+        };
+      },
+      onSingleClick: (event) => {
+        if (event && isEventFromNestedInteractiveChild(event.target, event.currentTarget)) {
+          return;
+        }
+        const nativePointerType = event
+          ? ((event.nativeEvent as PointerEvent).pointerType ?? null)
+          : null;
+        const recent = lastPointerDownRef.current;
+        const recentAgeMs = recent ? Date.now() - recent.timestampMs : null;
+        const pointerKind = resolveFolderPointerKind({
+          eventPointerType: nativePointerType,
+          recentPointerDownType: recent?.pointerType ?? null,
+          recentPointerAgeMs: recentAgeMs,
+          coarseOnlyFallback: detectCoarseOnlyPointerFallback(),
+        });
         const decision = evaluateFolderInteraction({
           itemKind: 'folder',
           interaction: 'single_click',
-          isTouchViewport,
+          pointerKind,
+          isDirectCardTarget: true,
         });
         if (decision === 'enter_folder') {
           onNavigateLocation(folderKey);
@@ -491,11 +557,14 @@ export function ResourceExplorer({
           onSelectContentItem(folderKey);
         }
       },
-      onDoubleClick: () => {
+      onDoubleClick: (event) => {
+        if (event && isEventFromNestedInteractiveChild(event.target, event.currentTarget)) {
+          return;
+        }
         const decision = evaluateFolderInteraction({
           itemKind: 'folder',
           interaction: 'double_click',
-          isTouchViewport,
+          isDirectCardTarget: true,
         });
         if (decision === 'enter_folder') {
           onNavigateLocation(folderKey);
@@ -505,12 +574,27 @@ export function ResourceExplorer({
         onNavigateLocation(folderKey);
       },
       onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+        const isDirect = event.target === event.currentTarget;
         if (event.key === 'Enter') {
-          event.preventDefault();
-          onNavigateLocation(folderKey);
+          const decision = evaluateFolderInteraction({
+            itemKind: 'folder',
+            interaction: 'enter_key',
+            isDirectCardTarget: isDirect,
+          });
+          if (decision === 'enter_folder') {
+            event.preventDefault();
+            onNavigateLocation(folderKey);
+          }
         } else if (event.key === ' ') {
-          event.preventDefault();
-          onSelectContentItem(folderKey);
+          const decision = evaluateFolderInteraction({
+            itemKind: 'folder',
+            interaction: 'space_key',
+            isDirectCardTarget: isDirect,
+          });
+          if (decision === 'select_only') {
+            event.preventDefault();
+            onSelectContentItem(folderKey);
+          }
         }
       },
     };

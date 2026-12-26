@@ -13,6 +13,13 @@ import type {
   TimePrecision,
   MemoryPreviewAsPrincipalResponse,
 } from '../../shell/contracts';
+import type { SortDirection } from '../../shell/ui/dataListModel.ts';
+import type {
+  ExplorerHistorySnapshot,
+  ExplorerViewMode,
+} from '../../shell/ui/resourceExplorerModel.ts';
+import type { ControlledSpaceListQueryState, SpaceSortField } from './spaceListModel.ts';
+import type { SpacePurposeMode } from './spacePurposeModel.ts';
 
 export type MemoryTab = 'pending' | 'current' | 'spaces';
 
@@ -781,6 +788,173 @@ export function createDefaultMemoryQueryState(): ControlledMemoryQueryState {
     pageIndex: 0,
     pageSize: 10,
     selectedMemoryId: null,
+  };
+}
+
+export interface MemoryDirectoryReturnSnapshot {
+  readonly nonce: number;
+  readonly scrollY: number;
+  readonly focusedItemKey: string | null;
+  readonly focusedElementTestId: string | null;
+}
+
+export function buildMemoryQuerySignature(input: {
+  readonly spaceFilter: string;
+  readonly queryText: string;
+  readonly lifecycleFilter: string;
+  readonly onlyConfirmed: boolean;
+  readonly pageIndex: number;
+  readonly pageSize: number;
+}): string {
+  return JSON.stringify([
+    input.spaceFilter,
+    input.queryText.trim(),
+    input.lifecycleFilter,
+    Boolean(input.onlyConfirmed),
+    input.pageIndex,
+    input.pageSize,
+  ]);
+}
+
+const VALID_SPACE_PURPOSES = new Set<string>([
+  'for_myself',
+  'for_one_assistant',
+  'for_selected_assistants',
+  'for_all_enabled_assistants',
+]);
+
+const VALID_SPACE_SORT_FIELDS = new Set<string>([
+  'updatedAtUtc',
+  'displayName',
+  'purpose',
+  'createdAtUtc',
+]);
+
+/**
+ * R15-01 离开当前目录（无论是推入新目录、点击后退、点击前进还是上一级）前统一提取完整目录状态快照。
+ */
+export function captureMemoryDirectorySnapshot(input: {
+  readonly locationKey: string;
+  readonly viewMode: ExplorerViewMode;
+  readonly scrollY: number;
+  readonly focusedItemKey: string | null;
+  readonly focusedElementTestId: string | null;
+  readonly spaceQueryState: ControlledSpaceListQueryState;
+  readonly memoryQueryState: ControlledMemoryQueryState;
+}): Partial<ExplorerHistorySnapshot> {
+  if (input.locationKey === 'root') {
+    return {
+      viewMode: input.viewMode,
+      scrollY: input.scrollY,
+      focusedItemKey: input.focusedItemKey,
+      focusedElementTestId: input.focusedElementTestId,
+      queryText: input.spaceQueryState.queryText,
+      sortField: input.spaceQueryState.sortField,
+      sortDirection: input.spaceQueryState.sortDirection,
+      pageIndex: input.spaceQueryState.pageIndex,
+      pageSize: input.spaceQueryState.pageSize,
+      filterValues: {
+        purposeFilter: input.spaceQueryState.purposeFilter,
+      },
+    };
+  }
+
+  return {
+    viewMode: input.viewMode,
+    scrollY: input.scrollY,
+    focusedItemKey: input.focusedItemKey,
+    focusedElementTestId: input.focusedElementTestId,
+    queryText: input.memoryQueryState.queryText,
+    sortField: null,
+    sortDirection: 'desc',
+    pageIndex: input.memoryQueryState.pageIndex,
+    pageSize: input.memoryQueryState.pageSize,
+    filterValues: {
+      lifecycleFilter: input.memoryQueryState.lifecycleFilter,
+      onlyConfirmed: input.memoryQueryState.onlyConfirmed,
+    },
+  };
+}
+
+export type RestoredMemoryDirectoryState =
+  | {
+      readonly kind: 'root';
+      readonly viewMode: ExplorerViewMode;
+      readonly scrollY: number;
+      readonly focusedItemKey: string | null;
+      readonly focusedElementTestId: string | null;
+      readonly spaceQueryState: ControlledSpaceListQueryState;
+    }
+  | {
+      readonly kind: 'space_folder';
+      readonly viewMode: ExplorerViewMode;
+      readonly scrollY: number;
+      readonly focusedItemKey: string | null;
+      readonly focusedElementTestId: string | null;
+      readonly memoryQueryState: ControlledMemoryQueryState;
+    };
+
+/**
+ * R15-01 从历史快照对称还原根目录或空间子目录的完整浏览状态（含筛选条件、关键词、排序、页码、分页容量、滚动与焦点）。
+ */
+export function restoreMemoryDirectorySnapshot(
+  snapshot: ExplorerHistorySnapshot,
+): RestoredMemoryDirectoryState {
+  const safePageSize =
+    typeof snapshot.pageSize === 'number' && snapshot.pageSize > 0 ? snapshot.pageSize : 10;
+  const safePageIndex =
+    typeof snapshot.pageIndex === 'number' && snapshot.pageIndex >= 0 ? snapshot.pageIndex : 0;
+
+  if (snapshot.locationKey === 'root') {
+    const rawPurpose = snapshot.filterValues?.purposeFilter;
+    const purposeFilter: '' | SpacePurposeMode =
+      typeof rawPurpose === 'string' && VALID_SPACE_PURPOSES.has(rawPurpose)
+        ? (rawPurpose as SpacePurposeMode)
+        : '';
+    const sortField: SpaceSortField =
+      typeof snapshot.sortField === 'string' && VALID_SPACE_SORT_FIELDS.has(snapshot.sortField)
+        ? (snapshot.sortField as SpaceSortField)
+        : 'updatedAtUtc';
+    const sortDirection: SortDirection =
+      snapshot.sortDirection === 'asc' ? 'asc' : 'desc';
+
+    return {
+      kind: 'root',
+      viewMode: snapshot.viewMode,
+      scrollY: snapshot.scrollY,
+      focusedItemKey: snapshot.focusedItemKey,
+      focusedElementTestId: snapshot.focusedElementTestId ?? null,
+      spaceQueryState: {
+        queryText: snapshot.queryText ?? '',
+        purposeFilter,
+        sortField,
+        sortDirection,
+        pageIndex: safePageIndex,
+        pageSize: safePageSize,
+      },
+    };
+  }
+
+  const rawLifecycle = snapshot.filterValues?.lifecycleFilter;
+  const lifecycleFilter: '' | 'long_term' | 'short_term' =
+    rawLifecycle === 'long_term' || rawLifecycle === 'short_term' ? rawLifecycle : '';
+  const onlyConfirmed = Boolean(snapshot.filterValues?.onlyConfirmed);
+
+  return {
+    kind: 'space_folder',
+    viewMode: snapshot.viewMode,
+    scrollY: snapshot.scrollY,
+    focusedItemKey: snapshot.focusedItemKey,
+    focusedElementTestId: snapshot.focusedElementTestId ?? null,
+    memoryQueryState: {
+      queryText: snapshot.queryText ?? '',
+      spaceFilter: snapshot.locationKey,
+      lifecycleFilter,
+      onlyConfirmed,
+      pageIndex: safePageIndex,
+      pageSize: safePageSize,
+      selectedMemoryId: snapshot.focusedItemKey,
+    },
   };
 }
 

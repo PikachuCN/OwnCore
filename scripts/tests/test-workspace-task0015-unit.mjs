@@ -647,5 +647,264 @@ await test('6. MEM-07/08 & WS-06 记忆旧路由映射、简洁详情首句标�
   );
 });
 
+await test('7. 首审退修专项单测（R15-01 历史完整快照对称往返 / R15-02 卡片子按钮键盘隔离 / R15-03 按真实指针区分触控与鼠标）', async () => {
+  const explorer = await loadTsModule('shell/ui/resourceExplorerModel.ts');
+  const ms = await loadTsModule('modules/memory/memoryState.ts');
+
+  // --- (A) R15-01：前进与后退双向提交并对称恢复筛选条件、关键词、排序、页码、分页容量、滚动位置与焦点 ---
+  const nodes = [
+    { nodeKey: 'root', parentKey: null, label: '我的记忆', hasChildren: true },
+    { nodeKey: 'sp_writing', parentKey: 'root', label: '写作素材', hasChildren: false },
+    { nodeKey: 'sp_travel', parentKey: 'root', label: '出行偏好', hasChildren: false },
+  ];
+  const idx = explorer.buildExplorerNodeIndex(nodes, 'root');
+  let st = explorer.createInitialExplorerState({
+    scopeKey: 'owner::memory',
+    rootKey: 'root',
+    initialViewMode: 'grid',
+  });
+
+  // 1) 在根目录设置非默认用途筛选、第 2 页、每页 20、升序排序后进入写作素材
+  assert.equal(typeof ms.captureMemoryDirectorySnapshot, 'function', '需提供统一目录快照提取器 captureMemoryDirectorySnapshot');
+  assert.equal(typeof ms.restoreMemoryDirectorySnapshot, 'function', '需提供统一目录快照还原器 restoreMemoryDirectorySnapshot');
+
+  const rootLeavePatch = ms.captureMemoryDirectorySnapshot({
+    locationKey: 'root',
+    viewMode: 'list',
+    scrollY: 210,
+    focusedItemKey: 'sp_writing',
+    focusedElementTestId: 'space-open-memories-sp_writing',
+    spaceQueryState: {
+      queryText: '写作',
+      purposeFilter: 'for_one_assistant',
+      sortField: 'displayName',
+      sortDirection: 'asc',
+      pageIndex: 1,
+      pageSize: 20,
+    },
+    memoryQueryState: ms.createDefaultMemoryQueryState(),
+  });
+  st = explorer.navigateToExplorerLocation(st, idx, 'sp_writing', {
+    nextViewMode: 'list',
+    currentSnapshotPatch: rootLeavePatch,
+  });
+
+  // 2) 在写作素材选长期（long_term）+ 仅已核实（onlyConfirmed=true）+ 搜索词 + 每页 20 -> 左树跳出行偏好
+  const writingFilteredPatch = ms.captureMemoryDirectorySnapshot({
+    locationKey: 'sp_writing',
+    viewMode: 'list',
+    scrollY: 145,
+    focusedItemKey: 'mem_w_03',
+    focusedElementTestId: 'memory-open-detail-mem_w_03',
+    spaceQueryState: {
+      queryText: '',
+      purposeFilter: '',
+      sortField: 'updatedAtUtc',
+      sortDirection: 'desc',
+      pageIndex: 0,
+      pageSize: 10,
+    },
+    memoryQueryState: {
+      queryText: '标题',
+      spaceFilter: 'sp_writing',
+      lifecycleFilter: 'long_term',
+      onlyConfirmed: true,
+      pageIndex: 0,
+      pageSize: 20,
+      selectedMemoryId: 'mem_w_03',
+    },
+  });
+  st = explorer.navigateToExplorerLocation(st, idx, 'sp_travel', {
+    nextViewMode: 'list',
+    currentSnapshotPatch: writingFilteredPatch,
+  });
+
+  // 3) 后退回写作素材：必须完整还原长期、仅已核实、关键词“标题”、每页 20、滚动 145 与焦点控件
+  const backToWriting1 = explorer.goExplorerBack(st, {
+    currentSnapshotPatch: { scrollY: 30, pageIndex: 0, pageSize: 10 },
+  });
+  st = backToWriting1.state;
+  assert.ok(backToWriting1.restoredSnapshot);
+  const restoredWriting1 = ms.restoreMemoryDirectorySnapshot(backToWriting1.restoredSnapshot);
+  assert.equal(restoredWriting1.kind, 'space_folder');
+  assert.equal(restoredWriting1.memoryQueryState.spaceFilter, 'sp_writing');
+  assert.equal(restoredWriting1.memoryQueryState.lifecycleFilter, 'long_term', 'R15-01 后退必须恢复长短期筛选');
+  assert.equal(restoredWriting1.memoryQueryState.onlyConfirmed, true, 'R15-01 后退必须恢复仅已核实筛选');
+  assert.equal(restoredWriting1.memoryQueryState.queryText, '标题', 'R15-01 后退必须恢复关键词');
+  assert.equal(restoredWriting1.memoryQueryState.pageSize, 20, 'R15-01 后退必须恢复每页容量');
+  assert.equal(restoredWriting1.scrollY, 145);
+  assert.equal(restoredWriting1.focusedItemKey, 'mem_w_03');
+  assert.equal(restoredWriting1.focusedElementTestId, 'memory-open-detail-mem_w_03');
+
+  // 4) 重置条件并在写作素材翻到第 2 页（pageIndex=1）-> 点「前进」到出行偏好（必须提交当前第 2 页快照！）-> 再点「后退」必须回到第 2 页！
+  const writingPage2PatchBeforeForward = ms.captureMemoryDirectorySnapshot({
+    locationKey: 'sp_writing',
+    viewMode: 'list',
+    scrollY: 320,
+    focusedItemKey: 'mem_w_14',
+    focusedElementTestId: 'memory-open-detail-mem_w_14',
+    spaceQueryState: {
+      queryText: '',
+      purposeFilter: '',
+      sortField: 'updatedAtUtc',
+      sortDirection: 'desc',
+      pageIndex: 0,
+      pageSize: 10,
+    },
+    memoryQueryState: {
+      queryText: '',
+      spaceFilter: 'sp_writing',
+      lifecycleFilter: '',
+      onlyConfirmed: false,
+      pageIndex: 1,
+      pageSize: 10,
+      selectedMemoryId: 'mem_w_14',
+    },
+  });
+  const forwardToTravel = explorer.goExplorerForward(st, {
+    currentSnapshotPatch: writingPage2PatchBeforeForward,
+  });
+  st = forwardToTravel.state;
+  assert.equal(st.currentLocationKey, 'sp_travel');
+
+  const backToWritingPage2 = explorer.goExplorerBack(st, {
+    currentSnapshotPatch: { scrollY: 0, pageIndex: 0, pageSize: 10 },
+  });
+  const restoredWriting2 = ms.restoreMemoryDirectorySnapshot(backToWritingPage2.restoredSnapshot);
+  assert.equal(restoredWriting2.memoryQueryState.lifecycleFilter, '', '已重置的筛选不得回弹为旧筛选');
+  assert.equal(restoredWriting2.memoryQueryState.pageIndex, 1, 'R15-01 前进时必须提交当前快照，再后退应回到第 2 页而非第 1 页');
+  assert.equal(restoredWriting2.scrollY, 320);
+  assert.equal(restoredWriting2.focusedElementTestId, 'memory-open-detail-mem_w_14');
+
+  // 5) 再后退回根目录：同样完整恢复根目录用途筛选、排序、页码、容量与焦点
+  const backToRoot = explorer.goExplorerBack(backToWritingPage2.state);
+  const restoredRoot = ms.restoreMemoryDirectorySnapshot(backToRoot.restoredSnapshot);
+  assert.equal(restoredRoot.kind, 'root');
+  assert.equal(restoredRoot.viewMode, 'list');
+  assert.equal(restoredRoot.spaceQueryState.queryText, '写作');
+  assert.equal(restoredRoot.spaceQueryState.purposeFilter, 'for_one_assistant');
+  assert.equal(restoredRoot.spaceQueryState.sortField, 'displayName');
+  assert.equal(restoredRoot.spaceQueryState.sortDirection, 'asc');
+  assert.equal(restoredRoot.spaceQueryState.pageIndex, 1);
+  assert.equal(restoredRoot.spaceQueryState.pageSize, 20);
+  assert.equal(restoredRoot.focusedElementTestId, 'space-open-memories-sp_writing');
+
+  // 多次重复访问同一目录时，索引刷新或无关分支撤权（pruneUnauthorizedExplorerState）绝不可把 historyIndex 回拨到首次出现位置
+  let repeatedVisitState = explorer.createInitialExplorerState({
+    scopeKey: 'inst1::owner::memory',
+    rootKey: 'root',
+  });
+  repeatedVisitState = explorer.navigateToExplorerLocation(repeatedVisitState, idx, 'sp_writing', {
+    currentSnapshotPatch: { pageIndex: 0, pageSize: 20 },
+  });
+  repeatedVisitState = explorer.goExplorerUp(repeatedVisitState, idx, {
+    nextViewMode: 'grid',
+  });
+  repeatedVisitState = explorer.navigateToExplorerLocation(repeatedVisitState, idx, 'sp_writing', {
+    currentSnapshotPatch: { pageIndex: 1, pageSize: 10 },
+  });
+  assert.equal(repeatedVisitState.historyIndex, 3);
+  const afterCountRefresh = explorer.pruneUnauthorizedExplorerState(repeatedVisitState, idx);
+  assert.equal(afterCountRefresh.historyIndex, 3, '目录计数刷新时不得将重复访问的 historyIndex 回拨至旧索引');
+  const backAfterRefresh = explorer.goExplorerBack(afterCountRefresh);
+  assert.equal(backAfterRefresh.restoredSnapshot?.locationKey, 'root');
+  assert.equal(backAfterRefresh.restoredSnapshot?.pageIndex, 1);
+  assert.equal(backAfterRefresh.restoredSnapshot?.pageSize, 10);
+
+  // --- (B) R15-02：卡片子按钮（isDirectCardTarget = false）键盘 Enter/Space 绝不可被外层文件夹卡片接管 ---
+  assert.equal(
+    explorer.evaluateFolderInteraction({
+      itemKind: 'folder',
+      interaction: 'enter_key',
+      isDirectCardTarget: false,
+      pointerKind: 'mouse',
+    }),
+    'ignore',
+    'R15-02 焦点位于卡片内部按钮时，外层卡片不得消费 Enter 进入文件夹',
+  );
+  assert.equal(
+    explorer.evaluateFolderInteraction({
+      itemKind: 'folder',
+      interaction: 'space_key',
+      isDirectCardTarget: false,
+      pointerKind: 'mouse',
+    }),
+    'ignore',
+    'R15-02 焦点位于卡片内部按钮时，外层卡片不得消费 Space',
+  );
+  assert.equal(
+    explorer.evaluateFolderInteraction({
+      itemKind: 'folder',
+      interaction: 'enter_key',
+      isDirectCardTarget: true,
+    }),
+    'enter_folder',
+    '焦点直接位于文件夹卡片本体时，Enter 正常进入文件夹',
+  );
+  assert.equal(
+    explorer.evaluateFolderInteraction({
+      itemKind: 'folder',
+      interaction: 'space_key',
+      isDirectCardTarget: true,
+    }),
+    'select_only',
+    '焦点直接位于文件夹卡片本体时，Space 选中文件夹',
+  );
+
+  // --- (C) R15-03：按本次真实指针类型区分触控与鼠标，严禁靠视口宽度硬替代输入方式 ---
+  assert.equal(typeof explorer.resolveFolderPointerKind, 'function');
+  assert.equal(
+    explorer.resolveFolderPointerKind({
+      eventPointerType: 'touch',
+      recentPointerDownType: 'mouse',
+      recentPointerAgeMs: 10,
+      coarseOnlyFallback: false,
+    }),
+    'touch',
+  );
+  assert.equal(
+    explorer.resolveFolderPointerKind({
+      eventPointerType: '',
+      recentPointerDownType: 'touch',
+      recentPointerAgeMs: 120,
+      coarseOnlyFallback: false,
+    }),
+    'touch',
+    '宽屏（coarseOnlyFallback=false）下由 touchStart/pointerDown(touch) 触发的合成 click 必须识别为 touch',
+  );
+  assert.equal(
+    explorer.resolveFolderPointerKind({
+      eventPointerType: 'mouse',
+      recentPointerDownType: 'mouse',
+      recentPointerAgeMs: 15,
+      coarseOnlyFallback: true,
+    }),
+    'mouse',
+    '即使在窄屏或带触屏设备上，真实鼠标事件仍必须识别为 mouse',
+  );
+
+  // 同一宽屏（isTouchViewport=false，如 1024×1024 / 1920×1080）下：触控单击进入，鼠标单击仅选中！
+  assert.equal(
+    explorer.evaluateFolderInteraction({
+      itemKind: 'folder',
+      interaction: 'single_click',
+      pointerKind: 'touch',
+      isTouchViewport: false,
+    }),
+    'enter_folder',
+    'R15-03 1024×1024/1920×1080 宽屏触控单击必须直接进入文件夹',
+  );
+  assert.equal(
+    explorer.evaluateFolderInteraction({
+      itemKind: 'folder',
+      interaction: 'single_click',
+      pointerKind: 'mouse',
+      isTouchViewport: true,
+    }),
+    'select_only',
+    'R15-03 带触屏电脑或 834 视口使用真实鼠标单击时必须仅选中而不误进目录',
+  );
+});
+
 console.log(`\nSummary [task0015-unit]: executed=${executed}, failures=${failures}`);
 process.exitCode = failures === 0 ? 0 : 1;

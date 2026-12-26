@@ -853,11 +853,14 @@ export function MemoryFixtureSandboxModal({
               onRetryBranch={handleProtoRetryBranch}
               onNavigateLocation={(targetKey) => {
                 setProtoLeafPage(0);
+                setProtoSearch('');
                 setProtoExplorerState((prev) =>
                   navigateToExplorerLocation(prev, protoIndex, targetKey, {
                     currentSnapshotPatch: {
                       pageIndex: protoLeafPage,
                       queryText: protoSearch,
+                      sortField: protoSortField,
+                      sortDirection: protoSortDir,
                       scrollY: window.scrollY,
                     },
                   }),
@@ -868,6 +871,8 @@ export function MemoryFixtureSandboxModal({
                   currentSnapshotPatch: {
                     pageIndex: protoLeafPage,
                     queryText: protoSearch,
+                    sortField: protoSortField,
+                    sortDirection: protoSortDir,
                     scrollY: window.scrollY,
                   },
                 });
@@ -875,19 +880,48 @@ export function MemoryFixtureSandboxModal({
                 if (res.restoredSnapshot) {
                   setProtoLeafPage(res.restoredSnapshot.pageIndex);
                   setProtoSearch(res.restoredSnapshot.queryText);
+                  if (res.restoredSnapshot.sortField) {
+                    setProtoSortField(res.restoredSnapshot.sortField);
+                  }
+                  setProtoSortDir(res.restoredSnapshot.sortDirection);
                 }
               }}
               onGoForward={() => {
-                const res = goExplorerForward(protoExplorerState);
+                const res = goExplorerForward(protoExplorerState, {
+                  currentSnapshotPatch: {
+                    pageIndex: protoLeafPage,
+                    queryText: protoSearch,
+                    sortField: protoSortField,
+                    sortDirection: protoSortDir,
+                    scrollY: window.scrollY,
+                  },
+                });
                 setProtoExplorerState(res.state);
                 if (res.restoredSnapshot) {
                   setProtoLeafPage(res.restoredSnapshot.pageIndex);
                   setProtoSearch(res.restoredSnapshot.queryText);
+                  if (res.restoredSnapshot.sortField) {
+                    setProtoSortField(res.restoredSnapshot.sortField);
+                  }
+                  setProtoSortDir(res.restoredSnapshot.sortDirection);
                 }
               }}
               onGoUp={() => {
+                const curPage = protoLeafPage;
+                const curSearch = protoSearch;
                 setProtoLeafPage(0);
-                setProtoExplorerState((prev) => goExplorerUp(prev, protoIndex));
+                setProtoSearch('');
+                setProtoExplorerState((prev) =>
+                  goExplorerUp(prev, protoIndex, {
+                    currentSnapshotPatch: {
+                      pageIndex: curPage,
+                      queryText: curSearch,
+                      sortField: protoSortField,
+                      sortDirection: protoSortDir,
+                      scrollY: window.scrollY,
+                    },
+                  }),
+                );
               }}
               onSelectContentItem={(key) =>
                 setProtoExplorerState((prev) => selectExplorerContentItem(prev, key))

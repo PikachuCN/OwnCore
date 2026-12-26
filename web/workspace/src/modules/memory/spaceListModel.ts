@@ -24,8 +24,9 @@ export interface ControlledSpaceListQueryState {
 }
 
 export interface SpaceReturnPositionSnapshot {
-  readonly spaceId: string;
+  readonly spaceId: string | null;
   readonly scrollY: number;
+  readonly focusedElementTestId?: string | null;
 }
 
 export function createDefaultSpaceListQueryState(): ControlledSpaceListQueryState {

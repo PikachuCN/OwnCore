@@ -309,15 +309,24 @@ export function SpacesAndGrantsTab({
     if (!returnPositionSnapshot || spaces.length === 0) {
       return;
     }
-    const { spaceId, scrollY } = returnPositionSnapshot;
+    const { spaceId, scrollY, focusedElementTestId } = returnPositionSnapshot;
     onConsumeReturnPosition();
     window.scrollTo({ top: scrollY, left: 0 });
-    window.requestAnimationFrame(() => {
+    const explicitTarget = focusedElementTestId
+      ? rootRef.current?.querySelector<HTMLElement>(
+          `[data-testid="${focusedElementTestId}"]:not([disabled])`,
+        )
+      : null;
+    if (explicitTarget) {
+      explicitTarget.focus({ preventScroll: true });
+      return;
+    }
+    if (spaceId) {
       const targetBtn = rootRef.current?.querySelector<HTMLElement>(
         `[data-testid="space-grid-tile-${spaceId}"], [data-testid="space-open-memories-${spaceId}"]:not([disabled])`,
       );
       targetBtn?.focus({ preventScroll: true });
-    });
+    }
   }, [returnPositionSnapshot, spaces.length, onConsumeReturnPosition]);
 
   const invalidateVerifyRequest = useCallback(() => {
@@ -1314,6 +1323,9 @@ export function SpacesAndGrantsTab({
                   onDoubleClick: () => onOpenSpaceMemories?.(s.spaceId, window.scrollY),
                   onExplicitOpen: () => onOpenSpaceMemories?.(s.spaceId, window.scrollY),
                   onKeyDown: (ev) => {
+                    if (ev.target !== ev.currentTarget) {
+                      return;
+                    }
                     if (ev.key === 'Enter') {
                       ev.preventDefault();
                       onOpenSpaceMemories?.(s.spaceId, window.scrollY);

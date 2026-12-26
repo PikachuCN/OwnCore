@@ -21,6 +21,8 @@ export const MAX_EXPLORER_TREE_WIDTH_PX = 380;
 export const DEFAULT_EXPLORER_TREE_WIDTH_PX = 236;
 
 export type ExplorerViewMode = 'grid' | 'list';
+export type ExplorerPointerKind = 'mouse' | 'touch' | 'pen';
+export type ExplorerFilterValue = string | number | boolean | null;
 
 export type ExplorerTrustedCount =
   | { readonly kind: 'known'; readonly count: number }
@@ -75,9 +77,11 @@ export interface ExplorerHistorySnapshot {
   readonly pageSize: number;
   readonly scrollY: number;
   readonly focusedItemKey: string | null;
+  readonly focusedElementTestId: string | null;
   readonly queryText: string;
   readonly sortField: string | null;
   readonly sortDirection: SortDirection;
+  readonly filterValues: Readonly<Record<string, ExplorerFilterValue>>;
 }
 
 export type ExplorerPreviewKind = 'image' | 'text' | 'record';
@@ -155,9 +159,11 @@ function createDefaultHistorySnapshot(
     pageSize: 10,
     scrollY: 0,
     focusedItemKey: null,
+    focusedElementTestId: null,
     queryText: '',
     sortField: null,
     sortDirection: 'desc',
+    filterValues: {},
   };
 }
 
@@ -560,18 +566,66 @@ export function setExplorerViewMode(
 export type FolderInteractionDecision = 'select_only' | 'enter_folder' | 'ignore';
 
 /**
- * WS-11 右侧文件夹与普通条目指针/键盘语义判定：
+ * R15-03 根据本次真实事件指针信息判定实际输入方式（而非用屏幕宽度替代）：
+ * 1. 若 click/pointer 事件自身携带明确 pointerType（'touch' | 'mouse' | 'pen'），优先采用；
+ * 2. 若合成 click 的 pointerType 为空，但紧邻前序（<=800ms）记录了真实 pointerdown / touchstart 指针类型，采用前序真实指针类型；
+ * 3. 仅在无任何指针事件（纯脚本 .click() 或辅助技术激活）时，才按纯粗指针无细指针环境做兜底。
+ */
+export function resolveFolderPointerKind(input: {
+  readonly eventPointerType?: string | null;
+  readonly recentPointerDownType?: string | null;
+  readonly recentPointerAgeMs?: number | null;
+  readonly coarseOnlyFallback?: boolean;
+}): ExplorerPointerKind {
+  const normalize = (raw: string | null | undefined): ExplorerPointerKind | null => {
+    const clean = (raw ?? '').trim().toLowerCase();
+    if (clean === 'touch' || clean === 'mouse' || clean === 'pen') {
+      return clean;
+    }
+    return null;
+  };
+
+  const direct = normalize(input.eventPointerType);
+  if (direct) {
+    return direct;
+  }
+
+  const recent = normalize(input.recentPointerDownType);
+  const age = input.recentPointerAgeMs;
+  if (recent && (age === null || age === undefined || (age >= 0 && age <= 800))) {
+    return recent;
+  }
+
+  return input.coarseOnlyFallback ? 'touch' : 'mouse';
+}
+
+/**
+ * WS-11 / R15-02 / R15-03 右侧文件夹与普通条目指针/键盘语义判定：
  * - 非文件夹条目（itemKind === 'leaf'）一律返回 'ignore'，绝不绑定双击进入目录，防止抢占记忆正文单击详情、快改、复选或输入；
- * - 触屏/手机单层视口（isTouchViewport === true）单击文件夹直接进入（'enter_folder'），不依赖悬停或双击；
- * - 桌面视口单击文件夹仅选中（'select_only'），双击、Enter 键或显式「打开」按钮进入一级（'enter_folder'）。
+ * - R15-02：当事件源自文件夹卡片内部嵌套子按钮/控件（isDirectCardTarget === false）时一律返回 'ignore'，防止父卡片抢占子按钮的 Enter / Space / 点击动作；
+ * - R15-03：存在明确 pointerKind 时严格按本次指针类型决定单击语义（'touch' 单击直接进入，无论 390 或 1024/1920 宽屏；'mouse'/'pen' 单击仅选中，即使在带触屏电脑或 834 视口也不误进）；
+ * - 双击、卡片本体按 Enter 键或显式「打开」按钮进入一级（'enter_folder'）；卡片本体按空格键选中（'select_only'）。
  */
 export function evaluateFolderInteraction(input: {
   readonly itemKind: 'folder' | 'leaf';
-  readonly interaction: 'single_click' | 'double_click' | 'enter_key' | 'explicit_open';
-  readonly isTouchViewport: boolean;
+  readonly interaction:
+    | 'single_click'
+    | 'double_click'
+    | 'enter_key'
+    | 'space_key'
+    | 'explicit_open';
+  readonly pointerKind?: ExplorerPointerKind | null;
+  readonly isDirectCardTarget?: boolean;
+  readonly isTouchViewport?: boolean;
 }): FolderInteractionDecision {
   if (input.itemKind !== 'folder') {
     return 'ignore';
+  }
+  if (input.isDirectCardTarget === false && input.interaction !== 'explicit_open') {
+    return 'ignore';
+  }
+  if (input.interaction === 'space_key') {
+    return 'select_only';
   }
   if (
     input.interaction === 'double_click' ||
@@ -581,6 +635,12 @@ export function evaluateFolderInteraction(input: {
     return 'enter_folder';
   }
   if (input.interaction === 'single_click') {
+    if (input.pointerKind === 'touch') {
+      return 'enter_folder';
+    }
+    if (input.pointerKind === 'mouse' || input.pointerKind === 'pen') {
+      return 'select_only';
+    }
     return input.isTouchViewport ? 'enter_folder' : 'select_only';
   }
   return 'ignore';
@@ -596,9 +656,20 @@ function patchCurrentHistoryEntry(
   const copy = [...entries];
   const current =
     copy[index] ?? createDefaultHistorySnapshot(fallbackLocationKey, fallbackViewMode);
-  copy[index] = patch
-    ? { ...current, ...patch, locationKey: current.locationKey }
-    : current;
+  if (!patch) {
+    copy[index] = current;
+    return copy;
+  }
+  const nextFilters =
+    patch.filterValues !== undefined
+      ? { ...patch.filterValues }
+      : { ...current.filterValues };
+  copy[index] = {
+    ...current,
+    ...patch,
+    filterValues: nextFilters,
+    locationKey: current.locationKey,
+  };
   return copy;
 }
 
@@ -670,7 +741,10 @@ export function canGoExplorerUp(state: ExplorerState, index: ExplorerNodeIndex):
 export function goExplorerUp(
   state: ExplorerState,
   index: ExplorerNodeIndex,
-  options?: { readonly currentSnapshotPatch?: Partial<ExplorerHistorySnapshot> },
+  options?: {
+    readonly currentSnapshotPatch?: Partial<ExplorerHistorySnapshot>;
+    readonly nextViewMode?: ExplorerViewMode;
+  },
 ): ExplorerState {
   if (!canGoExplorerUp(state, index)) {
     return state;
@@ -1023,30 +1097,51 @@ export function pruneUnauthorizedExplorerState(
   authorizedIndex: ExplorerNodeIndex,
 ): ExplorerState {
   const isCurrentAllowed = authorizedIndex.byKey.has(state.currentLocationKey);
+  const allExpandedAllowed =
+    state.expandedKeys.includes(authorizedIndex.rootKey) &&
+    state.expandedKeys.every((k) => authorizedIndex.byKey.has(k));
+  const allHistoryAllowed =
+    state.historyEntries.length > 0 &&
+    state.historyIndex >= 0 &&
+    state.historyIndex < state.historyEntries.length &&
+    state.historyEntries.every((h) => authorizedIndex.byKey.has(h.locationKey));
+
+  if (isCurrentAllowed && allExpandedAllowed && allHistoryAllowed) {
+    return state;
+  }
+
   const safeLocation = isCurrentAllowed ? state.currentLocationKey : authorizedIndex.rootKey;
   const safeExpanded = state.expandedKeys.filter((k) => authorizedIndex.byKey.has(k));
   if (!safeExpanded.includes(authorizedIndex.rootKey)) {
     safeExpanded.unshift(authorizedIndex.rootKey);
   }
 
-  const filteredHistory = state.historyEntries.filter((h) =>
-    authorizedIndex.byKey.has(h.locationKey),
-  );
-  const safeHistory =
-    filteredHistory.length > 0
-      ? filteredHistory
-      : [createDefaultHistorySnapshot(safeLocation, state.viewMode)];
+  const safeHistory: ExplorerHistorySnapshot[] = [];
+  let mappedCurrentIdx = -1;
+  for (let i = 0; i < state.historyEntries.length; i += 1) {
+    const entry = state.historyEntries[i]!;
+    if (authorizedIndex.byKey.has(entry.locationKey)) {
+      safeHistory.push(entry);
+      if (i === state.historyIndex) {
+        mappedCurrentIdx = safeHistory.length - 1;
+      }
+    }
+  }
 
-  let safeHistoryIdx = Math.min(state.historyIndex, safeHistory.length - 1);
+  if (safeHistory.length === 0) {
+    safeHistory.push(createDefaultHistorySnapshot(safeLocation, state.viewMode));
+    mappedCurrentIdx = 0;
+  }
+
+  let safeHistoryIdx: number;
   if (!isCurrentAllowed) {
     const rootSnap = createDefaultHistorySnapshot(authorizedIndex.rootKey, state.viewMode);
     safeHistory.push(rootSnap);
     safeHistoryIdx = safeHistory.length - 1;
+  } else if (mappedCurrentIdx >= 0) {
+    safeHistoryIdx = mappedCurrentIdx;
   } else {
-    const foundIdx = safeHistory.findIndex((h) => h.locationKey === safeLocation);
-    if (foundIdx >= 0) {
-      safeHistoryIdx = foundIdx;
-    }
+    safeHistoryIdx = safeHistory.length - 1;
   }
 
   return {
@@ -1058,6 +1153,6 @@ export function pruneUnauthorizedExplorerState(
     historyIndex: safeHistoryIdx,
     canGoBack: safeHistoryIdx > 0,
     canGoForward: safeHistoryIdx < safeHistory.length - 1,
-    preview: createEmptyPreviewSession(),
+    preview: isCurrentAllowed ? state.preview : createEmptyPreviewSession(),
   };
 }
