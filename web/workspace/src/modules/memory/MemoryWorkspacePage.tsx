@@ -116,9 +116,6 @@ export default function MemoryWorkspacePage({
   } | null>(null);
   const editBasicNonceCounterRef = useRef(0);
 
-  // 搜索/浏览范围：'directory'（当前文件夹：根层=空间文件夹，空间层=直属记忆） vs 'all_spaces'（全部获准记忆全局范围）
-  const [viewScope, setViewScope] = useState<MemoryViewScope>(initialEntry.viewScope);
-
   const scopeIsolationKey = useMemo(() => {
     const principal = capabilities?.principalId ?? capabilities?.principalKind ?? 'anonymous';
     return `${principal}::memory`;
@@ -134,8 +131,13 @@ export default function MemoryWorkspacePage({
       rootKey: 'root',
       initialViewMode:
         initialEntry.viewScope === 'all_spaces' || route === '/memory/spaces' ? 'list' : 'grid',
+      initialBrowseScope: initialEntry.viewScope,
     }),
   );
+
+  // 搜索/浏览范围直接由资源浏览器状态单一事实来源派生：'directory'（当前文件夹） vs 'all_spaces'（全部获准记忆全局范围）
+  const viewScope: MemoryViewScope =
+    explorerState.browseScope === 'all_spaces' ? 'all_spaces' : 'directory';
 
   // 切换身份时立即隔离重建干净浏览状态
   useEffect(() => {
@@ -147,6 +149,7 @@ export default function MemoryWorkspacePage({
           viewScope === 'all_spaces' || route === '/memory/spaces'
             ? 'list'
             : rootPreferredViewModeRef.current,
+        initialBrowseScope: viewScope,
       }),
     );
   }, [route, scopeIsolationKey, viewScope]);
@@ -336,61 +339,10 @@ export default function MemoryWorkspacePage({
     void loadSharedData();
   }, [loadSharedData]);
 
-  // 监听旧路由深链（#/memory/pending、#/memory/current、#/memory/spaces、#/memory）兼容映射
-  useEffect(() => {
-    if (lastHandledRouteRef.current === route) {
-      return;
-    }
-    lastHandledRouteRef.current = route;
-    if (suppressedTargetRouteRef.current === route) {
-      suppressedTargetRouteRef.current = null;
-      return;
-    }
-    suppressedTargetRouteRef.current = null;
-
-    if (route === '/memory/pending') {
-      if (canReview) {
-        setPendingModalOpen(true);
-      }
-      return;
-    }
-
-    setPendingModalOpen(false);
-    if (route === '/memory/current') {
-      runWithInlineGuard(() => {
-        setViewScope('all_spaces');
-        setMemoryQueryState((prev) => ({
-          ...prev,
-          spaceFilter: '',
-          pageIndex: 0,
-        }));
-        setExplorerState((prev) => setExplorerViewMode(prev, 'list'));
-      });
-    } else if (route === '/memory/spaces') {
-      runWithInlineGuard(() => {
-        rootPreferredViewModeRef.current = 'list';
-        setViewScope('directory');
-        setExplorerState((prev) =>
-          prev.currentLocationKey === 'root'
-            ? setExplorerViewMode(prev, 'list')
-            : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', {
-                nextViewMode: 'list',
-              }),
-        );
-      });
-    } else if (route === '/memory') {
-      runWithInlineGuard(() => {
-        setViewScope('directory');
-        setExplorerState((prev) =>
-          prev.currentLocationKey === 'root'
-            ? prev
-            : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', {
-                nextViewMode: rootPreferredViewModeRef.current,
-              }),
-        );
-      });
-    }
-  }, [route, canReview, memoryNodeIndex, runWithInlineGuard]);
+  const authorizedSpaceIdSet = useMemo(
+    () => new Set(spaces.map((s) => s.spaceId)),
+    [spaces],
+  );
 
   const buildCurrentSnapshotPatch = useCallback(
     (
@@ -398,14 +350,18 @@ export default function MemoryWorkspacePage({
       originScrollY?: number,
       explicitFocusedItemKey?: string | null,
     ): Partial<ExplorerHistorySnapshot> => {
-      const fromRoot = currentState.currentLocationKey === 'root';
-      const fallbackFocusKey = fromRoot
+      const activeScope: MemoryViewScope =
+        currentState.browseScope === 'all_spaces' ? 'all_spaces' : 'directory';
+      const fromRootDirectory =
+        activeScope === 'directory' && currentState.currentLocationKey === 'root';
+      const fallbackFocusKey = fromRootDirectory
         ? explicitFocusedItemKey ??
           lastContentFocusItemKeyRef.current ??
           currentState.selectedContentKey
         : lastContentFocusItemKeyRef.current ?? memoryQueryState.selectedMemoryId;
       return captureMemoryDirectorySnapshot({
         locationKey: currentState.currentLocationKey,
+        viewScope: activeScope,
         viewMode: currentState.viewMode,
         scrollY: originScrollY ?? window.scrollY,
         focusedItemKey: fallbackFocusKey ?? null,
@@ -417,43 +373,95 @@ export default function MemoryWorkspacePage({
     [memoryQueryState, spaceQueryState],
   );
 
-  const applyRestoredSnapshot = useCallback((snap: ExplorerHistorySnapshot) => {
-    const restored = restoreMemoryDirectorySnapshot(snap);
-    lastContentFocusTestIdRef.current = restored.focusedElementTestId;
-    lastContentFocusItemKeyRef.current = restored.focusedItemKey;
-    if (restored.kind === 'root') {
-      rootPreferredViewModeRef.current = restored.viewMode;
-      setSpaceQueryState(restored.spaceQueryState);
-      setPendingReturnToSpaceSnapshot({
-        spaceId: restored.focusedItemKey,
-        scrollY: restored.scrollY,
-        focusedElementTestId: restored.focusedElementTestId,
+  const applyRestoredSnapshot = useCallback(
+    (snap: ExplorerHistorySnapshot) => {
+      const restored = restoreMemoryDirectorySnapshot(
+        snap,
+        spaces.length > 0 ? authorizedSpaceIdSet : undefined,
+      );
+      lastContentFocusTestIdRef.current = restored.focusedElementTestId;
+      lastContentFocusItemKeyRef.current = restored.focusedItemKey;
+      if (restored.kind === 'root') {
+        rootPreferredViewModeRef.current = restored.viewMode;
+        setSpaceQueryState(restored.spaceQueryState);
+        setPendingReturnToSpaceSnapshot({
+          spaceId: restored.focusedItemKey,
+          scrollY: restored.scrollY,
+          focusedElementTestId: restored.focusedElementTestId,
+        });
+      } else {
+        setMemoryQueryState(restored.memoryQueryState);
+        memoryReturnNonceRef.current += 1;
+        setPendingMemoryReturnSnapshot({
+          nonce: memoryReturnNonceRef.current,
+          scrollY: restored.scrollY,
+          focusedItemKey: restored.focusedItemKey,
+          focusedElementTestId: restored.focusedElementTestId,
+        });
+      }
+    },
+    [authorizedSpaceIdSet, spaces.length],
+  );
+
+  const enterGlobalMemoriesScope = useCallback(
+    (options?: { readonly focusSearch?: boolean }) => {
+      runWithInlineGuard(() => {
+        if (explorerState.browseScope === 'all_spaces') {
+          if (options?.focusSearch) {
+            setSearchFocusNonce((n) => n + 1);
+          }
+          return;
+        }
+        const patch = buildCurrentSnapshotPatch(explorerState);
+        lastContentFocusTestIdRef.current = null;
+        lastContentFocusItemKeyRef.current = null;
+        setPendingMemoryReturnSnapshot(null);
+        setExplorerState((prev) =>
+          navigateToExplorerLocation(prev, memoryNodeIndex, prev.currentLocationKey, {
+            nextViewMode: 'list',
+            nextBrowseScope: 'all_spaces',
+            currentSnapshotPatch: patch,
+          }),
+        );
+        setMemoryQueryState({
+          queryText: '',
+          lifecycleFilter: '',
+          onlyConfirmed: false,
+          spaceFilter: '',
+          pageIndex: 0,
+          pageSize: 10,
+          selectedMemoryId: null,
+        });
+        if (options?.focusSearch) {
+          setSearchFocusNonce((n) => n + 1);
+        }
       });
-    } else {
-      setMemoryQueryState(restored.memoryQueryState);
-      memoryReturnNonceRef.current += 1;
-      setPendingMemoryReturnSnapshot({
-        nonce: memoryReturnNonceRef.current,
-        scrollY: restored.scrollY,
-        focusedItemKey: restored.focusedItemKey,
-        focusedElementTestId: restored.focusedElementTestId,
-      });
-    }
-  }, []);
+    },
+    [buildCurrentSnapshotPatch, explorerState, memoryNodeIndex, runWithInlineGuard],
+  );
 
   const navigateExplorerToKey = useCallback(
     (targetKey: string, originScrollY?: number) => {
       runWithInlineGuard(() => {
+        if (
+          explorerState.browseScope === 'directory' &&
+          explorerState.currentLocationKey === targetKey
+        ) {
+          return;
+        }
         const isRootTarget = targetKey === 'root';
-        setViewScope('directory');
+        const leavingRootDirectory =
+          explorerState.browseScope !== 'all_spaces' &&
+          explorerState.currentLocationKey === 'root' &&
+          !isRootTarget;
 
         const patch = buildCurrentSnapshotPatch(
           explorerState,
           originScrollY,
-          explorerState.currentLocationKey === 'root' && !isRootTarget ? targetKey : undefined,
+          leavingRootDirectory ? targetKey : undefined,
         );
 
-        if (explorerState.currentLocationKey === 'root' && !isRootTarget) {
+        if (leavingRootDirectory) {
           setLastEnteredFromSpaceSnapshot({
             spaceId: targetKey,
             scrollY: originScrollY ?? window.scrollY,
@@ -470,6 +478,7 @@ export default function MemoryWorkspacePage({
             : 'list';
           return navigateToExplorerLocation(prev, memoryNodeIndex, targetKey, {
             nextViewMode: nextMode,
+            nextBrowseScope: 'directory',
             currentSnapshotPatch: patch,
           });
         });
@@ -507,17 +516,68 @@ export default function MemoryWorkspacePage({
     ],
   );
 
+  // 监听旧路由深链（#/memory/pending、#/memory/current、#/memory/spaces、#/memory）兼容映射
+  useEffect(() => {
+    if (lastHandledRouteRef.current === route) {
+      return;
+    }
+    lastHandledRouteRef.current = route;
+    if (suppressedTargetRouteRef.current === route) {
+      suppressedTargetRouteRef.current = null;
+      return;
+    }
+    suppressedTargetRouteRef.current = null;
+
+    if (route === '/memory/pending') {
+      if (canReview) {
+        setPendingModalOpen(true);
+      }
+      return;
+    }
+
+    setPendingModalOpen(false);
+    if (route === '/memory/current') {
+      enterGlobalMemoriesScope();
+    } else if (route === '/memory/spaces') {
+      runWithInlineGuard(() => {
+        rootPreferredViewModeRef.current = 'list';
+        if (
+          explorerState.browseScope === 'directory' &&
+          explorerState.currentLocationKey === 'root'
+        ) {
+          setExplorerState((prev) => setExplorerViewMode(prev, 'list'));
+        } else {
+          navigateExplorerToKey('root');
+        }
+      });
+    } else if (route === '/memory') {
+      navigateExplorerToKey('root');
+    }
+  }, [
+    route,
+    canReview,
+    enterGlobalMemoriesScope,
+    explorerState.browseScope,
+    explorerState.currentLocationKey,
+    navigateExplorerToKey,
+    runWithInlineGuard,
+  ]);
+
   // 消费来自壳层或首页的安全导航意图（严禁传递记忆正文或凭据）
   useEffect(() => {
     if (intent.kind === 'memory-space-access') {
       const sid = intent.payload.spaceId;
       clearIntent();
       if (canManageSpaces) {
-        setViewScope('directory');
+        const patch = buildCurrentSnapshotPatch(explorerState);
         setExplorerState((prev) =>
-          prev.currentLocationKey === 'root'
+          prev.currentLocationKey === 'root' && prev.browseScope === 'directory'
             ? prev
-            : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', { nextViewMode: 'grid' }),
+            : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', {
+                nextViewMode: 'grid',
+                nextBrowseScope: 'directory',
+                currentSnapshotPatch: patch,
+              }),
         );
         requestSpaceFocus(sid);
       }
@@ -527,11 +587,11 @@ export default function MemoryWorkspacePage({
       if (spaces.some((s) => s.spaceId === sid)) {
         navigateExplorerToKey(sid);
       } else {
-        setViewScope('directory');
         setMemoryQueryState((prev) => ({ ...prev, spaceFilter: sid, pageIndex: 0 }));
         setExplorerState((prev) => ({
           ...prev,
           currentLocationKey: sid,
+          browseScope: 'directory',
           viewMode: 'list',
         }));
       }
@@ -553,23 +613,19 @@ export default function MemoryWorkspacePage({
       }
     } else if (intent.kind === 'memory-focus-search') {
       clearIntent();
-      runWithInlineGuard(() => {
-        setViewScope('all_spaces');
-        setMemoryQueryState((prev) => ({ ...prev, spaceFilter: '', pageIndex: 0 }));
-        setExplorerState((prev) => setExplorerViewMode(prev, 'list'));
-        setSearchFocusNonce((n) => n + 1);
-      });
+      enterGlobalMemoriesScope({ focusSearch: true });
     }
   }, [
     intent,
     clearIntent,
+    buildCurrentSnapshotPatch,
     canManageSpaces,
     canReview,
-    explorerState.currentLocationKey,
+    enterGlobalMemoriesScope,
+    explorerState,
     memoryNodeIndex,
     navigateExplorerToKey,
     requestSpaceFocus,
-    runWithInlineGuard,
     spaces,
     viewScope,
   ]);
@@ -609,36 +665,43 @@ export default function MemoryWorkspacePage({
   const handleOpenSpaceGrants = useCallback(
     (spaceId: string) => {
       clearIntent();
-      setViewScope('directory');
+      const patch = buildCurrentSnapshotPatch(explorerState);
       setExplorerState((prev) =>
-        prev.currentLocationKey === 'root'
+        prev.currentLocationKey === 'root' && prev.browseScope === 'directory'
           ? prev
-          : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', { nextViewMode: 'grid' }),
+          : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', {
+              nextViewMode: 'grid',
+              nextBrowseScope: 'directory',
+              currentSnapshotPatch: patch,
+            }),
       );
       requestSpaceFocus(spaceId);
       suppressedTargetRouteRef.current = '/memory/spaces';
       navigate('/memory/spaces');
     },
-    [clearIntent, memoryNodeIndex, navigate, requestSpaceFocus],
+    [buildCurrentSnapshotPatch, clearIntent, explorerState, memoryNodeIndex, navigate, requestSpaceFocus],
   );
 
   const handleEditSpaceBasicFromFolder = useCallback(
     (spaceId: string) => {
-      setViewScope('directory');
+      const patch = buildCurrentSnapshotPatch(explorerState);
       setExplorerState((prev) =>
-        prev.currentLocationKey === 'root'
+        prev.currentLocationKey === 'root' && prev.browseScope === 'directory'
           ? prev
-          : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', { nextViewMode: 'grid' }),
+          : navigateToExplorerLocation(prev, memoryNodeIndex, 'root', {
+              nextViewMode: 'grid',
+              nextBrowseScope: 'directory',
+              currentSnapshotPatch: patch,
+            }),
       );
       editBasicNonceCounterRef.current += 1;
       setEditBasicRequestNonce({ spaceId, nonce: editBasicNonceCounterRef.current });
     },
-    [memoryNodeIndex],
+    [buildCurrentSnapshotPatch, explorerState, memoryNodeIndex],
   );
 
   const handleGoBack = useCallback(() => {
     runWithInlineGuard(() => {
-      setViewScope('directory');
       const patch = buildCurrentSnapshotPatch(explorerState);
       const res = goExplorerBack(explorerState, {
         currentSnapshotPatch: patch,
@@ -652,7 +715,6 @@ export default function MemoryWorkspacePage({
 
   const handleGoForward = useCallback(() => {
     runWithInlineGuard(() => {
-      setViewScope('directory');
       const patch = buildCurrentSnapshotPatch(explorerState);
       const res = goExplorerForward(explorerState, {
         currentSnapshotPatch: patch,
@@ -666,7 +728,6 @@ export default function MemoryWorkspacePage({
 
   const handleGoUp = useCallback(() => {
     runWithInlineGuard(() => {
-      setViewScope('directory');
       const patch = buildCurrentSnapshotPatch(explorerState);
       lastContentFocusTestIdRef.current = null;
       lastContentFocusItemKeyRef.current = null;
@@ -893,22 +954,11 @@ export default function MemoryWorkspacePage({
                   ? 'bg-oc-accent text-white'
                   : 'bg-transparent text-oc-ink-secondary hover:text-oc-ink-strong',
               ].join(' ')}
-              onClick={() =>
-                runWithInlineGuard(() => {
-                  setViewScope('directory');
-                  if (explorerState.currentLocationKey !== 'root') {
-                    setMemoryQueryState((prev) => ({
-                      ...prev,
-                      spaceFilter: explorerState.currentLocationKey,
-                      pageIndex: 0,
-                    }));
-                  } else {
-                    setExplorerState((prev) =>
-                      setExplorerViewMode(prev, rootPreferredViewModeRef.current),
-                    );
-                  }
-                })
-              }
+              onClick={() => {
+                if (viewScope !== 'directory') {
+                  navigateExplorerToKey(explorerState.currentLocationKey);
+                }
+              }}
             >
               {t('memory.explorer.scopeFolder')}
             </button>
@@ -922,17 +972,7 @@ export default function MemoryWorkspacePage({
                   ? 'bg-oc-accent text-white'
                   : 'bg-transparent text-oc-ink-secondary hover:text-oc-ink-strong',
               ].join(' ')}
-              onClick={() =>
-                runWithInlineGuard(() => {
-                  setViewScope('all_spaces');
-                  setMemoryQueryState((prev) => ({
-                    ...prev,
-                    spaceFilter: '',
-                    pageIndex: 0,
-                  }));
-                  setExplorerState((prev) => setExplorerViewMode(prev, 'list'));
-                })
-              }
+              onClick={() => enterGlobalMemoriesScope()}
             >
               {t('memory.explorer.scopeAll')}
             </button>

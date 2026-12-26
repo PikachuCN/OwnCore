@@ -831,10 +831,14 @@ const VALID_SPACE_SORT_FIELDS = new Set<string>([
 ]);
 
 /**
- * R15-01 离开当前目录（无论是推入新目录、点击后退、点击前进还是上一级）前统一提取完整目录状态快照。
+ * R15-01 离开当前浏览位置（含空间根目录、单个空间子目录或「全部记忆」全局搜索范围）前统一提取完整状态快照。
+ * - 搜索范围（viewScope: 'directory' | 'all_spaces'）与背景目录（locationKey）分离保存；
+ * - 当处于 'all_spaces' 时，即使背景目录为 'root' 或某具体空间，也严格保存全局记忆查询参数（含独立空间筛选 spaceFilter、关键词、长短期、仅已核实、页码、容量、滚动与焦点），绝不混入根目录空间文件夹列表状态或把背景目录误充当空间过滤；
+ * - 仅保存查询参数与定位标识，绝不缓存记忆正文或扩大授权边界。
  */
 export function captureMemoryDirectorySnapshot(input: {
   readonly locationKey: string;
+  readonly viewScope?: MemoryViewScope;
   readonly viewMode: ExplorerViewMode;
   readonly scrollY: number;
   readonly focusedItemKey: string | null;
@@ -842,8 +846,32 @@ export function captureMemoryDirectorySnapshot(input: {
   readonly spaceQueryState: ControlledSpaceListQueryState;
   readonly memoryQueryState: ControlledMemoryQueryState;
 }): Partial<ExplorerHistorySnapshot> {
+  const effectiveScope: MemoryViewScope =
+    input.viewScope === 'all_spaces' ? 'all_spaces' : 'directory';
+
+  if (effectiveScope === 'all_spaces') {
+    return {
+      browseScope: 'all_spaces',
+      viewMode: input.viewMode,
+      scrollY: input.scrollY,
+      focusedItemKey: input.focusedItemKey,
+      focusedElementTestId: input.focusedElementTestId,
+      queryText: input.memoryQueryState.queryText,
+      sortField: null,
+      sortDirection: 'desc',
+      pageIndex: input.memoryQueryState.pageIndex,
+      pageSize: input.memoryQueryState.pageSize,
+      filterValues: {
+        spaceFilter: input.memoryQueryState.spaceFilter,
+        lifecycleFilter: input.memoryQueryState.lifecycleFilter,
+        onlyConfirmed: input.memoryQueryState.onlyConfirmed,
+      },
+    };
+  }
+
   if (input.locationKey === 'root') {
     return {
+      browseScope: 'directory',
       viewMode: input.viewMode,
       scrollY: input.scrollY,
       focusedItemKey: input.focusedItemKey,
@@ -860,6 +888,7 @@ export function captureMemoryDirectorySnapshot(input: {
   }
 
   return {
+    browseScope: 'directory',
     viewMode: input.viewMode,
     scrollY: input.scrollY,
     focusedItemKey: input.focusedItemKey,
@@ -879,6 +908,7 @@ export function captureMemoryDirectorySnapshot(input: {
 export type RestoredMemoryDirectoryState =
   | {
       readonly kind: 'root';
+      readonly viewScope: 'directory';
       readonly viewMode: ExplorerViewMode;
       readonly scrollY: number;
       readonly focusedItemKey: string | null;
@@ -887,6 +917,16 @@ export type RestoredMemoryDirectoryState =
     }
   | {
       readonly kind: 'space_folder';
+      readonly viewScope: 'directory';
+      readonly viewMode: ExplorerViewMode;
+      readonly scrollY: number;
+      readonly focusedItemKey: string | null;
+      readonly focusedElementTestId: string | null;
+      readonly memoryQueryState: ControlledMemoryQueryState;
+    }
+  | {
+      readonly kind: 'global_search';
+      readonly viewScope: 'all_spaces';
       readonly viewMode: ExplorerViewMode;
       readonly scrollY: number;
       readonly focusedItemKey: string | null;
@@ -895,15 +935,50 @@ export type RestoredMemoryDirectoryState =
     };
 
 /**
- * R15-01 从历史快照对称还原根目录或空间子目录的完整浏览状态（含筛选条件、关键词、排序、页码、分页容量、滚动与焦点）。
+ * R15-01 从历史快照对称还原根目录、单个空间子目录或「全部记忆」全局搜索范围的完整浏览状态。
+ * - 若传入 authorizedSpaceIds 且全局搜索快照中曾限定的 spaceFilter 已不在当前获准空间集内，自动安全清空为 ''（全部获准空间），绝不发送已撤权 spaceId。
  */
 export function restoreMemoryDirectorySnapshot(
   snapshot: ExplorerHistorySnapshot,
+  authorizedSpaceIds?: ReadonlySet<string>,
 ): RestoredMemoryDirectoryState {
   const safePageSize =
     typeof snapshot.pageSize === 'number' && snapshot.pageSize > 0 ? snapshot.pageSize : 10;
   const safePageIndex =
     typeof snapshot.pageIndex === 'number' && snapshot.pageIndex >= 0 ? snapshot.pageIndex : 0;
+
+  if (snapshot.browseScope === 'all_spaces') {
+    const rawLifecycle = snapshot.filterValues?.lifecycleFilter;
+    const lifecycleFilter: '' | 'long_term' | 'short_term' =
+      rawLifecycle === 'long_term' || rawLifecycle === 'short_term' ? rawLifecycle : '';
+    const onlyConfirmed = Boolean(snapshot.filterValues?.onlyConfirmed);
+    const rawSpaceFilter =
+      typeof snapshot.filterValues?.spaceFilter === 'string'
+        ? snapshot.filterValues.spaceFilter.trim()
+        : '';
+    const safeSpaceFilter =
+      rawSpaceFilter && (!authorizedSpaceIds || authorizedSpaceIds.has(rawSpaceFilter))
+        ? rawSpaceFilter
+        : '';
+
+    return {
+      kind: 'global_search',
+      viewScope: 'all_spaces',
+      viewMode: snapshot.viewMode,
+      scrollY: snapshot.scrollY,
+      focusedItemKey: snapshot.focusedItemKey,
+      focusedElementTestId: snapshot.focusedElementTestId ?? null,
+      memoryQueryState: {
+        queryText: snapshot.queryText ?? '',
+        spaceFilter: safeSpaceFilter,
+        lifecycleFilter,
+        onlyConfirmed,
+        pageIndex: safePageIndex,
+        pageSize: safePageSize,
+        selectedMemoryId: snapshot.focusedItemKey,
+      },
+    };
+  }
 
   if (snapshot.locationKey === 'root') {
     const rawPurpose = snapshot.filterValues?.purposeFilter;
@@ -920,6 +995,7 @@ export function restoreMemoryDirectorySnapshot(
 
     return {
       kind: 'root',
+      viewScope: 'directory',
       viewMode: snapshot.viewMode,
       scrollY: snapshot.scrollY,
       focusedItemKey: snapshot.focusedItemKey,
@@ -942,6 +1018,7 @@ export function restoreMemoryDirectorySnapshot(
 
   return {
     kind: 'space_folder',
+    viewScope: 'directory',
     viewMode: snapshot.viewMode,
     scrollY: snapshot.scrollY,
     focusedItemKey: snapshot.focusedItemKey,

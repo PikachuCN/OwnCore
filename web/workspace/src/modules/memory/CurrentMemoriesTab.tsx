@@ -782,6 +782,7 @@ export function CurrentMemoriesTab({
       setStatusBanner(null);
     }
     const willTriggerWatchedEffect =
+      curQ.queryText !== '' ||
       curQ.spaceFilter !== scopeSpaceId ||
       curQ.lifecycleFilter !== '' ||
       curQ.onlyConfirmed !== false ||

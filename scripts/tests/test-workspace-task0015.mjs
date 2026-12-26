@@ -1652,6 +1652,311 @@ if (!browserBin) {
       await browser.waitFor(`() => !document.querySelector('[data-testid="component-fixture-modal"]')`, 'proto modal closed');
       await browser.setViewport(1920, 1080, false);
     });
+
+    await test('7. 二审退修真实浏览器专项回归（R15-01 全局搜索范围独立浏览位置：写作素材/根目录进全部记忆搜“直飞”10 条、全局内限定空间翻页滚动焦点、前进后退对称恢复及快改草稿保护）', async () => {
+      await browser.setViewport(1280, 680, false);
+      await browser.send('Page.navigate', { url: `${baseUrl}/#/memory` });
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="explorer-scope-folder-btn"]'))`,
+        'My Memories explorer ready for R15-01 round 2 regression',
+      );
+      await browser.clickTestId('explorer-scope-folder-btn');
+      await browser.clickTestId('memory-tree-node-root');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'directory'`,
+        'at root directory view',
+      );
+
+      // =====================================================================
+      // (A) 二审复现 1：进入「写作素材」文件夹（设长期筛选 10 条）-> 切换至「全部记忆」搜索“直飞”得到 10 条
+      //     -> 左树进入「出行偏好」文件夹 -> 点击资源浏览器「后退」：必须恢复为全局搜索“直飞” 10 条（绝非写作素材内 0 条）
+      //     -> 再点「前进」去「出行偏好」-> 再点「后退」回全局搜索 -> 再点「后退」回「写作素材」目录原长期筛选！
+      // =====================================================================
+      await browser.clickTestId(`memory-tree-node-${writingSpace.spaceId}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(writingSpace.spaceId)} && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'directory' && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('20')`,
+        'entered writing space folder (20 items)',
+      );
+      await browser.setInputValue('memory-lifecycle-filter', 'long_term');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
+        'writing folder filtered to 10 long_term items before entering global search',
+      );
+
+      // 切换至「全部记忆」搜索“直飞”
+      await browser.clickTestId('explorer-scope-all-memories-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'all_spaces' && document.querySelector('[data-testid="explorer-scope-all-memories-btn"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('122')`,
+        'switched from writing folder to global all_spaces (122 authorized memories)',
+      );
+      await browser.setInputValue('memory-search-input', '直飞');
+      await browser.clickTestId('memory-search-submit');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
+        'global search 直飞 hit 10 items from writing background',
+      );
+      const expectedFlightRowIds = await browser.evaluate(
+        `Array.from(document.querySelectorAll('[data-testid^="memory-row-"]')).map((r) => r.getAttribute('data-row-key'))`,
+      );
+      assert.equal(expectedFlightRowIds.length, 10);
+      const flightFocusTestId = `memory-open-detail-${expectedFlightRowIds[3]}`;
+      await browser.evaluate(`(() => window.scrollTo(0, 150))()`);
+      await sleep(60);
+      const flightScrollY = await browser.evaluate(`window.scrollY`);
+      assert.ok(flightScrollY > 40, `Expected non-zero scrollY in global search, got ${flightScrollY}`);
+      await browser.evaluate(
+        `((tid) => document.querySelector('[data-testid="' + tid + '"]')?.focus({ preventScroll: true }))(${JSON.stringify(flightFocusTestId)})`,
+      );
+
+      // 左树点击进入「出行偏好」文件夹（注：Test 3 已采纳 1 条至出行偏好，故为 21 条）
+      await browser.clickTestId(`memory-tree-node-${travelSpace.spaceId}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(travelSpace.spaceId)} && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'directory' && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('21')`,
+        'entered travel space directory from global search',
+      );
+      assert.equal(
+        await browser.evaluate(`document.querySelector('[data-testid="explorer-scope-all-memories-btn"]')?.getAttribute('aria-pressed')`),
+        'false',
+      );
+
+      // 点击资源浏览器工具栏「后退」：必须完整恢复「全部记忆」搜“直飞” 10 条（绝非写作素材内 0 条）！
+      await browser.clickTestId('explorer-back-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'all_spaces' && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
+        'R15-01 Back restored global search 直飞 10 items (not 0 in writing folder)',
+      );
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(flightFocusTestId)}`,
+        'R15-01 global search focus restored after recall list load',
+      );
+      const backGlobalSnap1 = await browser.evaluate(`(() => ({
+        allBtnPressed: document.querySelector('[data-testid="explorer-scope-all-memories-btn"]')?.getAttribute('aria-pressed'),
+        folderBtnPressed: document.querySelector('[data-testid="explorer-scope-folder-btn"]')?.getAttribute('aria-pressed'),
+        bgLoc: document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key'),
+        q: document.querySelector('[data-testid="memory-search-input"]')?.value,
+        spaceFilter: document.querySelector('[data-testid="memory-space-filter"]')?.value,
+        rowIds: Array.from(document.querySelectorAll('[data-testid^="memory-row-"]')).map((r) => r.getAttribute('data-row-key')),
+        scrollY: window.scrollY,
+      }))()`);
+      assert.equal(backGlobalSnap1.allBtnPressed, 'true', '全局搜索恢复后「全部记忆」按钮必须为 aria-pressed=true');
+      assert.equal(backGlobalSnap1.folderBtnPressed, 'false');
+      assert.equal(backGlobalSnap1.bgLoc, writingSpace.spaceId, '背景目录应保留写作素材而不干扰全局检索范围');
+      assert.equal(backGlobalSnap1.q, '直飞');
+      assert.equal(backGlobalSnap1.spaceFilter, '', '全局空间筛选必须保持全部获准空间，不得退化为写作素材');
+      assert.deepEqual(backGlobalSnap1.rowIds, expectedFlightRowIds, '10 条结果稳定行键必须与离开前完全一致');
+      assert.ok(
+        Math.abs(backGlobalSnap1.scrollY - flightScrollY) <= 8,
+        `全局搜索后退滚动位置必须恢复：预期=${flightScrollY}, 实际=${backGlobalSnap1.scrollY}`,
+      );
+
+      // 点「前进」去出行偏好，再点「后退」对称回到全局搜索“直飞” 10 条！
+      await browser.clickTestId('explorer-forward-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'directory' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(travelSpace.spaceId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('21')`,
+        'Forward returned to travel space directory',
+      );
+      await browser.clickTestId('explorer-back-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'all_spaces' && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
+        'Back after Forward symmetrically restored global search 直飞 10 items',
+      );
+      assert.deepEqual(
+        await browser.evaluate(
+          `Array.from(document.querySelectorAll('[data-testid^="memory-row-"]')).map((r) => r.getAttribute('data-row-key'))`,
+        ),
+        expectedFlightRowIds,
+      );
+
+      // 再点一次「后退」：必须回到切换全局搜索前的「写作素材」目录（且恢复其 long_term 10 条筛选）！
+      await browser.clickTestId('explorer-back-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'directory' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(writingSpace.spaceId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-lifecycle-filter"]')?.value === 'long_term' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
+        'Second Back returned to prior writing folder with long_term 10 items',
+      );
+
+      // =====================================================================
+      // (B) 二审复现 2：从根目录（第 2 页）发起全局搜索“直飞” 10 条 -> 左树进出行偏好 -> 点「后退」
+      //     必须恢复刚才的全局搜索 10 条（严禁退回 14 空间列表）-> 前进 -> 后退 -> 再后退回根目录第 2 页！
+      // =====================================================================
+      await browser.clickTestId('memory-tree-node-root');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'directory' && Boolean(document.querySelector('[data-testid="space-list-card"]'))`,
+        'back at root 14 spaces directory',
+      );
+      await browser.setInputValue('space-list-page-size', '10');
+      await browser.clickTestId('space-list-page-btn-2');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="space-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,
+        'root switched to page 2 before starting global search',
+      );
+
+      await browser.clickTestId('explorer-scope-all-memories-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'all_spaces' && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false'`,
+        'entered global search from root background',
+      );
+      await browser.setInputValue('memory-search-input', '直飞');
+      await browser.clickTestId('memory-search-submit');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
+        'global search 直飞 hit 10 items from root background',
+      );
+      const rootGlobalFocusTestId = `memory-open-detail-${expectedFlightRowIds[1]}`;
+      await browser.evaluate(
+        `((tid) => document.querySelector('[data-testid="' + tid + '"]')?.focus({ preventScroll: true }))(${JSON.stringify(rootGlobalFocusTestId)})`,
+      );
+
+      await browser.clickTestId(`memory-tree-node-${travelSpace.spaceId}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(travelSpace.spaceId)} && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'directory' && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false'`,
+        'entered travel folder from root-started global search',
+      );
+
+      // 点击「后退」：绝不能退回 14 个空间列表，必须回到刚才的全局搜索“直飞” 10 条！
+      await browser.clickTestId('explorer-back-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'all_spaces' && !document.querySelector('[data-testid="space-list-card"]') && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
+        'R15-01 Back from travel restored root-started global search 10 items (not 14 spaces list)',
+      );
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(rootGlobalFocusTestId)}`,
+        'focus restored on root-started global search',
+      );
+      const rootGlobalSnap = await browser.evaluate(`(() => ({
+        allBtnPressed: document.querySelector('[data-testid="explorer-scope-all-memories-btn"]')?.getAttribute('aria-pressed'),
+        q: document.querySelector('[data-testid="memory-search-input"]')?.value,
+        rowIds: Array.from(document.querySelectorAll('[data-testid^="memory-row-"]')).map((r) => r.getAttribute('data-row-key')),
+      }))()`);
+      assert.equal(rootGlobalSnap.allBtnPressed, 'true');
+      assert.equal(rootGlobalSnap.q, '直飞');
+      assert.deepEqual(rootGlobalSnap.rowIds, expectedFlightRowIds);
+
+      // 前进 -> 后退 -> 再后退回根目录第 2 页空间列表！
+      await browser.clickTestId('explorer-forward-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'directory' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(travelSpace.spaceId)}`,
+        'Forward to travel folder',
+      );
+      await browser.clickTestId('explorer-back-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'all_spaces' && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
+        'Back to root-started global search',
+      );
+      await browser.clickTestId('explorer-back-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'directory' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && document.querySelector('[data-testid="space-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,
+        'Second Back restored root 14 spaces list at page 2',
+      );
+      await browser.clickTestId('space-list-page-btn-1');
+
+      // =====================================================================
+      // (C) 全局搜索内限定具体空间（memory-space-filter = 出行偏好）+ 翻第 2 页 + 滚动焦点 + 行内快改脏草稿保护
+      //     （背景目录为写作素材，全局空间筛选为出行偏好 -> 点左树同 key「写作素材」触发草稿保护 -> 确认放弃进写作素材 -> 后退完整恢复全局内限定出行偏好第 2 页！）
+      // =====================================================================
+      await browser.clickTestId(`memory-tree-node-${writingSpace.spaceId}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(writingSpace.spaceId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false'`,
+        'entered writing folder for global space-filter test',
+      );
+      await browser.clickTestId('explorer-scope-all-memories-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'all_spaces' && Boolean(document.querySelector('[data-testid="memory-space-filter"]')) && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false'`,
+        'global search ready with memory-space-filter dropdown',
+      );
+      await browser.setInputValue('memory-space-filter', travelSpace.spaceId);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('21')`,
+        'global search narrowed to travelSpace (21 items)',
+      );
+      await browser.clickTestId('memory-list-page-btn-2');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,
+        'global search narrowed to travelSpace flipped to page 2',
+      );
+      const expectedGlobalScopedPage2Ids = await browser.evaluate(
+        `Array.from(document.querySelectorAll('[data-testid^="memory-row-"]')).map((r) => r.getAttribute('data-row-key'))`,
+      );
+      assert.equal(expectedGlobalScopedPage2Ids.length, 10);
+      const scopedFocusTestId = `memory-open-detail-${expectedGlobalScopedPage2Ids[2]}`;
+      await browser.evaluate(`(() => window.scrollTo(0, 140))()`);
+      await sleep(60);
+      const scopedScrollY = await browser.evaluate(`window.scrollY`);
+      assert.ok(scopedScrollY > 40);
+      await browser.evaluate(
+        `((tid) => document.querySelector('[data-testid="' + tid + '"]')?.focus({ preventScroll: true }))(${JSON.stringify(scopedFocusTestId)})`,
+      );
+
+      // 开启一条行内快改并产生脏草稿 -> 点击左树同背景目录「写作素材」：必须先弹出脏草稿保护而不丢状态！
+      const editableQuickId = await browser.evaluate(
+        `document.querySelector('[data-testid^="memory-quick-edit-"]:not([disabled])')?.getAttribute('data-testid')?.replace('memory-quick-edit-', '') || ''`,
+      );
+      assert.ok(editableQuickId);
+      await browser.clickTestId(`memory-quick-edit-${editableQuickId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${editableQuickId}"]'))`,
+        'inline quick edit started inside global search',
+      );
+      await browser.setInputValue(
+        `memory-list-inline-input-${editableQuickId}`,
+        '全局搜索中未保存快改防切换丢失校验',
+      );
+      await browser.clickTestId(`memory-tree-node-${writingSpace.spaceId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
+        'dirty inline draft guarded left-tree exit from global search',
+      );
+      assert.equal(
+        await browser.evaluate(
+          `document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope')`,
+        ),
+        'all_spaces',
+        '未确认放弃草稿前必须保持在全局搜索视图',
+      );
+      await browser.clickTestId('memory-list-inline-keep-btn');
+      await browser.clickTestId(`memory-list-inline-cancel-${editableQuickId}`);
+      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-list-inline-input-${editableQuickId}"]')`,
+        'inline quick edit canceled cleanly',
+      );
+
+      // 重新聚焦目标行后点击左树同背景目录「写作素材」：切回写作素材目录（20 条）
+      await browser.evaluate(`((y) => window.scrollTo(0, y))(${scopedScrollY})`);
+      await browser.evaluate(
+        `((tid) => document.querySelector('[data-testid="' + tid + '"]')?.focus({ preventScroll: true }))(${JSON.stringify(scopedFocusTestId)})`,
+      );
+      await browser.clickTestId(`memory-tree-node-${writingSpace.spaceId}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'directory' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(writingSpace.spaceId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('20')`,
+        'switched from global search to same-key writing folder directory (20 items)',
+      );
+
+      // 点「后退」：完整恢复全局搜索内限定「出行偏好」空间的第 2 页、稳定行键、滚动位置与焦点！
+      await browser.clickTestId('explorer-back-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'all_spaces' && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,
+        'R15-01 Back restored global search narrowed to travelSpace page 2',
+      );
+      await browser.waitFor(
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(scopedFocusTestId)}`,
+        'focus restored on global search narrowed to travelSpace page 2',
+      );
+      const scopedRestoredSnap = await browser.evaluate(`(() => ({
+        allBtnPressed: document.querySelector('[data-testid="explorer-scope-all-memories-btn"]')?.getAttribute('aria-pressed'),
+        spaceFilter: document.querySelector('[data-testid="memory-space-filter"]')?.value,
+        rowIds: Array.from(document.querySelectorAll('[data-testid^="memory-row-"]')).map((r) => r.getAttribute('data-row-key')),
+        scrollY: window.scrollY,
+      }))()`);
+      assert.equal(scopedRestoredSnap.allBtnPressed, 'true');
+      assert.equal(scopedRestoredSnap.spaceFilter, travelSpace.spaceId, '全局搜索内限定的具体空间筛选必须完整恢复');
+      assert.deepEqual(scopedRestoredSnap.rowIds, expectedGlobalScopedPage2Ids);
+      assert.ok(
+        Math.abs(scopedRestoredSnap.scrollY - scopedScrollY) <= 8,
+        `全局限定空间第 2 页滚动位置必须恢复：预期=${scopedScrollY}, 实际=${scopedRestoredSnap.scrollY}`,
+      );
+
+      await browser.setViewport(1920, 1080, false);
+    });
   } finally {
     if (browser) await browser.close();
     await host.stop();

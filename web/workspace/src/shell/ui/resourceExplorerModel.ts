@@ -70,8 +70,11 @@ export interface ExplorerBreadcrumbItem {
   readonly isCurrent: boolean;
 }
 
+export const DEFAULT_EXPLORER_BROWSE_SCOPE = 'directory';
+
 export interface ExplorerHistorySnapshot {
   readonly locationKey: string;
+  readonly browseScope: string;
   readonly viewMode: ExplorerViewMode;
   readonly pageIndex: number;
   readonly pageSize: number;
@@ -111,6 +114,7 @@ export interface ExplorerState {
   readonly scopeKey: string;
   readonly rootKey: string;
   readonly currentLocationKey: string;
+  readonly browseScope: string;
   readonly expandedKeys: readonly string[];
   readonly selectedContentKey: string | null;
   readonly viewMode: ExplorerViewMode;
@@ -151,9 +155,11 @@ function createEmptyPreviewSession(): ExplorerPreviewSession {
 function createDefaultHistorySnapshot(
   locationKey: string,
   viewMode: ExplorerViewMode,
+  browseScope: string = DEFAULT_EXPLORER_BROWSE_SCOPE,
 ): ExplorerHistorySnapshot {
   return {
     locationKey,
+    browseScope,
     viewMode,
     pageIndex: 0,
     pageSize: 10,
@@ -375,17 +381,20 @@ export function createInitialExplorerState(input: {
   readonly scopeKey: string;
   readonly rootKey: string;
   readonly initialViewMode?: ExplorerViewMode;
+  readonly initialBrowseScope?: string;
   readonly initialTreeCollapsed?: boolean;
   readonly initialTreeWidthPx?: number;
 }): ExplorerState {
   const viewMode: ExplorerViewMode = input.initialViewMode ?? 'grid';
+  const browseScope = input.initialBrowseScope?.trim() || DEFAULT_EXPLORER_BROWSE_SCOPE;
   const rootKey = input.rootKey.trim();
-  const initialSnap = createDefaultHistorySnapshot(rootKey, viewMode);
+  const initialSnap = createDefaultHistorySnapshot(rootKey, viewMode, browseScope);
 
   return {
     scopeKey: input.scopeKey,
     rootKey,
     currentLocationKey: rootKey,
+    browseScope,
     expandedKeys: [rootKey],
     selectedContentKey: null,
     viewMode,
@@ -411,6 +420,7 @@ export function ensureExplorerScopeIsolation(
     readonly scopeKey: string;
     readonly rootKey: string;
     readonly initialViewMode?: ExplorerViewMode;
+    readonly initialBrowseScope?: string;
   },
 ): ExplorerState {
   if (current.scopeKey === expected.scopeKey && current.rootKey === expected.rootKey) {
@@ -420,6 +430,7 @@ export function ensureExplorerScopeIsolation(
     scopeKey: expected.scopeKey,
     rootKey: expected.rootKey,
     initialViewMode: expected.initialViewMode ?? current.viewMode,
+    initialBrowseScope: expected.initialBrowseScope ?? DEFAULT_EXPLORER_BROWSE_SCOPE,
   });
 }
 
@@ -651,11 +662,13 @@ function patchCurrentHistoryEntry(
   index: number,
   fallbackLocationKey: string,
   fallbackViewMode: ExplorerViewMode,
+  fallbackBrowseScope: string,
   patch?: Partial<ExplorerHistorySnapshot>,
 ): ExplorerHistorySnapshot[] {
   const copy = [...entries];
   const current =
-    copy[index] ?? createDefaultHistorySnapshot(fallbackLocationKey, fallbackViewMode);
+    copy[index] ??
+    createDefaultHistorySnapshot(fallbackLocationKey, fallbackViewMode, fallbackBrowseScope);
   if (!patch) {
     copy[index] = current;
     return copy;
@@ -669,16 +682,18 @@ function patchCurrentHistoryEntry(
     ...patch,
     filterValues: nextFilters,
     locationKey: current.locationKey,
+    browseScope: patch.browseScope?.trim() || current.browseScope || fallbackBrowseScope,
   };
   return copy;
 }
 
 /**
- * 导航进入目标目录（单一事实来源）：
- * - 若目标即当前目录：无操作返回（防止左树与右侧相互循环触发或重复查询）；
- * - 记录离开前目录的视图、页码、滚动与焦点快照到访问历史，截断旧前进分支并推入新位置；
+ * 导航进入目标目录或独立搜索范围（单一事实来源）：
+ * - 若目标目录与浏览范围（browseScope）均与当前完全相同：无操作返回（防止左树与右侧相互循环触发或重复查询）；
+ * - 若在同一背景目录切换浏览范围（如从文件夹切到全局搜索，或从全局搜索点左树回同目录）：视为独立浏览位置推入历史栈；
+ * - 记录离开前位置的范围、视图、筛选、页码、滚动与焦点快照到访问历史，截断旧前进分支并推入新位置；
  * - 同步自动展开目标节点的全部祖先（即使左树当前处于收起态，重新展开时也能立即精准定位）；
- * - 切换目录时立即清空旧选中项并关闭旧预览（防串预览）。
+ * - 切换位置时立即清空旧选中项并关闭旧预览（防串预览）。
  */
 export function navigateToExplorerLocation(
   state: ExplorerState,
@@ -687,12 +702,14 @@ export function navigateToExplorerLocation(
   options?: {
     readonly currentSnapshotPatch?: Partial<ExplorerHistorySnapshot>;
     readonly nextViewMode?: ExplorerViewMode;
+    readonly nextBrowseScope?: string;
   },
 ): ExplorerState {
   if (!index.byKey.has(targetKey)) {
     return state;
   }
-  if (targetKey === state.currentLocationKey) {
+  const targetBrowseScope = options?.nextBrowseScope?.trim() || DEFAULT_EXPLORER_BROWSE_SCOPE;
+  if (targetKey === state.currentLocationKey && targetBrowseScope === state.browseScope) {
     return state;
   }
 
@@ -702,10 +719,11 @@ export function navigateToExplorerLocation(
     state.historyIndex,
     state.currentLocationKey,
     state.viewMode,
+    state.browseScope,
     options?.currentSnapshotPatch,
   );
   const truncated = patchedBefore.slice(0, state.historyIndex + 1);
-  const nextEntry = createDefaultHistorySnapshot(targetKey, nextViewMode);
+  const nextEntry = createDefaultHistorySnapshot(targetKey, nextViewMode, targetBrowseScope);
   const nextEntries = [...truncated, nextEntry];
   const nextIdx = nextEntries.length - 1;
 
@@ -716,6 +734,7 @@ export function navigateToExplorerLocation(
   return {
     ...state,
     currentLocationKey: targetKey,
+    browseScope: targetBrowseScope,
     expandedKeys: mergeExpandedKeys(state.expandedKeys, keysToExpand),
     selectedContentKey: null,
     viewMode: nextViewMode,
@@ -773,6 +792,7 @@ export function goExplorerBack(
     state.historyIndex,
     state.currentLocationKey,
     state.viewMode,
+    state.browseScope,
     options?.currentSnapshotPatch,
   );
   const nextIndex = state.historyIndex - 1;
@@ -781,6 +801,7 @@ export function goExplorerBack(
   const nextState: ExplorerState = {
     ...state,
     currentLocationKey: targetSnap.locationKey,
+    browseScope: targetSnap.browseScope || DEFAULT_EXPLORER_BROWSE_SCOPE,
     viewMode: targetSnap.viewMode,
     selectedContentKey: targetSnap.focusedItemKey,
     historyEntries: patched,
@@ -814,6 +835,7 @@ export function goExplorerForward(
     state.historyIndex,
     state.currentLocationKey,
     state.viewMode,
+    state.browseScope,
     options?.currentSnapshotPatch,
   );
   const nextIndex = state.historyIndex + 1;
@@ -822,6 +844,7 @@ export function goExplorerForward(
   const nextState: ExplorerState = {
     ...state,
     currentLocationKey: targetSnap.locationKey,
+    browseScope: targetSnap.browseScope || DEFAULT_EXPLORER_BROWSE_SCOPE,
     viewMode: targetSnap.viewMode,
     selectedContentKey: targetSnap.focusedItemKey,
     historyEntries: patched,
@@ -1144,9 +1167,13 @@ export function pruneUnauthorizedExplorerState(
     safeHistoryIdx = safeHistory.length - 1;
   }
 
+  const activeEntry = safeHistory[safeHistoryIdx];
   return {
     ...state,
     currentLocationKey: safeLocation,
+    browseScope: isCurrentAllowed
+      ? activeEntry?.browseScope || state.browseScope || DEFAULT_EXPLORER_BROWSE_SCOPE
+      : DEFAULT_EXPLORER_BROWSE_SCOPE,
     expandedKeys: safeExpanded,
     selectedContentKey: isCurrentAllowed ? state.selectedContentKey : null,
     historyEntries: safeHistory,

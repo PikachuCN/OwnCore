@@ -906,5 +906,224 @@ await test('7. 首审退修专项单测（R15-01 历史完整快照对称往返 
   );
 });
 
+await test('8. 二审退修专项单测（R15-01 全局搜索范围作为独立浏览位置：子目录/根目录进全局搜、全局内限定空间、撤权过滤降级与前进后退对称恢复）', async () => {
+  const explorer = await loadTsModule('shell/ui/resourceExplorerModel.ts');
+  const ms = await loadTsModule('modules/memory/memoryState.ts');
+
+  const nodes = [
+    { nodeKey: 'root', parentKey: null, label: '我的记忆', hasChildren: true },
+    { nodeKey: 'sp_writing', parentKey: 'root', label: '写作素材', hasChildren: false },
+    { nodeKey: 'sp_travel', parentKey: 'root', label: '出行偏好', hasChildren: false },
+    { nodeKey: 'sp_empty', parentKey: 'root', label: '空白备用', hasChildren: false },
+  ];
+  const idx = explorer.buildExplorerNodeIndex(nodes, 'root');
+  const defaultSpaceQ = {
+    queryText: '',
+    purposeFilter: '',
+    sortField: 'updatedAtUtc',
+    sortDirection: 'desc',
+    pageIndex: 0,
+    pageSize: 10,
+  };
+  const defaultMemQ = {
+    queryText: '',
+    spaceFilter: '',
+    lifecycleFilter: '',
+    onlyConfirmed: false,
+    pageIndex: 0,
+    pageSize: 10,
+    selectedMemoryId: null,
+  };
+
+  // --- 场景 1（二审复现 1）：写作素材目录 -> 切全部记忆搜“直飞” -> 左树进出行偏好 -> 后退（必须恢复全局范围而非写作素材目录）-> 前进 -> 再后退 ---
+  let st = explorer.createInitialExplorerState({
+    scopeKey: 'owner::memory',
+    rootKey: 'root',
+    initialViewMode: 'grid',
+  });
+  assert.equal(st.browseScope, 'directory');
+
+  // 进入写作素材目录
+  st = explorer.navigateToExplorerLocation(st, idx, 'sp_writing', {
+    nextViewMode: 'list',
+    nextBrowseScope: 'directory',
+    currentSnapshotPatch: ms.captureMemoryDirectorySnapshot({
+      locationKey: 'root',
+      viewScope: 'directory',
+      viewMode: 'grid',
+      scrollY: 0,
+      focusedItemKey: 'sp_writing',
+      focusedElementTestId: 'space-grid-tile-sp_writing',
+      spaceQueryState: defaultSpaceQ,
+      memoryQueryState: defaultMemQ,
+    }),
+  });
+  assert.equal(st.currentLocationKey, 'sp_writing');
+  assert.equal(st.browseScope, 'directory');
+
+  // 在写作素材背景下切至「全部记忆」（推入独立浏览位置：背景目录仍保留 sp_writing，browseScope='all_spaces'）
+  st = explorer.navigateToExplorerLocation(st, idx, st.currentLocationKey, {
+    nextViewMode: 'list',
+    nextBrowseScope: 'all_spaces',
+    currentSnapshotPatch: ms.captureMemoryDirectorySnapshot({
+      locationKey: 'sp_writing',
+      viewScope: 'directory',
+      viewMode: 'list',
+      scrollY: 40,
+      focusedItemKey: 'mem_w_1',
+      focusedElementTestId: 'memory-open-detail-mem_w_1',
+      spaceQueryState: defaultSpaceQ,
+      memoryQueryState: { ...defaultMemQ, spaceFilter: 'sp_writing', lifecycleFilter: 'long_term' },
+    }),
+  });
+  assert.equal(st.currentLocationKey, 'sp_writing', '应保留背景目录以便切回当前文件夹');
+  assert.equal(st.browseScope, 'all_spaces', '全局搜索范围必须标记独立 browseScope');
+
+  // 在全局搜索输入“直飞”（spaceFilter=''，查全部获准空间）后，点击左树进入出行偏好目录
+  st = explorer.navigateToExplorerLocation(st, idx, 'sp_travel', {
+    nextViewMode: 'list',
+    nextBrowseScope: 'directory',
+    currentSnapshotPatch: ms.captureMemoryDirectorySnapshot({
+      locationKey: st.currentLocationKey,
+      viewScope: 'all_spaces',
+      viewMode: 'list',
+      scrollY: 135,
+      focusedItemKey: 'mem_flight_3',
+      focusedElementTestId: 'memory-open-detail-mem_flight_3',
+      spaceQueryState: defaultSpaceQ,
+      memoryQueryState: {
+        queryText: '直飞',
+        spaceFilter: '',
+        lifecycleFilter: '',
+        onlyConfirmed: false,
+        pageIndex: 0,
+        pageSize: 10,
+        selectedMemoryId: 'mem_flight_3',
+      },
+    }),
+  });
+  assert.equal(st.currentLocationKey, 'sp_travel');
+  assert.equal(st.browseScope, 'directory');
+
+  // 点「后退」：必须恢复为 all_spaces 全局搜“直飞”（spaceFilter=''），绝不可变成写作素材目录内搜“直飞”！
+  const backFromTravel = explorer.goExplorerBack(st, {
+    currentSnapshotPatch: ms.captureMemoryDirectorySnapshot({
+      locationKey: 'sp_travel',
+      viewScope: 'directory',
+      viewMode: 'list',
+      scrollY: 0,
+      focusedItemKey: 'mem_t_1',
+      focusedElementTestId: null,
+      spaceQueryState: defaultSpaceQ,
+      memoryQueryState: { ...defaultMemQ, spaceFilter: 'sp_travel' },
+    }),
+  });
+  assert.equal(backFromTravel.state.browseScope, 'all_spaces');
+  assert.equal(backFromTravel.state.currentLocationKey, 'sp_writing');
+  const restoredGlobal1 = ms.restoreMemoryDirectorySnapshot(backFromTravel.restoredSnapshot);
+  assert.equal(restoredGlobal1.kind, 'global_search');
+  assert.equal(restoredGlobal1.viewScope, 'all_spaces');
+  assert.equal(restoredGlobal1.memoryQueryState.queryText, '直飞');
+  assert.equal(restoredGlobal1.memoryQueryState.spaceFilter, '', '全局搜索恢复时不得把背景目录误填为 spaceFilter');
+  assert.equal(restoredGlobal1.scrollY, 135);
+  assert.equal(restoredGlobal1.focusedElementTestId, 'memory-open-detail-mem_flight_3');
+
+  // 点「前进」回到出行偏好目录，再点「后退」仍对称回到全局搜“直飞”，再点一次「后退」回到之前的写作素材目录（长期筛选）！
+  const forwardToTravel = explorer.goExplorerForward(backFromTravel.state);
+  assert.equal(forwardToTravel.state.browseScope, 'directory');
+  assert.equal(forwardToTravel.state.currentLocationKey, 'sp_travel');
+  const backToGlobalAgain = explorer.goExplorerBack(forwardToTravel.state);
+  assert.equal(backToGlobalAgain.state.browseScope, 'all_spaces');
+  assert.equal(ms.restoreMemoryDirectorySnapshot(backToGlobalAgain.restoredSnapshot).memoryQueryState.queryText, '直飞');
+
+  const backToWritingFolder = explorer.goExplorerBack(backToGlobalAgain.state);
+  assert.equal(backToWritingFolder.state.browseScope, 'directory');
+  const restoredWritingDir = ms.restoreMemoryDirectorySnapshot(backToWritingFolder.restoredSnapshot);
+  assert.equal(restoredWritingDir.kind, 'space_folder');
+  assert.equal(restoredWritingDir.memoryQueryState.spaceFilter, 'sp_writing');
+  assert.equal(restoredWritingDir.memoryQueryState.lifecycleFilter, 'long_term');
+
+  // --- 场景 2（二审复现 2 + 全局内限定空间）：从根目录第 2 页发起全局搜索（并测试全局内限定空间、第 2 页、每页 20）-> 进目录 -> 后退 ---
+  let rootSt = explorer.createInitialExplorerState({
+    scopeKey: 'owner::memory',
+    rootKey: 'root',
+    initialViewMode: 'grid',
+  });
+  // 从根目录第 2 页切到全部记忆
+  rootSt = explorer.navigateToExplorerLocation(rootSt, idx, 'root', {
+    nextViewMode: 'list',
+    nextBrowseScope: 'all_spaces',
+    currentSnapshotPatch: ms.captureMemoryDirectorySnapshot({
+      locationKey: 'root',
+      viewScope: 'directory',
+      viewMode: 'grid',
+      scrollY: 88,
+      focusedItemKey: 'sp_empty',
+      focusedElementTestId: 'space-grid-tile-sp_empty',
+      spaceQueryState: { ...defaultSpaceQ, pageIndex: 1, pageSize: 10, purposeFilter: 'for_myself' },
+      memoryQueryState: defaultMemQ,
+    }),
+  });
+  assert.equal(rootSt.currentLocationKey, 'root');
+  assert.equal(rootSt.browseScope, 'all_spaces');
+
+  // 在全局搜索中显式限定空间 sp_travel + 关键词“航司” + 第 2 页 + 每页 20 -> 左树点击根目录 'root'（同 locationKey 不同 browseScope！）
+  rootSt = explorer.navigateToExplorerLocation(rootSt, idx, 'root', {
+    nextViewMode: 'grid',
+    nextBrowseScope: 'directory',
+    currentSnapshotPatch: ms.captureMemoryDirectorySnapshot({
+      locationKey: 'root',
+      viewScope: 'all_spaces',
+      viewMode: 'list',
+      scrollY: 210,
+      focusedItemKey: 'mem_airline_9',
+      focusedElementTestId: 'memory-open-detail-mem_airline_9',
+      spaceQueryState: defaultSpaceQ,
+      memoryQueryState: {
+        queryText: '航司',
+        spaceFilter: 'sp_travel',
+        lifecycleFilter: 'long_term',
+        onlyConfirmed: true,
+        pageIndex: 1,
+        pageSize: 20,
+        selectedMemoryId: 'mem_airline_9',
+      },
+    }),
+  });
+  assert.equal(rootSt.currentLocationKey, 'root');
+  assert.equal(rootSt.browseScope, 'directory', '从全局搜索点左树根目录必须切回目录视图而非被同 key 判成无操作');
+
+  // 点「后退」：尽管 locationKey 为 'root'，必须恢复为全局搜索结果（而非 14 空间列表）！
+  const backToRootGlobal = explorer.goExplorerBack(rootSt);
+  assert.equal(backToRootGlobal.state.browseScope, 'all_spaces');
+  const restoredRootGlobal = ms.restoreMemoryDirectorySnapshot(
+    backToRootGlobal.restoredSnapshot,
+    new Set(['sp_writing', 'sp_travel', 'sp_empty']),
+  );
+  assert.equal(restoredRootGlobal.kind, 'global_search', '从根目录发起的全局搜索后退绝不可退回 14 空间列表');
+  assert.equal(restoredRootGlobal.viewScope, 'all_spaces');
+  assert.equal(restoredRootGlobal.memoryQueryState.queryText, '航司');
+  assert.equal(restoredRootGlobal.memoryQueryState.spaceFilter, 'sp_travel', '全局列表内限定的空间筛选必须完整恢复');
+  assert.equal(restoredRootGlobal.memoryQueryState.lifecycleFilter, 'long_term');
+  assert.equal(restoredRootGlobal.memoryQueryState.onlyConfirmed, true);
+  assert.equal(restoredRootGlobal.memoryQueryState.pageIndex, 1);
+  assert.equal(restoredRootGlobal.memoryQueryState.pageSize, 20);
+  assert.equal(restoredRootGlobal.scrollY, 210);
+
+  // 若被限定的 sp_travel 已被撤权，恢复时必须安全清空未授权 spaceFilter（不扩大权限、不发越权 spaceIds）
+  const restoredAfterRevoke = ms.restoreMemoryDirectorySnapshot(
+    backToRootGlobal.restoredSnapshot,
+    new Set(['sp_writing']),
+  );
+  assert.equal(restoredAfterRevoke.memoryQueryState.spaceFilter, '', '已撤权空间不得残留在恢复后的全局空间筛选中');
+
+  // 再点一次「后退」：准确回到最初根目录第 2 页空间文件夹列表
+  const backToInitialRootFolders = explorer.goExplorerBack(backToRootGlobal.state);
+  const restoredInitialRoot = ms.restoreMemoryDirectorySnapshot(backToInitialRootFolders.restoredSnapshot);
+  assert.equal(restoredInitialRoot.kind, 'root');
+  assert.equal(restoredInitialRoot.spaceQueryState.pageIndex, 1);
+  assert.equal(restoredInitialRoot.spaceQueryState.purposeFilter, 'for_myself');
+});
+
 console.log(`\nSummary [task0015-unit]: executed=${executed}, failures=${failures}`);
 process.exitCode = failures === 0 ? 0 : 1;

@@ -604,6 +604,7 @@ export function ResourceExplorer({
     <div
       data-testid={testId}
       data-location-key={state.currentLocationKey}
+      data-browse-scope={state.browseScope}
       data-view-mode={state.viewMode}
       data-tree-collapsed={state.treeCollapsed ? 'true' : 'false'}
       data-explorer-tier={tier}
