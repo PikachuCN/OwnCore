@@ -12,8 +12,17 @@ namespace OwnCore.Memory.Storage;
 /// </summary>
 internal static class SqliteMemoryRecordMappers
 {
-    public const string SelectItemColumns =
+    public const string SelectItemColumnsV1 =
         "SELECT memory_id, space_id, memory_kind, lifecycle, subject_kind, subject_key, working_group_key, working_group_owner_principal_id, fact_key, fact_cardinality, derivation_mode, recall_enabled, lifecycle_status, invalidation_reason, expires_at_utc, created_at_utc, created_by_principal_id";
+
+    public const string SelectItemColumns =
+        SelectItemColumnsV1 + ", folder_id";
+
+    public const string SelectFolderColumns =
+        "SELECT folder_id, space_id, parent_folder_id, display_name, normalized_name, sort_order, revision, created_at_utc, updated_at_utc, created_by_principal_id";
+
+    public const string SelectFolderAuditLogColumns =
+        "SELECT audit_id, correlation_id, occurred_at_utc, actor_principal_id, space_id, action_kind, target_id, from_folder_id, to_folder_id, target_revision";
 
     public const string SelectRevisionColumns =
         "SELECT memory_id, revision, base_revision, change_kind, supersedes_revision, invalidates_revision, cancels_revision, restored_from_revision, replaces_wording_of_revision, statement, details, reason, verification_state, origin_kind, tool_evidence_ref, valid_from_raw, valid_from_precision, valid_from_bound_utc, valid_to_raw, valid_to_precision, valid_to_bound_utc, recorded_at_utc, actor_principal_id, reviewer_principal_id, server_provenance_json, client_origin_json";
@@ -149,7 +158,32 @@ internal static class SqliteMemoryRecordMappers
         InvalidationReason: r.IsDBNull(13) ? null : MemoryWireHelpers.ParseWire<ShortTermInvalidationReason>(r.GetString(13)),
         ExpiresAtUtc: r.IsDBNull(14) ? null : MemoryWireHelpers.ParseUtc(r.GetString(14)),
         CreatedAtUtc: MemoryWireHelpers.ParseUtc(r.GetString(15)),
-        CreatedByPrincipalId: r.GetString(16));
+        CreatedByPrincipalId: r.GetString(16),
+        FolderId: r.FieldCount > 17 && !r.IsDBNull(17) ? r.GetString(17) : null);
+
+    public static MemoryFolderRecord MapFolder(IDataRecord r) => new(
+        FolderId: r.GetString(0),
+        SpaceId: r.GetString(1),
+        ParentFolderId: r.IsDBNull(2) ? null : r.GetString(2),
+        DisplayName: r.GetString(3),
+        NormalizedName: r.GetString(4),
+        SortOrder: r.GetInt32(5),
+        Revision: r.GetInt64(6),
+        CreatedAtUtc: MemoryWireHelpers.ParseUtc(r.GetString(7)),
+        UpdatedAtUtc: MemoryWireHelpers.ParseUtc(r.GetString(8)),
+        CreatedByPrincipalId: r.GetString(9));
+
+    public static MemoryFolderAuditLogRecord MapFolderAuditLog(IDataRecord r) => new(
+        AuditId: r.GetString(0),
+        CorrelationId: r.GetString(1),
+        OccurredAtUtc: MemoryWireHelpers.ParseUtc(r.GetString(2)),
+        ActorPrincipalId: r.GetString(3),
+        SpaceId: r.GetString(4),
+        ActionKind: r.GetString(5),
+        TargetId: r.GetString(6),
+        FromFolderId: r.IsDBNull(7) ? null : r.GetString(7),
+        ToFolderId: r.IsDBNull(8) ? null : r.GetString(8),
+        TargetRevision: r.IsDBNull(9) ? null : r.GetInt64(9));
 
     public static MemoryRevisionRecord MapRevision(IDataRecord r) => new(
         MemoryId: r.GetString(0),

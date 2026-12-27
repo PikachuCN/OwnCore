@@ -202,6 +202,105 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
         return rows.Count > 0 ? rows[0] : null;
     }
 
+    public async Task<IReadOnlyList<MemoryFolderRecord>> ListFoldersInSpacesReadOnlyAsync(
+        IReadOnlyCollection<string>? spaceIds,
+        CancellationToken ct = default)
+    {
+        if (spaceIds is not null && spaceIds.Count == 0)
+        {
+            return Array.Empty<MemoryFolderRecord>();
+        }
+
+        if (spaceIds is null)
+        {
+            return await _sql.QueryAsync(
+                SqliteMemoryRecordMappers.SelectFolderColumns
+                + " FROM memory_folders ORDER BY space_id ASC, CASE WHEN parent_folder_id IS NULL THEN 0 ELSE 1 END ASC, sort_order ASC, display_name ASC, folder_id ASC;",
+                Array.Empty<SqlParam>(),
+                SqliteMemoryRecordMappers.MapFolder,
+                ct).ConfigureAwait(false);
+        }
+
+        var collected = new List<MemoryFolderRecord>();
+        foreach (var chunk in ChunkValues(spaceIds, SqlInChunkSize))
+        {
+            var (inClause, parameters) = SqliteMemoryRecordMappers.BuildInParams("sp", chunk);
+            var rows = await _sql.QueryAsync(
+                SqliteMemoryRecordMappers.SelectFolderColumns
+                + $" FROM memory_folders WHERE space_id IN ({inClause}) ORDER BY space_id ASC, CASE WHEN parent_folder_id IS NULL THEN 0 ELSE 1 END ASC, sort_order ASC, display_name ASC, folder_id ASC;",
+                parameters,
+                SqliteMemoryRecordMappers.MapFolder,
+                ct).ConfigureAwait(false);
+            collected.AddRange(rows);
+        }
+
+        return collected;
+    }
+
+    public async Task<MemoryFolderRecord?> GetFolderReadOnlyAsync(string folderId, CancellationToken ct = default)
+    {
+        var rows = await _sql.QueryAsync(
+            SqliteMemoryRecordMappers.SelectFolderColumns + " FROM memory_folders WHERE folder_id = @fid;",
+            new[] { new SqlParam("@fid", folderId) },
+            SqliteMemoryRecordMappers.MapFolder,
+            ct).ConfigureAwait(false);
+        return rows.Count > 0 ? rows[0] : null;
+    }
+
+    public async Task<IReadOnlyDictionary<string, int>> CountNonPurgedItemsByFolderInSpacesReadOnlyAsync(
+        IReadOnlyCollection<string> spaceIds,
+        CancellationToken ct = default)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (spaceIds.Count == 0)
+        {
+            return counts;
+        }
+
+        foreach (var chunk in ChunkValues(spaceIds, SqlInChunkSize))
+        {
+            var (inClause, parameters) = SqliteMemoryRecordMappers.BuildInParams("sp", chunk);
+            var rows = await _sql.QueryAsync(
+                $"SELECT folder_id, COUNT(*) FROM memory_items WHERE space_id IN ({inClause}) AND folder_id IS NOT NULL AND lifecycle_status != 'purged' GROUP BY folder_id;",
+                parameters,
+                r => (FolderId: r.GetString(0), Count: r.GetInt32(1)),
+                ct).ConfigureAwait(false);
+
+            foreach (var (fid, cnt) in rows)
+            {
+                counts[fid] = counts.TryGetValue(fid, out var existing) ? existing + cnt : cnt;
+            }
+        }
+
+        return counts;
+    }
+
+    public Task<IReadOnlyList<MemoryFolderAuditLogRecord>> ListFolderAuditLogsReadOnlyAsync(
+        string? spaceId,
+        int limit,
+        CancellationToken ct = default)
+    {
+        var clamped = Math.Clamp(limit, 1, 500);
+        if (string.IsNullOrWhiteSpace(spaceId))
+        {
+            return _sql.QueryAsync(
+                SqliteMemoryRecordMappers.SelectFolderAuditLogColumns + " FROM memory_folder_audit_logs ORDER BY occurred_at_utc DESC, audit_id DESC LIMIT @lim;",
+                new[] { new SqlParam("@lim", clamped) },
+                SqliteMemoryRecordMappers.MapFolderAuditLog,
+                ct);
+        }
+
+        return _sql.QueryAsync(
+            SqliteMemoryRecordMappers.SelectFolderAuditLogColumns + " FROM memory_folder_audit_logs WHERE space_id = @sid ORDER BY occurred_at_utc DESC, audit_id DESC LIMIT @lim;",
+            new[]
+            {
+                new SqlParam("@sid", spaceId.Trim()),
+                new SqlParam("@lim", clamped)
+            },
+            SqliteMemoryRecordMappers.MapFolderAuditLog,
+            ct);
+    }
+
     public Task<IReadOnlyList<SpaceGrantRecord>> ListActiveGrantsForSpaceReadOnlyAsync(string spaceId, CancellationToken ct = default) =>
         _sql.QueryAsync(
             "SELECT grant_id, space_id, principal_id, access_effect, can_read, can_propose, can_read_history, can_read_source, can_export, granted_by_principal_id, granted_at_utc, revoked_at_utc FROM space_grants WHERE space_id = @sid AND revoked_at_utc IS NULL ORDER BY principal_id ASC;",
@@ -487,16 +586,20 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
 
     public async Task RebuildAllEffectiveTimelinesAsync(CancellationToken ct = default)
     {
-        await ExecuteAtomicAsync(async (tx, token) =>
+        await _sql.ExecuteInTransactionAsync(async (session, token) =>
         {
-            var items = await tx.ListItemsInSpacesAsync(spaceIds: null, includeNonActive: true, token).ConfigureAwait(false);
-            var ids = items.Select(i => i.MemoryId).ToArray();
+            var ids = await session.QueryAsync(
+                "SELECT memory_id FROM memory_items WHERE lifecycle_status != 'purged' ORDER BY created_at_utc ASC, memory_id ASC;",
+                Array.Empty<SqlParam>(),
+                r => r.GetString(0),
+                token).ConfigureAwait(false);
+            var tx = new SqliteMemoryWriteContext(session);
             var revMap = await tx.ListRevisionsForMemoriesAsync(ids, token).ConfigureAwait(false);
-            foreach (var item in items)
+            foreach (var memoryId in ids)
             {
-                var revs = revMap.TryGetValue(item.MemoryId, out var list) ? list : Array.Empty<MemoryRevisionRecord>();
+                var revs = revMap.TryGetValue(memoryId, out var list) ? list : Array.Empty<MemoryRevisionRecord>();
                 var timeline = MemoryTimelineEngine.BuildDerivedTimelineEntries(revs);
-                await tx.ReplaceEffectiveTimelineAsync(item.MemoryId, timeline, token).ConfigureAwait(false);
+                await tx.ReplaceEffectiveTimelineAsync(memoryId, timeline, token).ConfigureAwait(false);
             }
 
             return 0;

@@ -42,6 +42,7 @@ export type RecallProjectionKind = 'conclusion_only' | 'conclusion_with_sources'
 export type PreviewScopeKind = 'identity_ceiling' | 'specific_credential';
 export type ReviewViewLevel = 'card' | 'full_effective';
 export type BatchApprovalItemStatus = 'approved' | 'rejected';
+export type MemoryFolderScopeMode = 'direct' | 'subtree';
 
 export interface ServerProvenance {
   readonly channel: string;
@@ -189,6 +190,8 @@ export interface BatchApproveProposalsResponse {
 export interface MemoryRecallRequest {
   readonly query?: string | null;
   readonly spaceIds?: readonly string[] | null;
+  readonly folderId?: string | null;
+  readonly folderScope?: MemoryFolderScopeMode | null;
   readonly lifecycle?: MemoryLifecycle | null;
   readonly workingGroup?: WorkingGroupRefDto | null;
   readonly onlyOwnerConfirmed?: boolean;
@@ -225,6 +228,7 @@ export interface MemoryRecallItemDto {
   readonly hasConfirmedFactConflict: boolean;
   readonly postHocAudit: PostHocAuditDto | null;
   readonly sources: readonly MemorySourceViewDto[];
+  readonly folderId?: string | null;
 }
 
 export interface MemoryRecallResponse {
@@ -240,6 +244,8 @@ export interface MemoryPreviewAsPrincipalRequest {
   readonly query?: string | null;
   readonly memoryId?: string | null;
   readonly spaceIds?: readonly string[] | null;
+  readonly folderId?: string | null;
+  readonly folderScope?: MemoryFolderScopeMode | null;
   readonly lifecycle?: MemoryLifecycle | null;
   readonly workingGroup?: WorkingGroupRefDto | null;
   readonly onlyOwnerConfirmed?: boolean;
@@ -357,6 +363,7 @@ export interface CanonicalMemoryItemDto {
   readonly workingGroupOwnerPrincipalId?: string | null;
   readonly expiresAtUtc?: string | null;
   readonly invalidationReason?: ShortTermInvalidationReason | null;
+  readonly folderId?: string | null;
 }
 
 export interface MemoryRevisionConflictResponse {
@@ -567,6 +574,7 @@ export interface UpsertSpaceGrantRequest {
 
 export interface OwnerCreateMemoryItemRequest {
   readonly spaceId: string;
+  readonly folderId?: string | null;
   readonly memoryKind: MemoryKind;
   readonly lifecycle: MemoryLifecycle;
   readonly subjectKind?: MemorySubjectKind;
@@ -616,6 +624,63 @@ export interface OwnerMemoryItemResponse {
   readonly replacesWordingOfRevision: number | null;
   readonly recordedAtUtc: string;
   readonly sources: readonly CreatedSourceLinkDto[];
+  readonly folderId?: string | null;
+}
+
+export interface CreateMemoryFolderRequest {
+  readonly displayName: string;
+  readonly parentFolderId?: string | null;
+  readonly sortOrder?: number;
+}
+
+export interface UpdateMemoryFolderRequest {
+  readonly expectedRevision: number;
+  readonly displayName?: string | null;
+  readonly parentFolderId?: string | null;
+  readonly targetSpaceId?: string | null;
+  readonly sortOrder?: number | null;
+}
+
+export interface MoveMemoryItemRequest {
+  readonly expectedFolderId: string | null;
+  readonly targetFolderId: string | null;
+  readonly targetSpaceId?: string | null;
+}
+
+export interface MoveMemoryItemResponse {
+  readonly memoryId: string;
+  readonly spaceId: string;
+  readonly previousFolderId: string | null;
+  readonly folderId: string | null;
+  readonly movedAtUtc: string;
+}
+
+export interface MemoryFolderViewDto {
+  readonly folderId: string;
+  readonly spaceId: string;
+  readonly parentFolderId: string | null;
+  readonly displayName: string;
+  readonly sortOrder: number;
+  readonly revision: number;
+  readonly directMemoryCount: number;
+  readonly subtreeMemoryCount: number;
+  readonly childFolderCount: number;
+  readonly associatedRecordCount: number;
+  readonly createdAtUtc: string;
+  readonly updatedAtUtc: string;
+}
+
+export interface MemorySpaceDirectorySummaryDto {
+  readonly spaceId: string;
+  readonly directMemoryCount: number;
+  readonly subtreeMemoryCount: number;
+  readonly childFolderCount: number;
+}
+
+export interface MemoryDirectoryTreeResponse {
+  readonly rootEffectiveCount: number;
+  readonly spaces: readonly MemorySpaceDirectorySummaryDto[];
+  readonly folders: readonly MemoryFolderViewDto[];
 }
 
 export interface ProposalQueueItemDto {
@@ -712,6 +777,9 @@ export interface ApiErrorPayload {
   readonly memoryId?: string;
   readonly proposalId?: string;
   readonly spaceId?: string;
+  readonly folderId?: string;
+  readonly expectedFolderId?: string;
+  readonly currentFolderId?: string;
   readonly sourceId?: string;
   readonly expectedRevision?: number;
   readonly currentRevision?: number;

@@ -207,15 +207,14 @@ export function WorkspaceTreeView({
     const isCurrent = currentLocationKey === nodeKey;
     const branchState = branchTracker?.byNodeKey[nodeKey];
 
-    const countText =
-      node.itemCount && node.itemCount.kind === 'known'
-        ? formatTrustedCountBadge(
-            node.itemCount,
-            locale,
-            labels.countUnitZh ?? '项',
-            labels.countUnitEn ?? 'items',
-          )
-        : null;
+    const hasCountBadge = node.itemCount !== undefined;
+    const countState = node.itemCount?.kind === 'known' ? 'known' : 'unknown';
+    const countDisplay =
+      node.itemCount?.kind === 'known'
+        ? String(Math.max(0, Math.floor(node.itemCount.count)))
+        : node.itemCount?.kind === 'unknown'
+          ? formatTrustedCountBadge(node.itemCount, locale)
+          : null;
 
     const fullTitle = node.disambiguationHint
       ? `${node.label}（${node.disambiguationHint}）`
@@ -297,9 +296,13 @@ export function WorkspaceTreeView({
                 {node.disambiguationHint}
               </span>
             )}
-            {countText !== null && (
-              <span className="shrink-0 text-[11px] font-normal text-oc-ink-muted">
-                {node.itemCount?.kind === 'known' ? node.itemCount.count : ''}
+            {hasCountBadge && countDisplay !== null && (
+              <span
+                data-testid={`${testIdPrefix}-count-${nodeKey}`}
+                data-count-state={countState}
+                className="shrink-0 text-[11px] font-normal text-oc-ink-muted"
+              >
+                {countDisplay}
               </span>
             )}
           </button>

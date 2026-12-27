@@ -3,6 +3,7 @@ import type {
   ExcerptShareMode,
   FactCardinality,
   HostIdentityItemDto,
+  MemoryFolderViewDto,
   MemoryKind,
   MemoryLifecycle,
   MemorySpaceViewDto,
@@ -12,11 +13,14 @@ import { buildPrincipalDisplayMap, buildSpaceDisplayMap } from '../../../shell/d
 import { useI18n } from '../../../shell/i18n';
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
 import { memoryApi } from '../memoryApi';
+import { buildOrderedSpaceFolderOptions } from '../memoryState';
 
 interface ManualEntryCardProps {
   readonly spaces: readonly MemorySpaceViewDto[];
+  readonly folders?: readonly MemoryFolderViewDto[];
   readonly identities?: readonly HostIdentityItemDto[];
   readonly defaultSpaceId?: string;
+  readonly defaultFolderId?: string | null;
   readonly modalOpen?: boolean;
   readonly onCloseModal?: () => void;
   readonly busy: boolean;
@@ -27,8 +31,10 @@ interface ManualEntryCardProps {
 
 export function ManualEntryCard({
   spaces,
+  folders = [],
   identities = [],
   defaultSpaceId = '',
+  defaultFolderId = null,
   modalOpen,
   onCloseModal,
   busy,
@@ -48,6 +54,7 @@ export function ManualEntryCard({
   );
 
   const [spaceId, setSpaceId] = useState('');
+  const [folderId, setFolderId] = useState<string>('');
   const [kind, setKind] = useState<MemoryKind>('fact');
   const [lifecycle, setLifecycle] = useState<MemoryLifecycle>('long_term');
   const [factKey, setFactKey] = useState('');
@@ -63,12 +70,30 @@ export function ManualEntryCard({
   useEffect(() => {
     if (defaultSpaceId && spaces.some((s) => s.spaceId === defaultSpaceId) && !statement.trim()) {
       setSpaceId(defaultSpaceId);
+      const validFolder =
+        defaultFolderId &&
+        folders.some((f) => f.folderId === defaultFolderId && f.spaceId === defaultSpaceId)
+          ? defaultFolderId
+          : '';
+      setFolderId(validFolder);
       return;
     }
     if (!spaceId && spaces.length > 0) {
       setSpaceId(spaces[0]?.spaceId ?? '');
+      setFolderId('');
     }
-  }, [spaces, spaceId, defaultSpaceId, statement]);
+  }, [spaces, folders, spaceId, defaultSpaceId, defaultFolderId, statement, modalOpen]);
+
+  const spaceFolderOptions = useMemo(
+    () => (spaceId ? buildOrderedSpaceFolderOptions(spaceId, folders) : []),
+    [spaceId, folders],
+  );
+
+  useEffect(() => {
+    if (folderId && !spaceFolderOptions.some((o) => o.folderId === folderId)) {
+      setFolderId('');
+    }
+  }, [folderId, spaceFolderOptions]);
 
   const isDirty = Boolean(
     statement.trim().length > 0 ||
@@ -106,6 +131,7 @@ export function ManualEntryCard({
 
       const created = await memoryApi.createItem({
         spaceId,
+        folderId: folderId.trim() ? folderId.trim() : null,
         memoryKind: kind,
         lifecycle,
         factKey: factKey.trim() || null,
@@ -172,12 +198,33 @@ export function ManualEntryCard({
               data-testid="manual-space-select"
               disabled={busy}
               value={spaceId}
-              onChange={(e) => setSpaceId(e.target.value)}
+              onChange={(e) => {
+                setSpaceId(e.target.value);
+                setFolderId('');
+              }}
               required
             >
               {spaces.map((s) => (
                 <option key={s.spaceId} value={s.spaceId}>
                   {spaceDisplayMap.get(s.spaceId)?.optionLabel ?? s.displayName}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="oc-field">
+            <span className="oc-field-label">{isZh ? '归属文件夹' : 'Folder'}</span>
+            <select
+              className="oc-input"
+              data-testid="manual-folder-select"
+              disabled={busy}
+              value={folderId}
+              onChange={(e) => setFolderId(e.target.value)}
+            >
+              <option value="">{isZh ? '空间根层（不入子文件夹）' : 'Space Root (No Subfolder)'}</option>
+              {spaceFolderOptions.map((opt) => (
+                <option key={opt.folderId} value={opt.folderId}>
+                  {`${'　'.repeat(Math.max(0, opt.depth - 1))}${opt.pathLabel}`}
                 </option>
               ))}
             </select>
@@ -319,12 +366,23 @@ export function ManualEntryCard({
           </div>
         </details>
 
-        {/* 影响范围提示 */}
+        {/* 影响范围与明确归属路径提示 */}
         {selectedSpaceObj && (
-          <div className="rounded-oc-md border border-oc-accent-border/70 bg-oc-surface-sage/55 px-3.5 py-2.5 text-xs text-oc-ink-secondary">
-            {isZh
-              ? `将直接保存为「主人已核实」记忆，归入空间「${spaceDisplayMap.get(selectedSpaceObj.spaceId)?.label ?? selectedSpaceObj.displayName}」（${t(`memory.audience.${selectedSpaceObj.sharedAudienceMode}`)}）。`
-              : `Will be saved directly as Owner-Confirmed in "${spaceDisplayMap.get(selectedSpaceObj.spaceId)?.label ?? selectedSpaceObj.displayName}".`}
+          <div
+            data-testid="manual-target-path-notice"
+            className="rounded-oc-md border border-oc-accent-border/70 bg-oc-surface-sage/55 px-3.5 py-2.5 text-xs text-oc-ink-secondary"
+          >
+            {(() => {
+              const spLabel =
+                spaceDisplayMap.get(selectedSpaceObj.spaceId)?.label ?? selectedSpaceObj.displayName;
+              const matchedFolder = spaceFolderOptions.find((o) => o.folderId === folderId);
+              const fullTargetPath = matchedFolder
+                ? `${spLabel} / ${matchedFolder.pathLabel}`
+                : `${spLabel}（${isZh ? '空间根层' : 'Space Root'}）`;
+              return isZh
+                ? `将直接保存为「主人已核实」记忆，归入位置「${fullTargetPath}」（${t(`memory.audience.${selectedSpaceObj.sharedAudienceMode}`)}）。`
+                : `Will be saved directly as Owner-Confirmed in "${fullTargetPath}".`;
+            })()}
           </div>
         )}
 

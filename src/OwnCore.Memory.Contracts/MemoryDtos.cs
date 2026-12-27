@@ -70,6 +70,21 @@ public static class MemoryContractErrorCodes
     public const string CredentialPrincipalMismatch = "CREDENTIAL_PRINCIPAL_MISMATCH";
     public const string TargetCredentialRevoked = "TARGET_CREDENTIAL_REVOKED";
     public const string TargetCredentialExpired = "TARGET_CREDENTIAL_EXPIRED";
+    public const string FolderNotFound = "FOLDER_NOT_FOUND";
+    public const string TargetFolderNotFound = "TARGET_FOLDER_NOT_FOUND";
+    public const string InvalidFolderName = "INVALID_FOLDER_NAME";
+    public const string FolderNameConflict = "FOLDER_NAME_CONFLICT";
+    public const string FolderRevisionConflict = "FOLDER_REVISION_CONFLICT";
+    public const string FolderCycleDetected = "FOLDER_CYCLE_DETECTED";
+    public const string FolderMaxDepthExceeded = "FOLDER_MAX_DEPTH_EXCEEDED";
+    public const string FolderNotEmpty = "FOLDER_NOT_EMPTY";
+    public const string RecursiveFolderDeleteForbidden = "RECURSIVE_FOLDER_DELETE_FORBIDDEN";
+    public const string CrossSpaceFolderForbidden = "CROSS_SPACE_FOLDER_FORBIDDEN";
+    public const string CrossSpaceFolderMoveForbidden = "CROSS_SPACE_FOLDER_MOVE_FORBIDDEN";
+    public const string CrossSpaceMoveForbidden = "CROSS_SPACE_MOVE_FORBIDDEN";
+    public const string CannotMoveSpaceRoot = "CANNOT_MOVE_SPACE_ROOT";
+    public const string MemoryLocationConflict = "MEMORY_LOCATION_CONFLICT";
+    public const string FolderFilterRequiresSingleSpace = "FOLDER_FILTER_REQUIRES_SINGLE_SPACE";
 }
 
 /// <summary>
@@ -341,6 +356,12 @@ public sealed record MemoryRecallRequest
     [JsonPropertyName("spaceIds")]
     public IReadOnlyList<string>? SpaceIds { get; init; }
 
+    [JsonPropertyName("folderId")]
+    public string? FolderId { get; init; }
+
+    [JsonPropertyName("folderScope")]
+    public MemoryFolderScopeMode? FolderScope { get; init; }
+
     [JsonPropertyName("lifecycle")]
     public MemoryLifecycle? Lifecycle { get; init; }
 
@@ -393,7 +414,8 @@ public sealed record MemoryRecallItemDto(
     [property: JsonPropertyName("hasPendingCompetingProposal")] bool HasPendingCompetingProposal,
     [property: JsonPropertyName("hasConfirmedFactConflict")] bool HasConfirmedFactConflict,
     [property: JsonPropertyName("postHocAudit")] PostHocAuditDto? PostHocAudit,
-    [property: JsonPropertyName("sources")] IReadOnlyList<MemorySourceViewDto> Sources);
+    [property: JsonPropertyName("sources")] IReadOnlyList<MemorySourceViewDto> Sources,
+    [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null);
 
 public sealed record MemoryRecallResponse(
     [property: JsonPropertyName("totalCount")] int TotalCount,
@@ -421,6 +443,12 @@ public sealed record MemoryPreviewAsPrincipalRequest
 
     [JsonPropertyName("spaceIds")]
     public IReadOnlyList<string>? SpaceIds { get; init; }
+
+    [JsonPropertyName("folderId")]
+    public string? FolderId { get; init; }
+
+    [JsonPropertyName("folderScope")]
+    public MemoryFolderScopeMode? FolderScope { get; init; }
 
     [JsonPropertyName("lifecycle")]
     public MemoryLifecycle? Lifecycle { get; init; }
@@ -559,7 +587,8 @@ public sealed record CanonicalMemoryItemDto(
     [property: JsonPropertyName("workingGroupKey")] string? WorkingGroupKey = null,
     [property: JsonPropertyName("workingGroupOwnerPrincipalId")] string? WorkingGroupOwnerPrincipalId = null,
     [property: JsonPropertyName("expiresAtUtc")] DateTimeOffset? ExpiresAtUtc = null,
-    [property: JsonPropertyName("invalidationReason")] ShortTermInvalidationReason? InvalidationReason = null);
+    [property: JsonPropertyName("invalidationReason")] ShortTermInvalidationReason? InvalidationReason = null,
+    [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null);
 
 public sealed record MemoryRevisionConflictResponse(
     [property: JsonPropertyName("errorCode")] string ErrorCode,
@@ -568,7 +597,10 @@ public sealed record MemoryRevisionConflictResponse(
     [property: JsonPropertyName("proposalId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProposalId = null,
     [property: JsonPropertyName("expectedRevision"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ExpectedRevision = null,
     [property: JsonPropertyName("currentRevision"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CurrentRevision = null,
-    [property: JsonPropertyName("currentStatement"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CurrentStatement = null);
+    [property: JsonPropertyName("currentStatement"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CurrentStatement = null,
+    [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null,
+    [property: JsonPropertyName("expectedFolderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExpectedFolderId = null,
+    [property: JsonPropertyName("currentFolderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CurrentFolderId = null);
 
 public sealed record MemoryContractErrorResponse(
     [property: JsonPropertyName("errorCode")] string ErrorCode,
@@ -579,4 +611,5 @@ public sealed record MemoryContractErrorResponse(
     [property: JsonPropertyName("sourceId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourceId = null,
     [property: JsonPropertyName("duplicateIdentifier"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DuplicateIdentifier = null,
     [property: JsonPropertyName("invalidIdentifier"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InvalidIdentifier = null,
-    [property: JsonPropertyName("requiredCapability"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RequiredCapability = null);
+    [property: JsonPropertyName("requiredCapability"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RequiredCapability = null,
+    [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null);

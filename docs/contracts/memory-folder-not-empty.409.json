@@ -1,0 +1,6 @@
+{
+  "errorCode": "FOLDER_NOT_EMPTY",
+  "message": "Folder 'fld_019c000000007000800000000000f101' is not empty (childFolders=1, associatedRecords=2) and cannot be deleted.",
+  "spaceId": "spc_019c000000007000800000000000a001",
+  "folderId": "fld_019c000000007000800000000000f101"
+}

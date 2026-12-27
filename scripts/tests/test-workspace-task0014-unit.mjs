@@ -426,10 +426,21 @@ await test('3. 全部记忆只读详情浮窗状态机：默认不弹出、转�
   );
 });
 
-await test('4. 开发体验默认样本规格守卫：6 非空空间×20=120 条 + 充足空空间使默认空间列表跨第 2 页，覆盖四用途、同名与长名', async () => {
+await test('4. 历史 14 空间回归夹具与新版 Mock V2 默认样本分离守卫：独立保留 14 空间跨页/同名/长名/四用途夹具，默认开箱样本采用 Mock V2', async () => {
   const seedMod = await import('../core/workspace-synthetic-demo-seed.mjs?spec-check=1');
-  assert.equal(typeof seedMod.getDemoDatasetBlueprint, 'function', '种子脚本应导出 getDemoDatasetBlueprint 供规格对账');
-  const bp = seedMod.getDemoDatasetBlueprint();
+  assert.equal(typeof seedMod.getDemoDatasetBlueprint, 'function', '种子脚本应导出 getDemoDatasetBlueprint 供默认 Mock V2 对账');
+  assert.equal(typeof seedMod.getLegacy14SpacesDatasetBlueprint, 'function', '种子脚本应独立保留 getLegacy14SpacesDatasetBlueprint 供历史 14 空间回归对账');
+
+  const v2Bp = seedMod.getDemoDatasetBlueprint();
+  assert.equal(v2Bp.datasetVersion, 'v2');
+  assert.equal(v2Bp.expectedBusinessSpaceCount, 6);
+  assert.equal(v2Bp.expectedTotalMemories, 120);
+  assert.equal(v2Bp.expectedLongTermCount, 60);
+  assert.equal(v2Bp.expectedShortTermCount, 60);
+  assert.equal(v2Bp.expectedDirectFlightCount, 10);
+  assert.equal(v2Bp.expectedDirectFlightShortTermCount, 0);
+
+  const bp = seedMod.getLegacy14SpacesDatasetBlueprint();
 
   assert.equal(bp.nonEmptySpaces.length, 6, '必须保持 6 个非空空间');
   assert.equal(bp.expectedTotalMemories, 120, '初始总记忆必须保持 120 条');

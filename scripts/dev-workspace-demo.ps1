@@ -523,7 +523,7 @@ try {
     Write-Host " 访问地址（仅本机回环） : $baseUrl/"
     Write-Host " 独立隔离目录           : $instanceRoot"
     Write-Host " 本实例随机 Owner 口令  : $ownerCredential"
-    Write-Host " 开箱样本基线           : 120 条记忆 | 14 个空间（6×20 + 8 空跨页）| 搜直飞 10 / 短期 0"
+    Write-Host " 开箱样本基线           : Mock V2：120 条记忆 | 6 业务分类 + 公共空间 0 条 + 多级子目录 | 搜直飞 10 / 短期 0"
     Write-Host " 显式确认重置命令       : powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev-workspace-demo.ps1 -Reset"
     Write-Host "========================================================================"
     Write-Host ""

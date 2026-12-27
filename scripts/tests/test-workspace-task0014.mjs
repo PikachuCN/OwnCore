@@ -957,7 +957,16 @@ if (!browserBin) {
 
     const seedOut = runCommand(
       process.execPath,
-      [seedScriptPath, '--base-url', baseUrl, '--secret-file', secretFile, '--json'],
+      [
+        seedScriptPath,
+        '--base-url',
+        baseUrl,
+        '--secret-file',
+        secretFile,
+        '--dataset',
+        'legacy-14spaces',
+        '--json',
+      ],
       { cwd: repoRoot },
     );
     assert.equal(seedOut.status, 0);
@@ -1271,8 +1280,10 @@ if (!browserBin) {
       assert.equal(spacesOpenAudit.hasGrantsModalOpen && spacesOpenAudit.hasEditModalOpen, false, '编辑与成员权限默认均按需关闭');
       assert.deepEqual(spacesOpenAudit.pageBtns, ['1', '2'], '14 个默认空间在 10 个/页下必须跨越第 1、2 页');
       assert.ok(
-        spacesOpenAudit.countBadges.every((b) => b.state === 'unknown' && b.text === '—'),
-        `未核实空间记忆数必须诚实显示 — 而非伪报 0: ${JSON.stringify(spacesOpenAudit.countBadges)}`,
+        spacesOpenAudit.countBadges.every(
+          (b) => b.state === 'known' && (b.text === '0 条' || b.text === '20 条'),
+        ),
+        `批量目录统计接口就绪后空间记忆数应准确展示 0 条 / 20 条（且零 recall 扇出）: ${JSON.stringify(spacesOpenAudit.countBadges)}`,
       );
       await browser.saveScreenshot('04-spaces-list-page1-1920x1080.png');
 
@@ -1304,7 +1315,7 @@ if (!browserBin) {
         'focus restored to the clicked space name on page 2',
       );
 
-      // 验证刚访问核实过的空空间精确显示「0 条」（known），而同页未访问空间仍显示「—」（unknown）！
+      // 验证空空间与同页其他空间通过单次批量目录统计精确显示可信数量（known：0 条 / 20 条）！
       const verifiedZeroCheck = await browser.evaluate(`((visitedId) => {
         const visited = document.querySelector('[data-testid="space-memory-count-' + visitedId + '"]');
         const others = Array.from(document.querySelectorAll('[data-testid^="space-memory-count-"]'))
@@ -1312,12 +1323,12 @@ if (!browserBin) {
         return {
           visitedState: visited?.getAttribute('data-count-state'),
           visitedText: visited?.textContent?.trim(),
-          othersAllUnknown: others.every((el) => el.getAttribute('data-count-state') === 'unknown' && el.textContent.trim() === '—'),
+          othersAllKnown: others.every((el) => el.getAttribute('data-count-state') === 'known' && (el.textContent.trim() === '0 条' || el.textContent.trim() === '20 条')),
         };
       })(${JSON.stringify(page2TargetId)})`);
       assert.equal(verifiedZeroCheck.visitedState, 'known');
       assert.equal(verifiedZeroCheck.visitedText, '0 条', '已核实的空空间应如实显示 0 条');
-      assert.equal(verifiedZeroCheck.othersAllUnknown, true, '未点入核实的其他空间仍必须保持 — 不伪报 0');
+      assert.equal(verifiedZeroCheck.othersAllKnown, true, '第 2 页其余空间经批量目录统计同样如实显示可信数量（0 条 / 20 条）');
 
       // 按用途筛选 + 搜索 + 排序核验
       await browser.setInputValue('space-purpose-filter', 'for_myself');

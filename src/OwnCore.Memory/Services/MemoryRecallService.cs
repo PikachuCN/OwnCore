@@ -87,6 +87,11 @@ internal sealed class MemoryRecallService
         var check = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(actor, operation, reqScope, authScope);
         MemorySpaceService.ThrowIfRejected(check);
 
+        var (validatedFolderId, validatedFolderScope) = ValidateFolderRecallParametersOrThrow(
+            request.SpaceIds,
+            request.FolderId,
+            request.FolderScope);
+
         var resolvedWg = MemoryRecallProjection.ResolveRecallWorkingGroupOrThrow(
             actor.Principal,
             request.WorkingGroup,
@@ -107,6 +112,8 @@ internal sealed class MemoryRecallService
             effectiveSpaceIds: decision.EffectiveSpaceIds,
             query: request.Query,
             memoryIdFilter: null,
+            folderIdFilter: validatedFolderId,
+            folderScopeMode: validatedFolderScope,
             lifecycleFilter: request.Lifecycle,
             workingGroup: resolvedWg,
             onlyOwnerConfirmed: request.OnlyOwnerConfirmed,
@@ -213,6 +220,11 @@ internal sealed class MemoryRecallService
             ownerActor, targetBounds, operation, reqScope, targetAuthScope);
         MemorySpaceService.ThrowIfRejected(check);
 
+        var (validatedFolderId, validatedFolderScope) = ValidateFolderRecallParametersOrThrow(
+            request.SpaceIds,
+            request.FolderId,
+            request.FolderScope);
+
         ResolvedWorkingGroupCoordinate? resolvedWg = null;
         if (request.WorkingGroup is not null)
         {
@@ -250,6 +262,8 @@ internal sealed class MemoryRecallService
             effectiveSpaceIds: check.EffectiveAuthorizedSpaceIds,
             query: request.Query,
             memoryIdFilter: request.MemoryId,
+            folderIdFilter: validatedFolderId,
+            folderScopeMode: validatedFolderScope,
             lifecycleFilter: request.Lifecycle,
             workingGroup: resolvedWg,
             onlyOwnerConfirmed: request.OnlyOwnerConfirmed,
@@ -289,6 +303,8 @@ internal sealed class MemoryRecallService
         ImmutableArray<SpaceId> effectiveSpaceIds,
         string? query,
         string? memoryIdFilter,
+        string? folderIdFilter,
+        MemoryFolderScopeMode? folderScopeMode,
         MemoryLifecycle? lifecycleFilter,
         ResolvedWorkingGroupCoordinate? workingGroup,
         bool onlyOwnerConfirmed,
@@ -323,6 +339,52 @@ internal sealed class MemoryRecallService
         IReadOnlyCollection<string> visibleSpaceIds = spaceScopeMode == AuthorizedSpaceScopeMode.AllOwned
             ? activeSpaces.Select(s => s.SpaceId).ToArray()
             : effectiveSpaceIds.Select(s => s.Value).Where(spaceMap.ContainsKey).ToArray();
+
+        Func<string?, bool>? directoryFilterPredicate = null;
+        if (folderScopeMode.HasValue)
+        {
+            var targetSpaceId = effectiveSpaceIds.Length == 1
+                ? effectiveSpaceIds[0].Value
+                : visibleSpaceIds.FirstOrDefault();
+
+            if (folderIdFilter is not null)
+            {
+                if (targetSpaceId is null || !visibleSpaceIds.Contains(targetSpaceId, StringComparer.Ordinal))
+                {
+                    throw new MemoryDomainException(
+                        404,
+                        MemoryContractErrorCodes.FolderNotFound,
+                        $"Folder '{folderIdFilter}' was not found in active visible space.",
+                        folderId: folderIdFilter);
+                }
+
+                var spaceFolders = await _repo.ListFoldersInSpacesReadOnlyAsync(new[] { targetSpaceId }, ct).ConfigureAwait(false);
+                if (spaceFolders.All(f => !string.Equals(f.FolderId, folderIdFilter, StringComparison.Ordinal)))
+                {
+                    throw new MemoryDomainException(
+                        404,
+                        MemoryContractErrorCodes.FolderNotFound,
+                        $"Folder '{folderIdFilter}' was not found in space '{targetSpaceId}'.",
+                        spaceId: targetSpaceId,
+                        folderId: folderIdFilter);
+                }
+
+                if (folderScopeMode.Value == MemoryFolderScopeMode.Direct)
+                {
+                    directoryFilterPredicate = itemFolderId => string.Equals(itemFolderId, folderIdFilter, StringComparison.Ordinal);
+                }
+                else
+                {
+                    var subtreeSet = MemoryFolderService.CollectSubtreeFolderIds(spaceFolders, folderIdFilter);
+                    directoryFilterPredicate = itemFolderId => itemFolderId is not null && subtreeSet.Contains(itemFolderId);
+                }
+            }
+            else if (folderScopeMode.Value == MemoryFolderScopeMode.Direct)
+            {
+                // 空间根层本层范围（folderId = null, folderScope = direct）：仅包含未挂入任何子目录的空间根记忆
+                directoryFilterPredicate = static itemFolderId => itemFolderId is null;
+            }
+        }
 
         if (visibleSpaceIds.Count == 0)
         {
@@ -466,8 +528,18 @@ internal sealed class MemoryRecallService
             }
         }
 
-        // 阶段一 Step 1c：按 (subjectKind, subjectKey, factKey) 裁决单值有效结论（先决出有效事实，再检索匹配！）
+        // 阶段一 Step 1c：按 (subjectKind, subjectKey, factKey) 裁决单值有效结论（先决出有效事实，再按目录收窄与检索匹配，杜绝被替代旧记录复活！）
         var effectiveList = MemoryRecallProjection.ResolveSingleValueSlots(visibleCandidates);
+
+        if (directoryFilterPredicate is not null)
+        {
+            effectiveList = effectiveList
+                .Where(pair => directoryFilterPredicate(pair.Candidate.Item.FolderId))
+                .ToList();
+            uncertainCandidates = uncertainCandidates
+                .Where(c => directoryFilterPredicate(c.Item.FolderId))
+                .ToList();
+        }
 
         // 仅统计当前可见空间 S_effective 内的 pending 竞争提议（零不可见空间泄露）
         var pendingByTarget = visiblePendingProposals
@@ -680,5 +752,47 @@ internal sealed class MemoryRecallService
             _lastMaterializedItemCount = materializedItems;
             _lastMaterializedRevisionCount = materializedRevisions;
         }
+    }
+
+    private static (string? FolderId, MemoryFolderScopeMode? FolderScope) ValidateFolderRecallParametersOrThrow(
+        IReadOnlyList<string>? requestedSpaceIds,
+        string? rawFolderId,
+        MemoryFolderScopeMode? folderScope)
+    {
+        if (rawFolderId is null && !folderScope.HasValue)
+        {
+            return (null, null);
+        }
+
+        if (requestedSpaceIds is not { Count: 1 })
+        {
+            throw new MemoryDomainException(
+                422,
+                MemoryContractErrorCodes.FolderFilterRequiresSingleSpace,
+                "Folder scope filtering requires specifying exactly one spaceId in spaceIds.");
+        }
+
+        if (folderScope.HasValue && !Enum.IsDefined(folderScope.Value))
+        {
+            throw new MemoryDomainException(422, "INVALID_REQUEST", "Invalid folderScope value.");
+        }
+
+        string? validatedFolderId = null;
+        if (rawFolderId is not null)
+        {
+            if (!MemoryFolderId.TryParse(rawFolderId, out var parsedFolderId))
+            {
+                throw new MemoryDomainException(
+                    422,
+                    "INVALID_IDENTIFIER",
+                    $"Invalid folderId '{rawFolderId}'.",
+                    invalidIdentifier: rawFolderId);
+            }
+
+            validatedFolderId = parsedFolderId.Value;
+        }
+
+        var resolvedScope = folderScope ?? MemoryFolderScopeMode.Subtree;
+        return (validatedFolderId, resolvedScope);
     }
 }

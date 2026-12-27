@@ -10,6 +10,7 @@
 |---|---|---|---|---|
 | `MemoryId` | `OwnCore.Memory.Contracts` | `mem_` + 32 位小写十六进制（UUIDv7） | `^mem_[0-9a-f]{32}$` | 原子记忆项稳定标识 |
 | `SpaceId` | `OwnCore.Memory.Contracts` | `spc_` + 32 位小写十六进制（UUIDv7） | `^spc_[0-9a-f]{32}$` | 记忆空间稳定标识（`owner_private` / `agent_private` / `shared`） |
+| `MemoryFolderId` | `OwnCore.Memory.Contracts` | `fld_` + 32 位小写十六进制（UUIDv7） | `^fld_[0-9a-f]{32}$` | 空间内多级记忆文件夹稳定标识（继承所属顶层空间权限，不设子目录独立授权名单） |
 | `ProposalId` | `OwnCore.Memory.Contracts` | `prop_` + 32 位小写十六进制（UUIDv7） | `^prop_[0-9a-f]{32}$` | 候选记忆提议与审核项标识 |
 | `SourceRefId` | `OwnCore.Memory.Contracts` | `src_` + 32 位小写十六进制（UUIDv7） | `^src_[0-9a-f]{32}$` | 记忆来源证据引用标识 |
 | `SpaceGrantId` | `OwnCore.Memory.Contracts` | `gnt_` + 32 位小写十六进制（UUIDv7） | `^gnt_[0-9a-f]{32}$` | 空间细粒度授权记录标识 |
@@ -53,6 +54,10 @@
 | [memory-recall-reject-duplicate-space.422.json](memory-recall-reject-duplicate-space.422.json) | 显式 `spaceIds` 含重复空间标识统一拒绝响应（`422 Unprocessable Entity` / `DUPLICATE_IDENTIFIER`，严禁静默去重） |
 | [memory-recall-reject-space-access-denied.403.json](memory-recall-reject-space-access-denied.403.json) | 显式空间范围含未授权/不存在空间整次拒绝响应（`403 Forbidden` / `SPACE_ACCESS_DENIED`，防枚举零部分返回） |
 | [memory-cross-space-reject-source-denied.403.json](memory-cross-space-reject-source-denied.403.json) | 无源空间读源权或来源处于 `owner_only` 锁闭时跨空间引用入口拦截响应（`403 Forbidden` / `SOURCE_ACCESS_DENIED`，目标待审队列零写入） |
+| [memory-recall-folder-subtree-request.valid.json](memory-recall-folder-subtree-request.valid.json) | 单空间内指定目录子树范围召回请求（`folderId: "fld_..."` + `folderScope: "subtree"`，先完成同键与时效裁决再按目录收窄） |
+| [memory-folder-not-empty.409.json](memory-folder-not-empty.409.json) | 非空文件夹删除拒绝响应（`409 Conflict` / `FOLDER_NOT_EMPTY`，仅允许删除已确认空目录，禁止递归级联删除） |
+| [memory-folder-revision-conflict.409.json](memory-folder-revision-conflict.409.json) | 文件夹并发改名/移动乐观并发冲突响应（`409 Conflict` / `FOLDER_REVISION_CONFLICT`，返回服务端当前修订号与父目录提示刷新） |
+| [memory-item-canonical.v2.json](memory-item-canonical.v2.json) | 引擎无关 Canonical JSON v2 规范导出样例（携带可选归属目录 `folderId`，无目录记忆保持兼容省略） |
 
 ## 4. 旧 9 份样例处置追溯表
 

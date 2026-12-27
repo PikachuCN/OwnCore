@@ -89,6 +89,49 @@ public readonly record struct SpaceId
 }
 
 /// <summary>
+/// 记忆空间内多级分类文件夹稳定标识（fld_ + 32 位小写十六进制）。仅为分类定位符号，绝非授权凭证，权限恒随所属顶层 SpaceId。
+/// </summary>
+public readonly record struct MemoryFolderId
+{
+    public const string Prefix = "fld_";
+
+    public string Value { get; }
+
+    public bool IsValid => IdentifierFormat.IsValidPrefixedHex(Value, Prefix);
+
+    public MemoryFolderId(string value)
+    {
+        if (!IdentifierFormat.IsValidPrefixedHex(value, Prefix))
+        {
+            throw new ArgumentException(
+                $"MemoryFolderId must match '^{Prefix}[0-9a-f]{{32}}$'. Invalid value: '{value}'.",
+                nameof(value));
+        }
+
+        Value = value;
+    }
+
+    public static bool TryParse(string? value, out MemoryFolderId folderId)
+    {
+        if (IdentifierFormat.IsValidPrefixedHex(value, Prefix))
+        {
+            folderId = new MemoryFolderId(value!);
+            return true;
+        }
+
+        folderId = default;
+        return false;
+    }
+
+    public static MemoryFolderId NewId() => new(IdentifierFormat.NewPrefixedVersion7Value(Prefix));
+
+    public ResourceId ToResourceId() =>
+        IsValid ? new ResourceId(Value) : throw new InvalidOperationException("Cannot convert default MemoryFolderId.");
+
+    public override string ToString() => Value ?? string.Empty;
+}
+
+/// <summary>
 /// 记忆候选提议稳定标识（prop_ + 32 位小写十六进制）。仅为定位符号，绝非授权凭证。
 /// </summary>
 public readonly record struct ProposalId

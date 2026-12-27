@@ -7,7 +7,7 @@ using OwnCore.Memory.Domain;
 namespace OwnCore.Memory.Storage;
 
 /// <summary>
-/// Canonical JSON v1 干净空库导入器（拒绝非空库、严格重建派生表 memory_effective_timeline）。
+/// Canonical JSON v1/v2 干净空库导入器（拒绝非空库、严格按拓扑序恢复多级文件夹并重建派生表 memory_effective_timeline）。
 /// </summary>
 internal static class MemoryCleanStoreImporter
 {
@@ -40,13 +40,13 @@ internal static class MemoryCleanStoreImporter
                 throw new InvalidOperationException("Refusing to import OwnCore.Memory canonical JSON into a non-empty memory store.");
             }
 
-            await ImportSpacesAndItemsAsync(session, doc, token).ConfigureAwait(false);
+            await ImportSpacesFoldersAndItemsAsync(session, doc, token).ConfigureAwait(false);
             await ImportProposalsAndAuditAsync(session, doc, token).ConfigureAwait(false);
             return 0;
         }, ct).ConfigureAwait(false);
     }
 
-    private static async Task ImportSpacesAndItemsAsync(ISqlTransactionSession session, CanonicalMemoryExportDocument doc, CancellationToken token)
+    private static async Task ImportSpacesFoldersAndItemsAsync(ISqlTransactionSession session, CanonicalMemoryExportDocument doc, CancellationToken token)
     {
         foreach (var s in doc.Spaces)
         {
@@ -92,11 +92,36 @@ internal static class MemoryCleanStoreImporter
                 }, token).ConfigureAwait(false);
         }
 
+        if (doc.Folders is { Count: > 0 })
+        {
+            var orderedFolders = MemoryExportSchema.OrderFoldersTopologically(doc.Folders);
+            foreach (var f in orderedFolders)
+            {
+                await session.ExecuteNonQueryAsync("""
+                    INSERT INTO memory_folders (folder_id, space_id, parent_folder_id, display_name, normalized_name, sort_order, revision, created_at_utc, updated_at_utc, created_by_principal_id)
+                    VALUES (@fid, @sid, @pid, @name, @norm, @ord, @rev, @cat, @uat, @cby);
+                    """,
+                    new[]
+                    {
+                        new SqlParam("@fid", f.FolderId),
+                        new SqlParam("@sid", f.SpaceId),
+                        new SqlParam("@pid", f.ParentFolderId),
+                        new SqlParam("@name", f.DisplayName),
+                        new SqlParam("@norm", f.NormalizedName),
+                        new SqlParam("@ord", f.SortOrder),
+                        new SqlParam("@rev", f.Revision),
+                        new SqlParam("@cat", f.CreatedAtUtc),
+                        new SqlParam("@uat", f.UpdatedAtUtc),
+                        new SqlParam("@cby", f.CreatedByPrincipalId)
+                    }, token).ConfigureAwait(false);
+            }
+        }
+
         foreach (var m in doc.MemoryItems)
         {
             await session.ExecuteNonQueryAsync("""
-                INSERT INTO memory_items (memory_id, space_id, memory_kind, lifecycle, subject_kind, subject_key, working_group_key, working_group_owner_principal_id, fact_key, fact_cardinality, derivation_mode, recall_enabled, lifecycle_status, invalidation_reason, expires_at_utc, created_at_utc, created_by_principal_id)
-                VALUES (@mid, @sid, @mk, @lc, @sk, @skey, @wgk, @wgo, @fk, @fc, @dm, @re, @ls, @ir, @exp, @cat, @cby);
+                INSERT INTO memory_items (memory_id, space_id, memory_kind, lifecycle, subject_kind, subject_key, working_group_key, working_group_owner_principal_id, fact_key, fact_cardinality, derivation_mode, recall_enabled, lifecycle_status, invalidation_reason, expires_at_utc, created_at_utc, created_by_principal_id, folder_id)
+                VALUES (@mid, @sid, @mk, @lc, @sk, @skey, @wgk, @wgo, @fk, @fc, @dm, @re, @ls, @ir, @exp, @cat, @cby, @fid);
                 """,
                 new[]
                 {
@@ -106,7 +131,8 @@ internal static class MemoryCleanStoreImporter
                     new SqlParam("@fk", m.FactKey), new SqlParam("@fc", m.FactCardinality), new SqlParam("@dm", m.DerivationMode),
                     new SqlParam("@re", m.RecallEnabled ? 1 : 0), new SqlParam("@ls", m.LifecycleStatus),
                     new SqlParam("@ir", m.InvalidationReason), new SqlParam("@exp", m.ExpiresAtUtc),
-                    new SqlParam("@cat", m.CreatedAtUtc), new SqlParam("@cby", m.CreatedByPrincipalId)
+                    new SqlParam("@cat", m.CreatedAtUtc), new SqlParam("@cby", m.CreatedByPrincipalId),
+                    new SqlParam("@fid", m.FolderId)
                 }, token).ConfigureAwait(false);
         }
 
@@ -277,6 +303,30 @@ internal static class MemoryCleanStoreImporter
                     new SqlParam("@sid", rl.SpaceId), new SqlParam("@mid", rl.MemoryId), new SqlParam("@rev", rl.Revision),
                     new SqlParam("@proj", rl.ProjectionKind), new SqlParam("@outc", rl.DeliveryOutcome), new SqlParam("@tr", rl.TraceabilityLevel)
                 }, token).ConfigureAwait(false);
+        }
+
+        if (doc.FolderAuditLogs is { Count: > 0 })
+        {
+            foreach (var al in doc.FolderAuditLogs)
+            {
+                await session.ExecuteNonQueryAsync("""
+                    INSERT INTO memory_folder_audit_logs (audit_id, correlation_id, occurred_at_utc, actor_principal_id, space_id, action_kind, target_id, from_folder_id, to_folder_id, target_revision)
+                    VALUES (@aid, @cid, @at, @act, @sid, @kind, @tid, @from, @to, @rev);
+                    """,
+                    new[]
+                    {
+                        new SqlParam("@aid", al.AuditId),
+                        new SqlParam("@cid", al.CorrelationId),
+                        new SqlParam("@at", al.OccurredAtUtc),
+                        new SqlParam("@act", al.ActorPrincipalId),
+                        new SqlParam("@sid", al.SpaceId),
+                        new SqlParam("@kind", al.ActionKind),
+                        new SqlParam("@tid", al.TargetId),
+                        new SqlParam("@from", al.FromFolderId),
+                        new SqlParam("@to", al.ToFolderId),
+                        new SqlParam("@rev", al.TargetRevision)
+                    }, token).ConfigureAwait(false);
+            }
         }
     }
 }

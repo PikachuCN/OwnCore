@@ -106,4 +106,95 @@ public static class SqliteMigrationRunner
         maxCmd.CommandText = "SELECT COALESCE(MAX(version), 0) FROM __owncore_migrations;";
         return Convert.ToInt32(await maxCmd.ExecuteScalarAsync(ct).ConfigureAwait(false));
     }
+
+    public static async Task<ModuleDatabaseMigrationInspection> InspectDatabaseMigrationStateAsync(
+        string databaseFilePath,
+        CancellationToken ct = default)
+    {
+        var fullPath = Path.GetFullPath(databaseFilePath);
+        if (!File.Exists(fullPath))
+        {
+            return new ModuleDatabaseMigrationInspection(
+                DatabaseFileExists: false,
+                HasMigrationsTable: false,
+                HasUserTables: false,
+                HighestAppliedVersion: 0);
+        }
+
+        if (new FileInfo(fullPath).Length == 0)
+        {
+            return new ModuleDatabaseMigrationInspection(
+                DatabaseFileExists: true,
+                HasMigrationsTable: false,
+                HasUserTables: false,
+                HighestAppliedVersion: 0);
+        }
+
+        var walSidecar = fullPath + "-wal";
+        var hasUncheckpointedWal = File.Exists(walSidecar) && new FileInfo(walSidecar).Length > 0;
+        string? stagingDir = null;
+        var inspectPath = fullPath;
+
+        if (hasUncheckpointedWal)
+        {
+            stagingDir = Path.Combine(Path.GetTempPath(), $"owncore-mig-inspect-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(stagingDir);
+            inspectPath = Path.Combine(stagingDir, Path.GetFileName(fullPath));
+            File.Copy(fullPath, inspectPath, overwrite: true);
+            File.Copy(walSidecar, inspectPath + "-wal", overwrite: true);
+            var shmSidecar = fullPath + "-shm";
+            if (File.Exists(shmSidecar))
+            {
+                File.Copy(shmSidecar, inspectPath + "-shm", overwrite: true);
+            }
+        }
+
+        try
+        {
+            var connStr = new SqliteConnectionStringBuilder
+            {
+                DataSource = inspectPath,
+                Mode = hasUncheckpointedWal ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadOnly,
+                Pooling = false
+            }.ToString();
+
+            await using var conn = new SqliteConnection(connStr);
+            await conn.OpenAsync(ct).ConfigureAwait(false);
+
+            await using var checkMigCmd = conn.CreateCommand();
+            checkMigCmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='__owncore_migrations';";
+            var hasMigrationsTable = Convert.ToInt64(await checkMigCmd.ExecuteScalarAsync(ct).ConfigureAwait(false)) > 0;
+
+            await using var checkUserCmd = conn.CreateCommand();
+            checkUserCmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> '__owncore_migrations';";
+            var hasUserTables = Convert.ToInt64(await checkUserCmd.ExecuteScalarAsync(ct).ConfigureAwait(false)) > 0;
+
+            var highestVersion = 0;
+            if (hasMigrationsTable)
+            {
+                await using var maxCmd = conn.CreateCommand();
+                maxCmd.CommandText = "SELECT COALESCE(MAX(version), 0) FROM __owncore_migrations;";
+                highestVersion = Convert.ToInt32(await maxCmd.ExecuteScalarAsync(ct).ConfigureAwait(false));
+            }
+
+            return new ModuleDatabaseMigrationInspection(
+                DatabaseFileExists: true,
+                HasMigrationsTable: hasMigrationsTable,
+                HasUserTables: hasUserTables,
+                HighestAppliedVersion: highestVersion);
+        }
+        finally
+        {
+            if (stagingDir is not null && Directory.Exists(stagingDir))
+            {
+                try { Directory.Delete(stagingDir, recursive: true); } catch { /* ignore */ }
+            }
+        }
+    }
 }
+
+public sealed record ModuleDatabaseMigrationInspection(
+    bool DatabaseFileExists,
+    bool HasMigrationsTable,
+    bool HasUserTables,
+    int HighestAppliedVersion);

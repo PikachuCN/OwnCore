@@ -798,7 +798,16 @@ if (!browserBin) {
     // 真实 HTTP 灌入 120 条标准合成演示数据并核对 JSON 摘要
     const seedRes = runCommand(
       process.execPath,
-      [seedScriptPath, '--base-url', baseUrl, '--secret-file', secretFile, '--json'],
+      [
+        seedScriptPath,
+        '--base-url',
+        baseUrl,
+        '--secret-file',
+        secretFile,
+        '--dataset',
+        'legacy-14spaces',
+        '--json',
+      ],
       { cwd: repoRoot },
     );
     assert.equal(seedRes.status, 0);

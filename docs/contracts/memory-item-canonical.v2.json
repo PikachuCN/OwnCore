@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 2,
+  "memoryId": "mem_019c0000000070008000000000000302",
+  "spaceId": "spc_019c000000007000800000000000a001",
+  "folderId": "fld_019c000000007000800000000000f101",
+  "memoryKind": "decision",
+  "lifecycle": "long_term",
+  "subjectKind": "project",
+  "subjectKey": "beacon",
+  "workingGroupKey": null,
+  "workingGroupOwnerPrincipalId": null,
+  "expiresAtUtc": null,
+  "invalidationReason": null,
+  "factKey": "beacon.explorer.hierarchy_scope",
+  "factCardinality": "single",
+  "recallEnabled": true,
+  "lifecycleStatus": "active",
+  "createdAtUtc": "2026-12-27T09:00:00Z",
+  "createdByPrincipalId": "owner:primary",
+  "revisions": [
+    {
+      "revision": 1,
+      "baseRevision": null,
+      "changeKind": "initial",
+      "supersedesRevision": null,
+      "invalidatesRevision": null,
+      "cancelsRevision": null,
+      "restoredFromRevision": null,
+      "statement": "灯塔项目的目录节点只表达组织结构并继承顶层空间权限，不单独开设子级访问名单。",
+      "details": "多级目录契约（MEM-15）合成样例。",
+      "reason": null,
+      "verificationState": "owner_confirmed",
+      "originKind": "owner_statement",
+      "validFrom": {
+        "raw": "2026-12-27",
+        "precision": "date"
+      },
+      "validTo": null,
+      "recordedAtUtc": "2026-12-27T09:00:00Z",
+      "actorPrincipalId": "owner:primary",
+      "reviewerPrincipalId": "owner:primary",
+      "serverProvenance": {
+        "channel": "http-web",
+        "authScheme": "OwnCoreCookie",
+        "correlationId": "corr_44444444555546668777888888888891"
+      },
+      "clientOrigin": null,
+      "replacesWordingOfRevision": null
+    }
+  ]
+}

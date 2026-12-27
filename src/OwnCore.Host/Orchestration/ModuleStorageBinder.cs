@@ -1,5 +1,7 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using OwnCore.Host.Configuration;
+using OwnCore.Host.Logging;
 using OwnCore.Hosting.Modules;
 using OwnCore.Hosting.Storage;
 using OwnCore.Storage.Sqlite;
@@ -8,7 +10,9 @@ namespace OwnCore.Host.Orchestration;
 
 internal sealed record ModuleMigrationStep(
     string ModuleId,
-    Func<IServiceProvider, CancellationToken, Task> ApplyAsync);
+    string DatabasePath,
+    Func<IReadOnlyList<IModuleMigration>> ResolveMigrations,
+    Func<IServiceProvider, IReadOnlyList<IModuleMigration>, CancellationToken, Task> ApplyAsync);
 
 /// <summary>
 /// 组合根模块存储绑定与启动期迁移编排器：
@@ -116,13 +120,14 @@ internal static class ModuleStorageBinder
         {
             migrationSteps.Add(new ModuleMigrationStep(
                 expectedModuleId,
-                async (serviceProvider, ct) =>
+                databasePath,
+                () => migrationModule.GetMigrations()
+                    ?? throw new InvalidOperationException(
+                        $"Enabled module '{expectedModuleId}' returned null from GetMigrations()."),
+                async (serviceProvider, resolvedMigrations, ct) =>
                 {
                     var executor = serviceProvider.GetRequiredService<IModuleSqlExecutor<TModuleMarker>>();
-                    var migrations = migrationModule.GetMigrations()
-                        ?? throw new InvalidOperationException(
-                            $"Enabled module '{expectedModuleId}' returned null from GetMigrations().");
-                    await SqliteMigrationRunner.ApplyMigrationsAsync(executor, migrations, ct).ConfigureAwait(false);
+                    await SqliteMigrationRunner.ApplyMigrationsAsync(executor, resolvedMigrations, ct).ConfigureAwait(false);
                 }));
         }
     }
@@ -130,10 +135,13 @@ internal static class ModuleStorageBinder
 
 /// <summary>
 /// 利用 IHostedLifecycleService.StartingAsync 在 Kestrel 开始监听提供业务 HTTP 服务之前，
-/// 按拓扑序执行所有已启用模块的物理表结构迁移；任一迁移失败即中止宿主启动，确保绝不对外提供半初始化业务。
+/// 先校验既有模块库迁移状态（阻断损坏库与高版本降级启动），在存在旧版待升级模块库时强制执行升级前一致性备份（失败即阻断升级保持旧库未动），
+/// 随后按拓扑序执行所有已启用模块的物理表结构迁移；任一迁移失败即回滚事务并中止宿主启动，确保绝不对外提供半初始化业务。
 /// </summary>
 internal sealed class ModuleStorageMigrationHostedService : IHostedLifecycleService
 {
+    public const string PreUpgradeSubdirectoryName = "pre-upgrade";
+
     private readonly IServiceProvider _serviceProvider;
     private readonly IReadOnlyList<ModuleMigrationStep> _steps;
 
@@ -147,10 +155,138 @@ internal sealed class ModuleStorageMigrationHostedService : IHostedLifecycleServ
 
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
+        var resolvedSteps = new List<(ModuleMigrationStep Step, IReadOnlyList<IModuleMigration> Migrations)>(_steps.Count);
+        var upgradingModules = new List<string>();
+
         foreach (var step in _steps)
         {
-            await step.ApplyAsync(_serviceProvider, cancellationToken).ConfigureAwait(false);
+            var migrations = step.ResolveMigrations();
+            resolvedSteps.Add((step, migrations));
+            var targetMaxVersion = migrations.Count == 0
+                ? 0
+                : migrations.Max(m => m.Version.Value);
+
+            var inspection = await SqliteMigrationRunner
+                .InspectDatabaseMigrationStateAsync(step.DatabasePath, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!inspection.DatabaseFileExists || (!inspection.HasMigrationsTable && !inspection.HasUserTables))
+            {
+                continue;
+            }
+
+            if (!inspection.HasMigrationsTable || inspection.HighestAppliedVersion <= 0)
+            {
+                throw new InvalidOperationException(
+                    $"[MODULE_SCHEMA_CORRUPT] Enabled module '{step.ModuleId}' database exists with user tables but lacks valid '__owncore_migrations' metadata.");
+            }
+
+            if (inspection.HighestAppliedVersion > targetMaxVersion)
+            {
+                throw new InvalidOperationException(
+                    $"[MODULE_SCHEMA_DOWNGRADE_FORBIDDEN] Refusing to start module '{step.ModuleId}' (target schema v{targetMaxVersion}) against newer database schema v{inspection.HighestAppliedVersion}. Restore a matching pre-upgrade backup into a clean empty directory instead of downgrading in place.");
+            }
+
+            if (inspection.HighestAppliedVersion < targetMaxVersion)
+            {
+                upgradingModules.Add($"{step.ModuleId}:v{inspection.HighestAppliedVersion}->v{targetMaxVersion}");
+            }
         }
+
+        if (upgradingModules.Count > 0)
+        {
+            await ExecuteMandatoryPreUpgradeBackupOrThrowAsync(upgradingModules, cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var (step, migrations) in resolvedSteps)
+        {
+            await step.ApplyAsync(_serviceProvider, migrations, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ExecuteMandatoryPreUpgradeBackupOrThrowAsync(
+        IReadOnlyList<string> upgradingModules,
+        CancellationToken ct)
+    {
+        var options = _serviceProvider.GetRequiredService<OwnCoreOptions>();
+        var modulePlan = _serviceProvider.GetRequiredService<ModuleBootstrapPlan>();
+        var migrationPkgSvc = _serviceProvider.GetRequiredService<HostMigrationPackageService>();
+        var registeredExporters = _serviceProvider.GetRequiredService<IReadOnlyDictionary<string, IModuleExportParticipant>>();
+        var auditLogger = _serviceProvider.GetService<OwnCoreAuditLogger>();
+
+        var preUpgradeRoot = Path.Combine(Path.GetFullPath(options.BackupDirectory), PreUpgradeSubdirectoryName);
+        var drainTimeout = TimeSpan.FromSeconds(options.Backup.WriteDrainTimeoutSeconds);
+
+        var canRunFullConsistentExport = AllExistingModuleDatabasesHaveExporters(
+            options.DataDirectory,
+            modulePlan,
+            registeredExporters);
+
+        var summary = string.Join(",", upgradingModules);
+        auditLogger?.Record("migration.pre_upgrade.backup", "started", "System", "Internal", $"modules={summary}");
+
+        try
+        {
+            string packageDir;
+            if (canRunFullConsistentExport)
+            {
+                (_, packageDir) = await migrationPkgSvc.CreateMigrationPackageAsync(
+                    options,
+                    modulePlan,
+                    registeredExporters,
+                    preUpgradeRoot,
+                    drainTimeout,
+                    preferOfflineMaintenanceSnapshots: true,
+                    ct: ct).ConfigureAwait(false);
+            }
+            else
+            {
+                (_, packageDir) = await migrationPkgSvc.CreateSnapshotOnlyPackageAsync(
+                    options,
+                    modulePlan,
+                    preUpgradeRoot,
+                    drainTimeout,
+                    preferOfflineMaintenanceSnapshots: true,
+                    ct: ct).ConfigureAwait(false);
+            }
+
+            auditLogger?.Record("migration.pre_upgrade.backup", "succeeded", "System", "Internal", $"modules={summary}; dir={Path.GetFileName(packageDir)}");
+        }
+        catch (Exception ex)
+        {
+            auditLogger?.Record("migration.pre_upgrade.backup", "failed", "System", "Internal", $"modules={summary}; error={ex.GetType().Name}");
+            throw new InvalidOperationException(
+                $"[PRE_UPGRADE_BACKUP_FAILED] Mandatory pre-upgrade backup failed for ({summary}) under '{preUpgradeRoot}'; database schema migration was blocked Fail-Closed without modifying existing module databases.",
+                ex);
+        }
+    }
+
+    private static bool AllExistingModuleDatabasesHaveExporters(
+        string dataDirectory,
+        ModuleBootstrapPlan modulePlan,
+        IReadOnlyDictionary<string, IModuleExportParticipant> registeredExporters)
+    {
+        foreach (var enabled in modulePlan.EnabledModulesInOrder)
+        {
+            var modId = enabled.Descriptor.ModuleId;
+            var dbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDirectory, modId);
+            if (File.Exists(dbPath) && !registeredExporters.ContainsKey(modId) && enabled is not IMaintenanceExportModule)
+            {
+                return false;
+            }
+        }
+
+        foreach (var disabled in modulePlan.DisabledModules)
+        {
+            var modId = disabled.Descriptor.ModuleId;
+            var dbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDirectory, modId);
+            if (File.Exists(dbPath) && !registeredExporters.ContainsKey(modId) && disabled is not IMaintenanceExportModule)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;

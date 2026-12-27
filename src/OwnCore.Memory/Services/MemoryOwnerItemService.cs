@@ -42,6 +42,22 @@ internal sealed class MemoryOwnerItemService
             throw new MemoryDomainException(403, "SPACE_ACCESS_DENIED", "Owner Host scope denies access to this space.", spaceId: spaceId.Value);
         }
 
+        string? targetFolderId = null;
+        if (request.FolderId is not null)
+        {
+            if (!MemoryFolderId.TryParse(request.FolderId, out var parsedFolderId))
+            {
+                throw new MemoryDomainException(
+                    422,
+                    "INVALID_IDENTIFIER",
+                    $"Invalid folderId '{request.FolderId}'.",
+                    spaceId: spaceId.Value,
+                    invalidIdentifier: request.FolderId);
+            }
+
+            targetFolderId = parsedFolderId.Value;
+        }
+
         MemoryWriteValidationHelpers.ValidateBasicCreateFields(request.MemoryKind, request.Lifecycle, request.SubjectKind, request.FactCardinality, request.Statement, request.OriginKind);
         var resolvedWg = MemoryWriteValidationHelpers.ValidateAndResolveWorkingGroup(actor, spaceId, request.Lifecycle, request.WorkingGroup);
         var tz = FuzzyTimeResolver.ResolveTimeZone(await _timezoneProvider.GetCalendarTimezoneAsync(ct).ConfigureAwait(false));
@@ -81,6 +97,35 @@ internal sealed class MemoryOwnerItemService
                 throw new MemoryDomainException(409, "SPACE_ARCHIVED", $"Space '{spaceId}' is archived.", spaceId: spaceId.Value);
             }
 
+            if (targetFolderId is not null)
+            {
+                var folder = await tx.GetFolderAsync(targetFolderId, token).ConfigureAwait(false);
+                if (folder is null)
+                {
+                    throw new MemoryDomainException(
+                        404,
+                        MemoryContractErrorCodes.TargetFolderNotFound,
+                        $"Target folder '{targetFolderId}' was not found.",
+                        spaceId: spaceId.Value,
+                        folderId: targetFolderId);
+                }
+
+                if (!string.Equals(folder.SpaceId, spaceId.Value, StringComparison.Ordinal))
+                {
+                    if (!actor.AllowsResource(folder.SpaceId))
+                    {
+                        throw new MemoryDomainException(403, "SPACE_ACCESS_DENIED", "Access to target space is denied.");
+                    }
+
+                    throw new MemoryDomainException(
+                        422,
+                        MemoryContractErrorCodes.CrossSpaceMoveForbidden,
+                        "Target folder belongs to another memory space.",
+                        spaceId: spaceId.Value,
+                        folderId: targetFolderId);
+                }
+            }
+
             if (resolvedWg is not null)
             {
                 var closure = await tx.GetWorkingGroupClosureAsync(resolvedWg.SpaceId.Value, resolvedWg.OwnerPrincipalId, resolvedWg.WorkingGroupKey, token).ConfigureAwait(false);
@@ -112,7 +157,8 @@ internal sealed class MemoryOwnerItemService
                 InvalidationReason: null,
                 ExpiresAtUtc: request.ExpiresAtUtc?.ToUniversalTime(),
                 CreatedAtUtc: nowUtc,
-                CreatedByPrincipalId: actor.Principal.PrincipalId);
+                CreatedByPrincipalId: actor.Principal.PrincipalId,
+                FolderId: targetFolderId);
 
             var rev = new MemoryRevisionRecord(
                 MemoryId: memoryId.Value,
@@ -172,7 +218,7 @@ internal sealed class MemoryOwnerItemService
 
             return new OwnerMemoryItemResponse(
                 memoryId.Value, spaceId.Value, 1, RevisionChangeKind.Initial, VerificationState.OwnerConfirmed,
-                null, null, null, nowUtc, createdLinks);
+                null, null, null, nowUtc, createdLinks, targetFolderId);
         }, ct).ConfigureAwait(false);
     }
 
@@ -346,7 +392,7 @@ internal sealed class MemoryOwnerItemService
 
             return new OwnerMemoryItemResponse(
                 memoryId.Value, item.SpaceId, nextRevNo, request.ChangeKind, VerificationState.OwnerConfirmed,
-                supersedes, invalidates, replacesWording, nowUtc, Array.Empty<CreatedSourceLinkDto>());
+                supersedes, invalidates, replacesWording, nowUtc, Array.Empty<CreatedSourceLinkDto>(), item.FolderId);
         }, ct).ConfigureAwait(false);
     }
 }

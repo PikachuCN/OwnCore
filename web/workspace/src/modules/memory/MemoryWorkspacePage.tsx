@@ -2,12 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiClient, OwnCoreApiError } from '../../shell/apiClient';
 import type {
   HostIdentityItemDto,
+  MemoryDirectoryTreeResponse,
+  MemoryFolderViewDto,
   MemorySpaceViewDto,
   OwnerMemoryItemResponse,
 } from '../../shell/contracts';
 import {
   buildPrincipalDisplayMap,
   buildSpaceDisplayMap,
+  formatSpaceReference,
 } from '../../shell/displayLabels';
 import { useHashRoute } from '../../shell/hashRouter';
 import { useI18n } from '../../shell/i18n';
@@ -36,12 +39,19 @@ import {
 } from '../../shell/ui/resourceExplorerModel';
 import { ManualEntryCard } from './components/ManualEntryCard';
 import { MemoryFixtureSandboxModal } from './components/MemoryFixtureSandboxModal';
+import {
+  CreateMemoryFolderModal,
+  DeleteEmptyFolderModal,
+  MoveMemoryFolderModal,
+  RenameMemoryFolderModal,
+} from './components/MemoryFolderModals';
 import { PendingReviewModal } from './components/PendingReviewModal';
 import { CurrentMemoriesTab } from './CurrentMemoriesTab';
 import { memoryApi } from './memoryApi';
 import {
   captureMemoryDirectorySnapshot,
   createDefaultMemoryQueryState,
+  resolveMemoryDirectoryLineage,
   resolveMemoryRouteEntryMode,
   restoreMemoryDirectorySnapshot,
   type ControlledMemoryQueryState,
@@ -97,9 +107,22 @@ export default function MemoryWorkspacePage({
   );
 
   const [spaces, setSpaces] = useState<readonly MemorySpaceViewDto[]>([]);
+  const [directoryTreeState, setDirectoryTreeState] = useState<{
+    readonly status: 'loading' | 'ready' | 'error';
+    readonly data: MemoryDirectoryTreeResponse | null;
+  }>({ status: 'loading', data: null });
   const [identities, setIdentities] = useState<readonly HostIdentityItemDto[]>([]);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const [isSyntheticDemoInstance, setIsSyntheticDemoInstance] = useState(false);
+
+  // 多级目录新建 / 重命名 / 移动 / 删除空目录弹窗状态
+  const [createFolderDialog, setCreateFolderDialog] = useState<{
+    readonly spaceId: string;
+    readonly parentFolderId: string | null;
+  } | null>(null);
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [movingFolderId, setMovingFolderId] = useState<string | null>(null);
+  const [deletingFolderId, setDeletingFolderId] = useState<string | null>(null);
 
   // 待我确认列表浮窗与隔离多级原型沙盒状态
   const [pendingModalOpen, setPendingModalOpen] = useState<boolean>(initialEntry.openPendingModal);
@@ -135,9 +158,13 @@ export default function MemoryWorkspacePage({
     }),
   );
 
-  // 搜索/浏览范围直接由资源浏览器状态单一事实来源派生：'directory'（当前文件夹） vs 'all_spaces'（全部获准记忆全局范围）
+  // 搜索/浏览范围直接由资源浏览器状态单一事实来源派生：'directory'（本层） | 'subtree'（含下级） | 'all_spaces'（全部获准记忆）
   const viewScope: MemoryViewScope =
-    explorerState.browseScope === 'all_spaces' ? 'all_spaces' : 'directory';
+    explorerState.browseScope === 'all_spaces'
+      ? 'all_spaces'
+      : explorerState.browseScope === 'subtree'
+        ? 'subtree'
+        : 'directory';
 
   // 切换身份时立即隔离重建干净浏览状态
   useEffect(() => {
@@ -175,6 +202,8 @@ export default function MemoryWorkspacePage({
   );
 
   const sharedDataGenRef = useRef(0);
+  const dirTreeGenRef = useRef(0);
+  const lastKnownParentByKeyRef = useRef<Map<string, string | null>>(new Map());
   const pendingReqGenRef = useRef(0);
   const inlineGuardRef = useRef<((executeAfterClear: () => void) => void) | null>(null);
   const suppressedTargetRouteRef = useRef<string | null>(null);
@@ -198,8 +227,41 @@ export default function MemoryWorkspacePage({
     [spaces, principalDisplayMap, locale],
   );
 
-  // 构建真实空间根目录树索引（零无权泄露，未知计数不写 0）
+  const directoryFolders = useMemo(
+    () => directoryTreeState.data?.folders ?? [],
+    [directoryTreeState.data],
+  );
+
+  const foldersById = useMemo(
+    () => new Map(directoryFolders.map((f) => [f.folderId, f] as const)),
+    [directoryFolders],
+  );
+
+  const mergedVerifiedSpaceCounts = useMemo(() => {
+    const merged = new Map<string, number>(verifiedSpaceCounts);
+    if (directoryTreeState.status === 'ready' && directoryTreeState.data) {
+      for (const spSummary of directoryTreeState.data.spaces) {
+        merged.set(spSummary.spaceId, spSummary.subtreeMemoryCount);
+      }
+    }
+    return merged;
+  }, [directoryTreeState, verifiedSpaceCounts]);
+
+  // 构建真实多级目录树索引（顶层空间 + 多级子目录，零无权泄露，未知计数不写 0）
   const memoryNodeIndex = useMemo(() => {
+    const allowedSpaceSet = new Set(spaces.map((s) => s.spaceId));
+    const spaceSummaryById = new Map(
+      (directoryTreeState.data?.spaces ?? []).map((s) => [s.spaceId, s] as const),
+    );
+    const orderedFolders = [...directoryFolders]
+      .filter((f) => allowedSpaceSet.has(f.spaceId))
+      .sort(
+        (a, b) =>
+          a.sortOrder - b.sortOrder ||
+          a.displayName.localeCompare(b.displayName, 'zh-CN') ||
+          a.folderId.localeCompare(b.folderId),
+      );
+
     const nodes: ExplorerNodeDescriptor[] = [
       {
         nodeKey: 'root',
@@ -207,29 +269,79 @@ export default function MemoryWorkspacePage({
         label: t('memory.title'),
         iconKind: 'root',
         hasChildren: spaces.length > 0,
+        itemCount:
+          directoryTreeState.status === 'ready' && directoryTreeState.data
+            ? { kind: 'known', count: directoryTreeState.data.rootEffectiveCount }
+            : { kind: 'unknown' },
       },
       ...spaces.map((sp) => {
         const disp = spaceDisplayMap.get(sp.spaceId);
+        const spSummary = spaceSummaryById.get(sp.spaceId);
         return {
           nodeKey: sp.spaceId,
           parentKey: 'root',
           label: disp?.label ?? sp.displayName,
           iconKind: resolveSpaceTreeIcon(sp),
-          hasChildren: false,
-          itemCount: resolveTrustedSpaceMemoryCount(sp.spaceId, verifiedSpaceCounts),
+          hasChildren: spSummary ? spSummary.childFolderCount > 0 : false,
+          itemCount: resolveTrustedSpaceMemoryCount(sp.spaceId, mergedVerifiedSpaceCounts),
         };
       }),
+      ...orderedFolders.map((fld): ExplorerNodeDescriptor => ({
+        nodeKey: fld.folderId,
+        parentKey: fld.parentFolderId ?? fld.spaceId,
+        label: fld.displayName,
+        subtitle:
+          fld.childFolderCount > 0
+            ? isZh
+              ? `含 ${fld.childFolderCount} 个子文件夹`
+              : `${fld.childFolderCount} subfolder(s)`
+            : null,
+        iconKind: 'folder',
+        hasChildren: fld.childFolderCount > 0,
+        itemCount:
+          directoryTreeState.status === 'ready'
+            ? { kind: 'known', count: fld.subtreeMemoryCount }
+            : { kind: 'unknown' },
+      })),
     ];
     return buildExplorerNodeIndex(nodes, 'root');
-  }, [spaces, spaceDisplayMap, verifiedSpaceCounts, t]);
+  }, [
+    directoryFolders,
+    directoryTreeState,
+    isZh,
+    mergedVerifiedSpaceCounts,
+    spaceDisplayMap,
+    spaces,
+    t,
+  ]);
 
-  // 空间列表发生权限变化或撤权后立即剔除已不在获准集中的当前位置与历史栈
+  // 记录已知节点父指针，以便当前目录被移走、删除或撤权时安全退回最近仍可访问的上级（空间撤权则退回 root）
+  useEffect(() => {
+    for (const [k, desc] of memoryNodeIndex.byKey.entries()) {
+      lastKnownParentByKeyRef.current.set(k, desc.parentKey);
+    }
+  }, [memoryNodeIndex]);
+
+  // 空间或子目录发生删除/撤权后立即剔除已不在获准集中的当前位置与历史栈（仅在目录树就绪或目标非 fld_ 时裁剪，避免首屏目录树未返回前误裁剪）
   useEffect(() => {
     if (spaces.length === 0) {
       return;
     }
-    setExplorerState((prev) => pruneUnauthorizedExplorerState(prev, memoryNodeIndex));
-  }, [spaces, memoryNodeIndex]);
+    if (
+      directoryTreeState.status === 'loading' &&
+      explorerState.currentLocationKey.startsWith('fld_')
+    ) {
+      return;
+    }
+    let fallbackParent: string | null =
+      lastKnownParentByKeyRef.current.get(explorerState.currentLocationKey) ?? null;
+    let guard = 0;
+    while (fallbackParent && !memoryNodeIndex.byKey.has(fallbackParent) && guard < 16) {
+      fallbackParent = lastKnownParentByKeyRef.current.get(fallbackParent) ?? null;
+      guard += 1;
+    }
+    setExplorerState((prev) => pruneUnauthorizedExplorerState(prev, memoryNodeIndex, fallbackParent));
+  }, [directoryTreeState.status, explorerState.currentLocationKey, spaces, memoryNodeIndex]);
 
   const runWithInlineGuard = useCallback((action: () => void) => {
     if (inlineGuardRef.current) {
@@ -291,23 +403,53 @@ export default function MemoryWorkspacePage({
     return () => controller.abort();
   }, [canReadDiagnostics]);
 
+  const refreshDirectoryTree = useCallback(async () => {
+    const treeGen = ++dirTreeGenRef.current;
+    try {
+      const tree = await memoryApi.getDirectoryTree();
+      if (treeGen !== dirTreeGenRef.current) {
+        return;
+      }
+      setDirectoryTreeState({ status: 'ready', data: tree });
+    } catch {
+      if (treeGen !== dirTreeGenRef.current) {
+        return;
+      }
+      setDirectoryTreeState({ status: 'error', data: null });
+    }
+  }, []);
+
   const loadSharedData = useCallback(async () => {
     const sharedGen = ++sharedDataGenRef.current;
     const pendingGen = ++pendingReqGenRef.current;
+    const treeGen = ++dirTreeGenRef.current;
     setLoadError(null);
+    const treePromise = memoryApi
+      .getDirectoryTree()
+      .then((data) => ({ ok: true as const, data }))
+      .catch(() => ({ ok: false as const, data: null }));
+
     try {
-      const [spaceList, identityList, pendingList] = await Promise.all([
+      const [spaceList, identityList, pendingList, treeOutcome] = await Promise.all([
         memoryApi.listSpaces(false),
         canManageIdentities
           ? apiClient.listHostIdentities().then((r) => r.identities)
           : Promise.resolve([]),
         canReview ? memoryApi.listProposals({ status: 'pending' }) : Promise.resolve(null),
+        treePromise,
       ]);
       if (sharedGen !== sharedDataGenRef.current) {
         return;
       }
       setSpaces(spaceList);
       setIdentities(identityList);
+      if (treeGen === dirTreeGenRef.current) {
+        setDirectoryTreeState(
+          treeOutcome.ok
+            ? { status: 'ready', data: treeOutcome.data }
+            : { status: 'error', data: null },
+        );
+      }
       if (pendingGen === pendingReqGenRef.current) {
         const nextCount = pendingList ? pendingList.length : null;
         setPendingCount(nextCount);
@@ -318,6 +460,9 @@ export default function MemoryWorkspacePage({
     } catch (err) {
       if (sharedGen !== sharedDataGenRef.current) {
         return;
+      }
+      if (treeGen === dirTreeGenRef.current) {
+        setDirectoryTreeState({ status: 'error', data: null });
       }
       const detail =
         err instanceof OwnCoreApiError
@@ -351,7 +496,11 @@ export default function MemoryWorkspacePage({
       explicitFocusedItemKey?: string | null,
     ): Partial<ExplorerHistorySnapshot> => {
       const activeScope: MemoryViewScope =
-        currentState.browseScope === 'all_spaces' ? 'all_spaces' : 'directory';
+        currentState.browseScope === 'all_spaces'
+          ? 'all_spaces'
+          : currentState.browseScope === 'subtree'
+            ? 'subtree'
+            : 'directory';
       const fromRootDirectory =
         activeScope === 'directory' && currentState.currentLocationKey === 'root';
       const fallbackFocusKey = fromRootDirectory
@@ -440,6 +589,39 @@ export default function MemoryWorkspacePage({
     [buildCurrentSnapshotPatch, explorerState, memoryNodeIndex, runWithInlineGuard],
   );
 
+  const enterSubtreeMemoriesScope = useCallback(() => {
+    runWithInlineGuard(() => {
+      if (
+        explorerState.currentLocationKey === 'root' ||
+        explorerState.browseScope === 'subtree'
+      ) {
+        return;
+      }
+      const lineage = resolveMemoryDirectoryLineage(
+        explorerState.currentLocationKey,
+        foldersById,
+      );
+      const resolvedSpaceId = lineage.spaceId ?? explorerState.currentLocationKey;
+      const patch = buildCurrentSnapshotPatch(explorerState);
+      lastContentFocusTestIdRef.current = null;
+      lastContentFocusItemKeyRef.current = null;
+      setPendingMemoryReturnSnapshot(null);
+      setExplorerState((prev) =>
+        navigateToExplorerLocation(prev, memoryNodeIndex, prev.currentLocationKey, {
+          nextViewMode: 'list',
+          nextBrowseScope: 'subtree',
+          currentSnapshotPatch: patch,
+        }),
+      );
+      setMemoryQueryState((prev) => ({
+        ...prev,
+        spaceFilter: resolvedSpaceId,
+        pageIndex: 0,
+        selectedMemoryId: null,
+      }));
+    });
+  }, [buildCurrentSnapshotPatch, explorerState, foldersById, memoryNodeIndex, runWithInlineGuard]);
+
   const navigateExplorerToKey = useCallback(
     (targetKey: string, originScrollY?: number) => {
       runWithInlineGuard(() => {
@@ -451,7 +633,7 @@ export default function MemoryWorkspacePage({
         }
         const isRootTarget = targetKey === 'root';
         const leavingRootDirectory =
-          explorerState.browseScope !== 'all_spaces' &&
+          explorerState.browseScope === 'directory' &&
           explorerState.currentLocationKey === 'root' &&
           !isRootTarget;
 
@@ -475,7 +657,9 @@ export default function MemoryWorkspacePage({
         setExplorerState((prev) => {
           const nextMode: ExplorerViewMode = isRootTarget
             ? rootPreferredViewModeRef.current
-            : 'list';
+            : prev.currentLocationKey !== 'root' && prev.browseScope === 'directory'
+              ? prev.viewMode
+              : 'list';
           return navigateToExplorerLocation(prev, memoryNodeIndex, targetKey, {
             nextViewMode: nextMode,
             nextBrowseScope: 'directory',
@@ -494,12 +678,14 @@ export default function MemoryWorkspacePage({
             selectedMemoryId: null,
           }));
         } else {
+          const lineage = resolveMemoryDirectoryLineage(targetKey, foldersById);
+          const resolvedSpaceId = lineage.spaceId ?? targetKey;
           setPendingMemoryReturnSnapshot(null);
           setMemoryQueryState({
             queryText: '',
             lifecycleFilter: '',
             onlyConfirmed: false,
-            spaceFilter: targetKey,
+            spaceFilter: resolvedSpaceId,
             pageIndex: 0,
             pageSize: 10,
             selectedMemoryId: null,
@@ -510,6 +696,7 @@ export default function MemoryWorkspacePage({
     [
       buildCurrentSnapshotPatch,
       explorerState,
+      foldersById,
       lastEnteredFromSpaceSnapshot,
       memoryNodeIndex,
       runWithInlineGuard,
@@ -749,11 +936,24 @@ export default function MemoryWorkspacePage({
           pageIndex: 0,
           selectedMemoryId: null,
         }));
+      } else {
+        const upLineage = resolveMemoryDirectoryLineage(next.currentLocationKey, foldersById);
+        const upSpaceId = upLineage.spaceId ?? next.currentLocationKey;
+        setMemoryQueryState((prev) => ({
+          ...prev,
+          queryText: '',
+          lifecycleFilter: '',
+          onlyConfirmed: false,
+          spaceFilter: upSpaceId,
+          pageIndex: 0,
+          selectedMemoryId: null,
+        }));
       }
     });
   }, [
     buildCurrentSnapshotPatch,
     explorerState,
+    foldersById,
     lastEnteredFromSpaceSnapshot,
     memoryNodeIndex,
     runWithInlineGuard,
@@ -764,14 +964,16 @@ export default function MemoryWorkspacePage({
       setRevocationEpoch((prev) => prev + 1);
       setVerifiedSpaceCounts(new Map());
       handleRefreshPendingCount();
+      void refreshDirectoryTree();
     },
-    [handleRefreshPendingCount],
+    [handleRefreshPendingCount, refreshDirectoryTree],
   );
 
   const handleMemoryMutated = useCallback(() => {
     setMemoryMutationEpoch((prev) => prev + 1);
     setVerifiedSpaceCounts(new Map());
-  }, []);
+    void refreshDirectoryTree();
+  }, [refreshDirectoryTree]);
 
   const handleClosePendingModal = useCallback(() => {
     setPendingModalOpen(false);
@@ -797,6 +999,36 @@ export default function MemoryWorkspacePage({
 
   const isAtRootFolders =
     viewScope === 'directory' && explorerState.currentLocationKey === 'root';
+
+  const currentLineage = useMemo(
+    () => resolveMemoryDirectoryLineage(explorerState.currentLocationKey, foldersById),
+    [explorerState.currentLocationKey, foldersById],
+  );
+
+  const directChildFoldersAtCurrentLocation = useMemo(
+    () =>
+      viewScope === 'directory' && explorerState.currentLocationKey !== 'root'
+        ? (memoryNodeIndex.childrenByParent.get(explorerState.currentLocationKey) ?? [])
+        : [],
+    [explorerState.currentLocationKey, memoryNodeIndex, viewScope],
+  );
+
+  const formatDirectoryFullPath = useCallback(
+    (spaceId: string, folderId: string | null): string => {
+      const spLabel = formatSpaceReference(spaceId, spaceDisplayMap, locale);
+      if (!folderId) {
+        return `${t('memory.title')} / ${spLabel}`;
+      }
+      const lin = resolveMemoryDirectoryLineage(folderId, foldersById);
+      if (lin.folderChain.length === 0) {
+        return `${t('memory.title')} / ${spLabel}`;
+      }
+      return `${t('memory.title')} / ${spLabel} / ${lin.folderChain
+        .map((f) => f.displayName)
+        .join(' / ')}`;
+    },
+    [foldersById, locale, spaceDisplayMap, t],
+  );
 
   return (
     <div className="oc-page-stack" data-testid="memory-workspace-page">
@@ -964,6 +1196,28 @@ export default function MemoryWorkspacePage({
             </button>
             <button
               type="button"
+              data-testid="explorer-scope-subtree-btn"
+              aria-pressed={viewScope === 'subtree'}
+              disabled={explorerState.currentLocationKey === 'root'}
+              title={
+                explorerState.currentLocationKey === 'root'
+                  ? isZh
+                    ? '进入具体空间或文件夹后可按含下级范围检索'
+                    : 'Enter a space or folder to search its subtree'
+                  : undefined
+              }
+              className={[
+                'cursor-pointer rounded-oc-xs border-0 px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+                viewScope === 'subtree'
+                  ? 'bg-oc-accent text-white'
+                  : 'bg-transparent text-oc-ink-secondary hover:text-oc-ink-strong',
+              ].join(' ')}
+              onClick={() => enterSubtreeMemoriesScope()}
+            >
+              {t('memory.explorer.scopeSubtree')}
+            </button>
+            <button
+              type="button"
               data-testid="explorer-scope-all-memories-btn"
               aria-pressed={viewScope === 'all_spaces'}
               className={[
@@ -1036,7 +1290,7 @@ export default function MemoryWorkspacePage({
                 editBasicSpaceRequestNonce={editBasicRequestNonce}
                 queryState={spaceQueryState}
                 onQueryStateChange={handleSpaceQueryPatch}
-                verifiedMemoryCounts={verifiedSpaceCounts}
+                verifiedMemoryCounts={mergedVerifiedSpaceCounts}
                 returnPositionSnapshot={pendingReturnToSpaceSnapshot}
                 onConsumeReturnPosition={() => setPendingReturnToSpaceSnapshot(null)}
                 sharedRefreshEpoch={sharedRefreshEpoch}
@@ -1050,14 +1304,20 @@ export default function MemoryWorkspacePage({
             ) : (
               <CurrentMemoriesTab
                 spaces={spaces}
+                directoryFolders={directoryFolders}
+                directChildFolders={directChildFoldersAtCurrentLocation}
                 identities={identities}
                 canReview={canReview}
                 canManageSpaces={canManageSpaces}
                 isSyntheticDemoInstance={isSyntheticDemoInstance}
                 lockedFolderSpaceId={
-                  viewScope === 'directory' ? explorerState.currentLocationKey : null
+                  viewScope !== 'all_spaces' ? currentLineage.spaceId : null
                 }
+                lockedFolderId={viewScope !== 'all_spaces' ? currentLineage.folderId : null}
+                activeBrowseScope={viewScope}
                 viewMode={viewMode}
+                selectedFolderKey={explorerState.selectedContentKey}
+                createFolderHandlers={createFolderHandlers}
                 queryState={memoryQueryState}
                 onQueryStateChange={handleQueryStatePatch}
                 revocationEpoch={revocationEpoch}
@@ -1066,7 +1326,23 @@ export default function MemoryWorkspacePage({
                 searchFocusNonce={searchFocusNonce}
                 onOpenSpaceGrants={handleOpenSpaceGrants}
                 onEditSpaceBasic={canManageSpaces ? handleEditSpaceBasicFromFolder : undefined}
-                onJumpToSpaceFolder={(spaceId) => navigateExplorerToKey(spaceId)}
+                onJumpToSpaceFolder={(targetKey) => navigateExplorerToKey(targetKey)}
+                onRequestCreateSubfolder={
+                  canManageSpaces
+                    ? (spId, parentFid) =>
+                        setCreateFolderDialog({ spaceId: spId, parentFolderId: parentFid })
+                    : undefined
+                }
+                onRequestRenameFolder={
+                  canManageSpaces ? (fid) => setRenamingFolderId(fid) : undefined
+                }
+                onRequestMoveFolder={
+                  canManageSpaces ? (fid) => setMovingFolderId(fid) : undefined
+                }
+                onRequestDeleteEmptyFolder={
+                  canManageSpaces ? (fid) => setDeletingFolderId(fid) : undefined
+                }
+                onRefreshDirectoryTree={refreshDirectoryTree}
                 onRegisterInlineGuard={handleRegisterInlineGuard}
                 onBackToSpacesList={() => navigateExplorerToKey('root')}
                 returnPositionSnapshot={pendingMemoryReturnSnapshot}
@@ -1085,8 +1361,10 @@ export default function MemoryWorkspacePage({
       {isAtRootFolders && canReview && (
         <ManualEntryCard
           spaces={spaces}
+          folders={directoryFolders}
           identities={identities}
           defaultSpaceId=""
+          defaultFolderId={null}
           modalOpen={rootManualModalOpen}
           onCloseModal={() => setRootManualModalOpen(false)}
           busy={rootManualBusy !== null}
@@ -1095,6 +1373,126 @@ export default function MemoryWorkspacePage({
           onError={() => {}}
         />
       )}
+
+      {/* 多级记忆目录治理弹窗（仅具备空间管理权的主人渲染，服务端独立鉴权） */}
+      {canManageSpaces && createFolderDialog && (() => {
+        const spObj = spaces.find((s) => s.spaceId === createFolderDialog.spaceId);
+        const spLabel = formatSpaceReference(createFolderDialog.spaceId, spaceDisplayMap, locale);
+        const audienceText = spObj ? t(`memory.audience.${spObj.sharedAudienceMode}`) : '';
+        return (
+          <CreateMemoryFolderModal
+            open
+            spaceId={createFolderDialog.spaceId}
+            spaceLabel={spLabel}
+            spaceAudienceText={audienceText}
+            parentFolderId={createFolderDialog.parentFolderId}
+            parentPathLabel={formatDirectoryFullPath(
+              createFolderDialog.spaceId,
+              createFolderDialog.parentFolderId,
+            )}
+            onClose={() => setCreateFolderDialog(null)}
+            onCreated={async (created: MemoryFolderViewDto) => {
+              await loadSharedData();
+              setExplorerState((prev) => {
+                const toExpand = new Set(prev.expandedKeys);
+                toExpand.add('root');
+                toExpand.add(created.spaceId);
+                if (created.parentFolderId) {
+                  toExpand.add(created.parentFolderId);
+                }
+                return { ...prev, expandedKeys: Array.from(toExpand) };
+              });
+              setCreateFolderDialog(null);
+            }}
+          />
+        );
+      })()}
+
+      {canManageSpaces && renamingFolderId && (() => {
+        const targetFolder = foldersById.get(renamingFolderId) ?? null;
+        return (
+          <RenameMemoryFolderModal
+            open={targetFolder !== null}
+            folder={targetFolder}
+            folderPathLabel={
+              targetFolder
+                ? formatDirectoryFullPath(targetFolder.spaceId, targetFolder.folderId)
+                : ''
+            }
+            onClose={() => setRenamingFolderId(null)}
+            onRenamed={async () => {
+              await loadSharedData();
+              setRenamingFolderId(null);
+            }}
+            onRefreshConflict={loadSharedData}
+          />
+        );
+      })()}
+
+      {canManageSpaces && movingFolderId && (() => {
+        const targetFolder = foldersById.get(movingFolderId) ?? null;
+        const spLabel = targetFolder
+          ? formatSpaceReference(targetFolder.spaceId, spaceDisplayMap, locale)
+          : '';
+        return (
+          <MoveMemoryFolderModal
+            open={targetFolder !== null}
+            folder={targetFolder}
+            spaceLabel={spLabel}
+            folderPathLabel={
+              targetFolder
+                ? formatDirectoryFullPath(targetFolder.spaceId, targetFolder.folderId)
+                : ''
+            }
+            allFolders={directoryFolders}
+            onClose={() => setMovingFolderId(null)}
+            onMoved={async (updated: MemoryFolderViewDto) => {
+              await loadSharedData();
+              setExplorerState((prev) => {
+                const toExpand = new Set(prev.expandedKeys);
+                toExpand.add('root');
+                toExpand.add(updated.spaceId);
+                if (updated.parentFolderId) {
+                  toExpand.add(updated.parentFolderId);
+                }
+                return { ...prev, expandedKeys: Array.from(toExpand) };
+              });
+              setMovingFolderId(null);
+            }}
+            onRefreshConflict={loadSharedData}
+          />
+        );
+      })()}
+
+      {canManageSpaces && deletingFolderId && (() => {
+        const targetFolder = foldersById.get(deletingFolderId) ?? null;
+        return (
+          <DeleteEmptyFolderModal
+            open={targetFolder !== null}
+            folder={targetFolder}
+            folderPathLabel={
+              targetFolder
+                ? formatDirectoryFullPath(targetFolder.spaceId, targetFolder.folderId)
+                : ''
+            }
+            onClose={() => setDeletingFolderId(null)}
+            onDeleted={async (deletedFid, fallbackKey) => {
+              if (explorerState.currentLocationKey === deletedFid) {
+                const fallbackLin = resolveMemoryDirectoryLineage(fallbackKey, foldersById);
+                setMemoryQueryState((prev) => ({
+                  ...prev,
+                  spaceFilter: fallbackLin.spaceId ?? fallbackKey,
+                  pageIndex: 0,
+                  selectedMemoryId: null,
+                }));
+              }
+              await loadSharedData();
+              setDeletingFolderId(null);
+            }}
+            onRefreshConflict={loadSharedData}
+          />
+        );
+      })()}
 
       {/* 待我确认单层列表与详情对照浮窗（关闭不丢原目录、页码、筛选与滚动位置） */}
       {canReview && (

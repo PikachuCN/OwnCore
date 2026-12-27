@@ -2,6 +2,8 @@ import type {
   ApiErrorPayload,
   DerivationMode,
   ExcerptShareMode,
+  MemoryFolderScopeMode,
+  MemoryFolderViewDto,
   MemoryRecallItemDto,
   MemoryRecallLogItemDto,
   MemorySourceViewDto,
@@ -120,7 +122,7 @@ export interface MemorySensitiveDetailCache {
   readonly proposalDraft: ProposalReviewDraft | null;
 }
 
-export type MemoryViewScope = 'directory' | 'all_spaces';
+export type MemoryViewScope = 'directory' | 'subtree' | 'all_spaces';
 
 export interface MemoryRouteEntryMode {
   readonly viewScope: MemoryViewScope;
@@ -396,6 +398,199 @@ export function isAccessRevocationStatus(status: number, errorCode: string): boo
     return true;
   }
   return false;
+}
+
+/**
+ * 解析空间或子目录节点的完整可读路径及所属顶层空间（以稳定 ID 反查，改名后自动跟随最新名称，异父同名天然按路径消歧）。
+ */
+export function resolveMemoryDirectoryLineage(
+  locationKey: string,
+  foldersById: ReadonlyMap<string, MemoryFolderViewDto>,
+): {
+  readonly spaceId: string | null;
+  readonly folderId: string | null;
+  readonly folderChain: readonly MemoryFolderViewDto[];
+} {
+  if (!locationKey || locationKey === 'root') {
+    return { spaceId: null, folderId: null, folderChain: [] };
+  }
+  const leafFolder = foldersById.get(locationKey);
+  if (!leafFolder) {
+    return { spaceId: locationKey, folderId: null, folderChain: [] };
+  }
+
+  const chain: MemoryFolderViewDto[] = [];
+  const visited = new Set<string>();
+  let cursor: MemoryFolderViewDto | undefined = leafFolder;
+  while (cursor && !visited.has(cursor.folderId)) {
+    visited.add(cursor.folderId);
+    chain.unshift(cursor);
+    cursor = cursor.parentFolderId ? foldersById.get(cursor.parentFolderId) : undefined;
+  }
+
+  return {
+    spaceId: leafFolder.spaceId,
+    folderId: leafFolder.folderId,
+    folderChain: chain,
+  };
+}
+
+/**
+ * 计算在同一顶层空间内移动文件夹时的合法目标父级候选集（自动剔除当前目录自身、全部后代子目录及超出最大深度 8 层的分支）。
+ */
+export function buildEligibleFolderMoveTargets(
+  movingFolder: MemoryFolderViewDto,
+  spaceFolders: readonly MemoryFolderViewDto[],
+  maxDepth = 8,
+): ReadonlyArray<{
+  readonly targetParentFolderId: string | null;
+  readonly depth: number;
+  readonly pathLabel: string;
+  readonly isCurrentParent: boolean;
+}> {
+  const sameSpaceFolders = spaceFolders.filter((f) => f.spaceId === movingFolder.spaceId);
+  const byId = new Map(sameSpaceFolders.map((f) => [f.folderId, f] as const));
+  const childrenByParent = new Map<string | null, MemoryFolderViewDto[]>();
+  for (const f of sameSpaceFolders) {
+    const pKey = f.parentFolderId && byId.has(f.parentFolderId) ? f.parentFolderId : null;
+    const list = childrenByParent.get(pKey) ?? [];
+    list.push(f);
+    childrenByParent.set(pKey, list);
+  }
+  for (const list of childrenByParent.values()) {
+    list.sort(
+      (a, b) =>
+        a.sortOrder - b.sortOrder ||
+        a.displayName.localeCompare(b.displayName, 'zh-CN') ||
+        a.folderId.localeCompare(b.folderId),
+    );
+  }
+
+  // 收集当前目录自身及全部后代（严禁移入自身或后代成环）
+  const forbiddenSet = new Set<string>([movingFolder.folderId]);
+  const queue = [movingFolder.folderId];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const child of childrenByParent.get(cur) ?? []) {
+      if (!forbiddenSet.has(child.folderId)) {
+        forbiddenSet.add(child.folderId);
+        queue.push(child.folderId);
+      }
+    }
+  }
+
+  function computeSubtreeHeight(fid: string, guard: Set<string>): number {
+    if (guard.has(fid)) {
+      return 0;
+    }
+    guard.add(fid);
+    const children = childrenByParent.get(fid) ?? [];
+    let best = 0;
+    for (const c of children) {
+      const h = 1 + computeSubtreeHeight(c.folderId, guard);
+      if (h > best) {
+        best = h;
+      }
+    }
+    guard.delete(fid);
+    return best;
+  }
+
+  const movingSubtreeHeight = computeSubtreeHeight(movingFolder.folderId, new Set());
+  const results: Array<{
+    readonly targetParentFolderId: string | null;
+    readonly depth: number;
+    readonly pathLabel: string;
+    readonly isCurrentParent: boolean;
+  }> = [
+    {
+      targetParentFolderId: null,
+      depth: 0,
+      pathLabel: '',
+      isCurrentParent: movingFolder.parentFolderId === null,
+    },
+  ];
+
+  function walk(parentId: string | null, depth: number, prefix: string): void {
+    for (const child of childrenByParent.get(parentId) ?? []) {
+      if (forbiddenSet.has(child.folderId)) {
+        continue;
+      }
+      const nextDepth = depth + 1;
+      const nextPath = prefix ? `${prefix} / ${child.displayName}` : child.displayName;
+      if (nextDepth + 1 + movingSubtreeHeight <= maxDepth) {
+        results.push({
+          targetParentFolderId: child.folderId,
+          depth: nextDepth,
+          pathLabel: nextPath,
+          isCurrentParent: movingFolder.parentFolderId === child.folderId,
+        });
+      }
+      walk(child.folderId, nextDepth, nextPath);
+    }
+  }
+
+  walk(null, 0, '');
+  return results;
+}
+
+/**
+ * 构建单个空间内按树形缩进排序的全部文件夹选项（供新建记忆位置选择与记忆同根移动使用）。
+ */
+export function buildOrderedSpaceFolderOptions(
+  spaceId: string,
+  allFolders: readonly MemoryFolderViewDto[],
+): ReadonlyArray<{
+  readonly folderId: string;
+  readonly depth: number;
+  readonly pathLabel: string;
+  readonly folder: MemoryFolderViewDto;
+}> {
+  const sameSpace = allFolders.filter((f) => f.spaceId === spaceId);
+  const byId = new Map(sameSpace.map((f) => [f.folderId, f] as const));
+  const childrenByParent = new Map<string | null, MemoryFolderViewDto[]>();
+  for (const f of sameSpace) {
+    const pKey = f.parentFolderId && byId.has(f.parentFolderId) ? f.parentFolderId : null;
+    const list = childrenByParent.get(pKey) ?? [];
+    list.push(f);
+    childrenByParent.set(pKey, list);
+  }
+  for (const list of childrenByParent.values()) {
+    list.sort(
+      (a, b) =>
+        a.sortOrder - b.sortOrder ||
+        a.displayName.localeCompare(b.displayName, 'zh-CN') ||
+        a.folderId.localeCompare(b.folderId),
+    );
+  }
+
+  const out: Array<{
+    readonly folderId: string;
+    readonly depth: number;
+    readonly pathLabel: string;
+    readonly folder: MemoryFolderViewDto;
+  }> = [];
+  const visited = new Set<string>();
+
+  function walk(parentId: string | null, depth: number, prefix: string): void {
+    for (const child of childrenByParent.get(parentId) ?? []) {
+      if (visited.has(child.folderId)) {
+        continue;
+      }
+      visited.add(child.folderId);
+      const pathLabel = prefix ? `${prefix} / ${child.displayName}` : child.displayName;
+      out.push({
+        folderId: child.folderId,
+        depth,
+        pathLabel,
+        folder: child,
+      });
+      walk(child.folderId, depth + 1, pathLabel);
+    }
+  }
+
+  walk(null, 1, '');
+  return out;
 }
 
 export type SourceContentKind = 'excerpt_only' | 'locator_only' | 'restricted' | 'deleted';
@@ -800,6 +995,8 @@ export interface MemoryDirectoryReturnSnapshot {
 
 export function buildMemoryQuerySignature(input: {
   readonly spaceFilter: string;
+  readonly folderId?: string | null;
+  readonly folderScope?: MemoryFolderScopeMode | null;
   readonly queryText: string;
   readonly lifecycleFilter: string;
   readonly onlyConfirmed: boolean;
@@ -808,6 +1005,8 @@ export function buildMemoryQuerySignature(input: {
 }): string {
   return JSON.stringify([
     input.spaceFilter,
+    input.folderId ?? null,
+    input.folderScope ?? null,
     input.queryText.trim(),
     input.lifecycleFilter,
     Boolean(input.onlyConfirmed),
@@ -847,7 +1046,11 @@ export function captureMemoryDirectorySnapshot(input: {
   readonly memoryQueryState: ControlledMemoryQueryState;
 }): Partial<ExplorerHistorySnapshot> {
   const effectiveScope: MemoryViewScope =
-    input.viewScope === 'all_spaces' ? 'all_spaces' : 'directory';
+    input.viewScope === 'all_spaces'
+      ? 'all_spaces'
+      : input.viewScope === 'subtree'
+        ? 'subtree'
+        : 'directory';
 
   if (effectiveScope === 'all_spaces') {
     return {
@@ -888,7 +1091,7 @@ export function captureMemoryDirectorySnapshot(input: {
   }
 
   return {
-    browseScope: 'directory',
+    browseScope: effectiveScope,
     viewMode: input.viewMode,
     scrollY: input.scrollY,
     focusedItemKey: input.focusedItemKey,
@@ -899,6 +1102,7 @@ export function captureMemoryDirectorySnapshot(input: {
     pageIndex: input.memoryQueryState.pageIndex,
     pageSize: input.memoryQueryState.pageSize,
     filterValues: {
+      spaceFilter: input.memoryQueryState.spaceFilter,
       lifecycleFilter: input.memoryQueryState.lifecycleFilter,
       onlyConfirmed: input.memoryQueryState.onlyConfirmed,
     },
@@ -917,7 +1121,7 @@ export type RestoredMemoryDirectoryState =
     }
   | {
       readonly kind: 'space_folder';
-      readonly viewScope: 'directory';
+      readonly viewScope: 'directory' | 'subtree';
       readonly viewMode: ExplorerViewMode;
       readonly scrollY: number;
       readonly focusedItemKey: string | null;
@@ -1015,17 +1219,24 @@ export function restoreMemoryDirectorySnapshot(
   const lifecycleFilter: '' | 'long_term' | 'short_term' =
     rawLifecycle === 'long_term' || rawLifecycle === 'short_term' ? rawLifecycle : '';
   const onlyConfirmed = Boolean(snapshot.filterValues?.onlyConfirmed);
+  const rawSavedSpace =
+    typeof snapshot.filterValues?.spaceFilter === 'string'
+      ? snapshot.filterValues.spaceFilter.trim()
+      : '';
+  const resolvedSpaceFilter = rawSavedSpace || snapshot.locationKey;
+  const restoredFolderScope: 'directory' | 'subtree' =
+    snapshot.browseScope === 'subtree' ? 'subtree' : 'directory';
 
   return {
     kind: 'space_folder',
-    viewScope: 'directory',
+    viewScope: restoredFolderScope,
     viewMode: snapshot.viewMode,
     scrollY: snapshot.scrollY,
     focusedItemKey: snapshot.focusedItemKey,
     focusedElementTestId: snapshot.focusedElementTestId ?? null,
     memoryQueryState: {
       queryText: snapshot.queryText ?? '',
-      spaceFilter: snapshot.locationKey,
+      spaceFilter: resolvedSpaceFilter,
       lifecycleFilter,
       onlyConfirmed,
       pageIndex: safePageIndex,

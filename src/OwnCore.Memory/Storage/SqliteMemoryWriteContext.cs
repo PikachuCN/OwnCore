@@ -11,7 +11,8 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
 {
     internal HashSet<string> TouchedMemoryIds { get; } = new(StringComparer.Ordinal);
     internal HashSet<string> TouchedSpaceIds { get; } = new(StringComparer.Ordinal);
-    internal bool HasSearchIndexMutations => TouchedMemoryIds.Count > 0 || TouchedSpaceIds.Count > 0;
+    internal bool HasPlacementOnlyMutations { get; set; }
+    internal bool HasSearchIndexMutations => TouchedMemoryIds.Count > 0 || TouchedSpaceIds.Count > 0 || HasPlacementOnlyMutations;
     public Task<IReadOnlyList<MemorySpaceRecord>> ListSpacesAsync(bool includeArchived, CancellationToken ct) =>
         session.QueryAsync(
             includeArchived

@@ -29,9 +29,9 @@ public static class ArchitectureGuardSuite
     private static readonly Regex AspNetAnyReferenceRegex =
         new(@"\bMicrosoft\.AspNetCore\b", RegexOptions.Compiled);
 
-    // Core 严禁硬编码业务能力或业务 ID 前缀（ADR-009 / ADR-010）
+    // Core 严禁硬编码业务能力或业务 ID 前缀（ADR-009 / ADR-010 / ADR-011）
     private static readonly Regex CoreForbiddenBusinessLiteralRegex =
-        new(@"""(?:memory\.|blog\.|mem_|prv_|blk_|tmp_|spc_|prop_|src_|gnt_|prg_|rcl_|revt_)[^""]*""", RegexOptions.Compiled);
+        new(@"""(?:memory\.|blog\.|mem_|prv_|blk_|tmp_|spc_|fld_|prop_|src_|gnt_|prg_|rcl_|revt_)[^""]*""", RegexOptions.Compiled);
 
     // Memory.Contracts 严禁残留旧块/博客预览契约或前缀（ADR-009）
     private static readonly Regex MemoryContractsLegacyLeakRegex =
@@ -106,7 +106,7 @@ public static class ArchitectureGuardSuite
         var coreBusinessLeaks = coreStringFields
             .Where(f => f.Value.StartsWith("memory.", StringComparison.OrdinalIgnoreCase)
                         || f.Value.StartsWith("blog.", StringComparison.OrdinalIgnoreCase)
-                        || f.Value is "mem_" or "prv_" or "blk_" or "tmp_" or "spc_" or "prop_" or "src_" or "gnt_" or "prg_" or "rcl_" or "revt_")
+                        || f.Value is "mem_" or "prv_" or "blk_" or "tmp_" or "spc_" or "fld_" or "prop_" or "src_" or "gnt_" or "prg_" or "rcl_" or "revt_")
             .Select(f => $"{f.Type}.{f.Name}='{f.Value}'")
             .ToArray();
         ctx.AssertTrue(

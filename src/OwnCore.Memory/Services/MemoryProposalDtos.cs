@@ -9,6 +9,9 @@ public sealed record OwnerCreateMemoryItemRequest
     [JsonPropertyName("spaceId")]
     public required string SpaceId { get; init; }
 
+    [JsonPropertyName("folderId")]
+    public string? FolderId { get; init; }
+
     [JsonRequired]
     [JsonPropertyName("memoryKind")]
     public required MemoryKind MemoryKind { get; init; }
@@ -122,4 +125,5 @@ public sealed record OwnerMemoryItemResponse(
     [property: JsonPropertyName("invalidatesRevision")] long? InvalidatesRevision,
     [property: JsonPropertyName("replacesWordingOfRevision")] long? ReplacesWordingOfRevision,
     [property: JsonPropertyName("recordedAtUtc")] DateTimeOffset RecordedAtUtc,
-    [property: JsonPropertyName("sources")] IReadOnlyList<CreatedSourceLinkDto> Sources);
+    [property: JsonPropertyName("sources")] IReadOnlyList<CreatedSourceLinkDto> Sources,
+    [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null);

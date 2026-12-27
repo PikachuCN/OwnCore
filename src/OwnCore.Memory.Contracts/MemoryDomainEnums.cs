@@ -349,3 +349,15 @@ public enum BatchApprovalItemStatus
     Approved = 1,
     Rejected = 2
 }
+
+/// <summary>
+/// 记忆空间内目录检索收窄范围模式（无 0 值成员，仅在两阶段召回选出有效结论后按目录收窄，绝不作为鉴权依据或捞回被淘汰同键结论）：
+/// - Direct = 1（"direct"）：仅匹配当前指定文件夹（或 folderId 为 null 时当前空间根层）的直属记忆，不含子文件夹；
+/// - Subtree = 2（"subtree"）：匹配当前指定文件夹（或空间根层）及其全部后代子文件夹内的记忆。
+/// </summary>
+[JsonConverter(typeof(StrictSnakeCaseEnumConverter<MemoryFolderScopeMode>))]
+public enum MemoryFolderScopeMode
+{
+    Direct = 1,
+    Subtree = 2
+}

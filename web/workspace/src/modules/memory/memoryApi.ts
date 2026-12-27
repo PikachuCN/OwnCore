@@ -2,13 +2,18 @@ import { apiClient } from '../../shell/apiClient';
 import type {
   ApproveMemoryProposalRequest,
   ApproveMemoryProposalResponse,
+  CreateMemoryFolderRequest,
   CreateMemorySpaceRequest,
+  MemoryDirectoryTreeResponse,
+  MemoryFolderViewDto,
   MemoryPreviewAsPrincipalRequest,
   MemoryPreviewAsPrincipalResponse,
   MemoryRecallLogQueryEntryDto,
   MemoryRecallRequest,
   MemoryRecallResponse,
   MemorySpaceViewDto,
+  MoveMemoryItemRequest,
+  MoveMemoryItemResponse,
   OwnerAppendRevisionRequest,
   OwnerCreateMemoryItemRequest,
   OwnerMemoryItemResponse,
@@ -19,6 +24,7 @@ import type {
   RejectMemoryProposalResponse,
   ReviewPreviewProposalRequest,
   SpaceGrantViewDto,
+  UpdateMemoryFolderRequest,
   UpdateMemorySpaceRequest,
   UpsertSpaceGrantRequest,
 } from '../../shell/contracts';
@@ -93,6 +99,84 @@ export const memoryApi = {
     }>(
       `/api/memory/spaces/${encodeURIComponent(spaceId)}/grants/${encodeURIComponent(principalId)}`,
       { method: 'DELETE', signal },
+    );
+  },
+
+  async getDirectoryTree(signal?: AbortSignal): Promise<MemoryDirectoryTreeResponse> {
+    return apiClient.requestJson<MemoryDirectoryTreeResponse>('/api/memory/directory-tree', {
+      method: 'GET',
+      signal,
+    });
+  },
+
+  async listSpaceFolders(
+    spaceId: string,
+    parentFolderId?: string | null,
+    signal?: AbortSignal,
+  ): Promise<readonly MemoryFolderViewDto[]> {
+    const search = new URLSearchParams();
+    if (parentFolderId !== undefined) {
+      search.set('parentFolderId', parentFolderId ?? '');
+    }
+    const qs = search.toString();
+    const res = await apiClient.requestJson<{
+      readonly spaceId: string;
+      readonly folders: readonly MemoryFolderViewDto[];
+    }>(`/api/memory/spaces/${encodeURIComponent(spaceId)}/folders${qs ? `?${qs}` : ''}`, {
+      method: 'GET',
+      signal,
+    });
+    return res.folders;
+  },
+
+  async createFolder(
+    spaceId: string,
+    body: CreateMemoryFolderRequest,
+    signal?: AbortSignal,
+  ): Promise<MemoryFolderViewDto> {
+    return apiClient.requestJson<MemoryFolderViewDto>(
+      `/api/memory/spaces/${encodeURIComponent(spaceId)}/folders`,
+      { method: 'POST', body, signal },
+    );
+  },
+
+  async updateFolder(
+    spaceId: string,
+    folderId: string,
+    body: UpdateMemoryFolderRequest,
+    signal?: AbortSignal,
+  ): Promise<MemoryFolderViewDto> {
+    return apiClient.requestJson<MemoryFolderViewDto>(
+      `/api/memory/spaces/${encodeURIComponent(spaceId)}/folders/${encodeURIComponent(folderId)}`,
+      { method: 'PATCH', body, signal },
+    );
+  },
+
+  async deleteEmptyFolder(
+    spaceId: string,
+    folderId: string,
+    expectedRevision: number,
+    signal?: AbortSignal,
+  ): Promise<{ readonly spaceId: string; readonly folderId: string; readonly deleted: boolean }> {
+    const qs = `?expectedRevision=${encodeURIComponent(String(expectedRevision))}`;
+    return apiClient.requestJson<{
+      readonly spaceId: string;
+      readonly folderId: string;
+      readonly deleted: boolean;
+    }>(
+      `/api/memory/spaces/${encodeURIComponent(spaceId)}/folders/${encodeURIComponent(folderId)}${qs}`,
+      { method: 'DELETE', signal },
+    );
+  },
+
+  async moveItem(
+    memoryId: string,
+    body: MoveMemoryItemRequest,
+    signal?: AbortSignal,
+  ): Promise<MoveMemoryItemResponse> {
+    return apiClient.requestJson<MoveMemoryItemResponse>(
+      `/api/memory/items/${encodeURIComponent(memoryId)}/move`,
+      { method: 'POST', body, signal },
     );
   },
 

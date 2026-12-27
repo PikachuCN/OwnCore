@@ -179,6 +179,38 @@ public static class ContractsAndSecuritySuite
             sourceDenied.ErrorCode == "SOURCE_ACCESS_DENIED" && sourceDenied.RequiredCapability == MemoryCapabilities.SourceRead,
             "合成样例：403 SOURCE_ACCESS_DENIED 明确拦截无权跨空间或受限原文引用");
 
+        // 6b. MEM-15 多级记忆目录契约样例校验
+        var folderRecallReq = Deserialize<MemoryRecallRequest>(contractsDir, "memory-recall-folder-subtree-request.valid.json", jsonOpts);
+        ctx.AssertTrue(
+            folderRecallReq.SpaceIds is { Count: 1 }
+            && SpaceId.TryParse(folderRecallReq.SpaceIds[0], out _)
+            && MemoryFolderId.TryParse(folderRecallReq.FolderId, out _)
+            && folderRecallReq.FolderScope == MemoryFolderScopeMode.Subtree,
+            "合成样例：目录子树召回请求携带合法 spc_ / fld_ 标识与 folderScope=subtree");
+
+        var folderNotEmptyErr = Deserialize<MemoryContractErrorResponse>(contractsDir, "memory-folder-not-empty.409.json", jsonOpts);
+        ctx.AssertTrue(
+            folderNotEmptyErr.ErrorCode == MemoryContractErrorCodes.FolderNotEmpty
+            && SpaceId.TryParse(folderNotEmptyErr.SpaceId, out _)
+            && MemoryFolderId.TryParse(folderNotEmptyErr.FolderId, out _),
+            "合成样例：409 FOLDER_NOT_EMPTY 结构化拒绝非空文件夹删除");
+
+        var folderRevConflict = Deserialize<MemoryRevisionConflictResponse>(contractsDir, "memory-folder-revision-conflict.409.json", jsonOpts);
+        ctx.AssertTrue(
+            folderRevConflict.ErrorCode == MemoryContractErrorCodes.FolderRevisionConflict
+            && MemoryFolderId.TryParse(folderRevConflict.FolderId, out _)
+            && MemoryFolderId.TryParse(folderRevConflict.CurrentFolderId, out _)
+            && folderRevConflict.CurrentRevision > folderRevConflict.ExpectedRevision,
+            "合成样例：409 FOLDER_REVISION_CONFLICT 返回目录乐观并发冲突对照信息");
+
+        var canonicalV2 = Deserialize<CanonicalMemoryItemDto>(contractsDir, "memory-item-canonical.v2.json", jsonOpts);
+        ctx.AssertTrue(
+            canonicalV2.SchemaVersion == 2
+            && MemoryId.TryParse(canonicalV2.MemoryId, out _)
+            && SpaceId.TryParse(canonicalV2.SpaceId, out _)
+            && MemoryFolderId.TryParse(canonicalV2.FolderId, out _),
+            "合成样例：Canonical JSON v2 携带合法 folderId (fld_<32hex>) 且兼容严格反序列化");
+
         // 7. R7-01 与 C1.5 审批正反用例、合法可省略字段与严格 snake_case 反序列化守卫
         // 7a. 审批两种合法派生方式 + wording_fix + 缺省 excerptShareMode 仅允许保守回落 owner_only
         var approveSourceBound = JsonSerializer.Deserialize<ApproveMemoryProposalRequest>(
@@ -598,6 +630,7 @@ public static class ContractsAndSecuritySuite
     {
         var mem = MemoryId.NewId();
         var spc = SpaceId.NewId();
+        var fld = MemoryFolderId.NewId();
         var prop = ProposalId.NewId();
         var src = SourceRefId.NewId();
         var gnt = SpaceGrantId.NewId();
@@ -606,21 +639,26 @@ public static class ContractsAndSecuritySuite
         var revt = ReviewTicketId.NewId();
 
         ctx.AssertTrue(
-            mem.IsValid && spc.IsValid && prop.IsValid && src.IsValid && gnt.IsValid && prg.IsValid && rcl.IsValid && revt.IsValid
+            mem.IsValid && spc.IsValid && fld.IsValid && prop.IsValid && src.IsValid && gnt.IsValid && prg.IsValid && rcl.IsValid && revt.IsValid
             && MemoryId.TryParse(mem.Value, out _)
             && SpaceId.TryParse(spc.Value, out _)
+            && MemoryFolderId.TryParse(fld.Value, out _)
             && ProposalId.TryParse(prop.Value, out _)
             && SourceRefId.TryParse(src.Value, out _)
             && SpaceGrantId.TryParse(gnt.Value, out _)
             && PurgeLedgerEntryId.TryParse(prg.Value, out _)
             && RecallLogId.TryParse(rcl.Value, out _)
             && ReviewTicketId.TryParse(revt.Value, out _),
-            "强类型 ID 正向：mem_/spc_/prop_/src_/gnt_/prg_/rcl_/revt_ 生成与解析全部通过 32 位小写十六进制校验");
+            "强类型 ID 正向：mem_/spc_/fld_/prop_/src_/gnt_/prg_/rcl_/revt_ 生成与解析全部通过 32 位小写十六进制校验");
 
         // 负向：错前缀、大写、短串、已退役前缀、default 结构体全部拒绝
         ctx.AssertTrue(
             !MemoryId.TryParse(spc.Value, out _)
             && !SpaceId.TryParse(mem.Value, out _)
+            && !SpaceId.TryParse(fld.Value, out _)
+            && !MemoryFolderId.TryParse(spc.Value, out _)
+            && !MemoryFolderId.TryParse("fld_" + new string('A', 32), out _)
+            && !MemoryFolderId.TryParse("fld_short", out _)
             && !RecallLogId.TryParse(revt.Value, out _)
             && !ReviewTicketId.TryParse(rcl.Value, out _)
             && !RecallLogId.TryParse("rcl_" + new string('A', 32), out _)
@@ -631,6 +669,7 @@ public static class ContractsAndSecuritySuite
             && !SourceRefId.TryParse("blk_11111111222243338444555555555551", out _)
             && !default(MemoryId).IsValid
             && !default(SpaceId).IsValid
+            && !default(MemoryFolderId).IsValid
             && !default(ProposalId).IsValid
             && !default(SourceRefId).IsValid
             && !default(SpaceGrantId).IsValid

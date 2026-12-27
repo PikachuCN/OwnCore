@@ -206,6 +206,7 @@ internal sealed class MemoryRecallAuditExportService
             WorkingGroupKey: i.WorkingGroupKey,
             WorkingGroupOwnerPrincipalId: i.WorkingGroupOwnerPrincipalId,
             ExpiresAtUtc: i.ExpiresAtUtc,
-            InvalidationReason: i.InvalidationReason)).ToArray();
+            InvalidationReason: i.InvalidationReason,
+            FolderId: i.FolderId)).ToArray();
     }
 }

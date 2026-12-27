@@ -27,15 +27,16 @@ public sealed class MemoryModule
 {
     private static readonly IReadOnlyList<IModuleMigration> Migrations = new IModuleMigration[]
     {
-        new MemoryMigrationV1()
+        new MemoryMigrationV1(),
+        new MemoryMigrationV2()
     };
 
     public ModuleDescriptor Descriptor { get; } = new(
         moduleId: MemoryCapabilities.ModuleId,
-        version: "0.2.0",
+        version: "0.3.0",
         contractVersion: "1.0",
         dependencies: Array.Empty<ModuleDependency>(),
-        declaredFeatures: new[] { "memory.core" },
+        declaredFeatures: new[] { "memory.core", "memory.folders" },
         declaredCapabilities: MemoryCapabilities.AllDeclarations);
 
     public IReadOnlyList<IModuleMigration> GetMigrations() => Migrations;
@@ -49,6 +50,7 @@ public sealed class MemoryModule
         services.AddSingleton<IMemorySpaceGrantResolver>(sp => sp.GetRequiredService<SqliteMemorySpaceGrantResolver>());
         services.AddSingleton<IPrincipalModuleAuthorizationSummaryProvider>(sp => sp.GetRequiredService<SqliteMemorySpaceGrantResolver>());
         services.AddSingleton<MemorySpaceService>();
+        services.AddSingleton<MemoryFolderService>();
         services.AddSingleton<MemorySourceService>();
         services.AddSingleton<MemoryWorkingGroupService>();
         services.AddSingleton<MemoryOwnerItemService>();
@@ -67,6 +69,7 @@ public sealed class MemoryModule
     public void MapEndpoints(IEndpointRouteBuilder endpoints)
     {
         endpoints.MapMemorySpaceEndpoints();
+        endpoints.MapMemoryFolderEndpoints();
         endpoints.MapMemoryProposalEndpoints();
         endpoints.MapMemoryRecallEndpoints();
     }

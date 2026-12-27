@@ -14,6 +14,16 @@ internal interface IMemoryWriteContext
     Task InsertSpaceAsync(MemorySpaceRecord space, CancellationToken ct);
     Task UpdateSpaceAsync(MemorySpaceRecord space, CancellationToken ct);
 
+    Task<IReadOnlyList<MemoryFolderRecord>> ListFoldersInSpaceAsync(string spaceId, CancellationToken ct);
+    Task<MemoryFolderRecord?> GetFolderAsync(string folderId, CancellationToken ct);
+    Task<MemoryFolderRecord?> FindSiblingFolderByNormalizedNameAsync(string spaceId, string? parentFolderId, string normalizedName, CancellationToken ct);
+    Task InsertFolderAsync(MemoryFolderRecord folder, CancellationToken ct);
+    Task UpdateFolderAsync(MemoryFolderRecord folder, CancellationToken ct);
+    Task DeleteEmptyFolderAsync(string folderId, CancellationToken ct);
+    Task<int> CountChildFoldersAsync(string folderId, CancellationToken ct);
+    Task<int> CountNonPurgedItemsInFolderAsync(string folderId, CancellationToken ct);
+    Task InsertFolderAuditLogAsync(MemoryFolderAuditLogRecord log, CancellationToken ct);
+
     Task<IReadOnlyList<SpaceGrantRecord>> ListActiveGrantsForSpaceAsync(string spaceId, CancellationToken ct);
     Task<IReadOnlyList<SpaceGrantRecord>> ListActiveGrantsForPrincipalAsync(string principalId, CancellationToken ct);
     Task<SpaceGrantRecord?> GetActiveGrantAsync(string spaceId, string principalId, CancellationToken ct);
@@ -27,6 +37,7 @@ internal interface IMemoryWriteContext
     Task<IReadOnlyList<MemoryItemRecord>> ListActiveItemsBySlotAsync(string? spaceId, MemorySubjectKind subjectKind, string? subjectKey, string factKey, CancellationToken ct);
     Task<IReadOnlyList<MemoryItemRecord>> ListItemsInSpacesAsync(IReadOnlyCollection<string>? spaceIds, bool includeNonActive, CancellationToken ct);
     Task InsertMemoryItemAsync(MemoryItemRecord item, CancellationToken ct);
+    Task UpdateMemoryItemFolderAsync(string memoryId, string? folderId, CancellationToken ct);
     Task UpdateMemoryItemLifecycleAsync(string memoryId, MemoryLifecycleStatus status, ShortTermInvalidationReason? invalidationReason, bool recallEnabled, CancellationToken ct);
     Task PurgeMemoryItemDataAsync(string memoryId, DateTimeOffset minProtectionExpiresAtUtc, CancellationToken ct);
 
@@ -92,6 +103,10 @@ internal interface IMemoryRepository
 
     Task<IReadOnlyList<MemorySpaceRecord>> ListSpacesReadOnlyAsync(bool includeArchived, CancellationToken ct = default);
     Task<MemorySpaceRecord?> GetSpaceReadOnlyAsync(string spaceId, CancellationToken ct = default);
+    Task<IReadOnlyList<MemoryFolderRecord>> ListFoldersInSpacesReadOnlyAsync(IReadOnlyCollection<string>? spaceIds, CancellationToken ct = default);
+    Task<MemoryFolderRecord?> GetFolderReadOnlyAsync(string folderId, CancellationToken ct = default);
+    Task<IReadOnlyDictionary<string, int>> CountNonPurgedItemsByFolderInSpacesReadOnlyAsync(IReadOnlyCollection<string> spaceIds, CancellationToken ct = default);
+    Task<IReadOnlyList<MemoryFolderAuditLogRecord>> ListFolderAuditLogsReadOnlyAsync(string? spaceId, int limit, CancellationToken ct = default);
     Task<IReadOnlyList<SpaceGrantRecord>> ListActiveGrantsForSpaceReadOnlyAsync(string spaceId, CancellationToken ct = default);
     Task<IReadOnlyList<SpaceGrantRecord>> ListActiveGrantsForPrincipalReadOnlyAsync(string principalId, CancellationToken ct = default);
     Task<IReadOnlyDictionary<string, int>> CountActiveGrantsByPrincipalReadOnlyAsync(IReadOnlyCollection<string> principalIds, CancellationToken ct = default);

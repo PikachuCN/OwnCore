@@ -694,6 +694,7 @@ export function PendingReviewModal({
 
       const targetSpaceLabel = formatSpaceName(selectedProposal.spaceId);
       setFullReview(null);
+      await loadProposals({ returnToList: true });
       setStatusBanner({
         text: tRef.current('memory.pending.approvedSuccess', {
           spaceName: targetSpaceLabel,
@@ -706,7 +707,6 @@ export function PendingReviewModal({
           { label: tRef.current('memory.tech.memoryId'), value: approved.memoryId },
         ],
       });
-      await loadProposals({ returnToList: true });
     } catch (err) {
       if (
         gen !== actionReqGenRef.current ||
@@ -788,12 +788,12 @@ export function PendingReviewModal({
 
       const submitterLabel = formatPrincipal(selectedProposal.submittedByPrincipalId);
       setFullReview(null);
+      await loadProposals({ returnToList: true });
       setStatusBanner({
         text: tRef.current('memory.pending.rejectedSuccess', { submitter: submitterLabel }),
         proposalId: rejected.proposalId,
         techItems: [{ label: tRef.current('memory.tech.proposalId'), value: rejected.proposalId }],
       });
-      await loadProposals({ returnToList: true });
     } catch (err) {
       if (
         gen !== actionReqGenRef.current ||

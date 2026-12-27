@@ -23,6 +23,8 @@ internal static class MemoryConstants
     public static readonly TimeSpan ReviewTicketLifetime = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan IdempotencyLifetime = TimeSpan.FromHours(24);
     public const int CardStatementMaxLength = 160;
+    public const int MaxFolderDisplayNameLength = 120;
+    public const int MaxFolderDepth = 8;
 }
 
 /// <summary>
@@ -36,6 +38,9 @@ public sealed class MemoryDomainException : Exception
     public string? ProposalId { get; }
     public string? SpaceId { get; }
     public string? SourceId { get; }
+    public string? FolderId { get; }
+    public string? ExpectedFolderId { get; }
+    public string? CurrentFolderId { get; }
     public string? DuplicateIdentifier { get; }
     public string? InvalidIdentifier { get; }
     public string? RequiredCapability { get; }
@@ -58,7 +63,10 @@ public sealed class MemoryDomainException : Exception
         long? expectedRevision = null,
         long? currentRevision = null,
         string? currentStatement = null,
-        IReadOnlyList<string>? staleReasons = null)
+        IReadOnlyList<string>? staleReasons = null,
+        string? folderId = null,
+        string? expectedFolderId = null,
+        string? currentFolderId = null)
         : base(message)
     {
         StatusCode = statusCode;
@@ -67,6 +75,9 @@ public sealed class MemoryDomainException : Exception
         ProposalId = proposalId;
         SpaceId = spaceId;
         SourceId = sourceId;
+        FolderId = folderId;
+        ExpectedFolderId = expectedFolderId;
+        CurrentFolderId = currentFolderId;
         DuplicateIdentifier = duplicateIdentifier;
         InvalidIdentifier = invalidIdentifier;
         RequiredCapability = requiredCapability;
@@ -129,6 +140,30 @@ internal sealed record FactKeyPolicyRecord(
     bool LockedByOwner,
     DateTimeOffset UpdatedAtUtc);
 
+internal sealed record MemoryFolderRecord(
+    string FolderId,
+    string SpaceId,
+    string? ParentFolderId,
+    string DisplayName,
+    string NormalizedName,
+    int SortOrder,
+    long Revision,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset UpdatedAtUtc,
+    string CreatedByPrincipalId);
+
+internal sealed record MemoryFolderAuditLogRecord(
+    string AuditId,
+    string CorrelationId,
+    DateTimeOffset OccurredAtUtc,
+    string ActorPrincipalId,
+    string SpaceId,
+    string ActionKind,
+    string TargetId,
+    string? FromFolderId,
+    string? ToFolderId,
+    long? TargetRevision);
+
 internal sealed record MemoryItemRecord(
     string MemoryId,
     string SpaceId,
@@ -146,7 +181,8 @@ internal sealed record MemoryItemRecord(
     ShortTermInvalidationReason? InvalidationReason,
     DateTimeOffset? ExpiresAtUtc,
     DateTimeOffset CreatedAtUtc,
-    string CreatedByPrincipalId);
+    string CreatedByPrincipalId,
+    string? FolderId = null);
 
 internal sealed record MemoryRevisionRecord(
     string MemoryId,

@@ -1,0 +1,9 @@
+{
+  "errorCode": "FOLDER_REVISION_CONFLICT",
+  "message": "Folder 'fld_019c000000007000800000000000f101' revision conflict: expected 1, current is 2. Please refresh.",
+  "expectedRevision": 1,
+  "currentRevision": 2,
+  "currentStatement": "当前迭代",
+  "folderId": "fld_019c000000007000800000000000f101",
+  "currentFolderId": "fld_019c000000007000800000000000f100"
+}

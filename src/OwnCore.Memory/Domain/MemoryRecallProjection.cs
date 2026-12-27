@@ -169,7 +169,8 @@ internal static class MemoryRecallProjection
                 HasPendingCompetingProposal: hasPendingProposal,
                 HasConfirmedFactConflict: hasConfirmedConflict,
                 PostHocAudit: c.Match.PostHocAudit,
-                Sources: sourceViews);
+                Sources: sourceViews,
+                FolderId: c.Item.FolderId);
 
             var hasDetailsOmitted = !string.IsNullOrWhiteSpace(rev.Details);
             matched.Add(new ScoredRecallItem(

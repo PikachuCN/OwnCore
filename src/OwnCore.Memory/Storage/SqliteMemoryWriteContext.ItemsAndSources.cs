@@ -67,8 +67,8 @@ internal sealed partial class SqliteMemoryWriteContext
                 memory_id, space_id, memory_kind, lifecycle, subject_kind, subject_key,
                 working_group_key, working_group_owner_principal_id, fact_key, fact_cardinality,
                 derivation_mode, recall_enabled, lifecycle_status, invalidation_reason,
-                expires_at_utc, created_at_utc, created_by_principal_id
-            ) VALUES (@mid, @sid, @mk, @lc, @sk, @skey, @wgk, @wgo, @fk, @fc, @dm, @re, @ls, @ir, @exp, @cat, @cby);
+                expires_at_utc, created_at_utc, created_by_principal_id, folder_id
+            ) VALUES (@mid, @sid, @mk, @lc, @sk, @skey, @wgk, @wgo, @fk, @fc, @dm, @re, @ls, @ir, @exp, @cat, @cby, @fid);
             """,
             new[]
             {
@@ -88,7 +88,21 @@ internal sealed partial class SqliteMemoryWriteContext
                 new SqlParam("@ir", item.InvalidationReason.HasValue ? MemoryWireHelpers.ToWire(item.InvalidationReason.Value) : null),
                 new SqlParam("@exp", item.ExpiresAtUtc.HasValue ? MemoryWireHelpers.FormatUtc(item.ExpiresAtUtc.Value) : null),
                 new SqlParam("@cat", MemoryWireHelpers.FormatUtc(item.CreatedAtUtc)),
-                new SqlParam("@cby", item.CreatedByPrincipalId)
+                new SqlParam("@cby", item.CreatedByPrincipalId),
+                new SqlParam("@fid", item.FolderId)
+            },
+            ct);
+    }
+
+    public Task UpdateMemoryItemFolderAsync(string memoryId, string? folderId, CancellationToken ct)
+    {
+        HasPlacementOnlyMutations = true;
+        return session.ExecuteNonQueryAsync(
+            "UPDATE memory_items SET folder_id = @fid WHERE memory_id = @mid;",
+            new[]
+            {
+                new SqlParam("@mid", memoryId),
+                new SqlParam("@fid", folderId)
             },
             ct);
     }
@@ -150,7 +164,7 @@ internal sealed partial class SqliteMemoryWriteContext
             ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid;", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync(
-            "UPDATE memory_items SET lifecycle_status = 'purged', recall_enabled = 0, fact_key = NULL, expires_at_utc = NULL, subject_key = NULL, working_group_key = NULL WHERE memory_id = @mid;",
+            "UPDATE memory_items SET lifecycle_status = 'purged', recall_enabled = 0, fact_key = NULL, expires_at_utc = NULL, subject_key = NULL, working_group_key = NULL, folder_id = NULL WHERE memory_id = @mid;",
             new[] { new SqlParam("@mid", memoryId) },
             ct).ConfigureAwait(false);
     }

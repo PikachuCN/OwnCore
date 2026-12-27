@@ -6,7 +6,9 @@ using OwnCore.Memory.Domain;
 namespace OwnCore.Memory.Storage;
 
 /// <summary>
-/// OwnCore.Memory 引擎无关 Canonical JSON v1 结构化导出与跨库主体引用核对参与者（导入委托给 MemoryCleanStoreImporter）。
+/// OwnCore.Memory 引擎无关 Canonical JSON v1/v2 结构化导出与跨库主体引用核对参与者（导入委托给 MemoryCleanStoreImporter）。
+/// - 对未迁移 V1 物理快照（如升级前无侵入冷备或禁用维护态）原样导出 schemaVersion=1（不含 V2 字段，确保旧版二进制严苛反序列化回退兼容）；
+/// - 对 V2 物理快照完整导出多级目录树 memory_folders、条目 folderId 与目录整理审计。
 /// </summary>
 internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModulePrincipalReferenceReader
 {
@@ -26,6 +28,10 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
     {
         ArgumentNullException.ThrowIfNull(snapshotReader);
         ArgumentNullException.ThrowIfNull(utf8JsonOutput);
+
+        var dbSchemaVersion = await MemoryExportSchema
+            .DetectAndValidateMemorySchemaVersionAsync(snapshotReader, ct)
+            .ConfigureAwait(false);
 
         var spaces = await snapshotReader.QueryAsync(
             "SELECT space_id, space_kind, shared_audience_mode, owner_principal_id, display_name, write_policy, sensitivity_level, is_archived, created_at_utc, updated_at_utc FROM memory_spaces ORDER BY space_id ASC;",
@@ -53,18 +59,65 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                 r.GetString(4), r.GetInt64(5) != 0, r.GetString(6)),
             ct).ConfigureAwait(false);
 
-        var items = await snapshotReader.QueryAsync(
-            SqliteMemoryRecordMappers.SelectItemColumns + " FROM memory_items ORDER BY memory_id ASC;",
-            Array.Empty<SqlParam>(),
-            r => new ExportMemoryItemDto(
-                r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3),
-                r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5),
-                r.IsDBNull(6) ? null : r.GetString(6), r.IsDBNull(7) ? null : r.GetString(7),
-                r.IsDBNull(8) ? null : r.GetString(8), r.GetString(9), r.GetString(10),
-                r.GetInt64(11) != 0, r.GetString(12),
-                r.IsDBNull(13) ? null : r.GetString(13), r.IsDBNull(14) ? null : r.GetString(14),
-                r.GetString(15), r.GetString(16)),
-            ct).ConfigureAwait(false);
+        IReadOnlyList<ExportMemoryFolderDto>? folders = null;
+        IReadOnlyList<ExportMemoryFolderAuditLogDto>? folderAuditLogs = null;
+        IReadOnlyList<ExportMemoryItemDto> items;
+
+        if (dbSchemaVersion == MemoryExportSchema.LegacyV1ExportSchemaVersion)
+        {
+            items = await snapshotReader.QueryAsync(
+                SqliteMemoryRecordMappers.SelectItemColumnsV1 + " FROM memory_items ORDER BY memory_id ASC;",
+                Array.Empty<SqlParam>(),
+                r => new ExportMemoryItemDto(
+                    r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3),
+                    r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5),
+                    r.IsDBNull(6) ? null : r.GetString(6), r.IsDBNull(7) ? null : r.GetString(7),
+                    r.IsDBNull(8) ? null : r.GetString(8), r.GetString(9), r.GetString(10),
+                    r.GetInt64(11) != 0, r.GetString(12),
+                    r.IsDBNull(13) ? null : r.GetString(13), r.IsDBNull(14) ? null : r.GetString(14),
+                    r.GetString(15), r.GetString(16),
+                    FolderId: null),
+                ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var rawFolders = await snapshotReader.QueryAsync(
+                SqliteMemoryRecordMappers.SelectFolderColumns + " FROM memory_folders ORDER BY folder_id ASC;",
+                Array.Empty<SqlParam>(),
+                r => new ExportMemoryFolderDto(
+                    r.GetString(0), r.GetString(1),
+                    r.IsDBNull(2) ? null : r.GetString(2),
+                    r.GetString(3), r.GetString(4),
+                    r.GetInt32(5), r.GetInt64(6),
+                    r.GetString(7), r.GetString(8), r.GetString(9)),
+                ct).ConfigureAwait(false);
+            folders = MemoryExportSchema.OrderFoldersTopologically(rawFolders);
+
+            folderAuditLogs = await snapshotReader.QueryAsync(
+                SqliteMemoryRecordMappers.SelectFolderAuditLogColumns + " FROM memory_folder_audit_logs ORDER BY occurred_at_utc ASC, audit_id ASC;",
+                Array.Empty<SqlParam>(),
+                r => new ExportMemoryFolderAuditLogDto(
+                    r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3),
+                    r.GetString(4), r.GetString(5), r.GetString(6),
+                    r.IsDBNull(7) ? null : r.GetString(7),
+                    r.IsDBNull(8) ? null : r.GetString(8),
+                    r.IsDBNull(9) ? null : r.GetInt64(9)),
+                ct).ConfigureAwait(false);
+
+            items = await snapshotReader.QueryAsync(
+                SqliteMemoryRecordMappers.SelectItemColumns + " FROM memory_items ORDER BY memory_id ASC;",
+                Array.Empty<SqlParam>(),
+                r => new ExportMemoryItemDto(
+                    r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3),
+                    r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5),
+                    r.IsDBNull(6) ? null : r.GetString(6), r.IsDBNull(7) ? null : r.GetString(7),
+                    r.IsDBNull(8) ? null : r.GetString(8), r.GetString(9), r.GetString(10),
+                    r.GetInt64(11) != 0, r.GetString(12),
+                    r.IsDBNull(13) ? null : r.GetString(13), r.IsDBNull(14) ? null : r.GetString(14),
+                    r.GetString(15), r.GetString(16),
+                    r.IsDBNull(17) ? null : r.GetString(17)),
+                ct).ConfigureAwait(false);
+        }
 
         var revisions = await snapshotReader.QueryAsync(
             SqliteMemoryRecordMappers.SelectRevisionColumns + " FROM memory_revisions ORDER BY memory_id ASC, revision ASC;",
@@ -153,9 +206,13 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                 r.GetString(9), r.GetString(10), r.GetString(11)),
             ct).ConfigureAwait(false);
 
+        var exportSchemaVersion = dbSchemaVersion == MemoryExportSchema.LegacyV1ExportSchemaVersion
+            ? MemoryExportSchema.LegacyV1ExportSchemaVersion
+            : MemoryExportSchema.CurrentExportSchemaVersion;
+
         var doc = new CanonicalMemoryExportDocument(
             Module: MemoryCapabilities.ModuleId,
-            SchemaVersion: MemoryExportSchema.CurrentExportSchemaVersion,
+            SchemaVersion: exportSchemaVersion,
             Spaces: spaces,
             SpaceGrants: grants,
             FactKeyPolicies: factKeyPolicies,
@@ -167,7 +224,9 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
             MemoryPromotionLinks: promotionLinks,
             WorkingGroupClosures: closures,
             SuppressedClaims: suppressedClaims,
-            MemoryRecallLogs: recallLogs);
+            MemoryRecallLogs: recallLogs,
+            Folders: folders,
+            FolderAuditLogs: folderAuditLogs);
 
         MemoryExportSchema.ValidateDocument(doc);
         await JsonSerializer.SerializeAsync(utf8JsonOutput, doc, MemoryExportSchema.StrictExportJsonOptions, ct).ConfigureAwait(false);
@@ -189,6 +248,10 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(snapshotReader);
+        _ = await MemoryExportSchema
+            .DetectAndValidateMemorySchemaVersionAsync(snapshotReader, ct)
+            .ConfigureAwait(false);
+
         var referenced = new HashSet<string>(StringComparer.Ordinal);
 
         var grantPrincipals = await snapshotReader.QueryAsync(

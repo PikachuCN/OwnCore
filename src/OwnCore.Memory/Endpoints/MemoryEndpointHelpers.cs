@@ -65,7 +65,7 @@ internal static class MemoryEndpointHelpers
 
     public static IResult ToErrorResult(MemoryDomainException ex)
     {
-        if (ex.ExpectedRevision.HasValue || ex.CurrentRevision.HasValue || ex.CurrentStatement is not null)
+        if (ex.StaleReasons is not null && (ex.ExpectedRevision.HasValue || ex.CurrentRevision.HasValue || ex.CurrentStatement is not null))
         {
             return Results.Json(new
             {
@@ -78,6 +78,25 @@ internal static class MemoryEndpointHelpers
                 currentStatement = ex.CurrentStatement,
                 staleReasons = ex.StaleReasons
             }, StrictJson, statusCode: ex.StatusCode);
+        }
+
+        if (ex.ExpectedRevision.HasValue
+            || ex.CurrentRevision.HasValue
+            || ex.CurrentStatement is not null
+            || ex.ExpectedFolderId is not null
+            || ex.CurrentFolderId is not null)
+        {
+            return Results.Json(new MemoryRevisionConflictResponse(
+                ErrorCode: ex.ErrorCode,
+                Message: ex.Message,
+                MemoryId: ex.MemoryId,
+                ProposalId: ex.ProposalId,
+                ExpectedRevision: ex.ExpectedRevision,
+                CurrentRevision: ex.CurrentRevision,
+                CurrentStatement: ex.CurrentStatement,
+                FolderId: ex.FolderId,
+                ExpectedFolderId: ex.ExpectedFolderId,
+                CurrentFolderId: ex.CurrentFolderId), StrictJson, statusCode: ex.StatusCode);
         }
 
         if (ex.StaleReasons is not null)
@@ -100,7 +119,8 @@ internal static class MemoryEndpointHelpers
             SourceId: ex.SourceId,
             DuplicateIdentifier: ex.DuplicateIdentifier,
             InvalidIdentifier: ex.InvalidIdentifier,
-            RequiredCapability: ex.RequiredCapability), StrictJson, statusCode: ex.StatusCode);
+            RequiredCapability: ex.RequiredCapability,
+            FolderId: ex.FolderId), StrictJson, statusCode: ex.StatusCode);
     }
 
     public static IResult JsonOk<T>(T payload, int statusCode = StatusCodes.Status200OK) =>

@@ -665,7 +665,16 @@ if (!browserBin) {
 
     const seedOut = runCommand(
       process.execPath,
-      [seedScriptPath, '--base-url', baseUrl, '--secret-file', secretFile, '--json'],
+      [
+        seedScriptPath,
+        '--base-url',
+        baseUrl,
+        '--secret-file',
+        secretFile,
+        '--dataset',
+        'legacy-14spaces',
+        '--json',
+      ],
       { cwd: repoRoot },
     );
     assert.equal(seedOut.status, 0);
@@ -745,8 +754,8 @@ if (!browserBin) {
           locationKey: document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key'),
           treeSpaceNodes: document.querySelectorAll('[data-testid^="memory-tree-node-spc_"]').length,
           gridTiles: document.querySelectorAll('[data-testid^="space-grid-tile-"]').length,
-          unknownCountsAllHonest: Array.from(document.querySelectorAll('[data-testid^="space-memory-count-"]')).every(
-            (el) => el.getAttribute('data-count-state') === 'unknown' && el.textContent.trim() === '—'
+          batchCountsAllKnown: Array.from(document.querySelectorAll('[data-testid^="space-memory-count-"]')).every(
+            (el) => el.getAttribute('data-count-state') === 'known' && (el.textContent.trim() === '0 条' || el.textContent.trim() === '20 条')
           ),
         };
       })()`);
@@ -757,7 +766,7 @@ if (!browserBin) {
       assert.equal(rootAudit.locationKey, 'root');
       assert.equal(rootAudit.treeSpaceNodes, 14, '左侧目录树应展示全部 14 个获准空间目录');
       assert.equal(rootAudit.gridTiles, 10, '右侧第 1 页网格默认按 10 项/页展示前 10 个空间文件夹');
-      assert.equal(rootAudit.unknownCountsAllHonest, true, '未知数量必须显示 —，绝不显示伪零');
+      assert.equal(rootAudit.batchCountsAllKnown, true, '批量目录树接口返回后空间精确显示 0 条 / 20 条且零 recall 扇出');
       await browser.saveScreenshot('01-memory-root-grid-1920x1080.png');
 
       // 在网格视图输入空间筛选词或翻到第 2 页，切换「详细列表」与「图标网格」：位置、查询、排序、页码完全保留！

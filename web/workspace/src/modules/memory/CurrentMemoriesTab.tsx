@@ -3,6 +3,8 @@ import { OwnCoreApiError } from '../../shell/apiClient';
 import type {
   FuzzyTimeValueDto,
   HostIdentityItemDto,
+  MemoryFolderScopeMode,
+  MemoryFolderViewDto,
   MemoryLifecycle,
   MemoryRecallItemDto,
   MemorySpaceViewDto,
@@ -27,7 +29,16 @@ import {
   type InlineEditSessionState,
   type InlineTransitionReason,
 } from '../../shell/ui/dataListModel';
-import type { ExplorerViewMode } from '../../shell/ui/resourceExplorerModel';
+import {
+  ExplorerFolderGridTile,
+  type FolderTileRenderContext,
+} from '../../shell/ui/ResourceExplorer';
+import {
+  formatTrustedCountBadge,
+  type ExplorerNodeDescriptor,
+  type ExplorerViewMode,
+} from '../../shell/ui/resourceExplorerModel';
+import { ExplorerFolderGlyph } from '../../shell/ui/WorkspaceTreeView';
 import { ThumbnailCell } from '../../shell/ui/ThumbnailCell';
 import {
   WorkspaceDataList,
@@ -37,6 +48,7 @@ import {
 import { ManualEntryCard } from './components/ManualEntryCard';
 import { MemoryDetailModal } from './components/MemoryDetailModal';
 import { MemoryEditModal } from './components/MemoryEditModal';
+import { MoveMemoryItemModal } from './components/MemoryFolderModals';
 import { memoryApi } from './memoryApi';
 import {
   buildMemoryQuerySignature,
@@ -48,6 +60,7 @@ import {
   isAccessRevocationStatus,
   openMemoryDetailModalState,
   preserveItemEditDraftOnConflict,
+  resolveMemoryDirectoryLineage,
   resolveMemoryPostEditFocusCandidates,
   transitionDetailModalToEditModal,
   type ConflictNotice,
@@ -57,16 +70,23 @@ import {
   type MemoryDirectoryReturnSnapshot,
   type MemoryEditTriggerKind,
   type MemoryItemEditDraft,
+  type MemoryViewScope,
 } from './memoryState';
 
 interface CurrentMemoriesTabProps {
   readonly spaces: readonly MemorySpaceViewDto[];
+  readonly directoryFolders?: readonly MemoryFolderViewDto[];
+  readonly directChildFolders?: readonly ExplorerNodeDescriptor[];
   readonly identities: readonly HostIdentityItemDto[];
   readonly canReview: boolean;
   readonly canManageSpaces: boolean;
   readonly isSyntheticDemoInstance?: boolean;
   readonly lockedFolderSpaceId?: string | null;
+  readonly lockedFolderId?: string | null;
+  readonly activeBrowseScope?: MemoryViewScope;
   readonly viewMode?: ExplorerViewMode;
+  readonly selectedFolderKey?: string | null;
+  readonly createFolderHandlers?: (folderKey: string) => FolderTileRenderContext;
   readonly queryState: ControlledMemoryQueryState;
   readonly onQueryStateChange: (patch: Partial<ControlledMemoryQueryState>) => void;
   readonly revocationEpoch: number;
@@ -75,7 +95,12 @@ interface CurrentMemoriesTabProps {
   readonly searchFocusNonce?: number;
   readonly onOpenSpaceGrants: (spaceId: string) => void;
   readonly onEditSpaceBasic?: (spaceId: string) => void;
-  readonly onJumpToSpaceFolder?: (spaceId: string) => void;
+  readonly onJumpToSpaceFolder?: (locationKey: string) => void;
+  readonly onRequestCreateSubfolder?: (spaceId: string, parentFolderId: string | null) => void;
+  readonly onRequestRenameFolder?: (folderId: string) => void;
+  readonly onRequestMoveFolder?: (folderId: string) => void;
+  readonly onRequestDeleteEmptyFolder?: (folderId: string) => void;
+  readonly onRefreshDirectoryTree?: () => Promise<void>;
   readonly onRegisterInlineGuard?: (
     guard: ((executeAfterClear: () => void) => void) | null,
   ) => void;
@@ -140,12 +165,17 @@ interface PendingFocusPlan {
 
 export function CurrentMemoriesTab({
   spaces,
+  directoryFolders = [],
+  directChildFolders = [],
   identities,
   canReview,
   canManageSpaces,
   isSyntheticDemoInstance = false,
   lockedFolderSpaceId = null,
+  lockedFolderId = null,
+  activeBrowseScope,
   viewMode = 'list',
+  createFolderHandlers,
   queryState,
   onQueryStateChange,
   revocationEpoch,
@@ -155,6 +185,11 @@ export function CurrentMemoriesTab({
   onOpenSpaceGrants,
   onEditSpaceBasic,
   onJumpToSpaceFolder,
+  onRequestCreateSubfolder,
+  onRequestRenameFolder,
+  onRequestMoveFolder,
+  onRequestDeleteEmptyFolder,
+  onRefreshDirectoryTree,
   onRegisterInlineGuard,
   onBackToSpacesList,
   returnPositionSnapshot = null,
@@ -162,6 +197,8 @@ export function CurrentMemoriesTab({
   onVerifiedSpaceMemoryCount,
   onMemoryMutated,
 }: CurrentMemoriesTabProps): React.JSX.Element {
+  const effectiveBrowseScope: MemoryViewScope =
+    activeBrowseScope ?? (lockedFolderSpaceId ? 'directory' : 'all_spaces');
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const tRef = useRef(t);
@@ -189,8 +226,9 @@ export function CurrentMemoriesTab({
   detailModalStateRef.current = detailModalState;
   const suppressDetailCloseFocusRef = useRef(false);
 
-  // 手动录入弹窗
+  // 手动录入弹窗与记忆同根移动弹窗
   const [showManualModal, setShowManualModal] = useState(false);
+  const [movingMemoryItem, setMovingMemoryItem] = useState<MemoryRecallItemDto | null>(null);
 
   // R13-02：统一行内快改原子会话状态（绑定 sessionEpoch + rowKey + savingReqId，杜绝跨行状态干扰与草稿静默丢失）
   const [inlineSession, setInlineSession] = useState<InlineEditSessionState | null>(null);
@@ -415,6 +453,39 @@ export function CurrentMemoriesTab({
     [identities],
   );
 
+  const foldersById = useMemo(
+    () => new Map(directoryFolders.map((f) => [f.folderId, f] as const)),
+    [directoryFolders],
+  );
+
+  const folderCountBySpaceId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of directoryFolders) {
+      counts.set(f.spaceId, (counts.get(f.spaceId) ?? 0) + 1);
+    }
+    return counts;
+  }, [directoryFolders]);
+
+  const formatItemDirectoryPath = useCallback(
+    (spaceId: string, folderId?: string | null): string => {
+      const spLabel = formatSpaceReference(spaceId, spaceDisplayMap, locale);
+      if (!folderId) {
+        return spLabel;
+      }
+      const lineage = resolveMemoryDirectoryLineage(folderId, foldersById);
+      if (lineage.folderChain.length === 0) {
+        return spLabel;
+      }
+      return `${spLabel} / ${lineage.folderChain.map((f) => f.displayName).join(' / ')}`;
+    },
+    [foldersById, locale, spaceDisplayMap],
+  );
+
+  const activeFolderDto = useMemo(
+    () => (lockedFolderId ? foldersById.get(lockedFolderId) ?? null : null),
+    [foldersById, lockedFolderId],
+  );
+
   const wipeSensitiveDetails = useCallback(
     (clearList: boolean) => {
       setExpandedSourceIds([]);
@@ -455,7 +526,19 @@ export function CurrentMemoriesTab({
 
       const cur = queryStateRef.current;
       const q = overrides?.queryText !== undefined ? overrides.queryText : cur.queryText;
-      const sp = overrides?.spaceFilter !== undefined ? overrides.spaceFilter : cur.spaceFilter;
+      const isDirectoryScoped =
+        Boolean(lockedFolderSpaceId) && effectiveBrowseScope !== 'all_spaces';
+      const sp = isDirectoryScoped
+        ? lockedFolderSpaceId!
+        : overrides?.spaceFilter !== undefined
+          ? overrides.spaceFilter
+          : cur.spaceFilter;
+      const folderIdParam: string | null = isDirectoryScoped ? (lockedFolderId ?? null) : null;
+      const folderScopeParam: MemoryFolderScopeMode | null = isDirectoryScoped
+        ? effectiveBrowseScope === 'subtree'
+          ? 'subtree'
+          : 'direct'
+        : null;
       const lc =
         overrides?.lifecycleFilter !== undefined
           ? overrides.lifecycleFilter
@@ -476,6 +559,8 @@ export function CurrentMemoriesTab({
           {
             query: q.trim() || null,
             spaceIds: sp ? [sp] : null,
+            folderId: folderIdParam,
+            folderScope: folderScopeParam,
             lifecycle: lc || null,
             onlyOwnerConfirmed: oc,
             includeSourceRefs: true,
@@ -494,6 +579,8 @@ export function CurrentMemoriesTab({
               {
                 query: q.trim() || null,
                 spaceIds: sp ? [sp] : null,
+                folderId: folderIdParam,
+                folderScope: folderScopeParam,
                 lifecycle: lc || null,
                 onlyOwnerConfirmed: oc,
                 includeSourceRefs: true,
@@ -514,6 +601,8 @@ export function CurrentMemoriesTab({
         setSettledQuerySignature(
           buildMemoryQuerySignature({
             spaceFilter: sp,
+            folderId: folderIdParam,
+            folderScope: folderScopeParam,
             queryText: q,
             lifecycleFilter: lc,
             onlyConfirmed: oc,
@@ -522,8 +611,14 @@ export function CurrentMemoriesTab({
           }),
         );
 
-        // 仅在无关键词、无长短期与仅已核实过滤的纯单空间查询下回传服务端真实可信记忆总数（缺值不写零，绝不全量逐空间拉取）
-        if (sp && !q.trim() && !lc && !oc) {
+        // 仅在查询整个单空间（无子目录收窄，或空间根层含下级全集）且无关键词/长短期/仅已核实过滤时，才回传空间总记忆数
+        if (
+          sp &&
+          !q.trim() &&
+          !lc &&
+          !oc &&
+          (!folderScopeParam || (folderScopeParam === 'subtree' && !folderIdParam))
+        ) {
           onVerifiedSpaceCountRef.current?.(sp, res.totalCount);
         }
 
@@ -649,7 +744,15 @@ export function CurrentMemoriesTab({
         }
       }
     },
-    [isZh, onQueryStateChange, scheduleFocusPlan, wipeSensitiveDetails],
+    [
+      effectiveBrowseScope,
+      isZh,
+      lockedFolderId,
+      lockedFolderSpaceId,
+      onQueryStateChange,
+      scheduleFocusPlan,
+      wipeSensitiveDetails,
+    ],
   );
 
   // 外部记忆变更（如待我确认页批准新提议或顶栏点击刷新）时自动刷新；若当前存在未保存快改草稿或正在保存，统一走草稿保护避免冲掉正在编辑的行
@@ -676,6 +779,9 @@ export function CurrentMemoriesTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     memoryMutationEpoch,
+    lockedFolderSpaceId,
+    lockedFolderId,
+    effectiveBrowseScope,
     queryState.queryText,
     queryState.spaceFilter,
     queryState.lifecycleFilter,
@@ -689,7 +795,21 @@ export function CurrentMemoriesTab({
     if (!returnPositionSnapshot || loadingList) {
       return;
     }
-    const currentSignature = buildMemoryQuerySignature(queryState);
+    const isDirScoped = Boolean(lockedFolderSpaceId) && effectiveBrowseScope !== 'all_spaces';
+    const currentSignature = buildMemoryQuerySignature({
+      spaceFilter: isDirScoped ? lockedFolderSpaceId! : queryState.spaceFilter,
+      folderId: isDirScoped ? (lockedFolderId ?? null) : null,
+      folderScope: isDirScoped
+        ? effectiveBrowseScope === 'subtree'
+          ? 'subtree'
+          : 'direct'
+        : null,
+      queryText: queryState.queryText,
+      lifecycleFilter: queryState.lifecycleFilter,
+      onlyConfirmed: queryState.onlyConfirmed,
+      pageIndex: queryState.pageIndex,
+      pageSize: queryState.pageSize,
+    });
     if (settledQuerySignature !== currentSignature) {
       return;
     }
@@ -1216,8 +1336,14 @@ export function CurrentMemoriesTab({
         headerClassName: 'whitespace-nowrap',
         cellClassName: 'whitespace-nowrap text-oc-ink-secondary',
         renderCell: (item) => {
-          const spLabel = formatSpaceReference(item.spaceId, spaceDisplayMap, locale);
-          if (!lockedFolderSpaceId && onJumpToSpaceFolder) {
+          const itemPathLabel = formatItemDirectoryPath(item.spaceId, item.folderId);
+          const targetLocationKey = item.folderId ?? item.spaceId;
+          const canJumpToItemLocation =
+            Boolean(onJumpToSpaceFolder) &&
+            (effectiveBrowseScope === 'all_spaces' ||
+              effectiveBrowseScope === 'subtree' ||
+              targetLocationKey !== (lockedFolderId ?? lockedFolderSpaceId));
+          if (canJumpToItemLocation && onJumpToSpaceFolder) {
             return (
               <button
                 type="button"
@@ -1225,14 +1351,16 @@ export function CurrentMemoriesTab({
                 className="cursor-pointer border-0 bg-transparent p-0 text-left text-xs font-medium text-oc-accent hover:underline"
                 onClick={(e) => {
                   e.stopPropagation();
-                  runGuardedInlineTransition('change_filter', () => onJumpToSpaceFolder(item.spaceId));
+                  runGuardedInlineTransition('change_filter', () =>
+                    onJumpToSpaceFolder(targetLocationKey),
+                  );
                 }}
               >
-                {t('memory.title')} / {spLabel}
+                {t('memory.title')} / {itemPathLabel}
               </button>
             );
           }
-          return <span>{spLabel}</span>;
+          return <span data-testid={`memory-path-label-${item.memoryId}`}>{itemPathLabel}</span>;
         },
       },
       {
@@ -1289,6 +1417,10 @@ export function CurrentMemoriesTab({
                   : 'Item requires full modal confirmation'
                 : undefined;
 
+          const canMoveThisItem =
+            canManageSpaces &&
+            ((folderCountBySpaceId.get(item.spaceId) ?? 0) > 0 || Boolean(item.folderId));
+
           return (
             <div className="inline-flex items-center gap-3">
               <button
@@ -1316,13 +1448,46 @@ export function CurrentMemoriesTab({
               >
                 {isZh ? '编辑' : 'Edit'}
               </button>
+              {canMoveThisItem && (
+                <button
+                  type="button"
+                  data-testid={`memory-move-btn-${item.memoryId}`}
+                  disabled={inlineSaving}
+                  className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline disabled:cursor-not-allowed disabled:text-oc-ink-muted disabled:no-underline"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    runGuardedInlineTransition(
+                      'open_modal_edit',
+                      () => setMovingMemoryItem(item),
+                      item.memoryId,
+                    );
+                  }}
+                >
+                  {isZh ? '移动' : 'Move'}
+                </button>
+              )}
             </div>
           );
         },
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [canReview, inlineSaving, isZh, loadingList, locale, lockedFolderSpaceId, onJumpToSpaceFolder, spaceDisplayMap, t],
+    [
+      canManageSpaces,
+      canReview,
+      effectiveBrowseScope,
+      folderCountBySpaceId,
+      formatItemDirectoryPath,
+      inlineSaving,
+      isZh,
+      loadingList,
+      locale,
+      lockedFolderId,
+      lockedFolderSpaceId,
+      onJumpToSpaceFolder,
+      spaceDisplayMap,
+      t,
+    ],
   );
 
   const memoryGridPagination = buildPaginationModel({
@@ -1350,14 +1515,23 @@ export function CurrentMemoriesTab({
       <section className="rounded-oc-lg border border-oc-border bg-oc-surface-warm/50 p-3.5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="m-0 font-serif text-base font-bold text-oc-ink-strong">
-              {activeFilteredSpace
-                ? formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)
+            <h2
+              className="m-0 font-serif text-base font-bold text-oc-ink-strong"
+              data-testid="current-directory-heading"
+            >
+              {activeFilteredSpace && effectiveBrowseScope !== 'all_spaces'
+                ? `${formatItemDirectoryPath(activeFilteredSpace.spaceId, lockedFolderId)}${
+                    effectiveBrowseScope === 'subtree'
+                      ? isZh
+                        ? '（含下级搜索范围）'
+                        : ' (Subtree Scope)'
+                      : ''
+                  }`
                 : isZh
                   ? '全部获准记忆（全局搜索范围）'
                   : 'All Authorized Memories (Global Scope)'}
             </h2>
-            {activeFilteredSpace && onBackToSpacesList && (
+            {activeFilteredSpace && effectiveBrowseScope !== 'all_spaces' && onBackToSpacesList && (
               <button
                 type="button"
                 className="oc-btn py-1 text-xs"
@@ -1371,22 +1545,96 @@ export function CurrentMemoriesTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {activeFilteredSpace && canManageSpaces && onEditSpaceBasic && (
-              <button
-                type="button"
-                className="oc-btn py-1 text-xs"
-                data-testid={`folder-header-edit-basic-${activeFilteredSpace.spaceId}`}
-                disabled={inlineSaving}
-                onClick={() =>
-                  runGuardedInlineTransition('open_modal_edit', () =>
-                    onEditSpaceBasic(activeFilteredSpace.spaceId),
-                  )
-                }
-              >
-                {isZh ? '文件夹信息' : 'Folder Info'}
-              </button>
+            {activeFilteredSpace &&
+              effectiveBrowseScope !== 'all_spaces' &&
+              canManageSpaces &&
+              !activeFilteredSpace.isArchived &&
+              onRequestCreateSubfolder && (
+                <button
+                  type="button"
+                  className="oc-btn py-1 text-xs"
+                  data-testid="folder-header-new-subfolder-btn"
+                  disabled={inlineSaving}
+                  onClick={() =>
+                    runGuardedInlineTransition('open_modal_edit', () =>
+                      onRequestCreateSubfolder(activeFilteredSpace.spaceId, lockedFolderId),
+                    )
+                  }
+                >
+                  {isZh ? '+ 新建文件夹' : '+ New Folder'}
+                </button>
+              )}
+            {activeFilteredSpace &&
+              !activeFolderDto &&
+              effectiveBrowseScope !== 'all_spaces' &&
+              canManageSpaces &&
+              onEditSpaceBasic && (
+                <button
+                  type="button"
+                  className="oc-btn py-1 text-xs"
+                  data-testid={`folder-header-edit-basic-${activeFilteredSpace.spaceId}`}
+                  disabled={inlineSaving}
+                  onClick={() =>
+                    runGuardedInlineTransition('open_modal_edit', () =>
+                      onEditSpaceBasic(activeFilteredSpace.spaceId),
+                    )
+                  }
+                >
+                  {isZh ? '文件夹信息' : 'Folder Info'}
+                </button>
+              )}
+            {activeFolderDto && effectiveBrowseScope !== 'all_spaces' && canManageSpaces && (
+              <>
+                {onRequestRenameFolder && (
+                  <button
+                    type="button"
+                    className="oc-btn py-1 text-xs"
+                    data-testid="folder-header-rename-btn"
+                    disabled={inlineSaving}
+                    onClick={() =>
+                      runGuardedInlineTransition('open_modal_edit', () =>
+                        onRequestRenameFolder(activeFolderDto.folderId),
+                      )
+                    }
+                  >
+                    {isZh ? '重命名' : 'Rename'}
+                  </button>
+                )}
+                {onRequestMoveFolder && (
+                  <button
+                    type="button"
+                    className="oc-btn py-1 text-xs"
+                    data-testid="folder-header-move-btn"
+                    disabled={inlineSaving}
+                    onClick={() =>
+                      runGuardedInlineTransition('open_modal_edit', () =>
+                        onRequestMoveFolder(activeFolderDto.folderId),
+                      )
+                    }
+                  >
+                    {isZh ? '移动目录' : 'Move Folder'}
+                  </button>
+                )}
+                {onRequestDeleteEmptyFolder &&
+                  activeFolderDto.childFolderCount === 0 &&
+                  activeFolderDto.associatedRecordCount === 0 && (
+                    <button
+                      type="button"
+                      className="oc-btn py-1 text-xs text-oc-danger"
+                      data-testid="folder-header-delete-btn"
+                      disabled={inlineSaving}
+                      onClick={() =>
+                        runGuardedInlineTransition('open_modal_edit', () =>
+                          onRequestDeleteEmptyFolder(activeFolderDto.folderId),
+                        )
+                      }
+                    >
+                      {isZh ? '删除空目录' : 'Delete Empty Folder'}
+                    </button>
+                  )}
+              </>
             )}
-            {activeFilteredSpace && canManageSpaces && (
+            {activeFilteredSpace && effectiveBrowseScope !== 'all_spaces' && canManageSpaces && (
               <button
                 type="button"
                 className="oc-btn py-1 text-xs"
@@ -1398,7 +1646,13 @@ export function CurrentMemoriesTab({
                   )
                 }
               >
-                {isZh ? '成员与权限' : 'Members & Access'}
+                {activeFolderDto
+                  ? isZh
+                    ? '空间权限（继承）'
+                    : 'Space Access (Inherited)'
+                  : isZh
+                    ? '成员与权限'
+                    : 'Members & Access'}
               </button>
             )}
             {canReview && (
@@ -1589,6 +1843,247 @@ export function CurrentMemoriesTab({
         )}
       </section>
 
+      {/* 当前层直属子文件夹区（仅在「本层」目录浏览下展示，严格独立于下方记忆分页总数，绝不混入记忆分页） */}
+      {effectiveBrowseScope === 'directory' &&
+        lockedFolderSpaceId &&
+        directChildFolders.length > 0 &&
+        createFolderHandlers && (
+          <section
+            data-testid="directory-child-folders-section"
+            className="overflow-hidden rounded-oc-lg border border-oc-border bg-oc-surface shadow-oc-sm"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-oc-divider bg-oc-surface-warm/50 px-4 py-2.5 text-xs">
+              <strong
+                data-testid="directory-child-folders-count"
+                className="font-semibold text-oc-ink-strong"
+              >
+                {isZh
+                  ? `直属子文件夹（${directChildFolders.length}）`
+                  : `Subfolders (${directChildFolders.length})`}
+              </strong>
+              <span className="text-oc-ink-muted">
+                {isZh
+                  ? '显示含全部下级的去重有效记忆数；子文件夹数量不计入下方记忆分页'
+                  : 'Counts show distinct effective memories in each subtree; subfolders are excluded from memory pagination'}
+              </span>
+            </div>
+
+            {viewMode === 'grid' ? (
+              <div
+                data-testid="directory-child-folders-grid"
+                role="listbox"
+                aria-label={isZh ? '当前目录直属子文件夹' : 'Direct subfolders'}
+                className="grid grid-cols-1 gap-3 p-3.5 tablet:grid-cols-2 wide:grid-cols-3"
+              >
+                {directChildFolders.map((folderDesc) => {
+                  const fDto = foldersById.get(folderDesc.nodeKey);
+                  const isEmptyFolder =
+                    Boolean(fDto) &&
+                    fDto!.childFolderCount === 0 &&
+                    fDto!.associatedRecordCount === 0;
+                  return (
+                    <ExplorerFolderGridTile
+                      key={folderDesc.nodeKey}
+                      folder={folderDesc}
+                      testId={`subfolder-grid-tile-${folderDesc.nodeKey}`}
+                      openButtonTestId={`subfolder-open-btn-${folderDesc.nodeKey}`}
+                      countTestId={`subfolder-memory-count-${folderDesc.nodeKey}`}
+                      locale={locale}
+                      countUnitZh="条"
+                      countUnitEn="items"
+                      openLabel={isZh ? '打开' : 'Open'}
+                      context={createFolderHandlers(folderDesc.nodeKey)}
+                      extraActions={
+                        canManageSpaces && fDto ? (
+                          <>
+                            {onRequestRenameFolder && (
+                              <button
+                                type="button"
+                                data-testid={`subfolder-rename-btn-${folderDesc.nodeKey}`}
+                                className="cursor-pointer rounded border border-oc-border bg-oc-surface px-2 py-0.5 text-xs text-oc-ink-secondary hover:bg-oc-surface-warm hover:text-oc-ink-strong"
+                                onClick={() =>
+                                  runGuardedInlineTransition('open_modal_edit', () =>
+                                    onRequestRenameFolder(folderDesc.nodeKey),
+                                  )
+                                }
+                              >
+                                {isZh ? '重命名' : 'Rename'}
+                              </button>
+                            )}
+                            {onRequestMoveFolder && (
+                              <button
+                                type="button"
+                                data-testid={`subfolder-move-btn-${folderDesc.nodeKey}`}
+                                className="cursor-pointer rounded border border-oc-border bg-oc-surface px-2 py-0.5 text-xs text-oc-ink-secondary hover:bg-oc-surface-warm hover:text-oc-ink-strong"
+                                onClick={() =>
+                                  runGuardedInlineTransition('open_modal_edit', () =>
+                                    onRequestMoveFolder(folderDesc.nodeKey),
+                                  )
+                                }
+                              >
+                                {isZh ? '移动' : 'Move'}
+                              </button>
+                            )}
+                            {isEmptyFolder && onRequestDeleteEmptyFolder && (
+                              <button
+                                type="button"
+                                data-testid={`subfolder-delete-btn-${folderDesc.nodeKey}`}
+                                className="cursor-pointer rounded border border-oc-danger/40 bg-oc-surface px-2 py-0.5 text-xs text-oc-danger hover:bg-oc-danger-soft"
+                                onClick={() =>
+                                  runGuardedInlineTransition('open_modal_edit', () =>
+                                    onRequestDeleteEmptyFolder(folderDesc.nodeKey),
+                                  )
+                                }
+                              >
+                                {isZh ? '删除' : 'Delete'}
+                              </button>
+                            )}
+                          </>
+                        ) : null
+                      }
+                    />
+                  );
+                })}
+              </div>
+            ) : (
+              <div
+                data-testid="directory-child-folders-list"
+                role="listbox"
+                aria-label={isZh ? '当前目录直属子文件夹列表' : 'Direct subfolders list'}
+                className="divide-y divide-oc-divider"
+              >
+                {directChildFolders.map((folderDesc) => {
+                  const ctx = createFolderHandlers(folderDesc.nodeKey);
+                  const fDto = foldersById.get(folderDesc.nodeKey);
+                  const isEmptyFolder =
+                    Boolean(fDto) &&
+                    fDto!.childFolderCount === 0 &&
+                    fDto!.associatedRecordCount === 0;
+                  const countState = folderDesc.itemCount?.kind === 'known' ? 'known' : 'unknown';
+                  const countLabel = formatTrustedCountBadge(
+                    folderDesc.itemCount,
+                    locale,
+                    '条',
+                    'items',
+                  );
+                  return (
+                    <div
+                      key={folderDesc.nodeKey}
+                      role="option"
+                      tabIndex={0}
+                      aria-selected={ctx.isSelected}
+                      data-testid={`subfolder-list-row-${folderDesc.nodeKey}`}
+                      data-folder-key={folderDesc.nodeKey}
+                      onPointerDown={(e) => ctx.onPointerDown?.(e)}
+                      onTouchStart={(e) => ctx.onTouchStart?.(e)}
+                      onClick={(e) => ctx.onSingleClick(e)}
+                      onDoubleClick={(e) => ctx.onDoubleClick(e)}
+                      onKeyDown={(e) => ctx.onKeyDown(e)}
+                      className={[
+                        'flex cursor-pointer select-none flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-oc-accent',
+                        ctx.isSelected
+                          ? 'bg-oc-accent-soft/65'
+                          : 'bg-oc-surface hover:bg-oc-surface-warm/60',
+                      ].join(' ')}
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                        <ExplorerFolderGlyph
+                          iconKind={folderDesc.iconKind ?? 'folder'}
+                          isOpen={ctx.isSelected}
+                          size={20}
+                        />
+                        <span className="truncate font-semibold text-oc-ink-strong">
+                          {folderDesc.label}
+                        </span>
+                        {folderDesc.subtitle && (
+                          <span className="truncate text-xs text-oc-ink-muted">
+                            {folderDesc.subtitle}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                        <span
+                          data-testid={`subfolder-memory-count-${folderDesc.nodeKey}`}
+                          data-count-state={countState}
+                          className="text-oc-ink-muted"
+                        >
+                          {countLabel}
+                        </span>
+                        <div
+                          data-folder-action-zone="true"
+                          className="flex flex-wrap items-center gap-1.5"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onPointerUp={(e) => e.stopPropagation()}
+                          onTouchStart={(e) => e.stopPropagation()}
+                          onTouchEnd={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            data-testid={`subfolder-open-btn-${folderDesc.nodeKey}`}
+                            className="cursor-pointer rounded border border-oc-accent-border bg-oc-surface px-2 py-0.5 text-xs font-medium text-oc-accent hover:bg-oc-accent-soft"
+                            onClick={() => ctx.onExplicitOpen()}
+                          >
+                            {isZh ? '打开' : 'Open'}
+                          </button>
+                          {canManageSpaces && fDto && (
+                            <>
+                              {onRequestRenameFolder && (
+                                <button
+                                  type="button"
+                                  data-testid={`subfolder-rename-btn-${folderDesc.nodeKey}`}
+                                  className="cursor-pointer rounded border border-oc-border bg-oc-surface px-2 py-0.5 text-xs text-oc-ink-secondary hover:bg-oc-surface-warm hover:text-oc-ink-strong"
+                                  onClick={() =>
+                                    runGuardedInlineTransition('open_modal_edit', () =>
+                                      onRequestRenameFolder(folderDesc.nodeKey),
+                                    )
+                                  }
+                                >
+                                  {isZh ? '重命名' : 'Rename'}
+                                </button>
+                              )}
+                              {onRequestMoveFolder && (
+                                <button
+                                  type="button"
+                                  data-testid={`subfolder-move-btn-${folderDesc.nodeKey}`}
+                                  className="cursor-pointer rounded border border-oc-border bg-oc-surface px-2 py-0.5 text-xs text-oc-ink-secondary hover:bg-oc-surface-warm hover:text-oc-ink-strong"
+                                  onClick={() =>
+                                    runGuardedInlineTransition('open_modal_edit', () =>
+                                      onRequestMoveFolder(folderDesc.nodeKey),
+                                    )
+                                  }
+                                >
+                                  {isZh ? '移动' : 'Move'}
+                                </button>
+                              )}
+                              {isEmptyFolder && onRequestDeleteEmptyFolder && (
+                                <button
+                                  type="button"
+                                  data-testid={`subfolder-delete-btn-${folderDesc.nodeKey}`}
+                                  className="cursor-pointer rounded border border-oc-danger/40 bg-oc-surface px-2 py-0.5 text-xs text-oc-danger hover:bg-oc-danger-soft"
+                                  onClick={() =>
+                                    runGuardedInlineTransition('open_modal_edit', () =>
+                                      onRequestDeleteEmptyFolder(folderDesc.nodeKey),
+                                    )
+                                  }
+                                >
+                                  {isZh ? '删除' : 'Delete'}
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
       {showMemoryCardGrid ? (
         /* 记忆卡片网格视图（与详细列表展示同一份服务端分页结果，切换不重置查询） */
         <section
@@ -1618,9 +2113,13 @@ export function CurrentMemoriesTab({
             >
               <div>
                 {activeFilteredSpace
-                  ? isZh
-                    ? `文件夹「${formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)}」当前条件下暂无记忆（0 条）。`
-                    : `No memories in folder "${formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)}".`
+                  ? directChildFolders.length > 0 && effectiveBrowseScope === 'directory'
+                    ? isZh
+                      ? `目录「${formatItemDirectoryPath(activeFilteredSpace.spaceId, lockedFolderId)}」本层暂无直属记忆（0 条）；可打开上方子文件夹或切换至「含下级」查看。`
+                      : `No direct memories in "${formatItemDirectoryPath(activeFilteredSpace.spaceId, lockedFolderId)}" (0 items); open a subfolder above or switch to "Subtree".`
+                    : isZh
+                      ? `文件夹「${formatItemDirectoryPath(activeFilteredSpace.spaceId, lockedFolderId)}」当前条件下暂无记忆（0 条）。`
+                      : `No memories in folder "${formatItemDirectoryPath(activeFilteredSpace.spaceId, lockedFolderId)}".`
                   : t('memory.current.empty')}
               </div>
             </div>
@@ -1632,7 +2131,10 @@ export function CurrentMemoriesTab({
               {items.map((item) => {
                 const concise = deriveMemoryConcisePresentation(item);
                 const eligibility = evaluateMemoryInlineQuickEditEligibility(item, canReview);
-                const spLabel = formatSpaceReference(item.spaceId, spaceDisplayMap, locale);
+                const spLabel = formatItemDirectoryPath(item.spaceId, item.folderId);
+                const canMoveThisItem =
+                  canManageSpaces &&
+                  ((folderCountBySpaceId.get(item.spaceId) ?? 0) > 0 || Boolean(item.folderId));
                 return (
                   <article
                     key={item.memoryId}
@@ -1678,6 +2180,23 @@ export function CurrentMemoriesTab({
                           >
                             {isZh ? '编辑' : 'Edit'}
                           </button>
+                          {canMoveThisItem && (
+                            <button
+                              type="button"
+                              data-testid={`memory-move-btn-${item.memoryId}`}
+                              disabled={inlineSaving}
+                              className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
+                              onClick={() =>
+                                runGuardedInlineTransition(
+                                  'open_modal_edit',
+                                  () => setMovingMemoryItem(item),
+                                  item.memoryId,
+                                )
+                              }
+                            >
+                              {isZh ? '移动' : 'Move'}
+                            </button>
+                          )}
                         </div>
                       ) : (
                         <span
@@ -1852,9 +2371,13 @@ export function CurrentMemoriesTab({
             : 'Server Stable Order: Relevance → Authority → Recorded ↓',
           loadingLabel: t('shell.loading'),
           emptyLabel: activeFilteredSpace
-            ? isZh
-              ? `空间「${formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)}」当前筛选条件下暂无记忆（0 条）。`
-              : `No memories in space "${formatSpaceReference(activeFilteredSpace.spaceId, spaceDisplayMap, locale)}" under current filters.`
+            ? directChildFolders.length > 0 && effectiveBrowseScope === 'directory'
+              ? isZh
+                ? `目录「${formatItemDirectoryPath(activeFilteredSpace.spaceId, lockedFolderId)}」本层暂无直属记忆（0 条）；可打开上方子文件夹或切换至「含下级」查看。`
+                : `No direct memories in "${formatItemDirectoryPath(activeFilteredSpace.spaceId, lockedFolderId)}" (0 items); open a subfolder above or switch to "Subtree".`
+              : isZh
+                ? `空间「${formatItemDirectoryPath(activeFilteredSpace.spaceId, lockedFolderId)}」当前筛选条件下暂无记忆（0 条）。`
+                : `No memories in "${formatItemDirectoryPath(activeFilteredSpace.spaceId, lockedFolderId)}" under current filters.`
             : t('memory.current.empty'),
           retryLoadLabel: isZh ? '重试加载' : 'Retry',
           pageSummary: (cur, tot) =>
@@ -1904,9 +2427,13 @@ export function CurrentMemoriesTab({
           </summary>
           <div className="mt-2.5 flex flex-col gap-2">
             <div>
-              {isZh
-                ? '初始标准答案：总计 120 条有效记忆 · 6 个非空空间各 20 条（另含空空间「空白备用空间」0 条及同名空间） · 长期 60 条 / 短期 60 条 · 搜索“直飞”命中 10 条 · 搜索“直飞”叠加“短期”命中 0 条 · 第 5→6 页跨越第 50 条边界。'
-                : 'Initial baseline: 120 total memories · 6 non-empty spaces × 20 items (+ empty space & homonym spaces) · 60 long-term / 60 short-term · query "直飞" = 10 items · "直飞" + short_term = 0 items.'}
+              {directoryFolders.length > 0
+                ? isZh
+                  ? '初始标准答案（Mock V2）：总计 120 条有效记忆 · 6 个业务根分类空间（个人生活 24 / 家庭与成长 22 / 旅行与出行 22 / 工作与协作 20 / 项目档案 16 / 学习与创作 16）+ 系统内置公共空间 0 条 + 多级子文件夹 · 长期 60 条 / 短期 60 条 · 待审 3 条 · 全局搜索“直飞”命中 10 条 · 叠加“短期”命中 0 条。'
+                  : 'Initial baseline (Mock V2): 120 total memories · 6 business root spaces (24 / 22 / 22 / 20 / 16 / 16) + built-in shared space (0) + multi-level subfolders · 60 long-term / 60 short-term · 3 pending proposals · query "直飞" = 10 items · "直飞" + short_term = 0 items.'
+                : isZh
+                  ? '初始标准答案：总计 120 条有效记忆 · 6 个非空空间各 20 条（另含空空间「空白备用空间」0 条及同名空间） · 长期 60 条 / 短期 60 条 · 搜索“直飞”命中 10 条 · 搜索“直飞”叠加“短期”命中 0 条 · 第 5→6 页跨越第 50 条边界。'
+                  : 'Initial baseline: 120 total memories · 6 non-empty spaces × 20 items (+ empty space & homonym spaces) · 60 long-term / 60 short-term · query "直飞" = 10 items · "直飞" + short_term = 0 items.'}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -2015,8 +2542,16 @@ export function CurrentMemoriesTab({
             ? formatSpaceReference(detailItem.spaceId, spaceDisplayMap, locale)
             : ''
         }
+        directoryPathLabel={
+          detailItem ? formatItemDirectoryPath(detailItem.spaceId, detailItem.folderId) : undefined
+        }
         canReview={canReview}
         canManageSpaces={canManageSpaces}
+        canMoveItem={
+          Boolean(detailItem) &&
+          canManageSpaces &&
+          ((folderCountBySpaceId.get(detailItem!.spaceId) ?? 0) > 0 || Boolean(detailItem!.folderId))
+        }
         inlineSaving={inlineSaving}
         busyAction={busyAction}
         agentIdentities={agentIdentities}
@@ -2033,17 +2568,28 @@ export function CurrentMemoriesTab({
           setDetailModalState(closeMemoryDetailModalState());
           onOpenSpaceGrants(spaceId);
         }}
+        onRequestMoveItem={(itemToMove) => {
+          suppressDetailCloseFocusRef.current = true;
+          setDetailModalState(closeMemoryDetailModalState());
+          setMovingMemoryItem(itemToMove);
+        }}
         onVerifyItem={() => void handleVerifyItem()}
         onTransitionToEdit={handleTransitionFromDetailToEdit}
         onPreviewError={(detail) => setErrorBanner(t('memory.actionFailed', { detail }))}
       />
 
-      {/* 新建记忆分层弹窗（统一草稿关闭保护） */}
+      {/* 新建记忆分层弹窗（默认当前目录，统一草稿关闭保护） */}
       {canReview && (
         <ManualEntryCard
           spaces={spaces}
+          folders={directoryFolders}
           identities={identities}
-          defaultSpaceId={queryState.spaceFilter}
+          defaultSpaceId={
+            effectiveBrowseScope !== 'all_spaces' && lockedFolderSpaceId
+              ? lockedFolderSpaceId
+              : queryState.spaceFilter
+          }
+          defaultFolderId={effectiveBrowseScope !== 'all_spaces' ? lockedFolderId : null}
           modalOpen={showManualModal}
           onCloseModal={() => setShowManualModal(false)}
           busy={busyAction !== null}
@@ -2053,6 +2599,51 @@ export function CurrentMemoriesTab({
             if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
               wipeSensitiveDetails(true);
               setErrorBanner(t('memory.accessClearedNotice'));
+            }
+          }}
+        />
+      )}
+
+      {/* 移动记忆同根目录弹窗 */}
+      {canManageSpaces && (
+        <MoveMemoryItemModal
+          open={movingMemoryItem !== null}
+          item={movingMemoryItem}
+          spaceLabel={
+            movingMemoryItem
+              ? formatSpaceReference(movingMemoryItem.spaceId, spaceDisplayMap, locale)
+              : ''
+          }
+          currentPathLabel={
+            movingMemoryItem
+              ? formatItemDirectoryPath(movingMemoryItem.spaceId, movingMemoryItem.folderId)
+              : ''
+          }
+          allFolders={directoryFolders}
+          onClose={() => setMovingMemoryItem(null)}
+          onMoved={async (targetFid) => {
+            const movedId = movingMemoryItem?.memoryId ?? '';
+            const movedSpId = movingMemoryItem?.spaceId ?? '';
+            await onRefreshDirectoryTree?.();
+            selfMutatingCountRef.current += 1;
+            onMemoryMutated();
+            const newPath = movedSpId ? formatItemDirectoryPath(movedSpId, targetFid) : '';
+            setStatusBanner({
+              text: isZh
+                ? `已将记忆移动至「${newPath}」（正文、版本、来源与受众不变）。`
+                : `Moved memory to "${newPath}" (statement, revision, sources, and audience unchanged).`,
+              techItems: movedId ? [{ label: t('memory.tech.memoryId'), value: movedId }] : undefined,
+            });
+            await runSearch();
+            setMovingMemoryItem(null);
+          }}
+          onRefreshConflict={async () => {
+            const targetId = movingMemoryItem?.memoryId ?? null;
+            await onRefreshDirectoryTree?.();
+            await runSearch();
+            if (targetId) {
+              const refreshed = itemsRef.current.find((i) => i.memoryId === targetId) ?? null;
+              setMovingMemoryItem(refreshed);
             }
           }}
         />

@@ -1118,6 +1118,7 @@ export function closeExplorerPreview(state: ExplorerState): {
 export function pruneUnauthorizedExplorerState(
   state: ExplorerState,
   authorizedIndex: ExplorerNodeIndex,
+  preferredFallbackKey?: string | null,
 ): ExplorerState {
   const isCurrentAllowed = authorizedIndex.byKey.has(state.currentLocationKey);
   const allExpandedAllowed =
@@ -1133,7 +1134,11 @@ export function pruneUnauthorizedExplorerState(
     return state;
   }
 
-  const safeLocation = isCurrentAllowed ? state.currentLocationKey : authorizedIndex.rootKey;
+  const fallbackKey =
+    preferredFallbackKey && authorizedIndex.byKey.has(preferredFallbackKey)
+      ? preferredFallbackKey
+      : authorizedIndex.rootKey;
+  const safeLocation = isCurrentAllowed ? state.currentLocationKey : fallbackKey;
   const safeExpanded = state.expandedKeys.filter((k) => authorizedIndex.byKey.has(k));
   if (!safeExpanded.includes(authorizedIndex.rootKey)) {
     safeExpanded.unshift(authorizedIndex.rootKey);
@@ -1158,8 +1163,8 @@ export function pruneUnauthorizedExplorerState(
 
   let safeHistoryIdx: number;
   if (!isCurrentAllowed) {
-    const rootSnap = createDefaultHistorySnapshot(authorizedIndex.rootKey, state.viewMode);
-    safeHistory.push(rootSnap);
+    const fallbackSnap = createDefaultHistorySnapshot(safeLocation, state.viewMode);
+    safeHistory.push(fallbackSnap);
     safeHistoryIdx = safeHistory.length - 1;
   } else if (mappedCurrentIdx >= 0) {
     safeHistoryIdx = mappedCurrentIdx;

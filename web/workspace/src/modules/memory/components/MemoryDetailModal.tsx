@@ -15,8 +15,10 @@ interface MemoryDetailModalProps {
   readonly open: boolean;
   readonly item: MemoryRecallItemDto | null;
   readonly spaceLabel: string;
+  readonly directoryPathLabel?: string;
   readonly canReview: boolean;
   readonly canManageSpaces: boolean;
+  readonly canMoveItem?: boolean;
   readonly inlineSaving: boolean;
   readonly busyAction: string | null;
   readonly agentIdentities: readonly HostIdentityItemDto[];
@@ -27,6 +29,7 @@ interface MemoryDetailModalProps {
   readonly onToggleExcerpt: (sourceId: string) => void;
   readonly onSoftDeleteSource: (sourceId: string, humanLabel: string) => Promise<void>;
   readonly onOpenSpaceGrants: (spaceId: string) => void;
+  readonly onRequestMoveItem?: (item: MemoryRecallItemDto) => void;
   readonly onVerifyItem: () => void;
   readonly onTransitionToEdit: (item: MemoryRecallItemDto) => void;
   readonly onPreviewError: (detail: string) => void;
@@ -78,8 +81,10 @@ export function MemoryDetailModal({
   open,
   item,
   spaceLabel,
+  directoryPathLabel,
   canReview,
   canManageSpaces,
+  canMoveItem = false,
   inlineSaving,
   busyAction,
   agentIdentities,
@@ -90,6 +95,7 @@ export function MemoryDetailModal({
   onToggleExcerpt,
   onSoftDeleteSource,
   onOpenSpaceGrants,
+  onRequestMoveItem,
   onVerifyItem,
   onTransitionToEdit,
   onPreviewError,
@@ -112,6 +118,7 @@ export function MemoryDetailModal({
       : 'Memory Details'
     : presentation.displayTitle;
 
+  const effectivePathLabel = directoryPathLabel || spaceLabel;
   const hasExplicitExpiry = Boolean(item.validTo || item.expiresAtUtc);
 
   return (
@@ -121,7 +128,7 @@ export function MemoryDetailModal({
       maxWidthClassName="max-w-3xl"
       mobileFullscreen
       autoFocusPrimaryField={false}
-      breadcrumb={`${t('memory.title')} / ${spaceLabel}`}
+      breadcrumb={`${t('memory.title')} / ${effectivePathLabel}`}
       title={headerTitle}
       subtitle={`${t(`memory.kind.${item.memoryKind}`)} · ${t(`memory.lifecycle.${item.lifecycle}`)} · ${t(`memory.origin.${item.originKind}`)} · ${formatCompactDate(item.recordedAtUtc, locale)}`}
       isDirty={false}
@@ -142,6 +149,17 @@ export function MemoryDetailModal({
               onClick={() => onOpenSpaceGrants(item.spaceId)}
             >
               {t('memory.current.manageSpaceBtn')}
+            </button>
+          )}
+          {canManageSpaces && canMoveItem && onRequestMoveItem && (
+            <button
+              type="button"
+              className="oc-btn"
+              data-testid="detail-move-memory-btn"
+              disabled={inlineSaving || busyAction !== null}
+              onClick={() => onRequestMoveItem(item)}
+            >
+              {isZh ? '移动到其他目录' : 'Move to Folder'}
             </button>
           )}
           {canReview && item.verificationState === 'auto_accepted' && (
@@ -193,7 +211,7 @@ export function MemoryDetailModal({
                 data-testid="memory-detail-space"
                 className="rounded-full border border-oc-border bg-oc-surface-warm px-2.5 py-0.5 text-xs text-oc-ink-secondary"
               >
-                {spaceLabel}
+                {effectivePathLabel}
               </span>
             </div>
 
@@ -386,6 +404,9 @@ export function MemoryDetailModal({
           items={[
             { label: t('memory.tech.memoryId'), value: item.memoryId },
             { label: t('memory.tech.spaceId'), value: item.spaceId },
+            ...(item.folderId
+              ? [{ label: t('memory.tech.folderId'), value: item.folderId }]
+              : []),
             ...(item.factKey ? [{ label: t('memory.tech.factKey'), value: item.factKey }] : []),
           ]}
         />
