@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using OwnCore.Core.Security;
@@ -10,7 +11,7 @@ namespace OwnCore.Memory.Services;
 
 /// <summary>
 /// 两阶段安全召回与模拟预览（preview-as-principal）服务。
-/// 严格执行：先授权 -> 阶段一可见范围内选有效事实与单值槽位裁决 -> 阶段二离线中文规范化匹配与确定性无统计排序分页。
+/// 严格执行：先授权 -> 阶段一可见范围内选有效事实与单值槽位裁决（支持可切换本地 FTS5 派生候选过滤 + 单值槽位闭包防复活 + 异常/未就绪/短词自动兼容回退） -> 阶段二离线中文规范化匹配与确定性无统计排序分页。
 /// </summary>
 internal sealed class MemoryRecallService
 {
@@ -18,17 +19,55 @@ internal sealed class MemoryRecallService
     private readonly SqliteMemorySpaceGrantResolver _grantResolver;
     private readonly IHostPrincipalPreviewBoundsResolver _previewBoundsResolver;
     private readonly TimeProvider _timeProvider;
+    private readonly MemorySearchOptions _searchOptions;
+
+    private readonly object _telemetryGate = new();
+    private readonly ConcurrentDictionary<string, long> _fallbackCountsByReason = new(StringComparer.Ordinal);
+    private long _totalRecallExecutions;
+    private long _ftsCandidatePathUsedCount;
+    private long _ftsZeroCandidateShortCircuitCount;
+    private long _compatibilityFallbackUsedCount;
+    private string _lastExecutionMode = "none";
+    private string? _lastFallbackReason;
+    private int _lastFtsCandidateCount;
+    private int _lastSingleSlotClosurePeerCount;
+    private int _lastMaterializedItemCount;
+    private int _lastMaterializedRevisionCount;
 
     public MemoryRecallService(
         IMemoryRepository repo,
         SqliteMemorySpaceGrantResolver grantResolver,
         IHostPrincipalPreviewBoundsResolver previewBoundsResolver,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        MemorySearchOptions? searchOptions = null)
     {
         _repo = repo ?? throw new ArgumentNullException(nameof(repo));
         _grantResolver = grantResolver ?? throw new ArgumentNullException(nameof(grantResolver));
         _previewBoundsResolver = previewBoundsResolver ?? throw new ArgumentNullException(nameof(previewBoundsResolver));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _searchOptions = searchOptions ?? new MemorySearchOptions();
+    }
+
+    public MemoryRecallSearchTelemetrySnapshot GetSearchTelemetrySnapshot()
+    {
+        lock (_telemetryGate)
+        {
+            return new MemoryRecallSearchTelemetrySnapshot(
+                FtsOptionEnabled: _searchOptions.EnableFtsCandidateIndex,
+                AuthoritativeContentEpoch: _repo.CurrentAuthoritativeContentEpoch,
+                IndexDiagnostics: _repo.GetSearchIndexDiagnostics(),
+                TotalRecallExecutions: Interlocked.Read(ref _totalRecallExecutions),
+                FtsCandidatePathUsedCount: Interlocked.Read(ref _ftsCandidatePathUsedCount),
+                FtsZeroCandidateShortCircuitCount: Interlocked.Read(ref _ftsZeroCandidateShortCircuitCount),
+                CompatibilityFallbackUsedCount: Interlocked.Read(ref _compatibilityFallbackUsedCount),
+                FallbackCountsByReason: new Dictionary<string, long>(_fallbackCountsByReason, StringComparer.Ordinal),
+                LastExecutionMode: _lastExecutionMode,
+                LastFallbackReason: _lastFallbackReason,
+                LastFtsCandidateCount: _lastFtsCandidateCount,
+                LastSingleSlotClosurePeerCount: _lastSingleSlotClosurePeerCount,
+                LastMaterializedItemCount: _lastMaterializedItemCount,
+                LastMaterializedRevisionCount: _lastMaterializedRevisionCount);
+        }
     }
 
     public async Task<(AuthorizedRecallEnvelope Envelope, string CorrelationId, int LoggedCount)> ExecuteRealRecallAsync(
@@ -275,6 +314,7 @@ internal sealed class MemoryRecallService
 
         if (spaceScopeMode == AuthorizedSpaceScopeMode.ExplicitSet && effectiveSpaceIds.IsEmpty)
         {
+            RecordCompatibilityTelemetry("no_authorized_spaces", 0, 0);
             return new RecallPipelineOutput(0, Array.Empty<ScoredRecallItem>(), Array.Empty<ScoredRecallItem>());
         }
 
@@ -286,23 +326,63 @@ internal sealed class MemoryRecallService
 
         if (visibleSpaceIds.Count == 0)
         {
+            RecordCompatibilityTelemetry("no_visible_active_spaces", 0, 0);
             return new RecallPipelineOutput(0, Array.Empty<ScoredRecallItem>(), Array.Empty<ScoredRecallItem>());
         }
 
-        // 阶段一 Step 1a：严格在可见空间 S_effective 内加载记录、修订、来源链接与可见待审提议
-        var rawItems = await _repo.ListItemsInSpacesReadOnlyAsync(visibleSpaceIds, includeNonActive: isHistoricalQuery, ct).ConfigureAwait(false);
-        if (memoryIdFilter is not null)
-        {
-            rawItems = rawItems.Where(i => string.Equals(i.MemoryId, memoryIdFilter, StringComparison.Ordinal)).ToArray();
-        }
+        // 阶段一 Step 1a：优先尝试在可见空间 S_effective 内使用可切换派生 FTS5 trigram 索引裁剪候选集；
+        // 对双时间历史查询、显式 memoryId、空查询、短词(<3 Unicode 标量)、索引未就绪/代次过期/异常等一律确定性回退至权威兼容扫描。
+        var (usedFtsCandidates, fallbackReason, ftsCandidateCount, slotPeerAddedCount, rawItems) =
+            await LoadCandidateItemsWithSafeFallbackAsync(
+                visibleSpaceIds,
+                query,
+                memoryIdFilter,
+                lifecycleFilter,
+                isHistoricalQuery,
+                ct).ConfigureAwait(false);
 
         if (rawItems.Count == 0)
         {
+            if (usedFtsCandidates)
+            {
+                RecordFtsTelemetry(
+                    mode: "fts5_short_circuit_zero",
+                    shortCircuitZero: true,
+                    ftsCandidateCount: 0,
+                    slotClosurePeers: 0,
+                    materializedItems: 0,
+                    materializedRevisions: 0);
+            }
+            else
+            {
+                RecordCompatibilityTelemetry(fallbackReason ?? "compatibility_empty", 0, 0);
+            }
+
             return new RecallPipelineOutput(0, Array.Empty<ScoredRecallItem>(), Array.Empty<ScoredRecallItem>());
         }
 
         var memIds = rawItems.Select(i => i.MemoryId).ToArray();
         var revMap = await _repo.ListRevisionsForMemoriesReadOnlyAsync(memIds, ct).ConfigureAwait(false);
+        var totalMaterializedRevisions = revMap.Values.Sum(v => v.Count);
+
+        if (usedFtsCandidates)
+        {
+            RecordFtsTelemetry(
+                mode: "fts5_candidate_pruned",
+                shortCircuitZero: false,
+                ftsCandidateCount: ftsCandidateCount,
+                slotClosurePeers: slotPeerAddedCount,
+                materializedItems: rawItems.Count,
+                materializedRevisions: totalMaterializedRevisions);
+        }
+        else
+        {
+            RecordCompatibilityTelemetry(
+                fallbackReason ?? "compatibility_full_scan",
+                rawItems.Count,
+                totalMaterializedRevisions);
+        }
+
         var linkMap = await _repo.ListSourceLinksForMemoriesReadOnlyAsync(memIds, ct).ConfigureAwait(false);
         var allSourceIds = linkMap.Values.SelectMany(l => l).Select(l => l.SourceId).Distinct(StringComparer.Ordinal).ToArray();
         var srcMap = await _repo.GetSourceRefsByIdsReadOnlyAsync(allSourceIds, ct).ConfigureAwait(false);
@@ -427,5 +507,178 @@ internal sealed class MemoryRecallService
         var totalCount = scoredEffective.Count;
         var paged = scoredEffective.Skip(offset).Take(limit).ToArray();
         return new RecallPipelineOutput(totalCount, paged, scoredUncertain);
+    }
+
+    private async Task<(
+        bool UsedFtsCandidates,
+        string? FallbackReason,
+        int FtsCandidateCount,
+        int SlotPeerAddedCount,
+        IReadOnlyList<MemoryItemRecord> RawItems)> LoadCandidateItemsWithSafeFallbackAsync(
+        IReadOnlyCollection<string> visibleSpaceIds,
+        string? query,
+        string? memoryIdFilter,
+        MemoryLifecycle? lifecycleFilter,
+        bool isHistoricalQuery,
+        CancellationToken ct)
+    {
+        string? fallbackReason = null;
+
+        if (!_searchOptions.EnableFtsCandidateIndex)
+        {
+            fallbackReason = "index_disabled";
+        }
+        else if (isHistoricalQuery)
+        {
+            fallbackReason = "historical_bitemporal_query";
+        }
+        else if (memoryIdFilter is not null)
+        {
+            fallbackReason = "explicit_memory_id_filter";
+        }
+        else if (!MemoryTextNormalizer.TryExtractTrigramFilterTokens(query, out var trigramTokens, out var bypassReason))
+        {
+            fallbackReason = bypassReason;
+        }
+        else
+        {
+            var requiredEpoch = _repo.CurrentAuthoritativeContentEpoch;
+            var ftsResult = await _repo
+                .TryQuerySearchCandidatesAsync(trigramTokens, visibleSpaceIds, lifecycleFilter, requiredEpoch, ct)
+                .ConfigureAwait(false);
+
+            if (!ftsResult.UsedIndex)
+            {
+                fallbackReason = ftsResult.FallbackReason ?? "index_unavailable";
+            }
+            else if (ftsResult.CandidateEntityIds.Count == 0)
+            {
+                if (_repo.CurrentAuthoritativeContentEpoch == requiredEpoch)
+                {
+                    return (true, null, 0, 0, Array.Empty<MemoryItemRecord>());
+                }
+
+                fallbackReason = "concurrent_epoch_advanced";
+            }
+            else
+            {
+                var candidateItems = await _repo
+                    .ListActiveItemsByIdsInSpacesReadOnlyAsync(visibleSpaceIds, ftsResult.CandidateEntityIds, ct)
+                    .ConfigureAwait(false);
+
+                // 单值槽位闭包：对命中的单值槽位（FactCardinality=Single 且 FactKey 非空），将可见空间内同槽位的全部活跃条目并入候选集，
+                // 确保更高权威层级的胜出事实（如公共已核实结论或工作组例外）不会被 FTS 预过滤裁掉，100% 杜绝同键落选旧记录复活与冲突标志丢失。
+                var slotPeerAdded = 0;
+                IReadOnlyList<MemoryItemRecord> closedItems = candidateItems;
+
+                var candidateSingleSlots = new HashSet<string>(StringComparer.Ordinal);
+                var singleFactKeys = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var ci in candidateItems)
+                {
+                    if (ci.FactCardinality == FactCardinality.Single && !string.IsNullOrWhiteSpace(ci.FactKey))
+                    {
+                        candidateSingleSlots.Add(MemoryRecallProjection.BuildSlotKey(ci.SubjectKind, ci.SubjectKey, ci.FactKey!));
+                        singleFactKeys.Add(ci.FactKey!);
+                    }
+                }
+
+                if (candidateSingleSlots.Count > 0)
+                {
+                    var peerCandidates = await _repo
+                        .ListActiveSingleCardinalityItemsByFactKeysInSpacesReadOnlyAsync(visibleSpaceIds, singleFactKeys, ct)
+                        .ConfigureAwait(false);
+
+                    var seenIds = candidateItems.Select(x => x.MemoryId).ToHashSet(StringComparer.Ordinal);
+                    var merged = new List<MemoryItemRecord>(candidateItems.Count + peerCandidates.Count);
+                    merged.AddRange(candidateItems);
+
+                    foreach (var peer in peerCandidates)
+                    {
+                        if (string.IsNullOrWhiteSpace(peer.FactKey))
+                        {
+                            continue;
+                        }
+
+                        var peerSlot = MemoryRecallProjection.BuildSlotKey(peer.SubjectKind, peer.SubjectKey, peer.FactKey!);
+                        if (candidateSingleSlots.Contains(peerSlot) && seenIds.Add(peer.MemoryId))
+                        {
+                            merged.Add(peer);
+                            slotPeerAdded++;
+                        }
+                    }
+
+                    if (slotPeerAdded > 0)
+                    {
+                        merged.Sort(static (a, b) =>
+                        {
+                            var cmp = a.CreatedAtUtc.CompareTo(b.CreatedAtUtc);
+                            return cmp != 0 ? cmp : string.CompareOrdinal(a.MemoryId, b.MemoryId);
+                        });
+                        closedItems = merged;
+                    }
+                }
+
+                if (_repo.CurrentAuthoritativeContentEpoch == requiredEpoch)
+                {
+                    return (true, null, ftsResult.CandidateEntityIds.Count, slotPeerAdded, closedItems);
+                }
+
+                fallbackReason = "concurrent_epoch_advanced";
+            }
+        }
+
+        // 权威兼容基线路径（全量加载可见空间条目并在内存两阶段评估）
+        var fullItems = await _repo
+            .ListItemsInSpacesReadOnlyAsync(visibleSpaceIds, includeNonActive: isHistoricalQuery, ct)
+            .ConfigureAwait(false);
+        if (memoryIdFilter is not null)
+        {
+            fullItems = fullItems.Where(i => string.Equals(i.MemoryId, memoryIdFilter, StringComparison.Ordinal)).ToArray();
+        }
+
+        return (false, fallbackReason, 0, 0, fullItems);
+    }
+
+    private void RecordFtsTelemetry(
+        string mode,
+        bool shortCircuitZero,
+        int ftsCandidateCount,
+        int slotClosurePeers,
+        int materializedItems,
+        int materializedRevisions)
+    {
+        Interlocked.Increment(ref _totalRecallExecutions);
+        Interlocked.Increment(ref _ftsCandidatePathUsedCount);
+        if (shortCircuitZero)
+        {
+            Interlocked.Increment(ref _ftsZeroCandidateShortCircuitCount);
+        }
+
+        lock (_telemetryGate)
+        {
+            _lastExecutionMode = mode;
+            _lastFallbackReason = null;
+            _lastFtsCandidateCount = ftsCandidateCount;
+            _lastSingleSlotClosurePeerCount = slotClosurePeers;
+            _lastMaterializedItemCount = materializedItems;
+            _lastMaterializedRevisionCount = materializedRevisions;
+        }
+    }
+
+    private void RecordCompatibilityTelemetry(string reason, int materializedItems, int materializedRevisions)
+    {
+        Interlocked.Increment(ref _totalRecallExecutions);
+        Interlocked.Increment(ref _compatibilityFallbackUsedCount);
+        _fallbackCountsByReason.AddOrUpdate(reason, 1, static (_, prev) => prev + 1);
+
+        lock (_telemetryGate)
+        {
+            _lastExecutionMode = "compatibility_baseline";
+            _lastFallbackReason = reason;
+            _lastFtsCandidateCount = 0;
+            _lastSingleSlotClosurePeerCount = 0;
+            _lastMaterializedItemCount = materializedItems;
+            _lastMaterializedRevisionCount = materializedRevisions;
+        }
     }
 }

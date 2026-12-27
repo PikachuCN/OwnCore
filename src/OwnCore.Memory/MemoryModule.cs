@@ -42,6 +42,8 @@ public sealed class MemoryModule
 
     public void RegisterServices(IServiceCollection services, IConfiguration moduleConfig)
     {
+        var searchOptions = MemorySearchOptions.FromConfiguration(moduleConfig);
+        services.AddSingleton(searchOptions);
         services.AddSingleton<IMemoryRepository, SqliteMemoryRepository>();
         services.AddSingleton<SqliteMemorySpaceGrantResolver>();
         services.AddSingleton<IMemorySpaceGrantResolver>(sp => sp.GetRequiredService<SqliteMemorySpaceGrantResolver>());
@@ -55,6 +57,9 @@ public sealed class MemoryModule
         services.AddSingleton<MemoryReviewTicketService>();
         services.AddSingleton<MemoryReviewService>();
         services.AddSingleton<MemoryRecallService>();
+        services.AddSingleton(sp => new MemorySearchDiagnosticsService(
+            sp.GetRequiredService<IMemoryRepository>(),
+            sp.GetRequiredService<MemoryRecallService>()));
         services.AddSingleton<MemoryRecallAuditExportService>();
         services.AddHostedService<MemoryBootstrapHostedService>();
     }
@@ -99,10 +104,24 @@ public sealed class MemoryModule
 /// </summary>
 internal sealed class MemoryBootstrapHostedService(
     IMemoryRepository repository,
+    MemorySearchOptions searchOptions,
     TimeProvider timeProvider) : IHostedLifecycleService
 {
-    public Task StartingAsync(CancellationToken cancellationToken) =>
-        repository.EnsureDefaultCommonSpaceAsync(timeProvider.GetUtcNow(), cancellationToken);
+    public async Task StartingAsync(CancellationToken cancellationToken)
+    {
+        await repository.EnsureDefaultCommonSpaceAsync(timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+        if (searchOptions.EnableFtsCandidateIndex)
+        {
+            try
+            {
+                await repository.RebuildSearchIndexAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // 派生索引不可充当单点故障：若运行环境异常导致 FTS5 构建失败，仓储已标记 degraded，所有召回自动回退权威兼容路径。
+            }
+        }
+    }
 
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;

@@ -248,12 +248,13 @@ public static class ArchitectureGuardSuite
                 ? "安全边界守卫：OwnCore.Hosting 公开 API 不存在任何造身份/篡改 AccessContext 入口"
                 : "OwnCore.Hosting 泄露 AccessContext 公开入口: " + string.Join(", ", hostingPublicAccessContextLeak));
 
-        // 4. P0-3 递归类型检查：验证 IModuleSqlExecutor / ISqlTransactionSession / IModuleReadOnlySnapshotReader 绝不泄露裸 DbConnection
+        // 4. P0-3 递归类型检查：验证 IModuleSqlExecutor / ISqlTransactionSession / IModuleReadOnlySnapshotReader / IModuleDerivedTextIndex 绝不泄露裸 DbConnection
         var storageTypesToAudit = new[]
         {
             typeof(IModuleSqlExecutor<>),
             typeof(ISqlTransactionSession),
-            typeof(IModuleReadOnlySnapshotReader)
+            typeof(IModuleReadOnlySnapshotReader),
+            typeof(IModuleDerivedTextIndex<>)
         };
         var dbConnLeaks = FindForbiddenTypeLeaks(storageTypesToAudit, typeof(DbConnection));
         ctx.AssertTrue(

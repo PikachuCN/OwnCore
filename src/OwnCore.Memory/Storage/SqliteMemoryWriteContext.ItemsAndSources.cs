@@ -59,8 +59,10 @@ internal sealed partial class SqliteMemoryWriteContext
         return session.QueryAsync(sql, parameters, SqliteMemoryRecordMappers.MapItem, ct);
     }
 
-    public Task InsertMemoryItemAsync(MemoryItemRecord item, CancellationToken ct) =>
-        session.ExecuteNonQueryAsync("""
+    public Task InsertMemoryItemAsync(MemoryItemRecord item, CancellationToken ct)
+    {
+        TouchedMemoryIds.Add(item.MemoryId);
+        return session.ExecuteNonQueryAsync("""
             INSERT INTO memory_items (
                 memory_id, space_id, memory_kind, lifecycle, subject_kind, subject_key,
                 working_group_key, working_group_owner_principal_id, fact_key, fact_cardinality,
@@ -89,14 +91,17 @@ internal sealed partial class SqliteMemoryWriteContext
                 new SqlParam("@cby", item.CreatedByPrincipalId)
             },
             ct);
+    }
 
     public Task UpdateMemoryItemLifecycleAsync(
         string memoryId,
         MemoryLifecycleStatus status,
         ShortTermInvalidationReason? invalidationReason,
         bool recallEnabled,
-        CancellationToken ct) =>
-        session.ExecuteNonQueryAsync("""
+        CancellationToken ct)
+    {
+        TouchedMemoryIds.Add(memoryId);
+        return session.ExecuteNonQueryAsync("""
             UPDATE memory_items
             SET lifecycle_status = @ls,
                 invalidation_reason = @ir,
@@ -111,9 +116,11 @@ internal sealed partial class SqliteMemoryWriteContext
                 new SqlParam("@re", recallEnabled ? 1 : 0)
             },
             ct);
+    }
 
     public async Task PurgeMemoryItemDataAsync(string memoryId, DateTimeOffset minProtectionExpiresAtUtc, CancellationToken ct)
     {
+        TouchedMemoryIds.Add(memoryId);
         var minExpIso = MemoryWireHelpers.FormatUtc(minProtectionExpiresAtUtc);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_effective_timeline WHERE memory_id = @mid;", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_revisions WHERE memory_id = @mid;", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
@@ -186,8 +193,10 @@ internal sealed partial class SqliteMemoryWriteContext
         return map.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<MemoryRevisionRecord>)kv.Value, StringComparer.Ordinal);
     }
 
-    public Task AppendRevisionAsync(MemoryRevisionRecord rev, CancellationToken ct) =>
-        session.ExecuteNonQueryAsync("""
+    public Task AppendRevisionAsync(MemoryRevisionRecord rev, CancellationToken ct)
+    {
+        TouchedMemoryIds.Add(rev.MemoryId);
+        return session.ExecuteNonQueryAsync("""
             INSERT INTO memory_revisions (
                 memory_id, revision, base_revision, change_kind,
                 supersedes_revision, invalidates_revision, cancels_revision, restored_from_revision, replaces_wording_of_revision,
@@ -234,9 +243,11 @@ internal sealed partial class SqliteMemoryWriteContext
                 new SqlParam("@coj", rev.ClientOrigin is null ? null : JsonSerializer.Serialize(rev.ClientOrigin, MemoryWireHelpers.StrictJsonOptions))
             },
             ct);
+    }
 
     public async Task ReplaceEffectiveTimelineAsync(string memoryId, IReadOnlyList<EffectiveTimelineEntry> entries, CancellationToken ct)
     {
+        TouchedMemoryIds.Add(memoryId);
         await session.ExecuteNonQueryAsync(
             "DELETE FROM memory_effective_timeline WHERE memory_id = @mid;",
             new[] { new SqlParam("@mid", memoryId) },

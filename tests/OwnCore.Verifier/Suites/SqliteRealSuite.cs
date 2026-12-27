@@ -199,6 +199,36 @@ public static class SqliteRealSuite
             var alphaExec = new SqliteModuleSqlExecutor<AlphaModuleMarker>(alphaDbPath, gate);
             var betaExec = new SqliteModuleSqlExecutor<BetaModuleMarker>(betaDbPath, gate);
 
+            // 0. 同版 SQLite 原生 FTS5 + trigram + contentless_delete 能力与进程内零落盘验证（TASK-0016）
+            await using (var ftsIndex = new SqliteEphemeralFts5TextIndex<AlphaModuleMarker>())
+            {
+                var caps = await ftsIndex.ProbeCapabilitiesAsync();
+                ctx.AssertTrue(
+                    caps.Fts5Enabled && caps.TrigramEnabled && caps.ContentlessDeleteEnabled,
+                    $"SQLite FTS5 原生能力实测：version={caps.SqliteVersion}, FTS5={caps.Fts5Enabled}, trigram={caps.TrigramEnabled}, contentless_delete={caps.ContentlessDeleteEnabled}");
+
+                await ftsIndex.RebuildAllAsync(
+                    new[]
+                    {
+                        new DerivedTextIndexDocument("doc_1:1", "doc_1", "spc_a", "long_term", "跨城出差优先选直飞航班 v1.0"),
+                        new DerivedTextIndexDocument("doc_2:1", "doc_2", "spc_b", "short_term", "其他空间记录直飞航班")
+                    },
+                    synchronizedEpoch: 1);
+
+                var hit = await ftsIndex.TryQueryCandidateEntitiesAsync(
+                    new[] { "直飞航班" },
+                    new[] { "spc_a" },
+                    requiredFilterTag: "long_term",
+                    requiredEpoch: 1);
+                var snap = ftsIndex.GetDiagnosticsSnapshot();
+                ctx.AssertTrue(
+                    hit.UsedIndex
+                    && hit.CandidateEntityIds.SequenceEqual(new[] { "doc_1" })
+                    && snap.ApproxMemoryBytes > 0
+                    && (snap.LastQueryPlanSummary?.Contains("VIRTUAL TABLE INDEX", StringComparison.OrdinalIgnoreCase) ?? false),
+                    $"SQLite FTS5 派生索引实测：命中 VIRTUAL TABLE INDEX 仅返回授权范围候选 doc_1（plan={snap.LastQueryPlanSummary}）");
+            }
+
             // 1. 真实建库与幂等迁移
             var applied1 = await SqliteMigrationRunner.ApplyMigrationsAsync(alphaExec, new IModuleMigration[] { new AlphaMigrationV1() });
             var applied2 = await SqliteMigrationRunner.ApplyMigrationsAsync(alphaExec, new IModuleMigration[] { new AlphaMigrationV1() });

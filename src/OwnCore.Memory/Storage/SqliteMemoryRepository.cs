@@ -5,17 +5,29 @@ using OwnCore.Memory.Domain;
 namespace OwnCore.Memory.Storage;
 
 /// <summary>
-/// 绑定至 data/memory/memory.db 的受控 SQLite 仓储实现（仅依赖 IModuleSqlExecutor&lt;MemoryStorageMarker&gt;，零裸连接与路径依赖）。
+/// 绑定至 data/memory/memory.db 的受控 SQLite 仓储实现（仅依赖 IModuleSqlExecutor&lt;MemoryStorageMarker&gt; 与可选隔离派生全文索引端口，零裸连接与路径依赖）。
 /// </summary>
 internal sealed class SqliteMemoryRepository : IMemoryRepository
 {
-    private readonly IModuleSqlExecutor<MemoryStorageMarker> _sql;
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private const int SqlInChunkSize = 450;
 
-    public SqliteMemoryRepository(IModuleSqlExecutor<MemoryStorageMarker> sql)
+    private readonly IModuleSqlExecutor<MemoryStorageMarker> _sql;
+    private readonly IModuleDerivedTextIndex<MemoryStorageMarker>? _derivedIndex;
+    private readonly MemorySearchOptions _searchOptions;
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private long _authoritativeContentEpoch = 1;
+
+    public SqliteMemoryRepository(
+        IModuleSqlExecutor<MemoryStorageMarker> sql,
+        IModuleDerivedTextIndex<MemoryStorageMarker>? derivedIndex = null,
+        MemorySearchOptions? searchOptions = null)
     {
         _sql = sql ?? throw new ArgumentNullException(nameof(sql));
+        _derivedIndex = derivedIndex;
+        _searchOptions = searchOptions ?? new MemorySearchOptions();
     }
+
+    public long CurrentAuthoritativeContentEpoch => Interlocked.Read(ref _authoritativeContentEpoch);
 
     public async Task EnsureDefaultCommonSpaceAsync(DateTimeOffset nowUtc, CancellationToken ct = default)
     {
@@ -57,15 +69,119 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await _sql.ExecuteInTransactionAsync(
-                (session, token) => action(new SqliteMemoryWriteContext(session), token),
+            SqliteMemoryWriteContext? capturedContext = null;
+            var result = await _sql.ExecuteInTransactionAsync(
+                (session, token) =>
+                {
+                    capturedContext = new SqliteMemoryWriteContext(session);
+                    return action(capturedContext, token);
+                },
                 ct).ConfigureAwait(false);
+
+            if (capturedContext is not null && capturedContext.HasSearchIndexMutations)
+            {
+                var previousEpoch = Interlocked.Read(ref _authoritativeContentEpoch);
+                var nextEpoch = Interlocked.Increment(ref _authoritativeContentEpoch);
+
+                if (_derivedIndex is not null && _searchOptions.EnableFtsCandidateIndex)
+                {
+                    await TrySyncDerivedIndexAfterCommitNoLockAsync(capturedContext, previousEpoch, nextEpoch)
+                        .ConfigureAwait(false);
+                }
+            }
+
+            return result;
         }
         finally
         {
             _writeLock.Release();
         }
     }
+
+    public async Task RebuildSearchIndexAsync(CancellationToken ct = default)
+    {
+        if (_derivedIndex is null)
+        {
+            return;
+        }
+
+        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var epoch = Interlocked.Read(ref _authoritativeContentEpoch);
+            var docs = await BuildAllActiveIndexDocumentsReadOnlyAsync(ct).ConfigureAwait(false);
+            await _derivedIndex.RebuildAllAsync(docs, epoch, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _derivedIndex.MarkDegraded();
+            throw;
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public Task<DerivedTextCandidateQueryResult> TryQuerySearchCandidatesAsync(
+        IReadOnlyList<string> exactTrigramTokens,
+        IReadOnlyCollection<string> visibleSpaceIds,
+        MemoryLifecycle? lifecycleFilter,
+        long requiredEpoch,
+        CancellationToken ct = default)
+    {
+        if (_derivedIndex is null || !_searchOptions.EnableFtsCandidateIndex)
+        {
+            return Task.FromResult(new DerivedTextCandidateQueryResult(
+                UsedIndex: false,
+                FallbackReason: "index_disabled",
+                CandidateEntityIds: Array.Empty<string>(),
+                MatchedDocumentRows: 0));
+        }
+
+        var filterTag = lifecycleFilter.HasValue ? MemoryWireHelpers.ToWire(lifecycleFilter.Value) : null;
+        return _derivedIndex.TryQueryCandidateEntitiesAsync(
+            exactTrigramTokens,
+            visibleSpaceIds,
+            filterTag,
+            requiredEpoch,
+            ct);
+    }
+
+    public DerivedTextIndexDiagnosticsSnapshot GetSearchIndexDiagnostics()
+    {
+        if (_derivedIndex is null)
+        {
+            return new DerivedTextIndexDiagnosticsSnapshot(
+                IsReady: false,
+                IsDegraded: false,
+                SynchronizedEpoch: 0,
+                IndexedEntityCount: 0,
+                IndexedDocumentCount: 0,
+                ApproxMemoryBytes: 0,
+                RebuildCount: 0,
+                LastRebuildDurationMs: 0,
+                IndexQueryHitCount: 0,
+                FallbackNotReadyOrStaleCount: 0,
+                FallbackErrorCount: 0,
+                LastQueryPlanSummary: null);
+        }
+
+        return _derivedIndex.GetDiagnosticsSnapshot();
+    }
+
+    public Task<DerivedTextIndexRuntimeCapabilities> ProbeSearchIndexCapabilitiesAsync(CancellationToken ct = default)
+    {
+        if (_derivedIndex is null)
+        {
+            return Task.FromResult(new DerivedTextIndexRuntimeCapabilities("unavailable", false, false, false));
+        }
+
+        return _derivedIndex.ProbeCapabilitiesAsync(ct);
+    }
+
+    public Task SimulateSearchIndexCorruptionForVerificationAsync(CancellationToken ct = default) =>
+        _derivedIndex is null ? Task.CompletedTask : _derivedIndex.SimulateCorruptionForVerificationAsync(ct);
 
     public Task<IReadOnlyList<MemorySpaceRecord>> ListSpacesReadOnlyAsync(bool includeArchived, CancellationToken ct = default) =>
         _sql.QueryAsync(
@@ -141,6 +257,79 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
         return _sql.QueryAsync(sql, parameters, SqliteMemoryRecordMappers.MapItem, ct);
     }
 
+    public async Task<IReadOnlyList<MemoryItemRecord>> ListActiveItemsByIdsInSpacesReadOnlyAsync(
+        IReadOnlyCollection<string> spaceIds,
+        IReadOnlyCollection<string> memoryIds,
+        CancellationToken ct = default)
+    {
+        if (spaceIds.Count == 0 || memoryIds.Count == 0)
+        {
+            return Array.Empty<MemoryItemRecord>();
+        }
+
+        var (spClause, spParams) = SqliteMemoryRecordMappers.BuildInParams("sp", spaceIds);
+        var collected = new List<MemoryItemRecord>(memoryIds.Count);
+
+        foreach (var idChunk in ChunkValues(memoryIds, SqlInChunkSize))
+        {
+            var (idClause, idParams) = SqliteMemoryRecordMappers.BuildInParams("mid", idChunk);
+            var parameters = new List<SqlParam>(spParams.Count + idParams.Count);
+            parameters.AddRange(spParams);
+            parameters.AddRange(idParams);
+
+            var rows = await _sql.QueryAsync(
+                SqliteMemoryRecordMappers.SelectItemColumns
+                + $" FROM memory_items WHERE lifecycle_status = 'active' AND recall_enabled = 1 AND space_id IN ({spClause}) AND memory_id IN ({idClause}) ORDER BY created_at_utc ASC, memory_id ASC;",
+                parameters,
+                SqliteMemoryRecordMappers.MapItem,
+                ct).ConfigureAwait(false);
+            collected.AddRange(rows);
+        }
+
+        if (memoryIds.Count > SqlInChunkSize)
+        {
+            collected.Sort(static (a, b) =>
+            {
+                var c = a.CreatedAtUtc.CompareTo(b.CreatedAtUtc);
+                return c != 0 ? c : string.CompareOrdinal(a.MemoryId, b.MemoryId);
+            });
+        }
+
+        return collected;
+    }
+
+    public async Task<IReadOnlyList<MemoryItemRecord>> ListActiveSingleCardinalityItemsByFactKeysInSpacesReadOnlyAsync(
+        IReadOnlyCollection<string> spaceIds,
+        IReadOnlyCollection<string> factKeys,
+        CancellationToken ct = default)
+    {
+        if (spaceIds.Count == 0 || factKeys.Count == 0)
+        {
+            return Array.Empty<MemoryItemRecord>();
+        }
+
+        var (spClause, spParams) = SqliteMemoryRecordMappers.BuildInParams("sp", spaceIds);
+        var collected = new List<MemoryItemRecord>();
+
+        foreach (var fkChunk in ChunkValues(factKeys, SqlInChunkSize))
+        {
+            var (fkClause, fkParams) = SqliteMemoryRecordMappers.BuildInParams("fk", fkChunk);
+            var parameters = new List<SqlParam>(spParams.Count + fkParams.Count);
+            parameters.AddRange(spParams);
+            parameters.AddRange(fkParams);
+
+            var rows = await _sql.QueryAsync(
+                SqliteMemoryRecordMappers.SelectItemColumns
+                + $" FROM memory_items WHERE lifecycle_status = 'active' AND recall_enabled = 1 AND fact_cardinality = 'single' AND space_id IN ({spClause}) AND fact_key IN ({fkClause}) ORDER BY created_at_utc ASC, memory_id ASC;",
+                parameters,
+                SqliteMemoryRecordMappers.MapItem,
+                ct).ConfigureAwait(false);
+            collected.AddRange(rows);
+        }
+
+        return collected;
+    }
+
     public async Task<MemoryItemRecord?> GetMemoryItemReadOnlyAsync(string memoryId, CancellationToken ct = default)
     {
         var rows = await _sql.QueryAsync(
@@ -168,22 +357,25 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
             return new Dictionary<string, IReadOnlyList<MemoryRevisionRecord>>(StringComparer.Ordinal);
         }
 
-        var (inClause, parameters) = SqliteMemoryRecordMappers.BuildInParams("m", memoryIds);
-        var rows = await _sql.QueryAsync(
-            SqliteMemoryRecordMappers.SelectRevisionColumns + $" FROM memory_revisions WHERE memory_id IN ({inClause}) ORDER BY memory_id ASC, revision ASC;",
-            parameters,
-            SqliteMemoryRecordMappers.MapRevision,
-            ct).ConfigureAwait(false);
-
-        foreach (var rev in rows)
+        foreach (var chunk in ChunkValues(memoryIds, SqlInChunkSize))
         {
-            if (!map.TryGetValue(rev.MemoryId, out var list))
-            {
-                list = new List<MemoryRevisionRecord>();
-                map[rev.MemoryId] = list;
-            }
+            var (inClause, parameters) = SqliteMemoryRecordMappers.BuildInParams("m", chunk);
+            var rows = await _sql.QueryAsync(
+                SqliteMemoryRecordMappers.SelectRevisionColumns + $" FROM memory_revisions WHERE memory_id IN ({inClause}) ORDER BY memory_id ASC, revision ASC;",
+                parameters,
+                SqliteMemoryRecordMappers.MapRevision,
+                ct).ConfigureAwait(false);
 
-            list.Add(rev);
+            foreach (var rev in rows)
+            {
+                if (!map.TryGetValue(rev.MemoryId, out var list))
+                {
+                    list = new List<MemoryRevisionRecord>();
+                    map[rev.MemoryId] = list;
+                }
+
+                list.Add(rev);
+            }
         }
 
         return map.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<MemoryRevisionRecord>)kv.Value, StringComparer.Ordinal);
@@ -199,27 +391,30 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
             return new Dictionary<string, IReadOnlyList<MemorySourceLinkRecord>>(StringComparer.Ordinal);
         }
 
-        var (inClause, parameters) = SqliteMemoryRecordMappers.BuildInParams("m", memoryIds);
-        var rows = await _sql.QueryAsync(
-            SqliteMemoryRecordMappers.SelectSourceLinkColumns + $" FROM memory_source_links WHERE memory_id IN ({inClause}) ORDER BY link_id ASC;",
-            parameters,
-            SqliteMemoryRecordMappers.MapSourceLink,
-            ct).ConfigureAwait(false);
-
-        foreach (var link in rows)
+        foreach (var chunk in ChunkValues(memoryIds, SqlInChunkSize))
         {
-            if (link.MemoryId is null)
-            {
-                continue;
-            }
+            var (inClause, parameters) = SqliteMemoryRecordMappers.BuildInParams("m", chunk);
+            var rows = await _sql.QueryAsync(
+                SqliteMemoryRecordMappers.SelectSourceLinkColumns + $" FROM memory_source_links WHERE memory_id IN ({inClause}) ORDER BY link_id ASC;",
+                parameters,
+                SqliteMemoryRecordMappers.MapSourceLink,
+                ct).ConfigureAwait(false);
 
-            if (!map.TryGetValue(link.MemoryId, out var list))
+            foreach (var link in rows)
             {
-                list = new List<MemorySourceLinkRecord>();
-                map[link.MemoryId] = list;
-            }
+                if (link.MemoryId is null)
+                {
+                    continue;
+                }
 
-            list.Add(link);
+                if (!map.TryGetValue(link.MemoryId, out var list))
+                {
+                    list = new List<MemorySourceLinkRecord>();
+                    map[link.MemoryId] = list;
+                }
+
+                list.Add(link);
+            }
         }
 
         return map.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<MemorySourceLinkRecord>)kv.Value, StringComparer.Ordinal);
@@ -229,19 +424,28 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
         IReadOnlyCollection<string> sourceIds,
         CancellationToken ct = default)
     {
+        var result = new Dictionary<string, SourceRefRecord>(StringComparer.Ordinal);
         if (sourceIds.Count == 0)
         {
-            return new Dictionary<string, SourceRefRecord>(StringComparer.Ordinal);
+            return result;
         }
 
-        var (inClause, parameters) = SqliteMemoryRecordMappers.BuildInParams("s", sourceIds);
-        var rows = await _sql.QueryAsync(
-            SqliteMemoryRecordMappers.SelectSourceRefColumns + $" FROM source_refs WHERE source_id IN ({inClause});",
-            parameters,
-            SqliteMemoryRecordMappers.MapSourceRef,
-            ct).ConfigureAwait(false);
+        foreach (var chunk in ChunkValues(sourceIds, SqlInChunkSize))
+        {
+            var (inClause, parameters) = SqliteMemoryRecordMappers.BuildInParams("s", chunk);
+            var rows = await _sql.QueryAsync(
+                SqliteMemoryRecordMappers.SelectSourceRefColumns + $" FROM source_refs WHERE source_id IN ({inClause});",
+                parameters,
+                SqliteMemoryRecordMappers.MapSourceRef,
+                ct).ConfigureAwait(false);
 
-        return rows.ToDictionary(r => r.SourceId, StringComparer.Ordinal);
+            foreach (var row in rows)
+            {
+                result[row.SourceId] = row;
+            }
+        }
+
+        return result;
     }
 
     public Task<IReadOnlyList<MemoryProposalRecord>> ListPendingProposalsInSpacesReadOnlyAsync(
@@ -297,5 +501,240 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
 
             return 0;
         }, ct).ConfigureAwait(false);
+    }
+
+    private async Task TrySyncDerivedIndexAfterCommitNoLockAsync(
+        SqliteMemoryWriteContext capturedContext,
+        long previousEpoch,
+        long nextEpoch)
+    {
+        if (_derivedIndex is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var diag = _derivedIndex.GetDiagnosticsSnapshot();
+            if (!diag.IsReady || diag.IsDegraded || diag.SynchronizedEpoch != previousEpoch)
+            {
+                var fullDocs = await BuildAllActiveIndexDocumentsReadOnlyAsync(CancellationToken.None).ConfigureAwait(false);
+                await _derivedIndex.RebuildAllAsync(fullDocs, nextEpoch, CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+
+            var allTouchedIds = new HashSet<string>(capturedContext.TouchedMemoryIds, StringComparer.Ordinal);
+            if (capturedContext.TouchedSpaceIds.Count > 0)
+            {
+                foreach (var spChunk in ChunkValues(capturedContext.TouchedSpaceIds, SqlInChunkSize))
+                {
+                    var (spClause, spParams) = SqliteMemoryRecordMappers.BuildInParams("tsp", spChunk);
+                    var spaceMemIds = await _sql.QueryAsync(
+                        $"SELECT memory_id FROM memory_items WHERE space_id IN ({spClause});",
+                        spParams,
+                        r => r.GetString(0),
+                        CancellationToken.None).ConfigureAwait(false);
+                    foreach (var mid in spaceMemIds)
+                    {
+                        allTouchedIds.Add(mid);
+                    }
+                }
+            }
+
+            var replacementDocs = allTouchedIds.Count > 0
+                ? await BuildIndexDocumentsForEntitiesReadOnlyAsync(allTouchedIds, CancellationToken.None).ConfigureAwait(false)
+                : Array.Empty<DerivedTextIndexDocument>();
+
+            await _derivedIndex.ApplyEntityMutationsAsync(
+                allTouchedIds,
+                replacementDocs,
+                previousEpoch,
+                nextEpoch,
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            _derivedIndex.MarkDegraded();
+        }
+    }
+
+    private async Task<IReadOnlyList<DerivedTextIndexDocument>> BuildAllActiveIndexDocumentsReadOnlyAsync(CancellationToken ct)
+    {
+        var activeItems = await _sql.QueryAsync(
+            """
+            SELECT i.memory_id, i.space_id, i.lifecycle, i.fact_key
+            FROM memory_items i
+            INNER JOIN memory_spaces s ON s.space_id = i.space_id
+            WHERE s.is_archived = 0
+              AND i.lifecycle_status = 'active'
+              AND i.recall_enabled = 1
+            ORDER BY i.memory_id ASC;
+            """,
+            Array.Empty<SqlParam>(),
+            r => (
+                MemoryId: r.GetString(0),
+                SpaceId: r.GetString(1),
+                LifecycleWire: r.GetString(2),
+                FactKey: r.IsDBNull(3) ? null : r.GetString(3)),
+            ct).ConfigureAwait(false);
+
+        if (activeItems.Count == 0)
+        {
+            return Array.Empty<DerivedTextIndexDocument>();
+        }
+
+        var allActiveRevisions = await _sql.QueryAsync(
+            """
+            SELECT r.memory_id, r.revision, r.base_revision, r.change_kind,
+                   r.supersedes_revision, r.invalidates_revision, r.cancels_revision, r.restored_from_revision, r.replaces_wording_of_revision,
+                   r.statement, r.details, r.reason, r.verification_state, r.origin_kind, r.tool_evidence_ref,
+                   r.valid_from_raw, r.valid_from_precision, r.valid_from_bound_utc,
+                   r.valid_to_raw, r.valid_to_precision, r.valid_to_bound_utc,
+                   r.recorded_at_utc, r.actor_principal_id, r.reviewer_principal_id, r.server_provenance_json, r.client_origin_json
+            FROM memory_revisions r
+            INNER JOIN memory_items i ON i.memory_id = r.memory_id
+            INNER JOIN memory_spaces s ON s.space_id = i.space_id
+            WHERE s.is_archived = 0
+              AND i.lifecycle_status = 'active'
+              AND i.recall_enabled = 1
+            ORDER BY r.memory_id ASC, r.revision ASC;
+            """,
+            Array.Empty<SqlParam>(),
+            SqliteMemoryRecordMappers.MapRevision,
+            ct).ConfigureAwait(false);
+
+        var revMap = new Dictionary<string, List<MemoryRevisionRecord>>(activeItems.Count, StringComparer.Ordinal);
+        foreach (var rev in allActiveRevisions)
+        {
+            if (!revMap.TryGetValue(rev.MemoryId, out var list))
+            {
+                list = new List<MemoryRevisionRecord>();
+                revMap[rev.MemoryId] = list;
+            }
+
+            list.Add(rev);
+        }
+
+        var docs = new List<DerivedTextIndexDocument>(activeItems.Count);
+        foreach (var item in activeItems)
+        {
+            if (!revMap.TryGetValue(item.MemoryId, out var revs) || revs.Count == 0)
+            {
+                continue;
+            }
+
+            AppendLiveSpanDocuments(docs, item.MemoryId, item.SpaceId, item.LifecycleWire, item.FactKey, revs);
+        }
+
+        return docs;
+    }
+
+    private async Task<IReadOnlyList<DerivedTextIndexDocument>> BuildIndexDocumentsForEntitiesReadOnlyAsync(
+        IReadOnlyCollection<string> memoryIds,
+        CancellationToken ct)
+    {
+        if (memoryIds.Count == 0)
+        {
+            return Array.Empty<DerivedTextIndexDocument>();
+        }
+
+        var activeItems = new List<(string MemoryId, string SpaceId, string LifecycleWire, string? FactKey)>();
+        foreach (var chunk in ChunkValues(memoryIds, SqlInChunkSize))
+        {
+            var (inClause, parameters) = SqliteMemoryRecordMappers.BuildInParams("im", chunk);
+            var rows = await _sql.QueryAsync(
+                $"""
+                SELECT i.memory_id, i.space_id, i.lifecycle, i.fact_key
+                FROM memory_items i
+                INNER JOIN memory_spaces s ON s.space_id = i.space_id
+                WHERE s.is_archived = 0
+                  AND i.lifecycle_status = 'active'
+                  AND i.recall_enabled = 1
+                  AND i.memory_id IN ({inClause})
+                ORDER BY i.memory_id ASC;
+                """,
+                parameters,
+                r => (
+                    MemoryId: r.GetString(0),
+                    SpaceId: r.GetString(1),
+                    LifecycleWire: r.GetString(2),
+                    FactKey: r.IsDBNull(3) ? null : r.GetString(3)),
+                ct).ConfigureAwait(false);
+            activeItems.AddRange(rows);
+        }
+
+        if (activeItems.Count == 0)
+        {
+            return Array.Empty<DerivedTextIndexDocument>();
+        }
+
+        var revMap = await ListRevisionsForMemoriesReadOnlyAsync(
+            activeItems.Select(x => x.MemoryId).ToArray(),
+            ct).ConfigureAwait(false);
+
+        var docs = new List<DerivedTextIndexDocument>(activeItems.Count);
+        foreach (var item in activeItems)
+        {
+            if (!revMap.TryGetValue(item.MemoryId, out var revs) || revs.Count == 0)
+            {
+                continue;
+            }
+
+            AppendLiveSpanDocuments(docs, item.MemoryId, item.SpaceId, item.LifecycleWire, item.FactKey, revs);
+        }
+
+        return docs;
+    }
+
+    private static void AppendLiveSpanDocuments(
+        List<DerivedTextIndexDocument> target,
+        string memoryId,
+        string spaceId,
+        string lifecycleWire,
+        string? factKey,
+        IReadOnlyList<MemoryRevisionRecord> revisions)
+    {
+        // 仅索引未被纠错撤回、未被取消、未被措辞替换的存活修订（LiveSpans），彻底杜绝旧错词在候选索引残留；
+        // 同时保留未来计划修订以便零写库时钟切换至生效时刻后零漏检，且绝对不并入 source_refs 摘录或来源标签。
+        var projection = MemoryTimelineEngine.ProjectAt(revisions, DateTimeOffset.MaxValue);
+        foreach (var span in projection.LiveSpans)
+        {
+            var normText = MemoryTextNormalizer.BuildCombinedIndexDocumentText(
+                factKey,
+                span.Revision.Statement,
+                span.Revision.Details);
+
+            target.Add(new DerivedTextIndexDocument(
+                DocumentKey: $"{memoryId}:{span.Revision.Revision}",
+                EntityId: memoryId,
+                ScopeId: spaceId,
+                FilterTag: lifecycleWire,
+                NormalizedText: normText));
+        }
+    }
+
+    private static IEnumerable<IReadOnlyList<string>> ChunkValues(IReadOnlyCollection<string> source, int chunkSize)
+    {
+        if (source.Count <= chunkSize)
+        {
+            yield return source is IReadOnlyList<string> list ? list : source.ToArray();
+            yield break;
+        }
+
+        var buffer = new List<string>(chunkSize);
+        foreach (var item in source)
+        {
+            buffer.Add(item);
+            if (buffer.Count == chunkSize)
+            {
+                yield return buffer.ToArray();
+                buffer.Clear();
+            }
+        }
+
+        if (buffer.Count > 0)
+        {
+            yield return buffer.ToArray();
+        }
     }
 }

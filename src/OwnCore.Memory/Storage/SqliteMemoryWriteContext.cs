@@ -9,6 +9,9 @@ namespace OwnCore.Memory.Storage;
 /// </summary>
 internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession session) : IMemoryWriteContext
 {
+    internal HashSet<string> TouchedMemoryIds { get; } = new(StringComparer.Ordinal);
+    internal HashSet<string> TouchedSpaceIds { get; } = new(StringComparer.Ordinal);
+    internal bool HasSearchIndexMutations => TouchedMemoryIds.Count > 0 || TouchedSpaceIds.Count > 0;
     public Task<IReadOnlyList<MemorySpaceRecord>> ListSpacesAsync(bool includeArchived, CancellationToken ct) =>
         session.QueryAsync(
             includeArchived
@@ -51,8 +54,10 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
             },
             ct);
 
-    public Task UpdateSpaceAsync(MemorySpaceRecord space, CancellationToken ct) =>
-        session.ExecuteNonQueryAsync("""
+    public Task UpdateSpaceAsync(MemorySpaceRecord space, CancellationToken ct)
+    {
+        TouchedSpaceIds.Add(space.SpaceId);
+        return session.ExecuteNonQueryAsync("""
             UPDATE memory_spaces
             SET shared_audience_mode = @aud,
                 display_name = @name,
@@ -73,6 +78,7 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
                 new SqlParam("@updated", MemoryWireHelpers.FormatUtc(space.UpdatedAtUtc))
             },
             ct);
+    }
 
     public Task<IReadOnlyList<SpaceGrantRecord>> ListActiveGrantsForSpaceAsync(string spaceId, CancellationToken ct) =>
         session.QueryAsync(
@@ -203,13 +209,37 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
             },
             ct);
 
-    public Task<int> CloseActiveShortTermItemsInWorkingGroupAsync(
+    public async Task<int> CloseActiveShortTermItemsInWorkingGroupAsync(
         string spaceId,
         string ownerPrincipalId,
         string workingGroupKey,
         ShortTermInvalidationReason reason,
-        CancellationToken ct) =>
-        session.ExecuteNonQueryAsync("""
+        CancellationToken ct)
+    {
+        var filterParams = new[]
+        {
+            new SqlParam("@sid", spaceId),
+            new SqlParam("@opid", ownerPrincipalId),
+            new SqlParam("@wgk", workingGroupKey)
+        };
+        var affectedIds = await session.QueryAsync(
+            """
+            SELECT memory_id FROM memory_items
+            WHERE space_id = @sid
+              AND working_group_owner_principal_id = @opid
+              AND working_group_key = @wgk
+              AND lifecycle = 'short_term'
+              AND lifecycle_status = 'active';
+            """,
+            filterParams,
+            r => r.GetString(0),
+            ct).ConfigureAwait(false);
+        foreach (var mid in affectedIds)
+        {
+            TouchedMemoryIds.Add(mid);
+        }
+
+        return await session.ExecuteNonQueryAsync("""
             UPDATE memory_items
             SET lifecycle_status = 'inactive_expired',
                 invalidation_reason = @ir
@@ -226,5 +256,6 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
                 new SqlParam("@wgk", workingGroupKey),
                 new SqlParam("@ir", MemoryWireHelpers.ToWire(reason))
             },
-            ct);
+            ct).ConfigureAwait(false);
+    }
 }

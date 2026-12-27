@@ -88,7 +88,7 @@ internal static class MemoryTextNormalizer
             return 2;
         }
 
-        var combined = string.Concat(normKey, " ", normStmt, " ", normDet);
+        var combined = BuildCombinedNormalizedSearchText(normKey, normStmt, normDet);
         if (tokens.All(t => combined.Contains(t, StringComparison.Ordinal)))
         {
             return 1;
@@ -96,6 +96,127 @@ internal static class MemoryTextNormalizer
 
         return -1;
     }
+
+    public static string BuildCombinedIndexDocumentText(string? factKey, string? statement, string? details) =>
+        BuildCombinedNormalizedSearchText(NormalizeText(factKey), NormalizeText(statement), NormalizeText(details));
+
+    /// <summary>
+    /// 提取可安全送入 SQLite FTS5 trigram（case_sensitive=1）候选过滤的字面子串词项（要求 >= 3 个有效 Unicode 标量值）。
+    /// 短词（1/2 字）、空查询、含 NUL 或非法未配对 UTF-16 代理项的输入一律返回 false 并交由兼容基线查询处理。
+    /// </summary>
+    public static bool TryExtractTrigramFilterTokens(
+        string? rawQuery,
+        out IReadOnlyList<string> trigramTokens,
+        out string bypassReason)
+    {
+        trigramTokens = Array.Empty<string>();
+        if (string.IsNullOrWhiteSpace(rawQuery))
+        {
+            bypassReason = "empty_query";
+            return false;
+        }
+
+        if (ContainsNulOrUnpairedSurrogate(rawQuery))
+        {
+            bypassReason = "unsafe_character";
+            return false;
+        }
+
+        var normalized = NormalizeText(rawQuery);
+        if (normalized.Length == 0)
+        {
+            bypassReason = "empty_query";
+            return false;
+        }
+
+        if (ContainsNulOrUnpairedSurrogate(normalized))
+        {
+            bypassReason = "unsafe_character";
+            return false;
+        }
+
+        var rawTokens = normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var eligible = new List<string>(rawTokens.Length);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var token in rawTokens)
+        {
+            if (CountValidUnicodeRunes(token) >= 3 && seen.Add(token))
+            {
+                eligible.Add(token);
+            }
+        }
+
+        if (eligible.Count == 0)
+        {
+            bypassReason = "short_tokens_below_trigram_min";
+            return false;
+        }
+
+        trigramTokens = eligible;
+        bypassReason = string.Empty;
+        return true;
+    }
+
+    public static bool ContainsNulOrUnpairedSurrogate(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (ch == '\0')
+            {
+                return true;
+            }
+
+            if (char.IsHighSurrogate(ch))
+            {
+                if (i + 1 >= text.Length || !char.IsLowSurrogate(text[i + 1]))
+                {
+                    return true;
+                }
+
+                i++;
+            }
+            else if (char.IsLowSurrogate(ch))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static int CountValidUnicodeRunes(string text)
+    {
+        var count = 0;
+        for (var i = 0; i < text.Length;)
+        {
+            if (char.IsHighSurrogate(text[i]))
+            {
+                if (i + 1 >= text.Length || !char.IsLowSurrogate(text[i + 1]))
+                {
+                    return -1;
+                }
+
+                i += 2;
+            }
+            else if (char.IsLowSurrogate(text[i]))
+            {
+                return -1;
+            }
+            else
+            {
+                i++;
+            }
+
+            count++;
+        }
+
+        return count;
+    }
+
+    private static string BuildCombinedNormalizedSearchText(string normKey, string normStmt, string normDet) =>
+        string.Concat(normKey, " ", normStmt, " ", normDet);
 
     public static string BuildNormalizedClaimKey(
         MemorySubjectKind subjectKind,

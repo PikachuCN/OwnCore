@@ -109,6 +109,8 @@ internal static class ModuleStorageBinder
 
         services.AddSingleton<IModuleSqlExecutor<TModuleMarker>>(
             _ => new SqliteModuleSqlExecutor<TModuleMarker>(databasePath, writePauseGate));
+        services.AddSingleton<IModuleDerivedTextIndex<TModuleMarker>>(
+            _ => new SqliteEphemeralFts5TextIndex<TModuleMarker>());
 
         if (enabledModule is IStorageMigrationModule migrationModule)
         {

@@ -1,4 +1,5 @@
 using OwnCore.Core.Security;
+using OwnCore.Hosting.Storage;
 using OwnCore.Memory.Contracts;
 
 namespace OwnCore.Memory.Domain;
@@ -103,4 +104,24 @@ internal interface IMemoryRepository
     Task<IReadOnlyList<MemoryProposalRecord>> ListPendingProposalsInSpacesReadOnlyAsync(IReadOnlyCollection<string>? spaceIds, CancellationToken ct = default);
     Task<IReadOnlyList<MemoryRecallLogRecord>> QueryRecallLogsReadOnlyAsync(string? principalId, string? memoryId, string? correlationId, int limit, CancellationToken ct = default);
     Task RebuildAllEffectiveTimelinesAsync(CancellationToken ct = default);
+
+    long CurrentAuthoritativeContentEpoch { get; }
+    Task RebuildSearchIndexAsync(CancellationToken ct = default);
+    Task<DerivedTextCandidateQueryResult> TryQuerySearchCandidatesAsync(
+        IReadOnlyList<string> exactTrigramTokens,
+        IReadOnlyCollection<string> visibleSpaceIds,
+        MemoryLifecycle? lifecycleFilter,
+        long requiredEpoch,
+        CancellationToken ct = default);
+    Task<IReadOnlyList<MemoryItemRecord>> ListActiveItemsByIdsInSpacesReadOnlyAsync(
+        IReadOnlyCollection<string> spaceIds,
+        IReadOnlyCollection<string> memoryIds,
+        CancellationToken ct = default);
+    Task<IReadOnlyList<MemoryItemRecord>> ListActiveSingleCardinalityItemsByFactKeysInSpacesReadOnlyAsync(
+        IReadOnlyCollection<string> spaceIds,
+        IReadOnlyCollection<string> factKeys,
+        CancellationToken ct = default);
+    DerivedTextIndexDiagnosticsSnapshot GetSearchIndexDiagnostics();
+    Task<DerivedTextIndexRuntimeCapabilities> ProbeSearchIndexCapabilitiesAsync(CancellationToken ct = default);
+    Task SimulateSearchIndexCorruptionForVerificationAsync(CancellationToken ct = default);
 }
