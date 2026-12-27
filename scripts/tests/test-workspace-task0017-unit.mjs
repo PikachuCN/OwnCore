@@ -362,5 +362,188 @@ await test('5. Mock V2 默认体验数据清单逐项对账（6 业务根空间 
   assert.equal(legacyBp.emptySpaces.length, 8);
 });
 
+await test('6. R17-01 新建记忆归属会话状态机、四类空间受众提示与目标失效禁止静默改投守卫', async () => {
+  const ms = await import('../../web/workspace/src/modules/memory/memoryState.ts');
+
+  const spPrivate = {
+    spaceId: 'spc_019c0000000070008000000000000201',
+    spaceKind: 'owner_private',
+    sharedAudienceMode: 'explicit_grants',
+    ownerPrincipalId: null,
+    displayName: '个人生活',
+    writePolicy: 'manual_review',
+    sensitivityLevel: 'standard',
+    isArchived: false,
+    createdAtUtc: '2026-12-27T00:00:00Z',
+    updatedAtUtc: '2026-12-27T00:00:00Z',
+  };
+  const spAgent = {
+    ...spPrivate,
+    spaceId: 'spc_019c0000000070008000000000000202',
+    spaceKind: 'agent_private',
+    ownerPrincipalId: 'agt_019c0000000070008000000000000901',
+    displayName: '助理专属笔记本',
+  };
+  const spShared = {
+    ...spPrivate,
+    spaceId: 'spc_019c0000000070008000000000000203',
+    spaceKind: 'shared',
+    sharedAudienceMode: 'explicit_grants',
+    displayName: '旅行与出行',
+  };
+  const spCommon = {
+    ...spPrivate,
+    spaceId: 'spc_019c0000000070008000000000000204',
+    spaceKind: 'shared',
+    sharedAudienceMode: 'all_enabled_members',
+    displayName: '公共记忆',
+  };
+  const spaces = [spCommon, spPrivate, spAgent, spShared];
+
+  const fldTravelStandby = {
+    folderId: 'fld_019c0000000070008000000000000301',
+    spaceId: spShared.spaceId,
+    parentFolderId: null,
+    displayName: '候补预案',
+    sortOrder: 0,
+    revision: 1,
+    directMemoryCount: 0,
+    subtreeMemoryCount: 0,
+    childFolderCount: 0,
+    associatedRecordCount: 0,
+    createdAtUtc: '2026-12-27T00:00:00Z',
+    updatedAtUtc: '2026-12-27T00:00:00Z',
+  };
+  const fldTravelFlights = {
+    ...fldTravelStandby,
+    folderId: 'fld_019c0000000070008000000000000302',
+    displayName: '交通偏好',
+  };
+  const fldPrivateHabits = {
+    ...fldTravelStandby,
+    folderId: 'fld_019c0000000070008000000000000303',
+    spaceId: spPrivate.spaceId,
+    displayName: '日常习惯',
+  };
+  const folders = [fldTravelStandby, fldTravelFlights, fldPrivateHabits];
+
+  // (A) 四类空间受众文案：owner_private 绝不误标为“显式授权共享”
+  const noticePrivateZh = ms.describeMemorySpaceAudienceNotice(spPrivate, 'zh-CN');
+  assert.ok(
+    noticePrivateZh.includes('仅主人自己可见') && !noticePrivateZh.includes('显式授权共享'),
+    `owner_private 受众提示错误: ${noticePrivateZh}`,
+  );
+  const noticeAgentZh = ms.describeMemorySpaceAudienceNotice(
+    spAgent,
+    'zh-CN',
+    '出行助理（行程规划）',
+  );
+  assert.ok(noticeAgentZh.includes('主人与专属助理「出行助理（行程规划）」'));
+  const noticeSharedZh = ms.describeMemorySpaceAudienceNotice(spShared, 'zh-CN');
+  assert.ok(noticeSharedZh.includes('共享空间') && noticeSharedZh.includes('显式授权'));
+  const noticeCommonZh = ms.describeMemorySpaceAudienceNotice(spCommon, 'zh-CN');
+  assert.ok(noticeCommonZh.includes('所有已启用助理可读'));
+
+  // (B) 同一新建会话只初始化一次：先选后写、后台刷新或 default 变化均不得覆盖显式选择
+  let sess = ms.createClosedManualEntryPlacementSession();
+  assert.equal(sess.initialized, false);
+
+  sess = ms.syncManualEntryPlacementSession(sess, {
+    isSessionOpen: true,
+    spaces,
+    folders,
+    defaultSpaceId: spShared.spaceId,
+    defaultFolderId: fldTravelStandby.folderId,
+  });
+  assert.equal(sess.initialized, true);
+  assert.equal(sess.spaceId, spShared.spaceId);
+  assert.equal(sess.folderId, fldTravelStandby.folderId);
+
+  // 用户显式切换空间至个人生活（仅清不适用的旧子目录 -> ''），随后选择「日常习惯」
+  sess = ms.selectManualEntrySpace(sess, spPrivate.spaceId, spaces);
+  assert.equal(sess.spaceId, spPrivate.spaceId);
+  assert.equal(sess.folderId, '', '切换空间仅清空不适用的旧子目录');
+  assert.equal(sess.userModifiedPlacement, true);
+
+  sess = ms.selectManualEntryFolder(sess, fldPrivateHabits.folderId, folders);
+  assert.equal(sess.folderId, fldPrivateHabits.folderId);
+
+  // 模拟后台普通数据刷新（传入全新数组引用，且外部 default 仍为原共享目录）：已选私密位置分毫不变！
+  const afterRefresh = ms.syncManualEntryPlacementSession(sess, {
+    isSessionOpen: true,
+    spaces: [...spaces],
+    folders: [...folders],
+    defaultSpaceId: spShared.spaceId,
+    defaultFolderId: fldTravelStandby.folderId,
+  });
+  assert.equal(afterRefresh.spaceId, spPrivate.spaceId);
+  assert.equal(afterRefresh.folderId, fldPrivateHabits.folderId);
+  assert.equal(
+    ms.evaluateManualEntryTargetValidity({ session: afterRefresh, spaces, folders }).valid,
+    true,
+  );
+
+  // (C) 目标子文件夹消失时：严禁静默回落空间根层 ''，必须标记 folder_unavailable 阻断提交！
+  const foldersWithoutHabits = folders.filter((f) => f.folderId !== fldPrivateHabits.folderId);
+  const afterFolderDeleted = ms.syncManualEntryPlacementSession(afterRefresh, {
+    isSessionOpen: true,
+    spaces,
+    folders: foldersWithoutHabits,
+    defaultSpaceId: spShared.spaceId,
+    defaultFolderId: fldTravelStandby.folderId,
+  });
+  assert.equal(
+    afterFolderDeleted.folderId,
+    fldPrivateHabits.folderId,
+    '目标子文件夹消失时不得静默重置为空间根层',
+  );
+  assert.equal(afterFolderDeleted.lastKnownFolderPathLabel, '日常习惯');
+  const folderInvalidCheck = ms.evaluateManualEntryTargetValidity({
+    session: afterFolderDeleted,
+    spaces,
+    folders: foldersWithoutHabits,
+  });
+  assert.equal(folderInvalidCheck.valid, false);
+  assert.equal(folderInvalidCheck.invalidReason, 'folder_unavailable');
+
+  // (D) 目标空间归档或失权消失时：严禁静默改投 spaces[0]（公共记忆），必须标记 space_unavailable 阻断提交！
+  const spacesWithoutPrivate = spaces.filter((s) => s.spaceId !== spPrivate.spaceId);
+  const afterSpaceLost = ms.syncManualEntryPlacementSession(afterRefresh, {
+    isSessionOpen: true,
+    spaces: spacesWithoutPrivate,
+    folders,
+    defaultSpaceId: spCommon.spaceId,
+    defaultFolderId: null,
+  });
+  assert.equal(afterSpaceLost.spaceId, spPrivate.spaceId, '目标空间失权时不得静默改投其他空间');
+  const spaceInvalidCheck = ms.evaluateManualEntryTargetValidity({
+    session: afterSpaceLost,
+    spaces: spacesWithoutPrivate,
+    folders,
+  });
+  assert.equal(spaceInvalidCheck.valid, false);
+  assert.equal(spaceInvalidCheck.invalidReason, 'space_unavailable');
+
+  // (E) 关闭会话再重开新会话：彻底重置并按新会话当前目录重新初始化一次
+  const closedSess = ms.syncManualEntryPlacementSession(afterRefresh, {
+    isSessionOpen: false,
+    spaces,
+    folders,
+    defaultSpaceId: spShared.spaceId,
+    defaultFolderId: fldTravelFlights.folderId,
+  });
+  assert.equal(closedSess.initialized, false);
+  const reopenedSess = ms.syncManualEntryPlacementSession(closedSess, {
+    isSessionOpen: true,
+    spaces,
+    folders,
+    defaultSpaceId: spShared.spaceId,
+    defaultFolderId: fldTravelFlights.folderId,
+  });
+  assert.equal(reopenedSess.initialized, true);
+  assert.equal(reopenedSess.spaceId, spShared.spaceId);
+  assert.equal(reopenedSess.folderId, fldTravelFlights.folderId);
+});
+
 console.log(`\nSummary [task0017-unit]: executed=${executed}, failures=${failures}`);
 process.exitCode = failures === 0 ? 0 : 1;

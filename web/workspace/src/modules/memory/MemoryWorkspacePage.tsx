@@ -10,6 +10,7 @@ import type {
 import {
   buildPrincipalDisplayMap,
   buildSpaceDisplayMap,
+  formatPrincipalReference,
   formatSpaceReference,
 } from '../../shell/displayLabels';
 import { useHashRoute } from '../../shell/hashRouter';
@@ -51,6 +52,7 @@ import { memoryApi } from './memoryApi';
 import {
   captureMemoryDirectorySnapshot,
   createDefaultMemoryQueryState,
+  describeMemorySpaceAudienceNotice,
   resolveMemoryDirectoryLineage,
   resolveMemoryRouteEntryMode,
   restoreMemoryDirectorySnapshot,
@@ -1378,7 +1380,13 @@ export default function MemoryWorkspacePage({
       {canManageSpaces && createFolderDialog && (() => {
         const spObj = spaces.find((s) => s.spaceId === createFolderDialog.spaceId);
         const spLabel = formatSpaceReference(createFolderDialog.spaceId, spaceDisplayMap, locale);
-        const audienceText = spObj ? t(`memory.audience.${spObj.sharedAudienceMode}`) : '';
+        const ownerAgentLabel =
+          spObj?.spaceKind === 'agent_private' && spObj.ownerPrincipalId
+            ? formatPrincipalReference(spObj.ownerPrincipalId, principalDisplayMap, locale)
+            : null;
+        const audienceText = spObj
+          ? describeMemorySpaceAudienceNotice(spObj, locale, ownerAgentLabel)
+          : '';
         return (
           <CreateMemoryFolderModal
             open

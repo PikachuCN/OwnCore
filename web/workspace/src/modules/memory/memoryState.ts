@@ -2,11 +2,13 @@ import type {
   ApiErrorPayload,
   DerivationMode,
   ExcerptShareMode,
+  LocaleCode,
   MemoryFolderScopeMode,
   MemoryFolderViewDto,
   MemoryRecallItemDto,
   MemoryRecallLogItemDto,
   MemorySourceViewDto,
+  MemorySpaceViewDto,
   ProposalFullReviewResponse,
   ProposalQueueItemDto,
   RevisionChangeKind,
@@ -534,18 +536,20 @@ export function buildEligibleFolderMoveTargets(
   return results;
 }
 
+export interface SpaceFolderSelectOption {
+  readonly folderId: string;
+  readonly depth: number;
+  readonly pathLabel: string;
+  readonly folder: MemoryFolderViewDto;
+}
+
 /**
  * 构建单个空间内按树形缩进排序的全部文件夹选项（供新建记忆位置选择与记忆同根移动使用）。
  */
 export function buildOrderedSpaceFolderOptions(
   spaceId: string,
   allFolders: readonly MemoryFolderViewDto[],
-): ReadonlyArray<{
-  readonly folderId: string;
-  readonly depth: number;
-  readonly pathLabel: string;
-  readonly folder: MemoryFolderViewDto;
-}> {
+): readonly SpaceFolderSelectOption[] {
   const sameSpace = allFolders.filter((f) => f.spaceId === spaceId);
   const byId = new Map(sameSpace.map((f) => [f.folderId, f] as const));
   const childrenByParent = new Map<string | null, MemoryFolderViewDto[]>();
@@ -1349,5 +1353,276 @@ export function transitionDetailModalToEditModal(state: MemoryDetailModalState):
   return {
     nextDetailState: createInitialMemoryDetailModalState(),
     editTargetMemoryId: state.memoryId,
+  };
+}
+
+/**
+ * R17-01 按空间真实性质（spaceKind + sharedAudienceMode + ownerPrincipalId）生成准确的受众范围说明，
+ * 杜绝将 owner_private / agent_private 空间按 sharedAudienceMode 误标为「显式授权共享」。
+ */
+export function describeMemorySpaceAudienceNotice(
+  space: Pick<MemorySpaceViewDto, 'spaceKind' | 'sharedAudienceMode' | 'ownerPrincipalId'>,
+  locale: LocaleCode = 'zh-CN',
+  ownerAgentDisplayLabel?: string | null,
+): string {
+  const isZh = locale === 'zh-CN';
+  if (space.spaceKind === 'owner_private') {
+    return isZh
+      ? '仅主人自己可见（私人空间，不向任何助理开放）'
+      : 'Owner only (private space, not shared with any assistant)';
+  }
+  if (space.spaceKind === 'agent_private') {
+    const agentName = ownerAgentDisplayLabel?.trim();
+    if (agentName && agentName !== '-') {
+      return isZh
+        ? `主人与专属助理「${agentName}」按授权可见`
+        : `Owner and dedicated assistant "${agentName}" (as granted)`;
+    }
+    return isZh
+      ? '主人与指定专属助理按授权可见'
+      : 'Owner and dedicated assistant (as granted)';
+  }
+  if (space.sharedAudienceMode === 'all_enabled_members') {
+    return isZh
+      ? '公共共享空间 · 所有已启用助理可读（显式屏蔽除外）'
+      : 'Common shared space · Readable by all enabled assistants (unless denied)';
+  }
+  return isZh
+    ? '共享空间 · 按空间显式授权成员开放'
+    : 'Shared space · Open to explicitly granted members';
+}
+
+/**
+ * R17-01 新建记忆归属位置会话状态机：
+ * 1. 同一新建会话仅在打开时初始化一次默认空间与默认文件夹；
+ * 2. 正文为空、删除清空、全空格重写或后台普通数据刷新绝不覆盖已初始化/已显式选择的归属目标；
+ * 3. 用户显式切换空间时仅清空不适用的旧子目录（设为新空间根层 ''）；
+ * 4. 原选定空间或子目录在打开期间消失、归档或失权时，保留原目标标识以触发 Fail-Closed 失效阻断提示，严禁静默改投至空间根层或其他空间。
+ */
+export interface ManualEntryPlacementSession {
+  readonly initialized: boolean;
+  readonly spaceId: string;
+  readonly folderId: string;
+  readonly userModifiedPlacement: boolean;
+  readonly lastKnownSpaceLabel: string | null;
+  readonly lastKnownFolderPathLabel: string | null;
+}
+
+const CLOSED_MANUAL_ENTRY_PLACEMENT_SESSION: ManualEntryPlacementSession = Object.freeze({
+  initialized: false,
+  spaceId: '',
+  folderId: '',
+  userModifiedPlacement: false,
+  lastKnownSpaceLabel: null,
+  lastKnownFolderPathLabel: null,
+});
+
+export function createClosedManualEntryPlacementSession(): ManualEntryPlacementSession {
+  return CLOSED_MANUAL_ENTRY_PLACEMENT_SESSION;
+}
+
+export interface SyncManualEntryPlacementInput {
+  readonly isSessionOpen: boolean;
+  readonly spaces: readonly Pick<MemorySpaceViewDto, 'spaceId' | 'displayName' | 'isArchived'>[];
+  readonly folders: readonly MemoryFolderViewDto[];
+  readonly defaultSpaceId?: string | null;
+  readonly defaultFolderId?: string | null;
+  readonly resolveSpaceLabel?: (spaceId: string) => string | null;
+}
+
+export function syncManualEntryPlacementSession(
+  session: ManualEntryPlacementSession,
+  input: SyncManualEntryPlacementInput,
+): ManualEntryPlacementSession {
+  if (!input.isSessionOpen) {
+    if (!session.initialized && !session.spaceId && !session.folderId) {
+      return session;
+    }
+    return CLOSED_MANUAL_ENTRY_PLACEMENT_SESSION;
+  }
+
+  const activeSpaces = input.spaces.filter((s) => !s.isArchived);
+
+  if (!session.initialized) {
+    if (input.spaces.length === 0) {
+      return session;
+    }
+    const rawDefaultSpace = (input.defaultSpaceId ?? '').trim();
+    const rawDefaultFolder = (input.defaultFolderId ?? '').trim();
+    const initSpaceId = rawDefaultSpace
+      ? rawDefaultSpace
+      : (activeSpaces[0]?.spaceId ?? input.spaces[0]?.spaceId ?? '');
+    const initFolderId = rawDefaultSpace ? rawDefaultFolder : '';
+
+    const matchedSpace = activeSpaces.find((s) => s.spaceId === initSpaceId) ?? null;
+    const spaceLabel = matchedSpace
+      ? (input.resolveSpaceLabel?.(initSpaceId) ?? matchedSpace.displayName)
+      : null;
+    const folderOpt =
+      initSpaceId && initFolderId
+        ? (buildOrderedSpaceFolderOptions(initSpaceId, input.folders).find(
+            (o) => o.folderId === initFolderId,
+          ) ?? null)
+        : null;
+
+    return {
+      initialized: true,
+      spaceId: initSpaceId,
+      folderId: initFolderId,
+      userModifiedPlacement: false,
+      lastKnownSpaceLabel: spaceLabel,
+      lastKnownFolderPathLabel: folderOpt ? folderOpt.pathLabel : null,
+    };
+  }
+
+  // 会话已初始化：严禁因正文变化、defaultSpaceId/defaultFolderId 变化或数据刷新改写 spaceId / folderId；
+  // 仅在目标仍存活时同步其最新展示名（如目录被重命名），若目标已消失则保留最后已知名称供失效警告展示。
+  const currentSpace = activeSpaces.find((s) => s.spaceId === session.spaceId) ?? null;
+  const nextSpaceLabel = currentSpace
+    ? (input.resolveSpaceLabel?.(session.spaceId) ?? currentSpace.displayName)
+    : session.lastKnownSpaceLabel;
+  const currentFolderOpt =
+    currentSpace && session.folderId
+      ? (buildOrderedSpaceFolderOptions(session.spaceId, input.folders).find(
+          (o) => o.folderId === session.folderId,
+        ) ?? null)
+      : null;
+  const nextFolderPathLabel = session.folderId
+    ? currentFolderOpt
+      ? currentFolderOpt.pathLabel
+      : session.lastKnownFolderPathLabel
+    : null;
+
+  if (
+    nextSpaceLabel === session.lastKnownSpaceLabel &&
+    nextFolderPathLabel === session.lastKnownFolderPathLabel
+  ) {
+    return session;
+  }
+
+  return {
+    ...session,
+    lastKnownSpaceLabel: nextSpaceLabel,
+    lastKnownFolderPathLabel: nextFolderPathLabel,
+  };
+}
+
+export function selectManualEntrySpace(
+  session: ManualEntryPlacementSession,
+  nextSpaceId: string,
+  spaces: readonly Pick<MemorySpaceViewDto, 'spaceId' | 'displayName' | 'isArchived'>[],
+  resolveSpaceLabel?: (spaceId: string) => string | null,
+): ManualEntryPlacementSession {
+  const cleanSpaceId = nextSpaceId.trim();
+  const spaceChanged = cleanSpaceId !== session.spaceId;
+  const matchedSpace = spaces.find((s) => s.spaceId === cleanSpaceId && !s.isArchived) ?? null;
+  const spaceLabel = matchedSpace
+    ? (resolveSpaceLabel?.(cleanSpaceId) ?? matchedSpace.displayName)
+    : null;
+
+  return {
+    initialized: true,
+    spaceId: cleanSpaceId,
+    folderId: spaceChanged ? '' : session.folderId,
+    userModifiedPlacement: true,
+    lastKnownSpaceLabel: spaceLabel,
+    lastKnownFolderPathLabel: spaceChanged ? null : session.lastKnownFolderPathLabel,
+  };
+}
+
+export function selectManualEntryFolder(
+  session: ManualEntryPlacementSession,
+  nextFolderId: string,
+  folders: readonly MemoryFolderViewDto[],
+): ManualEntryPlacementSession {
+  const cleanFolderId = nextFolderId.trim();
+  const folderOpt =
+    session.spaceId && cleanFolderId
+      ? (buildOrderedSpaceFolderOptions(session.spaceId, folders).find(
+          (o) => o.folderId === cleanFolderId,
+        ) ?? null)
+      : null;
+
+  return {
+    ...session,
+    initialized: true,
+    folderId: cleanFolderId,
+    userModifiedPlacement: true,
+    lastKnownFolderPathLabel: cleanFolderId
+      ? (folderOpt?.pathLabel ?? session.lastKnownFolderPathLabel)
+      : null,
+  };
+}
+
+export type ManualEntryTargetInvalidReason =
+  | 'uninitialized'
+  | 'space_unavailable'
+  | 'folder_unavailable';
+
+export interface ManualEntryTargetValidity {
+  readonly valid: boolean;
+  readonly invalidReason: ManualEntryTargetInvalidReason | null;
+  readonly selectedSpace: MemorySpaceViewDto | null;
+  readonly spaceFolderOptions: readonly SpaceFolderSelectOption[];
+  readonly selectedFolderOption: SpaceFolderSelectOption | null;
+}
+
+export function evaluateManualEntryTargetValidity(input: {
+  readonly session: ManualEntryPlacementSession;
+  readonly spaces: readonly MemorySpaceViewDto[];
+  readonly folders: readonly MemoryFolderViewDto[];
+}): ManualEntryTargetValidity {
+  const { session, spaces, folders } = input;
+  if (!session.initialized || !session.spaceId) {
+    return {
+      valid: false,
+      invalidReason: 'uninitialized',
+      selectedSpace: null,
+      spaceFolderOptions: [],
+      selectedFolderOption: null,
+    };
+  }
+
+  const selectedSpace =
+    spaces.find((s) => s.spaceId === session.spaceId && !s.isArchived) ?? null;
+  if (!selectedSpace) {
+    return {
+      valid: false,
+      invalidReason: 'space_unavailable',
+      selectedSpace: null,
+      spaceFolderOptions: [],
+      selectedFolderOption: null,
+    };
+  }
+
+  const spaceFolderOptions = buildOrderedSpaceFolderOptions(selectedSpace.spaceId, folders);
+  if (!session.folderId) {
+    return {
+      valid: true,
+      invalidReason: null,
+      selectedSpace,
+      spaceFolderOptions,
+      selectedFolderOption: null,
+    };
+  }
+
+  const selectedFolderOption =
+    spaceFolderOptions.find((o) => o.folderId === session.folderId) ?? null;
+  if (!selectedFolderOption) {
+    return {
+      valid: false,
+      invalidReason: 'folder_unavailable',
+      selectedSpace,
+      spaceFolderOptions,
+      selectedFolderOption: null,
+    };
+  }
+
+  return {
+    valid: true,
+    invalidReason: null,
+    selectedSpace,
+    spaceFolderOptions,
+    selectedFolderOption,
   };
 }

@@ -1365,6 +1365,671 @@ if (!browserBin) {
         );
       }
     });
+
+    await test('6. R17-01 首审退修专项真实浏览器回归：跨空间/同空间先选后写、清空与全空格重写、普通刷新不重置、附带来源、重开新会话、目标失效禁止静默改投及受众/载荷/位置/同 ID 预览/两侧计数全核验', async () => {
+      await browser.setViewport(1920, 1080, false);
+
+      // 读取当前最新空间、目录树与宿主身份（定位出行助理 travelAgent、个人生活/日常习惯、公共记忆与旅行与出行子目录）
+      const [spacesNow, treeNow, idsNow] = await Promise.all([
+        ownerApi.request('GET', '/api/memory/spaces'),
+        ownerApi.request('GET', '/api/memory/directory-tree'),
+        ownerApi.request('GET', '/api/host/identities'),
+      ]);
+      assert.equal(spacesNow.status, 200);
+      assert.equal(treeNow.status, 200);
+      assert.equal(idsNow.status, 200);
+
+      const personalSpace = spacesNow.json.spaces.find((s) => s.displayName === '个人生活');
+      const commonSpace = spacesNow.json.spaces.find(
+        (s) => s.sharedAudienceMode === 'all_enabled_members',
+      );
+      assert.ok(personalSpace && personalSpace.spaceKind === 'owner_private');
+      assert.ok(commonSpace && commonSpace.spaceKind === 'shared');
+
+      const travelAgent = (idsNow.json.identities ?? []).find(
+        (x) => x.principalKind === 'Agent' && x.displayName === '出行助理',
+      );
+      assert.ok(travelAgent, '必须存在合成出行助理身份用于 preview-as-principal 可见性核验');
+
+      const dailyHabitsFolder = treeNow.json.folders.find(
+        (f) => f.spaceId === personalSpace.spaceId && f.displayName === '日常习惯',
+      );
+      const springFolderNow = treeNow.json.folders.find(
+        (f) => f.spaceId === travelSpace.spaceId && f.displayName === '2027春运出行',
+      );
+      assert.ok(dailyHabitsFolder && springFolderNow);
+
+      // 在「旅行与出行 / 海岛行程 / 2027春运出行」下创建 1 个干净的空目录「候补预案」以 1:1 复现首审路径
+      const r17OriginRes = await ownerApi.request(
+        'POST',
+        `/api/memory/spaces/${travelSpace.spaceId}/folders`,
+        {
+          displayName: '候补预案',
+          parentFolderId: springFolderNow.folderId,
+        },
+      );
+      assert.equal(r17OriginRes.status, 201);
+      const r17OriginFolder = r17OriginRes.json;
+
+      // 记录 R17-01 操作前两侧基准计数
+      const treeBeforeR17 = (await ownerApi.request('GET', '/api/memory/directory-tree')).json;
+      const baseRootCount = treeBeforeR17.rootEffectiveCount; // 121
+      const baseTravelSpaceCount = treeBeforeR17.spaces.find(
+        (s) => s.spaceId === travelSpace.spaceId,
+      ).subtreeMemoryCount; // 23
+      const baseFlightsCount = treeBeforeR17.folders.find(
+        (f) => f.folderId === flightsFolder.folderId,
+      ).directMemoryCount; // 11
+      const basePersonalSpaceCount = treeBeforeR17.spaces.find(
+        (s) => s.spaceId === personalSpace.spaceId,
+      ).subtreeMemoryCount; // 24
+      const basePersonalDirectRootCount = treeBeforeR17.spaces.find(
+        (s) => s.spaceId === personalSpace.spaceId,
+      ).directMemoryCount; // 0
+      const baseHabitsCount = treeBeforeR17.folders.find(
+        (f) => f.folderId === dailyHabitsFolder.folderId,
+      ).directMemoryCount; // 10
+
+      // 浏览器刷新目录并进入共享子目录「旅行与出行 / 海岛行程 / 2027春运出行 / 候补预案」
+      await browser.send('Page.navigate', { url: `${baseUrl}/#/memory` });
+      await browser.clickTestId('memory-refresh-all-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-tree-toggle-${travelSpace.spaceId}"]'))`,
+        'travel space tree node ready',
+      );
+      // 逐级展开左树直达 r17OriginFolder
+      for (const nodeId of [
+        travelSpace.spaceId,
+        luggageFolder.folderId,
+        springFolderNow.folderId,
+      ]) {
+        await browser.evaluate(`((nid) => {
+          const btn = document.querySelector('[data-testid="memory-tree-toggle-' + nid + '"]');
+          if (btn && btn.getAttribute('aria-expanded') === 'false') btn.click();
+        })(${JSON.stringify(nodeId)})`);
+        await sleep(60);
+      }
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-tree-node-${r17OriginFolder.folderId}"]'))`,
+        'r17OriginFolder visible in left tree',
+      );
+      await browser.clickTestId(`memory-tree-node-${r17OriginFolder.folderId}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(r17OriginFolder.folderId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false'`,
+        'entered 旅行与出行 / 海岛行程 / 2027春运出行 / 候补预案',
+      );
+
+      // 挂载无侵入请求载荷记录器，精确捕获浏览器端实际发出的 POST /api/memory/items JSON 请求体
+      await browser.evaluate(`(() => {
+        window.__r17CapturedItemPayloads = [];
+        if (!window.__origFetchR17) {
+          window.__origFetchR17 = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const method = (init && init.method ? init.method : 'GET').toUpperCase();
+            if (method === 'POST' && url.endsWith('/api/memory/items') && init && typeof init.body === 'string') {
+              try {
+                window.__r17CapturedItemPayloads.push(JSON.parse(init.body));
+              } catch {
+                // ignore
+              }
+            }
+            return window.__origFetchR17(input, init);
+          };
+        }
+      })()`);
+
+      try {
+        // =====================================================================
+        // (A) 跨空间（共享目录 -> 私密目录「个人生活 / 日常习惯」）：
+        //     先选后写 + 初稿清空("") + 全空格("   \t ") + 后台普通数据刷新 + 附带来源
+        // =====================================================================
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-entry-modal"]'))`,
+          'opened manual entry modal in shared subfolder',
+        );
+
+        // 核验初始默认：归属「旅行与出行 / ... / 候补预案」，受众为共享空间显式授权
+        const initNoticeA = await browser.evaluate(
+          `document.querySelector('[data-testid="manual-target-path-notice"]')?.textContent?.trim() || ''`,
+        );
+        assert.ok(
+          initNoticeA.includes('旅行与出行') &&
+            initNoticeA.includes('候补预案') &&
+            initNoticeA.includes('共享空间'),
+          `初始共享目录受众提示不符: ${initNoticeA}`,
+        );
+
+        // 1) 正文为空时直接先选「个人生活」：下一渲染周期与延时后绝不跳回原共享空间，且私人空间受众提示绝不写成“显式授权共享”！
+        await browser.setInputValue('manual-space-select', personalSpace.spaceId);
+        await sleep(150);
+        const afterEmptySelectPrivate = await browser.evaluate(`(() => ({
+          spaceVal: document.querySelector('[data-testid="manual-space-select"]')?.value,
+          folderVal: document.querySelector('[data-testid="manual-folder-select"]')?.value,
+          notice: document.querySelector('[data-testid="manual-target-path-notice"]')?.textContent?.trim() || '',
+        }))()`);
+        assert.equal(
+          afterEmptySelectPrivate.spaceVal,
+          personalSpace.spaceId,
+          '正文为空时先选「个人生活」不得被重置回原默认共享空间',
+        );
+        assert.equal(
+          afterEmptySelectPrivate.folderVal,
+          '',
+          '跨空间切换应仅清空原空间不适用的旧子目录',
+        );
+        assert.ok(
+          afterEmptySelectPrivate.notice.includes('个人生活（空间根层）') &&
+            afterEmptySelectPrivate.notice.includes('仅主人自己可见') &&
+            !afterEmptySelectPrivate.notice.includes('显式授权共享'),
+          `私人空间受众提示必须明确为仅主人自己可见，不得误写为显式授权共享，实际=${afterEmptySelectPrivate.notice}`,
+        );
+
+        // 正文仍为空时进一步选择子目录「日常习惯」
+        await browser.setInputValue('manual-folder-select', dailyHabitsFolder.folderId);
+        await sleep(100);
+        assert.equal(
+          await browser.evaluate(
+            `document.querySelector('[data-testid="manual-folder-select"]')?.value`,
+          ),
+          dailyHabitsFolder.folderId,
+        );
+
+        // 2) 输入「初稿」-> 清空为 "" -> 设为全空格 "   \n\t  " -> 触发后台普通数据刷新 -> 重新输入唯一私密句 + 附来源
+        await browser.setInputValue('manual-statement-input', '初稿：准备写一条私人生活习惯');
+        await sleep(80);
+        await browser.setInputValue('manual-statement-input', '');
+        await sleep(150);
+        const afterClearCheck = await browser.evaluate(`(() => ({
+          spaceVal: document.querySelector('[data-testid="manual-space-select"]')?.value,
+          folderVal: document.querySelector('[data-testid="manual-folder-select"]')?.value,
+          notice: document.querySelector('[data-testid="manual-target-path-notice"]')?.textContent?.trim() || '',
+        }))()`);
+        assert.equal(
+          afterClearCheck.spaceVal,
+          personalSpace.spaceId,
+          '清空正文后已选私密空间严禁回退原共享空间',
+        );
+        assert.equal(
+          afterClearCheck.folderVal,
+          dailyHabitsFolder.folderId,
+          '清空正文后已选私密子目录严禁回退原共享子目录',
+        );
+        assert.ok(
+          afterClearCheck.notice.includes('个人生活 / 日常习惯') &&
+            afterClearCheck.notice.includes('仅主人自己可见'),
+        );
+
+        // 全空格：不仅提交按钮禁用、form.requestSubmit() 0 请求，且归属位置仍保持「个人生活 / 日常习惯」
+        await browser.setInputValue('manual-statement-input', '   \n\t   ');
+        await browser.evaluate(
+          `document.querySelector('[data-testid="manual-statement-input"]').closest('form').requestSubmit()`,
+        );
+        await sleep(100);
+        const afterWhitespaceCheck = await browser.evaluate(`(() => ({
+          submitDisabled: Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled),
+          sentCount: window.__r17CapturedItemPayloads.length,
+          spaceVal: document.querySelector('[data-testid="manual-space-select"]')?.value,
+          folderVal: document.querySelector('[data-testid="manual-folder-select"]')?.value,
+        }))()`);
+        assert.equal(afterWhitespaceCheck.submitDisabled, true, '全空格正文时提交按钮必须禁用');
+        assert.equal(afterWhitespaceCheck.sentCount, 0, '全空格正文强制提交不得发出写请求');
+        assert.equal(afterWhitespaceCheck.spaceVal, personalSpace.spaceId);
+        assert.equal(afterWhitespaceCheck.folderVal, dailyHabitsFolder.folderId);
+
+        // 模拟弹窗打开期间发生后台普通数据刷新（点击背景页头「刷新数据」重新拉取 spaces 与 directory-tree）
+        await browser.clickTestId('memory-refresh-all-btn');
+        await sleep(250);
+        assert.equal(
+          await browser.evaluate(
+            `document.querySelector('[data-testid="manual-space-select"]')?.value`,
+          ),
+          personalSpace.spaceId,
+          '弹窗打开期间普通数据刷新不得覆盖用户已选空间',
+        );
+        assert.equal(
+          await browser.evaluate(
+            `document.querySelector('[data-testid="manual-folder-select"]')?.value`,
+          ),
+          dailyHabitsFolder.folderId,
+          '弹窗打开期间普通数据刷新不得覆盖用户已选子目录',
+        );
+
+        // 勾选附带来源并填写唯一合成私密句后正式提交
+        await browser.clickTestId('manual-attach-source-checkbox');
+        await browser.setInputValue('manual-source-locator', '合成私人札记 R17-A');
+        await browser.setInputValue('manual-source-share-select', 'source_space_members');
+        await browser.setInputValue(
+          'manual-source-excerpt',
+          '合成私人原文摘录：R1701跨根清空重写后来源亦归属个人生活。',
+        );
+        const stmtCrossPrivate = 'R1701跨根私密唯一句_清空与全空格重写后仍归个人生活日常习惯';
+        await browser.setInputValue('manual-statement-input', stmtCrossPrivate);
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="manual-entry-modal"]')`,
+          'saved cross-space private memory after clear & rewrite',
+        );
+
+        // 核验 (A1) 浏览器实际发出的 HTTP 载荷
+        const payloadsAfterA = await browser.evaluate(`window.__r17CapturedItemPayloads`);
+        assert.equal(payloadsAfterA.length, 1);
+        assert.equal(payloadsAfterA[0].spaceId, personalSpace.spaceId);
+        assert.equal(payloadsAfterA[0].folderId, dailyHabitsFolder.folderId);
+        assert.equal(payloadsAfterA[0].statement, stmtCrossPrivate);
+        assert.equal(payloadsAfterA[0].sources.length, 1);
+        assert.equal(
+          payloadsAfterA[0].sources[0].sourceSpaceId,
+          personalSpace.spaceId,
+          '附带来源的 sourceSpaceId 必须跟随用户选定的私密空间，绝不能落入原共享空间',
+        );
+
+        // 核验 (A2) 服务端实际落库位置与来源
+        const recallCrossOwner = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1701跨根私密唯一句',
+          includeSourceRefs: true,
+        });
+        assert.equal(recallCrossOwner.status, 200);
+        assert.equal(recallCrossOwner.json.totalCount, 1);
+        const savedCrossItem = recallCrossOwner.json.items[0];
+        assert.equal(savedCrossItem.spaceId, personalSpace.spaceId);
+        assert.equal(savedCrossItem.folderId, dailyHabitsFolder.folderId);
+        assert.equal(savedCrossItem.sources.length, 1);
+        assert.equal(savedCrossItem.sources[0].availability, 'visible');
+        assert.ok(savedCrossItem.sources[0].excerpt.includes('R1701跨根清空重写后来源亦归属个人生活'));
+
+        const recallOriginAfterA = await ownerApi.request('POST', '/api/memory/recall', {
+          spaceIds: [travelSpace.spaceId],
+          folderId: r17OriginFolder.folderId,
+          folderScope: 'direct',
+        });
+        assert.equal(recallOriginAfterA.json.totalCount, 0, '原共享子目录候补预案必须保持 0 条');
+
+        // 核验 (A3) 同 ID 出行助理可见性（preview-as-principal 解析实际 JSON 与 memoryId）
+        const previewTravelGlobalA = await ownerApi.request(
+          'POST',
+          '/api/memory/preview-as-principal',
+          {
+            targetPrincipalId: travelAgent.principalId,
+            query: 'R1701跨根私密唯一句',
+            includeSourceRefs: true,
+          },
+        );
+        assert.equal(previewTravelGlobalA.status, 200);
+        assert.equal(
+          previewTravelGlobalA.json.totalCount,
+          0,
+          '出行助理全局可见预览绝不能命中写入个人生活私密空间的记忆',
+        );
+        assert.equal(
+          previewTravelGlobalA.json.items.some((it) => it.memoryId === savedCrossItem.memoryId),
+          false,
+        );
+        const previewTravelAllVisibleA = await ownerApi.request(
+          'POST',
+          '/api/memory/preview-as-principal',
+          {
+            targetPrincipalId: travelAgent.principalId,
+            limit: 200,
+            offset: 0,
+          },
+        );
+        assert.equal(previewTravelAllVisibleA.status, 200);
+        assert.equal(
+          previewTravelAllVisibleA.json.items.some((it) => it.memoryId === savedCrossItem.memoryId),
+          false,
+          '出行助理全量无词预览结果中同样绝不能包含该私密 memoryId',
+        );
+        const previewTravelExplicitPrivate = await ownerApi.request(
+          'POST',
+          '/api/memory/preview-as-principal',
+          {
+            targetPrincipalId: travelAgent.principalId,
+            spaceIds: [personalSpace.spaceId],
+          },
+        );
+        assert.equal(previewTravelExplicitPrivate.status, 403);
+
+        // 核验 (A4) 两侧目录树计数（原共享分支不变，私密分支 +1）
+        const treeAfterA = (await ownerApi.request('GET', '/api/memory/directory-tree')).json;
+        assert.equal(treeAfterA.rootEffectiveCount, baseRootCount + 1);
+        assert.equal(
+          treeAfterA.spaces.find((s) => s.spaceId === travelSpace.spaceId).subtreeMemoryCount,
+          baseTravelSpaceCount,
+          '原共享空间旅行与出行计数不得增加',
+        );
+        assert.equal(
+          treeAfterA.folders.find((f) => f.folderId === r17OriginFolder.folderId).directMemoryCount,
+          0,
+        );
+        assert.equal(
+          treeAfterA.spaces.find((s) => s.spaceId === personalSpace.spaceId).subtreeMemoryCount,
+          basePersonalSpaceCount + 1,
+        );
+        assert.equal(
+          treeAfterA.folders.find((f) => f.folderId === dailyHabitsFolder.folderId).directMemoryCount,
+          baseHabitsCount + 1,
+        );
+
+        // =====================================================================
+        // (B) 重开弹窗新会话默认初始化 + 公共空间受众文案 + 同空间跨子目录（候补预案 -> 交通偏好）清空/全空格重写 + owner_only 来源
+        // =====================================================================
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-entry-modal"]'))`,
+          're-opened manual entry modal (session 2)',
+        );
+        const reopenDefaultCheck = await browser.evaluate(`(() => ({
+          spaceVal: document.querySelector('[data-testid="manual-space-select"]')?.value,
+          folderVal: document.querySelector('[data-testid="manual-folder-select"]')?.value,
+          stmt: document.querySelector('[data-testid="manual-statement-input"]')?.value,
+          attachChecked: Boolean(document.querySelector('[data-testid="manual-attach-source-checkbox"]')?.checked),
+        }))()`);
+        assert.equal(
+          reopenDefaultCheck.spaceVal,
+          travelSpace.spaceId,
+          '重开弹窗新会话必须重新按当前所在空间初始化一次',
+        );
+        assert.equal(
+          reopenDefaultCheck.folderVal,
+          r17OriginFolder.folderId,
+          '重开弹窗新会话必须重新按当前所在子文件夹初始化一次',
+        );
+        assert.equal(reopenDefaultCheck.stmt, '');
+        assert.equal(reopenDefaultCheck.attachChecked, false);
+
+        // 切至公共空间核验全员公共受众文案，再取消关闭并重开核验未保存修改不残留到下一新会话
+        await browser.setInputValue('manual-space-select', commonSpace.spaceId);
+        const commonNoticeText = await browser.evaluate(
+          `document.querySelector('[data-testid="manual-target-path-notice"]')?.textContent?.trim() || ''`,
+        );
+        assert.ok(
+          commonNoticeText.includes('所有已启用助理可读'),
+          `全员公共空间受众提示不符: ${commonNoticeText}`,
+        );
+        await browser.clickTestId('manual-cancel-btn');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="manual-entry-modal"]')`,
+          'closed session 2 without saving',
+        );
+
+        // 再次打开（会话 3）：在同空间「旅行与出行」内将子目录从「候补预案」改选为「交通偏好」，先选后写 -> 清空 -> 全空格 -> 重写 + owner_only 来源
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-entry-modal"]'))`,
+          're-opened manual entry modal (session 3)',
+        );
+        assert.equal(
+          await browser.evaluate(
+            `document.querySelector('[data-testid="manual-folder-select"]')?.value`,
+          ),
+          r17OriginFolder.folderId,
+        );
+        await browser.setInputValue('manual-folder-select', flightsFolder.folderId);
+        await sleep(100);
+        await browser.setInputValue('manual-statement-input', '同根初稿');
+        await sleep(60);
+        await browser.setInputValue('manual-statement-input', '');
+        await sleep(120);
+        await browser.setInputValue('manual-statement-input', '    ');
+        await sleep(80);
+        assert.equal(
+          await browser.evaluate(
+            `document.querySelector('[data-testid="manual-folder-select"]')?.value`,
+          ),
+          flightsFolder.folderId,
+          '同一空间内改选「交通偏好」后清空与全空格均不得回退到原「候补预案」',
+        );
+
+        await browser.clickTestId('manual-attach-source-checkbox');
+        await browser.setInputValue('manual-source-locator', '合成登机牌备注 R17-B');
+        await browser.setInputValue('manual-source-share-select', 'owner_only');
+        await browser.setInputValue(
+          'manual-source-excerpt',
+          '合成仅主人可见票根细节：R1701同空间切目录不泄露原话。',
+        );
+        const stmtSameSpace = 'R1701同根改目录唯一句_清空重写后归入交通偏好不落候补预案';
+        await browser.setInputValue('manual-statement-input', stmtSameSpace);
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="manual-entry-modal"]')`,
+          'saved same-space moved-folder memory',
+        );
+
+        // 核验 (B1) 载荷、(B2) 服务端位置、(B3) 出行助理同 ID 预览（可读结论且位于交通偏好，但 owner_only 来源 restricted）、(B4) 两侧计数
+        const payloadsAfterB = await browser.evaluate(`window.__r17CapturedItemPayloads`);
+        assert.equal(payloadsAfterB.length, 2);
+        assert.equal(payloadsAfterB[1].spaceId, travelSpace.spaceId);
+        assert.equal(payloadsAfterB[1].folderId, flightsFolder.folderId);
+        assert.equal(payloadsAfterB[1].sources[0].excerptShareMode, 'owner_only');
+
+        const recallSameOwner = await ownerApi.request('POST', '/api/memory/recall', {
+          spaceIds: [travelSpace.spaceId],
+          folderId: flightsFolder.folderId,
+          folderScope: 'direct',
+          query: 'R1701同根改目录唯一句',
+          includeSourceRefs: true,
+        });
+        assert.equal(recallSameOwner.status, 200);
+        assert.equal(recallSameOwner.json.totalCount, 1);
+        const savedSameItem = recallSameOwner.json.items[0];
+        assert.equal(savedSameItem.folderId, flightsFolder.folderId);
+
+        const recallOriginAfterB = await ownerApi.request('POST', '/api/memory/recall', {
+          spaceIds: [travelSpace.spaceId],
+          folderId: r17OriginFolder.folderId,
+          folderScope: 'direct',
+        });
+        assert.equal(recallOriginAfterB.json.totalCount, 0, '候补预案仍必须保持 0 条');
+
+        const previewTravelSameB = await ownerApi.request(
+          'POST',
+          '/api/memory/preview-as-principal',
+          {
+            targetPrincipalId: travelAgent.principalId,
+            query: 'R1701同根改目录唯一句',
+            includeSourceRefs: true,
+          },
+        );
+        assert.equal(previewTravelSameB.status, 200);
+        assert.equal(previewTravelSameB.json.totalCount, 1);
+        assert.equal(previewTravelSameB.json.items[0].memoryId, savedSameItem.memoryId);
+        assert.equal(previewTravelSameB.json.items[0].folderId, flightsFolder.folderId);
+        assert.equal(previewTravelSameB.json.items[0].sources[0].availability, 'restricted');
+        assert.equal(previewTravelSameB.json.items[0].sources[0].excerpt, null);
+
+        const treeAfterB = (await ownerApi.request('GET', '/api/memory/directory-tree')).json;
+        assert.equal(treeAfterB.rootEffectiveCount, baseRootCount + 2);
+        assert.equal(
+          treeAfterB.folders.find((f) => f.folderId === r17OriginFolder.folderId).directMemoryCount,
+          0,
+        );
+        assert.equal(
+          treeAfterB.folders.find((f) => f.folderId === flightsFolder.folderId).directMemoryCount,
+          baseFlightsCount + 1,
+        );
+        assert.equal(
+          treeAfterB.spaces.find((s) => s.spaceId === travelSpace.spaceId).subtreeMemoryCount,
+          baseTravelSpaceCount + 1,
+        );
+
+        // =====================================================================
+        // (C) 目标文件夹在弹窗打开期间被删除失效：严禁静默改投至空间根层，必须阻断提交并提示重新选择或关闭！
+        // =====================================================================
+        const ephemeralFolderRes = await ownerApi.request(
+          'POST',
+          `/api/memory/spaces/${personalSpace.spaceId}/folders`,
+          { displayName: 'R17临时待删目录', parentFolderId: null },
+        );
+        assert.equal(ephemeralFolderRes.status, 201);
+        const ephemeralFolder = ephemeralFolderRes.json;
+
+        await browser.clickTestId('memory-refresh-all-btn');
+        await sleep(200);
+
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-entry-modal"]'))`,
+          'opened modal for target invalidation drill',
+        );
+        await browser.setInputValue('manual-space-select', personalSpace.spaceId);
+        await browser.setInputValue('manual-folder-select', ephemeralFolder.folderId);
+        const stmtAfterReselect = 'R1701目标目录失效后禁止静默掉回根层_显式重选后落日常习惯';
+        await browser.setInputValue('manual-statement-input', stmtAfterReselect);
+
+        // 在后端删除已选中的「R17临时待删目录」，并刷新前端目录数据
+        const delEphRes = await ownerApi.request(
+          'DELETE',
+          `/api/memory/spaces/${personalSpace.spaceId}/folders/${ephemeralFolder.folderId}?expectedRevision=${ephemeralFolder.revision}`,
+        );
+        assert.equal(delEphRes.status, 200);
+        await browser.clickTestId('memory-refresh-all-btn');
+
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-target-invalid-alert"]'))`,
+          'target invalidation alert rendered when selected folder disappeared',
+        );
+
+        // 尝试强制提交表单：必须被 Fail-Closed 阻断（0 新增请求），且 folderSelect 绝不静默变成 ""（空间根层）！
+        await browser.evaluate(
+          `document.querySelector('[data-testid="manual-statement-input"]').closest('form').requestSubmit()`,
+        );
+        await sleep(120);
+
+        const invalidBlockAudit = await browser.evaluate(`(() => ({
+          folderVal: document.querySelector('[data-testid="manual-folder-select"]')?.value,
+          folderAriaInvalid: document.querySelector('[data-testid="manual-folder-select"]')?.getAttribute('aria-invalid'),
+          submitDisabled: Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled),
+          hasPathConfirmNotice: Boolean(document.querySelector('[data-testid="manual-target-path-notice"]')),
+          alertText: document.querySelector('[data-testid="manual-target-invalid-alert"]')?.textContent?.trim() || '',
+          payloadCount: window.__r17CapturedItemPayloads.length,
+        }))()`);
+        assert.equal(
+          invalidBlockAudit.folderVal,
+          ephemeralFolder.folderId,
+          '目标子目录消失后下拉框不得静默回退为空字符串（空间根层）',
+        );
+        assert.equal(invalidBlockAudit.folderAriaInvalid, 'true');
+        assert.equal(invalidBlockAudit.submitDisabled, true);
+        assert.equal(invalidBlockAudit.hasPathConfirmNotice, false);
+        assert.ok(
+          invalidBlockAudit.alertText.includes('R17临时待删目录') &&
+            invalidBlockAudit.alertText.includes('已阻止保存'),
+          `失效阻断提示文案不符: ${invalidBlockAudit.alertText}`,
+        );
+        assert.equal(
+          invalidBlockAudit.payloadCount,
+          2,
+          '目标目录失效期间强制提交绝不能发出第 3 次 POST /api/memory/items 请求',
+        );
+
+        // 用户显式重新选择有效目录「日常习惯」后恢复可提交，且个人生活空间根层直属计数保持 0（零静默改投根层）！
+        await browser.setInputValue('manual-folder-select', dailyHabitsFolder.folderId);
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="manual-target-invalid-alert"]') && Boolean(document.querySelector('[data-testid="manual-target-path-notice"]'))`,
+          'explicitly reselecting valid folder cleared invalidation alert',
+        );
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="manual-entry-modal"]')`,
+          'saved after explicit reselection',
+        );
+
+        const treeAfterC = (await ownerApi.request('GET', '/api/memory/directory-tree')).json;
+        const personalAfterC = treeAfterC.spaces.find((s) => s.spaceId === personalSpace.spaceId);
+        const habitsAfterC = treeAfterC.folders.find(
+          (f) => f.folderId === dailyHabitsFolder.folderId,
+        );
+        assert.equal(
+          personalAfterC.directMemoryCount,
+          basePersonalDirectRootCount,
+          '个人生活空间根层直属记忆必须保持 0 条（零静默改投空间根层）',
+        );
+        assert.equal(habitsAfterC.directMemoryCount, baseHabitsCount + 2);
+
+        // =====================================================================
+        // (D) 目标空间在弹窗打开期间归档/失权消失：严禁静默改投至排第一位的公共记忆空间，提示重新选择或关闭！
+        // =====================================================================
+        const ephemeralSpaceRes = await ownerApi.request('POST', '/api/memory/spaces', {
+          spaceKind: 'owner_private',
+          sharedAudienceMode: 'explicit_grants',
+          displayName: 'R17临时待归档私密空间',
+          writePolicy: 'manual_review',
+          sensitivityLevel: 'standard',
+        });
+        assert.equal(ephemeralSpaceRes.status, 201);
+        const ephemeralSpace = ephemeralSpaceRes.json;
+
+        await browser.clickTestId('memory-refresh-all-btn');
+        await sleep(200);
+
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-entry-modal"]'))`,
+          'opened modal for space invalidation drill',
+        );
+        await browser.setInputValue('manual-space-select', ephemeralSpace.spaceId);
+        await browser.setInputValue('manual-statement-input', 'R1701空间归档后严禁静默落入公共空间');
+
+        const archRes = await ownerApi.request(
+          'PATCH',
+          `/api/memory/spaces/${ephemeralSpace.spaceId}`,
+          { isArchived: true },
+        );
+        assert.equal(archRes.status, 200);
+        await browser.clickTestId('memory-refresh-all-btn');
+
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-target-invalid-alert"]'))`,
+          'space invalidation alert rendered when selected space archived',
+        );
+
+        await browser.evaluate(
+          `document.querySelector('[data-testid="manual-statement-input"]').closest('form').requestSubmit()`,
+        );
+        await sleep(120);
+
+        const spaceInvalidAudit = await browser.evaluate(`(() => ({
+          spaceVal: document.querySelector('[data-testid="manual-space-select"]')?.value,
+          spaceAriaInvalid: document.querySelector('[data-testid="manual-space-select"]')?.getAttribute('aria-invalid'),
+          submitDisabled: Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled),
+          alertText: document.querySelector('[data-testid="manual-target-invalid-alert"]')?.textContent?.trim() || '',
+          payloadCount: window.__r17CapturedItemPayloads.length,
+        }))()`);
+        assert.equal(
+          spaceInvalidAudit.spaceVal,
+          ephemeralSpace.spaceId,
+          '目标空间失效时严禁静默跳到列表首个空间（如公共记忆）',
+        );
+        assert.equal(spaceInvalidAudit.spaceAriaInvalid, 'true');
+        assert.equal(spaceInvalidAudit.submitDisabled, true);
+        assert.ok(
+          spaceInvalidAudit.alertText.includes('R17临时待归档私密空间') &&
+            spaceInvalidAudit.alertText.includes('已阻止保存'),
+        );
+        assert.equal(
+          spaceInvalidAudit.payloadCount,
+          3,
+          '目标空间失效期间强制提交不得发出任何写请求',
+        );
+
+        // 清空草稿后关闭弹窗（「或关闭弹窗」路径）
+        await browser.setInputValue('manual-statement-input', '');
+        await browser.clickTestId('manual-cancel-btn');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="manual-entry-modal"]')`,
+          'closed modal cleanly after space invalidation',
+        );
+      } finally {
+        await browser.evaluate(`(() => {
+          if (window.__origFetchR17) {
+            window.fetch = window.__origFetchR17;
+            delete window.__origFetchR17;
+          }
+        })()`);
+      }
+    });
   } finally {
     if (browser) await browser.close();
     await host.stop();
