@@ -190,6 +190,7 @@ internal static class MemoryReviewPolicy
             expiresAtUtc = proposal.ExpiresAtUtc.HasValue ? MemoryWireHelpers.FormatUtc(proposal.ExpiresAtUtc.Value) : null,
             proposal.FactKey,
             factCardinality = MemoryWireHelpers.ToWire(proposal.FactCardinality),
+            proposal.DisplayTitle,
             proposal.Statement,
             proposal.Details,
             proposal.ProposedValidFromRaw,
@@ -282,11 +283,13 @@ internal static class MemoryReviewPolicy
         FuzzyTimeValueDto effectiveValidFrom,
         FuzzyTimeValueDto? effectiveValidTo,
         DerivationMode derivationMode,
-        ExcerptShareMode excerptShareMode)
+        ExcerptShareMode excerptShareMode,
+        string? effectiveDisplayTitle = null)
     {
         var json = JsonSerializer.Serialize(new
         {
             changeKind = MemoryWireHelpers.ToWire(changeKind),
+            displayTitle = effectiveDisplayTitle,
             statement = effectiveStatement,
             details = effectiveDetails,
             validFromRaw = effectiveValidFrom.Raw,

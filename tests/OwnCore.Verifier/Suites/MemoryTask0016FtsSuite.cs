@@ -649,8 +649,8 @@ public static class MemoryTask0016FtsSuite
                         r => r.GetString(0));
                     var migVer = await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(memoryDbPath);
                     ctx.AssertTrue(
-                        ftsTablesInAuthority.Count == 0 && migVer == 2 && memoryDataFiles.Length == 0,
-                        "T16-F12: 权威库 memory.db 保持权威 schema (V2) 零 FTS 表改动，且磁盘目录零额外索引文件落盘");
+                        ftsTablesInAuthority.Count == 0 && migVer == 3 && memoryDataFiles.Length == 0,
+                        "T16-F12: 权威库 memory.db 保持权威 schema (V3) 零 FTS 表改动，且磁盘目录零额外索引文件落盘");
                 }
 
                 // 7) 故障注入降级与自愈重建验证（破坏内存 FTS 表后绝不报错或误返 0 条，自动回退权威库返回正确记录，重建后恢复命中索引）

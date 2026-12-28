@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 3,
+  "memoryId": "mem_019c0000000070008000000000000303",
+  "spaceId": "spc_019c000000007000800000000000a001",
+  "folderId": "fld_019c000000007000800000000000f101",
+  "memoryKind": "preference",
+  "lifecycle": "short_term",
+  "subjectKind": "project",
+  "subjectKey": "beacon",
+  "workingGroupKey": null,
+  "workingGroupOwnerPrincipalId": null,
+  "expiresAtUtc": "2026-12-31T16:00:00Z",
+  "closedAtUtc": "2026-12-30T10:00:00Z",
+  "invalidationReason": "closed_by_actor",
+  "factKey": "beacon.weekly.meeting_day",
+  "factCardinality": "single",
+  "recallEnabled": true,
+  "lifecycleStatus": "inactive_expired",
+  "createdAtUtc": "2026-12-28T09:00:00Z",
+  "createdByPrincipalId": "owner:primary",
+  "revisions": [
+    {
+      "revision": 1,
+      "baseRevision": null,
+      "changeKind": "initial",
+      "supersedesRevision": null,
+      "invalidatesRevision": null,
+      "cancelsRevision": null,
+      "restoredFromRevision": null,
+      "displayTitle": "本周例会临时改周四",
+      "statement": "本周项目例会因版本发布演练临时改到周四下午三点，结束后恢复周二例会。",
+      "details": "仅限本周冲刺期有效，不替代长期例会习惯。",
+      "reason": null,
+      "verificationState": "owner_confirmed",
+      "originKind": "owner_statement",
+      "validFrom": {
+        "raw": "2026-12-28T09:00:00Z",
+        "precision": "exact_utc"
+      },
+      "validTo": {
+        "raw": "2026-12-31T16:00:00Z",
+        "precision": "exact_utc"
+      },
+      "recordedAtUtc": "2026-12-28T09:00:00Z",
+      "actorPrincipalId": "owner:primary",
+      "reviewerPrincipalId": "owner:primary",
+      "serverProvenance": {
+        "channel": "http-web",
+        "authScheme": "OwnCoreCookie",
+        "correlationId": "corr_44444444555546668777888888888893"
+      },
+      "clientOrigin": null,
+      "replacesWordingOfRevision": null
+    }
+  ]
+}

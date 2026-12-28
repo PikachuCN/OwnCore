@@ -215,6 +215,7 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
         string ownerPrincipalId,
         string workingGroupKey,
         ShortTermInvalidationReason reason,
+        DateTimeOffset closedAtUtc,
         CancellationToken ct)
     {
         var filterParams = new[]
@@ -243,7 +244,8 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
         return await session.ExecuteNonQueryAsync("""
             UPDATE memory_items
             SET lifecycle_status = 'inactive_expired',
-                invalidation_reason = @ir
+                invalidation_reason = @ir,
+                closed_at_utc = @clat
             WHERE space_id = @sid
               AND working_group_owner_principal_id = @opid
               AND working_group_key = @wgk
@@ -255,7 +257,8 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
                 new SqlParam("@sid", spaceId),
                 new SqlParam("@opid", ownerPrincipalId),
                 new SqlParam("@wgk", workingGroupKey),
-                new SqlParam("@ir", MemoryWireHelpers.ToWire(reason))
+                new SqlParam("@ir", MemoryWireHelpers.ToWire(reason)),
+                new SqlParam("@clat", MemoryWireHelpers.FormatUtc(closedAtUtc))
             },
             ct).ConfigureAwait(false);
     }

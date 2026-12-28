@@ -2,10 +2,15 @@ import { apiClient } from '../../shell/apiClient';
 import type {
   ApproveMemoryProposalRequest,
   ApproveMemoryProposalResponse,
+  CloseWorkingGroupRequest,
+  CloseWorkingGroupResponse,
   CreateMemoryFolderRequest,
   CreateMemorySpaceRequest,
   MemoryDirectoryTreeResponse,
   MemoryFolderViewDto,
+  MemoryHistoryQueryRequest,
+  MemoryHistoryQueryResponse,
+  MemoryItemDetailResponse,
   MemoryPreviewAsPrincipalRequest,
   MemoryPreviewAsPrincipalResponse,
   MemoryRecallLogQueryEntryDto,
@@ -23,10 +28,12 @@ import type {
   RejectMemoryProposalRequest,
   RejectMemoryProposalResponse,
   ReviewPreviewProposalRequest,
+  ShortTermInvalidationReason,
   SpaceGrantViewDto,
   UpdateMemoryFolderRequest,
   UpdateMemorySpaceRequest,
   UpsertSpaceGrantRequest,
+  WorkingGroupSummaryDto,
 } from '../../shell/contracts';
 
 /**
@@ -248,6 +255,66 @@ export const memoryApi = {
       `/api/memory/items/${encodeURIComponent(memoryId)}/verify`,
       { method: 'POST', signal },
     );
+  },
+
+  async getItemDetail(memoryId: string, signal?: AbortSignal): Promise<MemoryItemDetailResponse> {
+    return apiClient.requestJson<MemoryItemDetailResponse>(
+      `/api/memory/items/${encodeURIComponent(memoryId)}`,
+      { method: 'GET', signal },
+    );
+  },
+
+  async closeShortTermItem(
+    memoryId: string,
+    reason: ShortTermInvalidationReason,
+    signal?: AbortSignal,
+  ): Promise<{ readonly memoryId: string; readonly closed: boolean; readonly reason: ShortTermInvalidationReason }> {
+    return apiClient.requestJson<{
+      readonly memoryId: string;
+      readonly closed: boolean;
+      readonly reason: ShortTermInvalidationReason;
+    }>(`/api/memory/items/${encodeURIComponent(memoryId)}/close`, {
+      method: 'POST',
+      body: { reason },
+      signal,
+    });
+  },
+
+  async listSpaceWorkingGroups(
+    spaceId: string,
+    signal?: AbortSignal,
+  ): Promise<readonly WorkingGroupSummaryDto[]> {
+    const res = await apiClient.requestJson<{
+      readonly spaceId: string;
+      readonly workingGroups: readonly WorkingGroupSummaryDto[];
+    }>(`/api/memory/spaces/${encodeURIComponent(spaceId)}/working-groups`, {
+      method: 'GET',
+      signal,
+    });
+    return res.workingGroups;
+  },
+
+  async closeWorkingGroup(
+    spaceId: string,
+    workingGroupKey: string,
+    body: CloseWorkingGroupRequest,
+    signal?: AbortSignal,
+  ): Promise<CloseWorkingGroupResponse> {
+    return apiClient.requestJson<CloseWorkingGroupResponse>(
+      `/api/memory/spaces/${encodeURIComponent(spaceId)}/working-groups/${encodeURIComponent(workingGroupKey)}/close`,
+      { method: 'POST', body, signal },
+    );
+  },
+
+  async queryHistory(
+    body: MemoryHistoryQueryRequest,
+    signal?: AbortSignal,
+  ): Promise<MemoryHistoryQueryResponse> {
+    return apiClient.requestJson<MemoryHistoryQueryResponse>('/api/memory/history/query', {
+      method: 'POST',
+      body,
+      signal,
+    });
   },
 
   async softDeleteSource(

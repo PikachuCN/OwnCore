@@ -199,7 +199,7 @@ internal sealed class MemoryRecallAuditExportService
                     new FuzzyTimeValueDto { Raw = r.ValidFromRaw, Precision = r.ValidFromPrecision },
                     r.ValidToPrecision.HasValue ? new FuzzyTimeValueDto { Raw = r.ValidToRaw, Precision = r.ValidToPrecision.Value } : null,
                     r.RecordedAtUtc, r.ActorPrincipalId, r.ReviewerPrincipalId, r.ServerProvenance, r.ClientOrigin,
-                    r.ReplacesWordingOfRevision))
+                    r.ReplacesWordingOfRevision, r.DisplayTitle))
                 .ToArray(),
             SubjectKind: i.SubjectKind,
             SubjectKey: i.SubjectKey,
@@ -207,6 +207,7 @@ internal sealed class MemoryRecallAuditExportService
             WorkingGroupOwnerPrincipalId: i.WorkingGroupOwnerPrincipalId,
             ExpiresAtUtc: i.ExpiresAtUtc,
             InvalidationReason: i.InvalidationReason,
-            FolderId: i.FolderId)).ToArray();
+            FolderId: i.FolderId,
+            ClosedAtUtc: i.ClosedAtUtc)).ToArray();
     }
 }

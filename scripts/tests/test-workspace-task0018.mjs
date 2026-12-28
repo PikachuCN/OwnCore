@@ -1,0 +1,1041 @@
+#!/usr/bin/env node
+/**
+ * OwnCore TASK-0018（MEM-16 + WS-12）Memory 第三批全链路真实浏览器端到端回归套件
+ *
+ * 覆盖：
+ * 1. 串跑 TASK-0018 纯逻辑与 WS-12 dist/ 洁净单元测试（7/7）；
+ * 2. 开发者模式真实实例（InstanceName=dev-workspace-demo, DeveloperMode=true，Mock V2 120 条 + 3 待审基线）：
+ *    - WS-12：顶部仅保留不可点击 <span data-testid="shell-developer-mode-badge">，点击不跳页不弹窗；移除所有面向用户的原型/夹具测试按钮与合成清单横幅；
+ *    - 简化录入：一行直接保存（不要求标题、类型、详情、来源或 factKey），入库 displayTitle 为 null 且短单句不重复展示；
+ *    - 独立可选标题：展开填写标题 + 背景详情 + 原文摘录，按标题全局检索命中 -> 详情浮窗核验显式标题/来源/背景说明/音频视频未来占位说明 ->
+ *      通过 wording_fix 仅改标题（核验正文/来源/目录/空间不变且修订历史保留）-> 显式清空标题（旧标题即时停止命中）；
+ *    - 受众扩大二次确认：由私人空间切换至全员共享空间时强制展示扩大提醒并锁定提交，勾选确认后才解锁；
+ *    - 短期生命周期与历史回溯：工作组模式在无工作组空间诚实展示空态（绝不伪造假任务）；手工结束短期记忆后退出活跃列表与目录计数，
+ *      进入「历史与已结束」视图可完整回看已结束记录、本地/UTC 精确时间与不可变修订链；
+ *    - 多端视口（1920 / 1024 / 834 / 390）零横向溢出；Host 进程重启后全部数据与历史 100% 持久保留；
+ * 3. 普通模式真实实例（InstanceName=task0018-normal, DeveloperMode=false）：
+ *    - 界面无任何开发者模式标签、无原型/夹具测试按钮；
+ *    - 即使通过 URL 查询参数（/?dev=1&developerMode=true&debug=1#/memory）也绝不伪造或开启开发者模式，多端视口零横向溢出。
+ */
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  createMarkedTempDir,
+  findRepoRoot,
+  runCommand,
+  safeRemoveMarkedTempDir,
+} from '../core/lib/common.mjs';
+
+const repoRoot = findRepoRoot();
+const testTempBase = path.join(repoRoot, 'instances', 'test');
+const hostDllPath = path.join(
+  repoRoot,
+  'src',
+  'OwnCore.Host',
+  'bin',
+  'Release',
+  'net10.0',
+  'OwnCore.Host.dll',
+);
+const webDistDir = path.join(repoRoot, 'web', 'workspace', 'dist');
+const unitTestPath = path.join(repoRoot, 'scripts', 'tests', 'test-workspace-task0018-unit.mjs');
+const seedScriptPath = path.join(repoRoot, 'scripts', 'core', 'workspace-synthetic-demo-seed.mjs');
+
+let screenshotsDir = null;
+for (let i = 0; i < process.argv.length; i++) {
+  if (process.argv[i] === '--screenshots-dir' && i + 1 < process.argv.length) {
+    screenshotsDir = path.resolve(process.argv[++i]);
+  }
+}
+
+let executed = 0;
+let failures = 0;
+
+async function test(name, fn) {
+  executed++;
+  try {
+    await fn();
+    console.log(`  [PASS] ${name}`);
+  } catch (err) {
+    failures++;
+    console.error(`  [FAIL] ${name}`);
+    console.error(`         ${err instanceof Error ? err.stack || err.message : String(err)}`);
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
+
+function findBrowserBinary() {
+  const fromEnv = process.env.OWNCORE_BROWSER_BIN?.trim();
+  if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+          path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+          path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          path.join(os.homedir(), 'AppData', 'Local', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        ]
+      : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'];
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+async function waitForHealth(baseUrl, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${baseUrl}/api/system/health`);
+      if (res.ok) {
+        const j = await res.json();
+        if (j?.status === 'ok') return;
+      }
+    } catch {
+      // retry
+    }
+    await sleep(150);
+  }
+  throw new Error(`OwnCore.Host at ${baseUrl} did not become healthy within ${timeoutMs}ms.`);
+}
+
+function createOwnerCookieClient(baseUrl) {
+  const cookies = new Map();
+  let csrfToken = null;
+  let csrfHeader = 'X-CSRF-TOKEN';
+
+  function captureCookies(response) {
+    const setCookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
+    for (const raw of setCookies) {
+      const pair = raw.split(';')[0];
+      const eq = pair.indexOf('=');
+      if (eq > 0) {
+        const k = pair.slice(0, eq).trim();
+        const v = pair.slice(eq + 1).trim();
+        if (v === '') cookies.delete(k);
+        else cookies.set(k, v);
+      }
+    }
+  }
+
+  async function request(method, urlPath, body = undefined, { requireCsrf = method !== 'GET' } = {}) {
+    if (requireCsrf && !csrfToken) await refreshCsrf();
+    const headers = { Accept: 'application/json' };
+    if (cookies.size > 0) {
+      headers.Cookie = Array.from(cookies.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ');
+    }
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (requireCsrf && csrfToken) headers[csrfHeader] = csrfToken;
+
+    const res = await fetch(`${baseUrl}${urlPath}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      redirect: 'manual',
+    });
+    captureCookies(res);
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    return { status: res.status, ok: res.ok, json, text };
+  }
+
+  async function refreshCsrf() {
+    const res = await request('GET', '/api/auth/antiforgery', undefined, { requireCsrf: false });
+    assert.equal(res.status, 200);
+    csrfHeader = res.json.headerName;
+    csrfToken = res.json.requestToken;
+  }
+
+  async function unlock(credential) {
+    await refreshCsrf();
+    const res = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
+    assert.equal(res.status, 200);
+    csrfToken = null;
+    await refreshCsrf();
+    return res.json;
+  }
+
+  return { request, unlock };
+}
+
+function startHostProcess({ instanceDir, instanceName, developerMode, port, secretFile }) {
+  const configPath = path.join(instanceDir, 'owncore.json');
+  for (const sub of ['data', 'state', 'attachments', 'backups', 'logs', 'tmp', 'secrets']) {
+    fs.mkdirSync(path.join(instanceDir, sub), { recursive: true });
+  }
+  const config = {
+    OwnCore: {
+      InstanceName: instanceName,
+      DeveloperMode: developerMode,
+      DataDirectory: path.join(instanceDir, 'data'),
+      StateDirectory: path.join(instanceDir, 'state'),
+      AttachmentsDirectory: path.join(instanceDir, 'attachments'),
+      BackupDirectory: path.join(instanceDir, 'backups'),
+      TempDirectory: path.join(instanceDir, 'tmp'),
+      StaticWorkspaceDirectory: webDistDir,
+      Network: {
+        BindAddress: '127.0.0.1',
+        Port: port,
+        AllowContainerWildcardBind: false,
+      },
+      Security: {
+        SessionLifetimeMinutes: 60,
+        EnableRestrictedTestTokens: false,
+      },
+      Logging: {
+        EnableFileLogging: true,
+        LogDirectory: path.join(instanceDir, 'logs'),
+        MinimumLevel: 'Warning',
+      },
+      Modules: { memory: { Enabled: true } },
+    },
+  };
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+
+  const env = {
+    ...process.env,
+    OWNCORE_CONFIG_PATH: configPath,
+    OWNCORE_OWNER_CREDENTIAL_FILE: secretFile,
+    DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+    DOTNET_NOLOGO: '1',
+  };
+  delete env.OWNCORE_OWNER_CREDENTIAL;
+  delete env.OWNCORE_OWNER_API_TOKEN;
+  delete env.OWNCORE_TEST_RESTRICTED_TOKEN;
+
+  const child = spawn('dotnet', [hostDllPath], {
+    cwd: repoRoot,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  async function stop() {
+    if (child.exitCode !== null) return;
+    child.kill();
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        resolve();
+      }, 5000);
+      child.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  return { child, stop };
+}
+
+async function launchCdpBrowser(browserBin, userDataDir) {
+  const debugPort = await findFreePort();
+  const args = [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    '--disable-extensions',
+    '--window-size=1920,1080',
+    `--remote-debugging-port=${debugPort}`,
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ];
+  if (process.platform === 'linux') {
+    args.push('--no-sandbox', '--disable-dev-shm-usage');
+  }
+
+  const child = spawn(browserBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  let target = null;
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+      if (res.ok) {
+        const list = await res.json();
+        target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+        if (target) break;
+      }
+    } catch {
+      // retry
+    }
+    await sleep(120);
+  }
+  if (!target) {
+    child.kill();
+    throw new Error('Failed to start headless browser CDP.');
+  }
+
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('CDP connect timeout')), 10_000);
+    ws.addEventListener('open', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    ws.addEventListener('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
+
+  let nextId = 1;
+  const pending = new Map();
+  ws.addEventListener('message', (evt) => {
+    const msg = JSON.parse(typeof evt.data === 'string' ? evt.data : evt.data.toString('utf8'));
+    if (msg.id && pending.has(msg.id)) {
+      const entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) entry.reject(new Error(msg.error.message));
+      else entry.resolve(msg.result);
+    }
+  });
+
+  function send(method, params = {}) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP ${method} timeout`));
+      }, 15_000);
+      pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('DOM.enable');
+
+  async function evaluate(expression) {
+    const res = await send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(`Browser eval error: ${res.exceptionDetails.text}`);
+    }
+    return res.result ? res.result.value : undefined;
+  }
+
+  async function waitFor(predicateExpr, label, timeoutMs = 15_000) {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      const ok = await evaluate(`Boolean((${predicateExpr})())`);
+      if (ok) return;
+      await sleep(80);
+    }
+    const diag = await evaluate(`(() => ({
+      hash: window.location.hash,
+      loc: document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key'),
+      heading: document.querySelector('[data-testid="current-directory-heading"]')?.textContent,
+      memTotal: document.querySelector('[data-testid="memory-list-total-count"]')?.textContent,
+      loading: document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading'),
+      errorAlert: document.querySelector('[role="alert"]')?.textContent,
+    }))()`).catch(() => null);
+    throw new Error(`Timed out waiting for: ${label} (diag=${JSON.stringify(diag)})`);
+  }
+
+  async function setViewport(width, height, mobile = false) {
+    await send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile,
+    });
+    await send(
+      'Emulation.setTouchEmulationEnabled',
+      mobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false },
+    );
+    await evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+  }
+
+  async function clickTestId(testId) {
+    const ok = await evaluate(`(() => {
+      const el = document.querySelector('[data-testid="${testId}"]');
+      if (!el || el.disabled) return false;
+      el.click();
+      return true;
+    })()`);
+    assert.equal(ok, true, `Expected clickable [data-testid="${testId}"]`);
+  }
+
+  async function doubleClickTestId(testId) {
+    const ok = await evaluate(`(() => {
+      const el = document.querySelector('[data-testid="${testId}"]');
+      if (!el || el.disabled) return false;
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+      el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2 }));
+      return true;
+    })()`);
+    assert.equal(ok, true, `Expected double-clickable [data-testid="${testId}"]`);
+  }
+
+  async function setInputValue(testId, value) {
+    const ok = await evaluate(`((val) => {
+      const el = document.querySelector('[data-testid="${testId}"]');
+      if (!el) return false;
+      const proto = el.tagName === 'TEXTAREA'
+        ? HTMLTextAreaElement.prototype
+        : el.tagName === 'SELECT'
+          ? HTMLSelectElement.prototype
+          : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      setter.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })(${JSON.stringify(value)})`);
+    assert.equal(ok, true, `Expected input [data-testid="${testId}"]`);
+  }
+
+  async function saveScreenshot(fileName) {
+    if (!screenshotsDir) return;
+    fs.mkdirSync(screenshotsDir, { recursive: true });
+    await evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    const shot = await send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(screenshotsDir, fileName), Buffer.from(shot.data, 'base64'));
+  }
+
+  async function close() {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+    if (child.exitCode === null) {
+      child.kill();
+      await new Promise((r) => {
+        const t = setTimeout(r, 3000);
+        child.once('exit', () => {
+          clearTimeout(t);
+          r();
+        });
+      });
+    }
+  }
+
+  return {
+    send,
+    evaluate,
+    waitFor,
+    setViewport,
+    clickTestId,
+    doubleClickTestId,
+    setInputValue,
+    saveScreenshot,
+    close,
+  };
+}
+
+async function main() {
+  console.log('=== OwnCore TASK-0018 Memory 第三批与 WS-12 真实浏览器全链路验收 ===');
+
+  await test('1. TASK-0018 前端纯逻辑与 WS-12 静态/dist 洁净单元测试', async () => {
+    const r = runCommand(process.execPath, [unitTestPath], { cwd: repoRoot });
+    assert.equal(r.status, 0, `单元测试失败:\n${r.stdout}\n${r.stderr}`);
+  });
+
+  assert.ok(fs.existsSync(hostDllPath), `缺少 Release Host 产物：${hostDllPath}`);
+  assert.ok(fs.existsSync(path.join(webDistDir, 'index.html')), `缺少前端生产产物：${webDistDir}`);
+
+  const browserBin = findBrowserBinary();
+  assert.ok(browserBin, '未检测到本机 Chrome/Edge/Chromium 浏览器可执行文件');
+
+  const tempDevDir = createMarkedTempDir(testTempBase, 'task0018-dev-');
+  const tempNormalDir = createMarkedTempDir(testTempBase, 'task0018-normal-');
+  let devHost = null;
+  let normalHost = null;
+  let browser = null;
+
+  try {
+    // =========================================================================
+    // 实例 A：开发者模式（DeveloperMode=true + Mock V2 120 条 + 3 待审）
+    // =========================================================================
+    fs.writeFileSync(
+      path.join(tempDevDir, '.owncore-dev-workspace-demo-marker'),
+      'owncore-workspace-isolated-synthetic-demo-instance\r\n',
+      'utf8',
+    );
+    const devSecretFile = path.join(tempDevDir, 'secrets', 'owner-credential.secret');
+    fs.mkdirSync(path.dirname(devSecretFile), { recursive: true });
+    const devCred = `oc-t18-dev-${crypto.randomBytes(16).toString('hex')}`;
+    fs.writeFileSync(devSecretFile, devCred, 'utf8');
+
+    const devPort1 = await findFreePort();
+    let devUrl = `http://127.0.0.1:${devPort1}`;
+    devHost = startHostProcess({
+      instanceDir: tempDevDir,
+      instanceName: 'dev-workspace-demo',
+      developerMode: true,
+      port: devPort1,
+      secretFile: devSecretFile,
+    });
+    await waitForHealth(devUrl);
+
+    const seedRes = runCommand(
+      process.execPath,
+      [seedScriptPath, '--base-url', devUrl, '--secret-file', devSecretFile, '--json'],
+      { cwd: repoRoot },
+    );
+    assert.equal(seedRes.status, 0, `Mock V2 种子初始化失败:\n${seedRes.stdout}\n${seedRes.stderr}`);
+
+    const ownerApi = createOwnerCookieClient(devUrl);
+    await ownerApi.unlock(devCred);
+
+    const chromeProfileDev = path.join(tempDevDir, 'chrome-profile');
+    fs.mkdirSync(chromeProfileDev, { recursive: true });
+    browser = await launchCdpBrowser(browserBin, chromeProfileDev);
+
+    let quickSavedMemId = '';
+    let titledMemId = '';
+    let closedShortMemId = '';
+
+    await test('2. WS-12 开发者模式仅展示不可点击小标签，移除全部原型/夹具测试按钮与合成清单横幅', async () => {
+      await browser.setViewport(1920, 1080, false);
+      await browser.send('Page.navigate', { url: `${devUrl}/` });
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`, 'unlock ready');
+      await browser.setInputValue('unlock-credential-input', devCred);
+      await browser.clickTestId('unlock-submit-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="overview-card"]')) && Boolean(document.querySelector('[data-testid="shell-developer-mode-badge"]'))`,
+        'home loaded with developer mode badge',
+      );
+
+      const ws12Home = await browser.evaluate(`(() => {
+        const badge = document.querySelector('[data-testid="shell-developer-mode-badge"]');
+        const hashBefore = window.location.hash;
+        badge?.click();
+        return {
+          tagName: badge?.tagName || '',
+          text: badge?.textContent?.trim() || '',
+          role: badge?.getAttribute('role') || '',
+          tabIndex: badge?.getAttribute('tabindex') || '',
+          hashAfter: window.location.hash,
+          hashBefore,
+          dialogsOpened: document.querySelectorAll('[role="dialog"]').length,
+          hasProtoBtn: Boolean(document.querySelector('[data-testid="open-explorer-prototype-btn"]')),
+          hasFixtureBtn: Boolean(document.querySelector('[data-testid="open-component-fixture-btn"]')),
+          hasOldBanner: Boolean(document.querySelector('[data-testid="synthetic-demo-instance-banner"]')),
+          hasOldChecklist: Boolean(document.querySelector('[data-testid="synthetic-demo-checklist"]')),
+          hasOldSampleBadge: Boolean(document.querySelector('[data-testid="shell-sample-data-badge"]')),
+        };
+      })()`);
+      assert.equal(ws12Home.tagName, 'SPAN', '开发者模式标识必须是普通不可点击 SPAN');
+      assert.equal(ws12Home.text, '开发者模式');
+      assert.equal(ws12Home.hashAfter, ws12Home.hashBefore, '点击开发者模式小标签不得跳转路由');
+      assert.equal(ws12Home.dialogsOpened, 0, '点击开发者模式小标签不得打开任何弹窗');
+      assert.equal(ws12Home.hasProtoBtn, false, '不得保留多级目录原型测试按钮');
+      assert.equal(ws12Home.hasFixtureBtn, false, '不得保留组件夹具测试按钮');
+      assert.equal(ws12Home.hasOldBanner, false);
+      assert.equal(ws12Home.hasOldChecklist, false);
+      assert.equal(ws12Home.hasOldSampleBadge, false);
+
+      await browser.saveScreenshot('01-dev-mode-home-1920x1080.png');
+    });
+
+    await test('3. 简化一行快速录入（默认安全值、不要求标题/类型/详情/来源）与私人切公共受众扩大显式二次确认', async () => {
+      // 获取「旅行与出行」「个人生活」「通用共享记忆空间」及「交通偏好」ID
+      const [spacesRes, treeRes] = await Promise.all([
+        ownerApi.request('GET', '/api/memory/spaces'),
+        ownerApi.request('GET', '/api/memory/directory-tree'),
+      ]);
+      assert.equal(spacesRes.status, 200);
+      assert.equal(treeRes.status, 200);
+      const spaces = spacesRes.json.spaces;
+      const folders = treeRes.json.folders;
+      const travelSpace = spaces.find((s) => s.displayName === '旅行与出行');
+      const personalSpace = spaces.find((s) => s.displayName === '个人生活');
+      const commonSpace = spaces.find((s) => s.sharedAudienceMode === 'all_enabled_members');
+      const transportFolder = folders.find((f) => f.spaceId === travelSpace.spaceId && f.displayName === '交通偏好');
+      assert.ok(travelSpace && personalSpace && commonSpace && transportFolder, 'Mock V2 空间与目录齐全');
+
+      // (A) 进入「旅行与出行 -> 交通偏好」，打开「+ 记一条」核验简化录入与零高风险默认折叠
+      await browser.clickTestId('overview-link-memory');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-tree-node-${travelSpace.spaceId}"]'))`,
+        'memory tree loaded',
+      );
+      await browser.clickTestId(`memory-tree-node-${travelSpace.spaceId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="subfolder-grid-tile-${transportFolder.folderId}"], [data-testid="subfolder-open-btn-${transportFolder.folderId}"]'))`,
+        'transport folder visible inside travel space',
+      );
+      const hasOpenBtn1 = await browser.evaluate(`Boolean(document.querySelector('[data-testid="subfolder-open-btn-${transportFolder.folderId}"]'))`);
+      if (hasOpenBtn1) {
+        await browser.clickTestId(`subfolder-open-btn-${transportFolder.folderId}`);
+      } else {
+        await browser.doubleClickTestId(`subfolder-grid-tile-${transportFolder.folderId}`);
+      }
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && Boolean(document.querySelector('[data-testid="toggle-manual-entry-btn"]'))`,
+        'inside transport folder',
+      );
+      const countBefore = await browser.evaluate(`document.querySelector('[data-testid="memory-list-total-count"]')?.textContent || ''`);
+      assert.ok(countBefore.includes('10'), `交通偏好初始应为 10 条，实际 ${countBefore}`);
+
+      await browser.clickTestId('toggle-manual-entry-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-entry-card"]'))`, 'manual entry modal open');
+
+      const simpleState = await browser.evaluate(`(() => ({
+        hasTitleInputBeforeExpand: Boolean(document.querySelector('[data-testid="manual-display-title-input"]')),
+        advancedOpen: Boolean(document.querySelector('[data-testid="manual-advanced-details"]')?.open),
+        targetNotice: document.querySelector('[data-testid="manual-target-path-notice"]')?.textContent || '',
+      }))()`);
+      assert.equal(simpleState.hasTitleInputBeforeExpand, false, '可选标题默认收纳不打扰一行快速录入');
+      assert.equal(simpleState.advancedOpen, false, '类型/补充背景/factKey 等高级选项默认折叠');
+      assert.ok(simpleState.targetNotice.includes('交通偏好'), `目标路径应显示当前子目录，实际 ${simpleState.targetNotice}`);
+
+      await browser.saveScreenshot('02-simplified-entry-modal-1920x1080.png');
+
+      // 直接一行输入正文保存（不填标题、不展开高级选项、不附来源）
+      const quickStatement = '一线快速录入测试：高铁两小时以上车次优先选安静车厢靠窗座位。';
+      await browser.setInputValue('manual-statement-input', quickStatement);
+      await browser.clickTestId('manual-create-submit');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="manual-entry-card"]') && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('11')`,
+        'quick saved memory persisted and folder count updated to 11',
+      );
+
+      // 服务端核验该条记录 displayTitle 严格为 null/undefined（绝不伪造！）
+      const verifyQuick = await ownerApi.request('POST', '/api/memory/recall', {
+        query: '安静车厢靠窗座位',
+        spaceIds: [travelSpace.spaceId],
+        folderId: transportFolder.folderId,
+        folderScope: 'direct',
+      });
+      assert.equal(verifyQuick.json.totalCount, 1);
+      quickSavedMemId = verifyQuick.json.items[0].memoryId;
+      assert.equal(verifyQuick.json.items[0].displayTitle ?? null, null, '未填标题时后端绝不伪造 displayTitle');
+
+      // (B) 进入「个人生活」（owner_private），打开录入弹窗切换到「通用共享记忆空间」（all_enabled_members）-> 必须要求显式二次确认！
+      await browser.clickTestId(`memory-tree-node-${personalSpace.spaceId}`);
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="current-directory-heading"]')?.textContent?.includes('个人生活')`,
+        'navigated to owner_private personal space',
+      );
+      await browser.clickTestId('toggle-manual-entry-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-space-select"]'))`, 'manual entry open in personal space');
+      await browser.setInputValue('manual-statement-input', '受众扩大二次确认测试语句。');
+      await browser.setInputValue('manual-space-select', commonSpace.spaceId);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="manual-audience-widen-warning"]')) && Boolean(document.querySelector('[data-testid="manual-audience-widen-confirm"]'))`,
+        'audience widening warning and confirm checkbox displayed',
+      );
+      const submitDisabledBeforeConfirm = await browser.evaluate(
+        `Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled)`,
+      );
+      assert.equal(submitDisabledBeforeConfirm, true, '受众从私密扩大至全员共享时，未勾选显式确认前禁止提交');
+
+      await browser.clickTestId('manual-audience-widen-confirm');
+      const submitDisabledAfterConfirm = await browser.evaluate(
+        `Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled)`,
+      );
+      assert.equal(submitDisabledAfterConfirm, false, '勾选显式确认后才允许提交扩大受众的记忆');
+      await browser.clickTestId('manual-cancel-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="manual-entry-modal-confirm-discard-btn"]'))`,
+        'unsaved draft discard confirmation appeared',
+      );
+      await browser.clickTestId('manual-entry-modal-confirm-discard-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="manual-entry-card"]')`, 'cancelled widening modal');
+    });
+
+    await test('4. 独立可选标题全链路：填写标题+背景详情+原文摘录 -> 按标题搜索 -> 详情核验 -> 仅改标题保正文来源 -> 显式清空标题', async () => {
+      const [spacesRes, treeRes] = await Promise.all([
+        ownerApi.request('GET', '/api/memory/spaces'),
+        ownerApi.request('GET', '/api/memory/directory-tree'),
+      ]);
+      const travelSpace = spacesRes.json.spaces.find((s) => s.displayName === '旅行与出行');
+      const transportFolder = treeRes.json.folders.find((f) => f.spaceId === travelSpace.spaceId && f.displayName === '交通偏好');
+
+      await browser.clickTestId(`memory-tree-node-${travelSpace.spaceId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-tree-node-${transportFolder.folderId}"], [data-testid="subfolder-grid-tile-${transportFolder.folderId}"], [data-testid="subfolder-open-btn-${transportFolder.folderId}"]'))`,
+        'transport folder visible for title flow',
+      );
+      const hasTreeNode4 = await browser.evaluate(`Boolean(document.querySelector('[data-testid="memory-tree-node-${transportFolder.folderId}"]'))`);
+      if (hasTreeNode4) {
+        await browser.clickTestId(`memory-tree-node-${transportFolder.folderId}`);
+      } else if (await browser.evaluate(`Boolean(document.querySelector('[data-testid="subfolder-open-btn-${transportFolder.folderId}"]'))`)) {
+        await browser.clickTestId(`subfolder-open-btn-${transportFolder.folderId}`);
+      } else {
+        await browser.doubleClickTestId(`subfolder-grid-tile-${transportFolder.folderId}`);
+      }
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="current-directory-heading"]')?.textContent?.includes('交通偏好')`,
+        'back in transport folder',
+      );
+
+      await browser.clickTestId('toggle-manual-entry-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-title-toggle-btn"]'))`, 'manual entry open');
+      await browser.clickTestId('manual-title-toggle-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-display-title-input"]'))`, 'optional title input expanded');
+
+      const initTitle = '长途国际航段选座准则·星标18';
+      const origStatement = '超过四小时的国际航段优先选择过道座位，避免长途飞行频繁打扰邻座。';
+      const origDetails = '补充背景：仅作常规订票参考，若航司临时升舱则按实际情况决定。';
+      await browser.setInputValue('manual-display-title-input', initTitle);
+      await browser.setInputValue('manual-statement-input', origStatement);
+
+      // 展开高级选项填写补充背景，并勾选附带 owner_only 原文摘录
+      await browser.evaluate(`(() => { const d = document.querySelector('[data-testid="manual-advanced-details"]'); if (d) d.open = true; })()`);
+      await browser.setInputValue('manual-details-input', origDetails);
+      await browser.clickTestId('manual-attach-source-checkbox');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-source-excerpt"]'))`, 'source excerpt input ready');
+      await browser.setInputValue('manual-source-locator', '出差复盘记录 #18');
+      await browser.setInputValue('manual-source-excerpt', '原文摘录：上次飞欧洲十二小时靠窗位非常不便，后续长途统一选过道。');
+
+      await browser.clickTestId('manual-create-submit');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="manual-entry-card"]') && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('12')`,
+        'titled memory saved and list refreshed to 12',
+      );
+
+      // 切换至「全部记忆」并按独立标题关键词「星标18」检索
+      await browser.clickTestId('explorer-scope-all-memories-btn');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false'`,
+        'global search loaded',
+      );
+      await browser.setInputValue('memory-search-input', '星标18');
+      await browser.clickTestId('memory-search-submit');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('1')`,
+        'title search matched exact 1 item',
+      );
+
+      titledMemId = await browser.evaluate(
+        `document.querySelector('[data-testid^="memory-row-"]')?.getAttribute('data-row-key') || ''`,
+      );
+      assert.ok(titledMemId.startsWith('mem_'), `命中条目应为合法 mem_ ID，实际 ${titledMemId}`);
+
+      // 打开详情浮窗：核验显式标题、出处/核验标记、背景说明提示、原文摘录与未来音视频来源占位说明
+      await browser.clickTestId(`memory-open-detail-${titledMemId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-detail-explicit-title"]')) && Boolean(document.querySelector('[data-testid="memory-detail-background-details"]')) && document.querySelector('[data-testid="memory-detail-card"]')?.textContent?.includes('原文摘录')`,
+        'detail modal rendered title, background details caveat, and source excerpt',
+      );
+      const detailCheck = await browser.evaluate(`(() => ({
+        titleText: document.querySelector('[data-testid="memory-detail-explicit-title"]')?.textContent || '',
+        hasProvenance: Boolean(document.querySelector('[data-testid="memory-detail-provenance-badge"]')),
+        hasVerification: Boolean(document.querySelector('[data-testid="memory-detail-verification-badge"]')),
+        bgText: document.querySelector('[data-testid="memory-detail-background-details"]')?.textContent || '',
+        fullText: document.querySelector('[data-testid="memory-detail-card"]')?.textContent || '',
+      }))()`);
+      assert.ok(detailCheck.titleText.includes(initTitle));
+      assert.equal(detailCheck.hasProvenance, true);
+      assert.equal(detailCheck.hasVerification, true);
+      assert.ok(detailCheck.bgText.includes('仅作背景参考'), '详情应明确标注补充说明仅作背景参考且不保证随标准召回返回');
+      assert.ok(detailCheck.fullText.includes('音视频') || detailCheck.fullText.includes('audio'), '详情来源区应包含未来音视频受控引用说明');
+
+      await browser.saveScreenshot('03-detail-title-provenance-1920x1080.png');
+
+      // 转入编辑弹窗仅改标题（wording_fix）-> 核验正文/来源/目录不变！
+      await browser.clickTestId('toggle-edit-revision-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="item-edit-display-title"]'))`, 'edit modal opened from detail');
+      const renamedTitle = '国际航线过道策略·已改名18';
+      await browser.setInputValue('item-edit-display-title', renamedTitle);
+      await browser.setInputValue('item-edit-change-kind', 'wording_fix');
+      await browser.setInputValue('item-edit-reason', '仅调整独立标题便于查找');
+      await browser.clickTestId('item-edit-submit-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="item-edit-section"]')`, 'rename edit saved');
+
+      const detailAfterRename = await ownerApi.request('GET', `/api/memory/items/${titledMemId}`);
+      assert.equal(detailAfterRename.status, 200);
+      assert.equal(detailAfterRename.json.displayTitle, renamedTitle);
+      assert.equal(detailAfterRename.json.statement, origStatement, '仅改标题不得改变正文');
+      assert.equal(detailAfterRename.json.folderId, transportFolder.folderId, '仅改标题不得改变目录');
+      assert.equal(detailAfterRename.json.sources.length, 1, '仅改标题不得改变来源');
+      assert.equal(detailAfterRename.json.revisions.length, 2, '修订链应完整保留 v1 与 v2 两版标题');
+
+      // 搜索新标题命中 -> 再次编辑并显式清空标题 -> 旧标题立即停止命中！
+      await browser.setInputValue('memory-search-input', '已改名18');
+      await browser.clickTestId('memory-search-submit');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('1')`,
+        'renamed title searchable immediately',
+      );
+
+      await browser.clickTestId(`memory-modal-edit-${titledMemId}`);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="item-edit-clear-title-btn"]'))`, 'clear title btn ready');
+      await browser.clickTestId('item-edit-clear-title-btn');
+      await browser.setInputValue('item-edit-reason', '显式清空独立标题');
+      await browser.clickTestId('item-edit-submit-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="item-edit-section"]')`, 'clear title saved');
+
+      const detailAfterClear = await ownerApi.request('GET', `/api/memory/items/${titledMemId}`);
+      assert.equal(detailAfterClear.json.displayTitle ?? null, null, '显式清空标题后后端 displayTitle 应为 null');
+
+      await browser.clickTestId('memory-search-submit');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('0')`,
+        'cleared old title no longer matches current recall',
+      );
+      await browser.clickTestId('memory-reset-filters');
+    });
+
+    await test('5. 短期生命周期（无工作组诚实空态、手工结束）与「历史与已结束」视图完整回溯', async () => {
+      const [spacesRes, treeRes] = await Promise.all([
+        ownerApi.request('GET', '/api/memory/spaces'),
+        ownerApi.request('GET', '/api/memory/directory-tree'),
+      ]);
+      const travelSpace = spacesRes.json.spaces.find((s) => s.displayName === '旅行与出行');
+      const transportFolder = treeRes.json.folders.find((f) => f.spaceId === travelSpace.spaceId && f.displayName === '交通偏好');
+
+      await browser.clickTestId(`memory-tree-node-${travelSpace.spaceId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-tree-node-${transportFolder.folderId}"], [data-testid="subfolder-grid-tile-${transportFolder.folderId}"], [data-testid="subfolder-open-btn-${transportFolder.folderId}"]'))`,
+        'transport folder visible for lifecycle',
+      );
+      const hasTreeNode5 = await browser.evaluate(`Boolean(document.querySelector('[data-testid="memory-tree-node-${transportFolder.folderId}"]'))`);
+      if (hasTreeNode5) {
+        await browser.clickTestId(`memory-tree-node-${transportFolder.folderId}`);
+      } else if (await browser.evaluate(`Boolean(document.querySelector('[data-testid="subfolder-open-btn-${transportFolder.folderId}"]'))`)) {
+        await browser.clickTestId(`subfolder-open-btn-${transportFolder.folderId}`);
+      } else {
+        await browser.doubleClickTestId(`subfolder-grid-tile-${transportFolder.folderId}`);
+      }
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('12')`,
+        'back at transport folder with 12 items',
+      );
+
+      await browser.clickTestId('toggle-manual-entry-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-lifecycle-select"]'))`, 'entry modal open');
+      await browser.setInputValue('manual-lifecycle-select', 'short_term');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-short-term-lifecycle-panel"]'))`, 'short-term lifecycle options visible');
+
+      // 切换到「跟随工作组」：当前空间尚无真实工作组，必须诚实展示空态绝不伪造假任务！
+      await browser.clickTestId('manual-short-term-end-mode-wg');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="manual-working-group-empty"]'))`,
+        'honest empty state displayed when no real working group exists',
+      );
+      await browser.saveScreenshot('04-short-term-lifecycle-entry-1920x1080.png');
+
+      // 切换为「手工结束」并保存短期事项
+      await browser.clickTestId('manual-short-term-end-mode-manual');
+      const shortStatement = '本周差旅临时跟进：确认上海虹桥站接站司机车牌号。';
+      await browser.setInputValue('manual-statement-input', shortStatement);
+      await browser.clickTestId('manual-create-submit');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="manual-entry-card"]') && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('13')`,
+        'short-term item created and count updated to 13',
+      );
+
+      const findShort = await ownerApi.request('POST', '/api/memory/recall', {
+        query: '虹桥站接站司机车牌号',
+        spaceIds: [travelSpace.spaceId],
+        folderId: transportFolder.folderId,
+        folderScope: 'direct',
+      });
+      assert.equal(findShort.json.totalCount, 1);
+      closedShortMemId = findShort.json.items[0].memoryId;
+
+      // 打开详情浮窗 -> 点击「结束此短期记忆」-> 二次确认结束 -> 自动退出活跃列表与目录计数（13 -> 12）
+      await browser.clickTestId(`memory-open-detail-${closedShortMemId}`);
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="detail-close-short-term-btn"]'))`, 'close short-term btn ready');
+      await browser.clickTestId('detail-close-short-term-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="detail-close-short-term-confirm-btn"]'))`, 'close confirm btn ready');
+      await browser.clickTestId('detail-close-short-term-confirm-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-detail-card"]') && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('12')`,
+        'closed short-term memory removed from active list (13 -> 12)',
+      );
+
+      // 切换至「历史与已结束」视图 -> 看到刚才手工结束的短期记忆，点击可打开只读详情与不可变修订历史
+      await browser.clickTestId('toggle-history-view-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-history-panel"]')) && Boolean(document.querySelector('[data-testid="history-row-${closedShortMemId}"]'))`,
+        'ended short-term memory listed in history view',
+      );
+      await browser.saveScreenshot('05-history-ended-view-1920x1080.png');
+
+      await browser.clickTestId(`history-open-detail-${closedShortMemId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-detail-ended-badge"]'))`,
+        'ended memory detail opens with ended badge',
+      );
+      await browser.clickTestId('memory-detail-close-footer-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-card"]')`, 'detail closed');
+      await browser.clickTestId('history-back-active-btn');
+      await browser.waitFor(`() => !document.querySelector('[data-testid="memory-history-panel"]')`, 'back to active view');
+    });
+
+    await test('6. 开发者模式多端视口（1920 / 1024 / 834 / 390）零横向溢出与重启持久化核验', async () => {
+      for (const [w, h, mob, shotName] of [
+        [1024, 1024, false, null],
+        [834, 1112, false, '06-dev-tablet-834x1112.png'],
+        [390, 844, true, '07-dev-mobile-390x844.png'],
+      ]) {
+        await browser.setViewport(w, h, mob);
+        const snap = await browser.evaluate(`(() => ({
+          overflowX: document.documentElement.scrollWidth - window.innerWidth,
+          badgeTag: document.querySelector('[data-testid="shell-developer-mode-badge"]')?.tagName || '',
+          hasProtoBtn: Boolean(document.querySelector('[data-testid="open-explorer-prototype-btn"]')),
+        }))()`);
+        assert.ok(snap.overflowX <= 0, `开发模式 ${w}×${h} 不得横向溢出，实际 ${snap.overflowX}`);
+        assert.equal(snap.badgeTag, 'SPAN', `开发模式 ${w}×${h} 应保留不可点击开发者模式小标签`);
+        assert.equal(snap.hasProtoBtn, false);
+        if (shotName) await browser.saveScreenshot(shotName);
+      }
+
+      // 重启 OwnCore.Host 进程，核验全部记录、空标题、已清空标题与已关闭短期历史 100% 持久保留
+      await devHost.stop();
+      const devPort2 = await findFreePort();
+      devUrl = `http://127.0.0.1:${devPort2}`;
+      devHost = startHostProcess({
+        instanceDir: tempDevDir,
+        instanceName: 'dev-workspace-demo',
+        developerMode: true,
+        port: devPort2,
+        secretFile: devSecretFile,
+      });
+      await waitForHealth(devUrl);
+
+      const ownerAfterRestart = createOwnerCookieClient(devUrl);
+      await ownerAfterRestart.unlock(devCred);
+      const qDetail = await ownerAfterRestart.request('GET', `/api/memory/items/${quickSavedMemId}`);
+      const tDetail = await ownerAfterRestart.request('GET', `/api/memory/items/${titledMemId}`);
+      const cDetail = await ownerAfterRestart.request('GET', `/api/memory/items/${closedShortMemId}`);
+      assert.equal(qDetail.status, 200);
+      assert.equal(qDetail.json.displayTitle ?? null, null);
+      assert.equal(tDetail.status, 200);
+      assert.equal(tDetail.json.displayTitle ?? null, null);
+      assert.equal(tDetail.json.revisions.length, 3);
+      assert.equal(cDetail.status, 200);
+      assert.equal(cDetail.json.lifecycleStatus, 'inactive_expired');
+      assert.ok(cDetail.json.closedAtUtc, '重启后已关闭短期记忆仍保留精确 closedAtUtc');
+    });
+
+    await browser.close();
+    browser = null;
+
+    // =========================================================================
+    // 实例 B：普通模式（InstanceName=task0018-normal, DeveloperMode=false）
+    // =========================================================================
+    const normalSecretFile = path.join(tempNormalDir, 'secrets', 'owner-credential.secret');
+    fs.mkdirSync(path.dirname(normalSecretFile), { recursive: true });
+    const normalCred = `oc-t18-norm-${crypto.randomBytes(16).toString('hex')}`;
+    fs.writeFileSync(normalSecretFile, normalCred, 'utf8');
+
+    const normalPort = await findFreePort();
+    const normalUrl = `http://127.0.0.1:${normalPort}`;
+    normalHost = startHostProcess({
+      instanceDir: tempNormalDir,
+      instanceName: 'task0018-normal',
+      developerMode: false,
+      port: normalPort,
+      secretFile: normalSecretFile,
+    });
+    await waitForHealth(normalUrl);
+
+    const chromeProfileNormal = path.join(tempNormalDir, 'chrome-profile');
+    fs.mkdirSync(chromeProfileNormal, { recursive: true });
+    browser = await launchCdpBrowser(browserBin, chromeProfileNormal);
+
+    await test('7. WS-12 普通模式零开发者标签、零测试按钮，且 URL 参数无法伪造开发者模式（桌面+手机）', async () => {
+      await browser.setViewport(1920, 1080, false);
+      await browser.send('Page.navigate', { url: `${normalUrl}/?dev=1&developerMode=true&debug=1#/` });
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`, 'normal unlock ready');
+      await browser.setInputValue('unlock-credential-input', normalCred);
+      await browser.clickTestId('unlock-submit-btn');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-card"]'))`, 'normal home loaded');
+
+      // 显式尝试携带伪造 URL 参数进入记忆页
+      await browser.send('Page.navigate', { url: `${normalUrl}/?dev=1&developerMode=true&debug=1#/memory` });
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-resource-explorer"]')) && Boolean(document.querySelector('[data-testid^="space-grid-tile-"], [data-testid^="space-list-row-"]'))`,
+        'normal memory page loaded with built-in common space',
+      );
+
+      const normalCheckDesktop = await browser.evaluate(`(() => ({
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+        hasDevBadge: Boolean(document.querySelector('[data-testid="shell-developer-mode-badge"]')),
+        hasSampleBadge: Boolean(document.querySelector('[data-testid="shell-sample-data-badge"]')),
+        hasProtoBtn: Boolean(document.querySelector('[data-testid="open-explorer-prototype-btn"]')),
+        hasFixtureBtn: Boolean(document.querySelector('[data-testid="open-component-fixture-btn"]')),
+        hasOldBanner: Boolean(document.querySelector('[data-testid="synthetic-demo-instance-banner"]')),
+      }))()`);
+      assert.ok(normalCheckDesktop.overflowX <= 0);
+      assert.equal(normalCheckDesktop.hasDevBadge, false, '普通模式绝不得显示开发者模式标签（即使 URL 带 dev=1&developerMode=true）');
+      assert.equal(normalCheckDesktop.hasSampleBadge, false);
+      assert.equal(normalCheckDesktop.hasProtoBtn, false);
+      assert.equal(normalCheckDesktop.hasFixtureBtn, false);
+      assert.equal(normalCheckDesktop.hasOldBanner, false);
+      await browser.saveScreenshot('08-normal-mode-clean-1920x1080.png');
+
+      await browser.setViewport(390, 844, true);
+      const normalCheckMobile = await browser.evaluate(`(() => ({
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+        hasDevBadge: Boolean(document.querySelector('[data-testid="shell-developer-mode-badge"]')),
+        hasProtoBtn: Boolean(document.querySelector('[data-testid="open-explorer-prototype-btn"]')),
+      }))()`);
+      assert.ok(normalCheckMobile.overflowX <= 0, `普通模式 390×844 不得横向溢出，实际 ${normalCheckMobile.overflowX}`);
+      assert.equal(normalCheckMobile.hasDevBadge, false);
+      assert.equal(normalCheckMobile.hasProtoBtn, false);
+      await browser.saveScreenshot('09-normal-mode-mobile-390x844.png');
+    });
+  } finally {
+    if (browser) await browser.close();
+    if (devHost) await devHost.stop();
+    if (normalHost) await normalHost.stop();
+    safeRemoveMarkedTempDir(testTempBase, tempDevDir);
+    safeRemoveMarkedTempDir(testTempBase, tempNormalDir);
+  }
+
+  console.log(`\nSummary [task0018-e2e]: executed=${executed}, failures=${failures}`);
+  if (failures > 0) {
+    console.error('Verdict [task0018-e2e]: FAIL');
+    process.exit(1);
+  }
+  console.log('Verdict [task0018-e2e]: PASS');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

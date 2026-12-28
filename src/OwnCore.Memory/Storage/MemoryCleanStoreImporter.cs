@@ -120,8 +120,8 @@ internal static class MemoryCleanStoreImporter
         foreach (var m in doc.MemoryItems)
         {
             await session.ExecuteNonQueryAsync("""
-                INSERT INTO memory_items (memory_id, space_id, memory_kind, lifecycle, subject_kind, subject_key, working_group_key, working_group_owner_principal_id, fact_key, fact_cardinality, derivation_mode, recall_enabled, lifecycle_status, invalidation_reason, expires_at_utc, created_at_utc, created_by_principal_id, folder_id)
-                VALUES (@mid, @sid, @mk, @lc, @sk, @skey, @wgk, @wgo, @fk, @fc, @dm, @re, @ls, @ir, @exp, @cat, @cby, @fid);
+                INSERT INTO memory_items (memory_id, space_id, memory_kind, lifecycle, subject_kind, subject_key, working_group_key, working_group_owner_principal_id, fact_key, fact_cardinality, derivation_mode, recall_enabled, lifecycle_status, invalidation_reason, expires_at_utc, created_at_utc, created_by_principal_id, folder_id, closed_at_utc)
+                VALUES (@mid, @sid, @mk, @lc, @sk, @skey, @wgk, @wgo, @fk, @fc, @dm, @re, @ls, @ir, @exp, @cat, @cby, @fid, @clat);
                 """,
                 new[]
                 {
@@ -132,7 +132,7 @@ internal static class MemoryCleanStoreImporter
                     new SqlParam("@re", m.RecallEnabled ? 1 : 0), new SqlParam("@ls", m.LifecycleStatus),
                     new SqlParam("@ir", m.InvalidationReason), new SqlParam("@exp", m.ExpiresAtUtc),
                     new SqlParam("@cat", m.CreatedAtUtc), new SqlParam("@cby", m.CreatedByPrincipalId),
-                    new SqlParam("@fid", m.FolderId)
+                    new SqlParam("@fid", m.FolderId), new SqlParam("@clat", m.ClosedAtUtc)
                 }, token).ConfigureAwait(false);
         }
 
@@ -140,8 +140,8 @@ internal static class MemoryCleanStoreImporter
         foreach (var rv in doc.MemoryRevisions)
         {
             await session.ExecuteNonQueryAsync("""
-                INSERT INTO memory_revisions (memory_id, revision, base_revision, change_kind, supersedes_revision, invalidates_revision, cancels_revision, restored_from_revision, replaces_wording_of_revision, statement, details, reason, verification_state, origin_kind, tool_evidence_ref, valid_from_raw, valid_from_precision, valid_from_bound_utc, valid_to_raw, valid_to_precision, valid_to_bound_utc, recorded_at_utc, actor_principal_id, reviewer_principal_id, server_provenance_json, client_origin_json)
-                VALUES (@mid, @rev, @base, @ck, @sup, @inv, @can, @res, @repw, @stmt, @det, @rsn, @vs, @ok, @ter, @vfr, @vfp, @vfb, @vtr, @vtp, @vtb, @rec, @act, @rvw, @spj, @coj);
+                INSERT INTO memory_revisions (memory_id, revision, base_revision, change_kind, supersedes_revision, invalidates_revision, cancels_revision, restored_from_revision, replaces_wording_of_revision, statement, details, reason, verification_state, origin_kind, tool_evidence_ref, valid_from_raw, valid_from_precision, valid_from_bound_utc, valid_to_raw, valid_to_precision, valid_to_bound_utc, recorded_at_utc, actor_principal_id, reviewer_principal_id, server_provenance_json, client_origin_json, display_title)
+                VALUES (@mid, @rev, @base, @ck, @sup, @inv, @can, @res, @repw, @stmt, @det, @rsn, @vs, @ok, @ter, @vfr, @vfp, @vfb, @vtr, @vtp, @vtb, @rec, @act, @rvw, @spj, @coj, @dtitle);
                 """,
                 new[]
                 {
@@ -153,7 +153,8 @@ internal static class MemoryCleanStoreImporter
                     new SqlParam("@vfr", rv.ValidFromRaw), new SqlParam("@vfp", rv.ValidFromPrecision), new SqlParam("@vfb", rv.ValidFromBoundUtc),
                     new SqlParam("@vtr", rv.ValidToRaw), new SqlParam("@vtp", rv.ValidToPrecision), new SqlParam("@vtb", rv.ValidToBoundUtc),
                     new SqlParam("@rec", rv.RecordedAtUtc), new SqlParam("@act", rv.ActorPrincipalId), new SqlParam("@rvw", rv.ReviewerPrincipalId),
-                    new SqlParam("@spj", rv.ServerProvenanceJson), new SqlParam("@coj", rv.ClientOriginJson)
+                    new SqlParam("@spj", rv.ServerProvenanceJson), new SqlParam("@coj", rv.ClientOriginJson),
+                    new SqlParam("@dtitle", rv.DisplayTitle)
                 }, token).ConfigureAwait(false);
 
             var parsedRev = new MemoryRevisionRecord(
@@ -171,7 +172,8 @@ internal static class MemoryCleanStoreImporter
                 MemoryWireHelpers.ParseUtc(rv.RecordedAtUtc),
                 rv.ActorPrincipalId, rv.ReviewerPrincipalId,
                 JsonSerializer.Deserialize<ServerProvenance>(rv.ServerProvenanceJson, MemoryWireHelpers.StrictJsonOptions)!,
-                rv.ClientOriginJson is null ? null : JsonSerializer.Deserialize<ClientOriginDeclaration>(rv.ClientOriginJson, MemoryWireHelpers.StrictJsonOptions));
+                rv.ClientOriginJson is null ? null : JsonSerializer.Deserialize<ClientOriginDeclaration>(rv.ClientOriginJson, MemoryWireHelpers.StrictJsonOptions),
+                rv.DisplayTitle);
 
             if (!revisionsByMemory.TryGetValue(rv.MemoryId, out var list))
             {
@@ -211,8 +213,8 @@ internal static class MemoryCleanStoreImporter
         foreach (var pr in doc.MemoryProposals)
         {
             await session.ExecuteNonQueryAsync("""
-                INSERT INTO memory_proposals (proposal_id, proposal_version, space_id, target_memory_id, base_revision, proposal_kind, status, risk_level, conflict_reason, conflict_group_key, memory_kind, lifecycle, subject_kind, subject_key, working_group_key, working_group_owner_principal_id, expires_at_utc, fact_key, fact_cardinality, statement, details, origin_kind, tool_evidence_ref, proposed_valid_from_raw, proposed_valid_from_precision, proposed_valid_to_raw, proposed_valid_to_precision, requires_expanded_review, mandatory_expand_reasons_json, submitted_by_principal_id, submitted_at_utc, reviewed_by_principal_id, reviewed_at_utc, review_note, resulting_memory_id, resulting_revision, server_provenance_json, client_origin_json)
-                VALUES (@pid, @pver, @sid, @tmid, @brev, @pk, @st, @rl, @cr, @cgk, @mk, @lc, @sk, @skey, @wgk, @wgo, @exp, @fk, @fc, @stmt, @det, @ok, @ter, @vfr, @vfp, @vtr, @vtp, @reqe, @reasons, @sby, @sat, @rby, @rat, @rnote, @rmid, @rrev, @spj, @coj);
+                INSERT INTO memory_proposals (proposal_id, proposal_version, space_id, target_memory_id, base_revision, proposal_kind, status, risk_level, conflict_reason, conflict_group_key, memory_kind, lifecycle, subject_kind, subject_key, working_group_key, working_group_owner_principal_id, expires_at_utc, fact_key, fact_cardinality, statement, details, origin_kind, tool_evidence_ref, proposed_valid_from_raw, proposed_valid_from_precision, proposed_valid_to_raw, proposed_valid_to_precision, requires_expanded_review, mandatory_expand_reasons_json, submitted_by_principal_id, submitted_at_utc, reviewed_by_principal_id, reviewed_at_utc, review_note, resulting_memory_id, resulting_revision, server_provenance_json, client_origin_json, display_title)
+                VALUES (@pid, @pver, @sid, @tmid, @brev, @pk, @st, @rl, @cr, @cgk, @mk, @lc, @sk, @skey, @wgk, @wgo, @exp, @fk, @fc, @stmt, @det, @ok, @ter, @vfr, @vfp, @vtr, @vtp, @reqe, @reasons, @sby, @sat, @rby, @rat, @rnote, @rmid, @rrev, @spj, @coj, @dtitle);
                 """,
                 new[]
                 {
@@ -231,7 +233,7 @@ internal static class MemoryCleanStoreImporter
                     new SqlParam("@rby", pr.ReviewedByPrincipalId), new SqlParam("@rat", pr.ReviewedAtUtc),
                     new SqlParam("@rnote", pr.ReviewNote), new SqlParam("@rmid", pr.ResultingMemoryId),
                     new SqlParam("@rrev", pr.ResultingRevision), new SqlParam("@spj", pr.ServerProvenanceJson),
-                    new SqlParam("@coj", pr.ClientOriginJson)
+                    new SqlParam("@coj", pr.ClientOriginJson), new SqlParam("@dtitle", pr.DisplayTitle)
                 }, token).ConfigureAwait(false);
         }
 

@@ -188,6 +188,7 @@ $configPath = Join-Path $instanceRoot "owncore.json"
 $configObj = [ordered]@{
     OwnCore = [ordered]@{
         InstanceName = "dev-c25"
+        DeveloperMode = $true
         DataDirectory = $dataDir
         StateDirectory = $stateDir
         AttachmentsDirectory = $attachmentsDir

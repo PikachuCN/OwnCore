@@ -109,6 +109,7 @@ export interface CreateMemoryProposalRequest {
   readonly promotedFromRefs?: readonly MemoryRevisionRefDto[];
   readonly factKey?: string | null;
   readonly factCardinality?: FactCardinality;
+  readonly displayTitle?: string | null;
   readonly statement: string;
   readonly details?: string | null;
   readonly originKind: MemoryOriginKind;
@@ -140,6 +141,8 @@ export interface ApproveMemoryProposalRequest {
   readonly reviewTicketId: string;
   readonly expectedLatestRevision?: number | null;
   readonly changeKind: RevisionChangeKind;
+  readonly editedDisplayTitle?: string | null;
+  readonly clearDisplayTitle?: boolean;
   readonly editedStatement?: string | null;
   readonly editedDetails?: string | null;
   readonly validFrom?: FuzzyTimeValueDto | null;
@@ -229,6 +232,7 @@ export interface MemoryRecallItemDto {
   readonly postHocAudit: PostHocAuditDto | null;
   readonly sources: readonly MemorySourceViewDto[];
   readonly folderId?: string | null;
+  readonly displayTitle?: string | null;
 }
 
 export interface MemoryRecallResponse {
@@ -342,6 +346,7 @@ export interface CanonicalMemoryRevisionDto {
   readonly serverProvenance: ServerProvenance;
   readonly clientOrigin: ClientOriginDeclaration | null;
   readonly replacesWordingOfRevision?: number | null;
+  readonly displayTitle?: string | null;
 }
 
 export interface CanonicalMemoryItemDto {
@@ -364,6 +369,7 @@ export interface CanonicalMemoryItemDto {
   readonly expiresAtUtc?: string | null;
   readonly invalidationReason?: ShortTermInvalidationReason | null;
   readonly folderId?: string | null;
+  readonly closedAtUtc?: string | null;
 }
 
 export interface MemoryRevisionConflictResponse {
@@ -405,6 +411,7 @@ export interface SystemCapabilitiesResponse {
   readonly disabledModules: readonly string[];
   readonly activeFeatures: readonly string[];
   readonly grantedCapabilities: readonly string[];
+  readonly developerMode?: boolean;
 }
 
 export type HostCredentialStatus = 'active' | 'expired' | 'revoked';
@@ -584,6 +591,7 @@ export interface OwnerCreateMemoryItemRequest {
   readonly factKey?: string | null;
   readonly factCardinality?: FactCardinality;
   readonly derivationMode?: DerivationMode;
+  readonly displayTitle?: string | null;
   readonly statement: string;
   readonly details?: string | null;
   readonly reason?: string | null;
@@ -598,6 +606,8 @@ export interface OwnerAppendRevisionRequest {
   readonly expectedLatestRevision: number;
   readonly changeKind: RevisionChangeKind;
   readonly targetRevision?: number | null;
+  readonly displayTitle?: string | null;
+  readonly clearDisplayTitle?: boolean;
   readonly statement: string;
   readonly details?: string | null;
   readonly reason?: string | null;
@@ -625,6 +635,7 @@ export interface OwnerMemoryItemResponse {
   readonly recordedAtUtc: string;
   readonly sources: readonly CreatedSourceLinkDto[];
   readonly folderId?: string | null;
+  readonly displayTitle?: string | null;
 }
 
 export interface CreateMemoryFolderRequest {
@@ -714,6 +725,7 @@ export interface ProposalQueueItemDto {
   readonly defaultDerivationMode: DerivationMode;
   readonly defaultExcerptShareMode: ExcerptShareMode;
   readonly cardReviewTicketId: string | null;
+  readonly displayTitle?: string | null;
 }
 
 export interface ProposalPromotionPreviewDto {
@@ -748,10 +760,13 @@ export interface ProposalFullReviewResponse {
   readonly competingProposalIds: readonly string[];
   readonly sources: readonly MemorySourceViewDto[];
   readonly promotions: readonly ProposalPromotionPreviewDto[];
+  readonly effectiveDisplayTitle?: string | null;
 }
 
 export interface ReviewPreviewProposalRequest {
   readonly changeKind: RevisionChangeKind;
+  readonly editedDisplayTitle?: string | null;
+  readonly clearDisplayTitle?: boolean;
   readonly editedStatement?: string | null;
   readonly editedDetails?: string | null;
   readonly validFrom?: FuzzyTimeValueDto | null;
@@ -769,6 +784,121 @@ export interface RejectMemoryProposalResponse {
   readonly proposalId: string;
   readonly status: ProposalStatus;
   readonly reviewedAtUtc: string;
+}
+
+export interface WorkingGroupSummaryDto {
+  readonly spaceId: string;
+  readonly ownerPrincipalId: string;
+  readonly workingGroupKey: string;
+  readonly isClosed: boolean;
+  readonly closeReason: ShortTermInvalidationReason | null;
+  readonly closedAtUtc: string | null;
+  readonly activeShortTermCount: number;
+  readonly totalShortTermCount: number;
+}
+
+export interface MemoryRevisionDetailDto {
+  readonly revision: number;
+  readonly baseRevision: number | null;
+  readonly changeKind: RevisionChangeKind;
+  readonly displayTitle?: string | null;
+  readonly statement: string | null;
+  readonly details: string | null;
+  readonly reason: string | null;
+  readonly verificationState: VerificationState;
+  readonly originKind: MemoryOriginKind;
+  readonly validFrom: FuzzyTimeValueDto;
+  readonly validTo: FuzzyTimeValueDto | null;
+  readonly recordedAtUtc: string;
+  readonly actorPrincipalId: string;
+  readonly reviewerPrincipalId: string | null;
+  readonly supersedesRevision: number | null;
+  readonly invalidatesRevision: number | null;
+  readonly replacesWordingOfRevision: number | null;
+  readonly isCurrentEffective: boolean;
+  readonly isRetracted: boolean;
+  readonly isWordingReplaced: boolean;
+}
+
+export interface MemoryItemDetailResponse {
+  readonly memoryId: string;
+  readonly spaceId: string;
+  readonly folderId: string | null;
+  readonly memoryKind: MemoryKind;
+  readonly lifecycle: MemoryLifecycle;
+  readonly subjectKind: MemorySubjectKind;
+  readonly subjectKey: string | null;
+  readonly workingGroupKey: string | null;
+  readonly workingGroupOwnerPrincipalId: string | null;
+  readonly workingGroupClosed: boolean;
+  readonly workingGroupCloseReason: ShortTermInvalidationReason | null;
+  readonly workingGroupClosedAtUtc: string | null;
+  readonly factKey: string | null;
+  readonly factCardinality: FactCardinality;
+  readonly derivationMode: DerivationMode;
+  readonly lifecycleStatus: MemoryLifecycleStatus;
+  readonly invalidationReason: ShortTermInvalidationReason | null;
+  readonly expiresAtUtc: string | null;
+  readonly closedAtUtc: string | null;
+  readonly isExpiredAtNow: boolean;
+  readonly createdAtUtc: string;
+  readonly createdByPrincipalId: string;
+  readonly calendarTimezone: string;
+  readonly canReadHistory: boolean;
+  readonly currentRevision: number;
+  readonly displayTitle?: string | null;
+  readonly statement: string;
+  readonly details: string | null;
+  readonly reason: string | null;
+  readonly verificationState: VerificationState;
+  readonly originKind: MemoryOriginKind;
+  readonly validFrom: FuzzyTimeValueDto;
+  readonly validTo: FuzzyTimeValueDto | null;
+  readonly recordedAtUtc: string;
+  readonly sources: readonly MemorySourceViewDto[];
+  readonly revisions: readonly MemoryRevisionDetailDto[];
+}
+
+export interface MemoryHistoryQueryRequest {
+  readonly query?: string | null;
+  readonly spaceIds?: readonly string[] | null;
+  readonly folderId?: string | null;
+  readonly folderScope?: MemoryFolderScopeMode | null;
+  readonly statusFilter?: 'ended' | 'all';
+  readonly includeSourceRefs?: boolean;
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
+export interface MemoryHistoryItemSummaryDto {
+  readonly memoryId: string;
+  readonly spaceId: string;
+  readonly folderId: string | null;
+  readonly latestRevision: number;
+  readonly revisionCount: number;
+  readonly displayTitle?: string | null;
+  readonly statement: string;
+  readonly memoryKind: MemoryKind;
+  readonly lifecycle: MemoryLifecycle;
+  readonly lifecycleStatus: MemoryLifecycleStatus;
+  readonly invalidationReason: ShortTermInvalidationReason | null;
+  readonly expiresAtUtc: string | null;
+  readonly closedAtUtc: string | null;
+  readonly isExpiredAtNow: boolean;
+  readonly workingGroupKey: string | null;
+  readonly workingGroupOwnerPrincipalId: string | null;
+  readonly verificationState: VerificationState;
+  readonly originKind: MemoryOriginKind;
+  readonly validFrom: FuzzyTimeValueDto;
+  readonly validTo: FuzzyTimeValueDto | null;
+  readonly recordedAtUtc: string;
+  readonly sources: readonly MemorySourceViewDto[];
+}
+
+export interface MemoryHistoryQueryResponse {
+  readonly totalCount: number;
+  readonly calendarTimezone: string;
+  readonly items: readonly MemoryHistoryItemSummaryDto[];
 }
 
 export interface ApiErrorPayload {

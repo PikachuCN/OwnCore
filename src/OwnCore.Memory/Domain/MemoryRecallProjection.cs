@@ -56,6 +56,19 @@ internal static class MemoryRecallProjection
         {
             var maxTier = group.Max(GetSlotResolutionTier);
             var winners = group.Where(c => GetSlotResolutionTier(c) == maxTier).ToList();
+
+            // MEM-16 合法临时覆盖：同一空间内，活跃的已核实短期记忆在有效期内可临时覆盖同单值槽位的已核实长期记忆；
+            // 到期或关闭后短期记忆自动退出候选，原长期记忆自动恢复（不混淆永久替换，不放宽跨空间或双长期冲突判定）。
+            if (winners.Count > 1
+                && maxTier is 2 or 3
+                && winners.All(w => w.Match.Span.Revision.VerificationState == VerificationState.OwnerConfirmed)
+                && winners.Select(w => w.Item.SpaceId).Distinct(StringComparer.Ordinal).Count() == 1
+                && winners.Any(w => w.Item.Lifecycle == MemoryLifecycle.ShortTerm)
+                && winners.Any(w => w.Item.Lifecycle == MemoryLifecycle.LongTerm))
+            {
+                winners = winners.Where(w => w.Item.Lifecycle == MemoryLifecycle.ShortTerm).ToList();
+            }
+
             var hasConfirmedConflict = winners.Count > 1
                 && maxTier is 2 or 3
                 && winners.All(w => w.Match.Span.Revision.VerificationState == VerificationState.OwnerConfirmed);
@@ -85,7 +98,7 @@ internal static class MemoryRecallProjection
         foreach (var (c, hasConfirmedConflict) in items)
         {
             var rev = c.Match.Span.Revision;
-            var matchTier = MemoryTextNormalizer.ComputeMatchTier(query, c.Item.FactKey, rev.Statement, rev.Details);
+            var matchTier = MemoryTextNormalizer.ComputeMatchTier(query, c.Item.FactKey, rev.Statement, rev.Details, rev.DisplayTitle);
             if (matchTier < 0)
             {
                 continue;
@@ -170,7 +183,8 @@ internal static class MemoryRecallProjection
                 HasConfirmedFactConflict: hasConfirmedConflict,
                 PostHocAudit: c.Match.PostHocAudit,
                 Sources: sourceViews,
-                FolderId: c.Item.FolderId);
+                FolderId: c.Item.FolderId,
+                DisplayTitle: rev.DisplayTitle);
 
             var hasDetailsOmitted = !string.IsNullOrWhiteSpace(rev.Details);
             matched.Add(new ScoredRecallItem(
@@ -346,7 +360,7 @@ internal static class MemoryRecallProjection
         return 1;
     }
 
-    private static SourceAvailability EvaluateSourceExcerptForPrincipal(
+    internal static SourceAvailability EvaluateSourceExcerptForPrincipal(
         Principal principal,
         FrozenSet<string> capabilities,
         ResourceScope hostScope,

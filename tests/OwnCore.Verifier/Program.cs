@@ -35,7 +35,7 @@ for (var i = 0; i < args.Length; i++)
 
 if (string.IsNullOrWhiteSpace(requestedSuite))
 {
-    Console.Error.WriteLine("[FAIL] Missing required argument: --suite <arch-guard|contracts|sqlite-real|host-auth|ops-migration|memory-c2|memory-c2-r9|memory-task0016|memory-task0017|all>");
+    Console.Error.WriteLine("[FAIL] Missing required argument: --suite <arch-guard|contracts|sqlite-real|host-auth|ops-migration|memory-c2|memory-c2-r9|memory-task0016|memory-task0017|memory-task0018|all>");
     return 2;
 }
 
@@ -73,6 +73,9 @@ try
         case "memory-task0017":
             await MemoryTask0017FolderSuite.RunAsync(ctx);
             break;
+        case "memory-task0018":
+            await MemoryTask0018ContentLifecycleSuite.RunAsync(ctx);
+            break;
         case "all":
             ArchitectureGuardSuite.Run(ctx);
             ContractsAndSecuritySuite.Run(ctx);
@@ -82,6 +85,7 @@ try
             await MemoryC2Suite.RunAsync(ctx);
             await MemoryTask0016FtsSuite.RunAsync(ctx);
             await MemoryTask0017FolderSuite.RunAsync(ctx);
+            await MemoryTask0018ContentLifecycleSuite.RunAsync(ctx);
             break;
         default:
             Console.Error.WriteLine($"[FAIL] Unknown suite '{requestedSuite}'. Refusing to exit zero.");

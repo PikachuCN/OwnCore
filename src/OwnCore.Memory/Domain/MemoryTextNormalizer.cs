@@ -58,9 +58,14 @@ internal static class MemoryTextNormalizer
     }
 
     /// <summary>
-    /// 计算确定性局部匹配层级（4=精确 factKey，3=主句精确短语，2=主句全词项命中，1=补充说明或合并文本命中，0=空查询全放行，-1=未命中）。
+    /// 计算确定性局部匹配层级（4=精确 factKey，3=独立标题或主句精确短语，2=标题或主句全词项命中，1=补充说明或合并文本命中，0=空查询全放行，-1=未命中）。
     /// </summary>
-    public static int ComputeMatchTier(string? query, string? factKey, string? statement, string? details)
+    public static int ComputeMatchTier(
+        string? query,
+        string? factKey,
+        string? statement,
+        string? details,
+        string? displayTitle = null)
     {
         var normQuery = NormalizeText(query);
         if (normQuery.Length == 0)
@@ -70,6 +75,7 @@ internal static class MemoryTextNormalizer
 
         var tokens = normQuery.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var normKey = NormalizeText(factKey);
+        var normTitle = NormalizeText(displayTitle);
         var normStmt = NormalizeText(statement);
         var normDet = NormalizeText(details);
 
@@ -78,17 +84,19 @@ internal static class MemoryTextNormalizer
             return 4;
         }
 
-        if (normStmt.Contains(normQuery, StringComparison.Ordinal))
+        if ((normTitle.Length > 0 && normTitle.Contains(normQuery, StringComparison.Ordinal))
+            || normStmt.Contains(normQuery, StringComparison.Ordinal))
         {
             return 3;
         }
 
-        if (tokens.All(t => normStmt.Contains(t, StringComparison.Ordinal)))
+        var titleAndStmt = normTitle.Length > 0 ? string.Concat(normTitle, " ", normStmt) : normStmt;
+        if (tokens.All(t => titleAndStmt.Contains(t, StringComparison.Ordinal)))
         {
             return 2;
         }
 
-        var combined = BuildCombinedNormalizedSearchText(normKey, normStmt, normDet);
+        var combined = BuildCombinedNormalizedSearchText(normKey, normTitle, normStmt, normDet);
         if (tokens.All(t => combined.Contains(t, StringComparison.Ordinal)))
         {
             return 1;
@@ -97,8 +105,16 @@ internal static class MemoryTextNormalizer
         return -1;
     }
 
-    public static string BuildCombinedIndexDocumentText(string? factKey, string? statement, string? details) =>
-        BuildCombinedNormalizedSearchText(NormalizeText(factKey), NormalizeText(statement), NormalizeText(details));
+    public static string BuildCombinedIndexDocumentText(
+        string? factKey,
+        string? statement,
+        string? details,
+        string? displayTitle = null) =>
+        BuildCombinedNormalizedSearchText(
+            NormalizeText(factKey),
+            NormalizeText(displayTitle),
+            NormalizeText(statement),
+            NormalizeText(details));
 
     /// <summary>
     /// 提取可安全送入 SQLite FTS5 trigram（case_sensitive=1）候选过滤的字面子串词项（要求 >= 3 个有效 Unicode 标量值）。
@@ -215,8 +231,8 @@ internal static class MemoryTextNormalizer
         return count;
     }
 
-    private static string BuildCombinedNormalizedSearchText(string normKey, string normStmt, string normDet) =>
-        string.Concat(normKey, " ", normStmt, " ", normDet);
+    private static string BuildCombinedNormalizedSearchText(string normKey, string normTitle, string normStmt, string normDet) =>
+        string.Concat(normKey, " ", normTitle, " ", normStmt, " ", normDet);
 
     public static string BuildNormalizedClaimKey(
         MemorySubjectKind subjectKind,

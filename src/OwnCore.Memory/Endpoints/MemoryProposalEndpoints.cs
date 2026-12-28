@@ -39,6 +39,27 @@ internal static class MemoryProposalEndpoints
             }
         });
 
+        endpoints.MapGet("/api/memory/items/{memoryId}", async (
+            string memoryId,
+            HttpContext httpContext,
+            MemoryItemDetailService detailService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            try
+            {
+                var detail = await detailService.GetItemDetailAsync(actor, memoryId, httpContext.RequestAborted).ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(detail);
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
         endpoints.MapPost("/api/memory/items/{memoryId}/revisions", async (
             string memoryId,
             HttpContext httpContext,

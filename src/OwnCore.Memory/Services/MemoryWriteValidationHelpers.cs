@@ -139,6 +139,7 @@ internal static class MemoryWriteValidationHelpers
         ResolvedWorkingGroupCoordinate? resolvedWg,
         string? cleanFactKey,
         FactCardinality effectiveCardinality,
+        string? cleanDisplayTitle,
         string cleanStmt,
         string? cleanDetails,
         ResolvedFuzzyBound vf,
@@ -192,7 +193,8 @@ internal static class MemoryWriteValidationHelpers
             ActorPrincipalId: actor.Principal.PrincipalId,
             ReviewerPrincipalId: null,
             ServerProvenance: actor.ServerProvenance,
-            ClientOrigin: request.ClientOrigin);
+            ClientOrigin: request.ClientOrigin,
+            DisplayTitle: cleanDisplayTitle);
 
         MemoryTimelineEngine.ProjectAndValidateNoOverlapOrThrow(new[] { newRev }, newMemoryId.Value);
 
@@ -357,4 +359,99 @@ internal static class MemoryWriteValidationHelpers
 
     internal static string? NormalizeOptionalKey(string? raw) =>
         string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
+
+    internal static string? ValidateOptionalDisplayTitleOrThrow(string? rawDisplayTitle)
+    {
+        if (rawDisplayTitle is null)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(rawDisplayTitle))
+        {
+            throw new MemoryDomainException(
+                422,
+                MemoryContractErrorCodes.InvalidDisplayTitle,
+                "displayTitle cannot be empty or whitespace; omit it or pass null/clearDisplayTitle=true to clear.");
+        }
+
+        if (MemoryTextNormalizer.ContainsNulOrUnpairedSurrogate(rawDisplayTitle)
+            || rawDisplayTitle.Any(char.IsControl))
+        {
+            throw new MemoryDomainException(
+                422,
+                MemoryContractErrorCodes.InvalidDisplayTitle,
+                "displayTitle cannot contain control characters, newlines, or invalid surrogates.");
+        }
+
+        var trimmed = rawDisplayTitle.Trim();
+        var runeCount = MemoryTextNormalizer.CountValidUnicodeRunes(trimmed);
+        if (runeCount < 1 || runeCount > MemoryConstants.MaxDisplayTitleLength)
+        {
+            throw new MemoryDomainException(
+                422,
+                MemoryContractErrorCodes.InvalidDisplayTitle,
+                $"displayTitle must be between 1 and {MemoryConstants.MaxDisplayTitleLength} characters.");
+        }
+
+        return trimmed;
+    }
+
+    internal static string? ResolveUpdatedDisplayTitleOrThrow(
+        string? existingDisplayTitle,
+        bool hasDisplayTitle,
+        string? rawDisplayTitle,
+        bool clearDisplayTitle)
+    {
+        if (clearDisplayTitle && rawDisplayTitle is not null)
+        {
+            throw new MemoryDomainException(
+                422,
+                MemoryContractErrorCodes.InvalidDisplayTitle,
+                "Cannot set displayTitle while clearDisplayTitle=true.");
+        }
+
+        if (clearDisplayTitle || (hasDisplayTitle && rawDisplayTitle is null))
+        {
+            return null;
+        }
+
+        if (!hasDisplayTitle)
+        {
+            return existingDisplayTitle;
+        }
+
+        return ValidateOptionalDisplayTitleOrThrow(rawDisplayTitle);
+    }
+
+    internal static void ValidateTemporalBoundsOrThrow(
+        MemoryLifecycle lifecycle,
+        ResolvedFuzzyBound vf,
+        ResolvedFuzzyBound? vt,
+        DateTimeOffset? expiresAtUtc)
+    {
+        if (lifecycle == MemoryLifecycle.LongTerm && expiresAtUtc.HasValue)
+        {
+            throw new MemoryDomainException(
+                422,
+                MemoryContractErrorCodes.InvalidExpiryLifecycle,
+                "long_term memories cannot specify expiresAtUtc; use short_term for expiring memories.");
+        }
+
+        if (vf.BoundUtc.HasValue && vt?.BoundUtc.HasValue == true && vt.BoundUtc.Value <= vf.BoundUtc.Value)
+        {
+            throw new MemoryDomainException(
+                422,
+                MemoryContractErrorCodes.InvalidTimeRange,
+                "validTo must be strictly later than validFrom (half-open interval [from, to)).");
+        }
+
+        if (vf.BoundUtc.HasValue && expiresAtUtc.HasValue && expiresAtUtc.Value.ToUniversalTime() <= vf.BoundUtc.Value)
+        {
+            throw new MemoryDomainException(
+                422,
+                MemoryContractErrorCodes.InvalidTimeRange,
+                "expiresAtUtc must be strictly later than validFrom (half-open interval [from, to)).");
+        }
+    }
 }

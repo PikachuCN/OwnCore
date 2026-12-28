@@ -85,6 +85,9 @@ public static class MemoryContractErrorCodes
     public const string CannotMoveSpaceRoot = "CANNOT_MOVE_SPACE_ROOT";
     public const string MemoryLocationConflict = "MEMORY_LOCATION_CONFLICT";
     public const string FolderFilterRequiresSingleSpace = "FOLDER_FILTER_REQUIRES_SINGLE_SPACE";
+    public const string InvalidDisplayTitle = "INVALID_DISPLAY_TITLE";
+    public const string InvalidExpiryLifecycle = "INVALID_EXPIRY_LIFECYCLE";
+    public const string InvalidTimeRange = "INVALID_TIME_RANGE";
 }
 
 /// <summary>
@@ -216,6 +219,9 @@ public sealed record CreateMemoryProposalRequest
     [JsonPropertyName("factCardinality")]
     public FactCardinality FactCardinality { get; init; } = FactCardinality.Single;
 
+    [JsonPropertyName("displayTitle")]
+    public string? DisplayTitle { get; init; }
+
     [JsonRequired]
     [JsonPropertyName("statement")]
     public required string Statement { get; init; }
@@ -267,6 +273,8 @@ public sealed record CreateMemoryProposalResponse(
 /// </summary>
 public sealed record ApproveMemoryProposalRequest
 {
+    private string? _editedDisplayTitle;
+
     [JsonRequired]
     [JsonPropertyName("reviewTicketId")]
     [JsonConverter(typeof(StrictRequiredStringJsonConverter))]
@@ -278,6 +286,23 @@ public sealed record ApproveMemoryProposalRequest
     [JsonRequired]
     [JsonPropertyName("changeKind")]
     public required RevisionChangeKind ChangeKind { get; init; }
+
+    [JsonPropertyName("editedDisplayTitle")]
+    public string? EditedDisplayTitle
+    {
+        get => _editedDisplayTitle;
+        init
+        {
+            _editedDisplayTitle = value;
+            HasEditedDisplayTitle = true;
+        }
+    }
+
+    [JsonIgnore]
+    public bool HasEditedDisplayTitle { get; private set; }
+
+    [JsonPropertyName("clearDisplayTitle")]
+    public bool ClearDisplayTitle { get; init; }
 
     [JsonPropertyName("editedStatement")]
     public string? EditedStatement { get; init; }
@@ -415,7 +440,8 @@ public sealed record MemoryRecallItemDto(
     [property: JsonPropertyName("hasConfirmedFactConflict")] bool HasConfirmedFactConflict,
     [property: JsonPropertyName("postHocAudit")] PostHocAuditDto? PostHocAudit,
     [property: JsonPropertyName("sources")] IReadOnlyList<MemorySourceViewDto> Sources,
-    [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null);
+    [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null,
+    [property: JsonPropertyName("displayTitle"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DisplayTitle = null);
 
 public sealed record MemoryRecallResponse(
     [property: JsonPropertyName("totalCount")] int TotalCount,
@@ -564,7 +590,8 @@ public sealed record CanonicalMemoryRevisionDto(
     [property: JsonPropertyName("reviewerPrincipalId")] string? ReviewerPrincipalId,
     [property: JsonPropertyName("serverProvenance")] ServerProvenance ServerProvenance,
     [property: JsonPropertyName("clientOrigin")] ClientOriginDeclaration? ClientOrigin,
-    [property: JsonPropertyName("replacesWordingOfRevision")] long? ReplacesWordingOfRevision = null);
+    [property: JsonPropertyName("replacesWordingOfRevision")] long? ReplacesWordingOfRevision = null,
+    [property: JsonPropertyName("displayTitle"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DisplayTitle = null);
 
 /// <summary>
 /// 引擎无关 Canonical JSON 规范记忆项导出契约（独立 schemaVersion，与 revision 和数据库迁移版本正交）。
@@ -588,7 +615,8 @@ public sealed record CanonicalMemoryItemDto(
     [property: JsonPropertyName("workingGroupOwnerPrincipalId")] string? WorkingGroupOwnerPrincipalId = null,
     [property: JsonPropertyName("expiresAtUtc")] DateTimeOffset? ExpiresAtUtc = null,
     [property: JsonPropertyName("invalidationReason")] ShortTermInvalidationReason? InvalidationReason = null,
-    [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null);
+    [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null,
+    [property: JsonPropertyName("closedAtUtc"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ClosedAtUtc = null);
 
 public sealed record MemoryRevisionConflictResponse(
     [property: JsonPropertyName("errorCode")] string ErrorCode,

@@ -57,7 +57,7 @@ internal sealed class MemoryItemLifecycleService
                 return new OwnerMemoryItemResponse(
                     memoryId.Value, item.SpaceId, latest.Revision, latest.ChangeKind, latest.VerificationState,
                     latest.SupersedesRevision, latest.InvalidatesRevision, latest.ReplacesWordingOfRevision,
-                    latest.RecordedAtUtc, Array.Empty<CreatedSourceLinkDto>());
+                    latest.RecordedAtUtc, Array.Empty<CreatedSourceLinkDto>(), item.FolderId, latest.DisplayTitle);
             }
 
             var nextRevNo = latest.Revision + 1;
@@ -88,7 +88,7 @@ internal sealed class MemoryItemLifecycleService
 
             return new OwnerMemoryItemResponse(
                 memoryId.Value, item.SpaceId, nextRevNo, confirmedRev.ChangeKind, VerificationState.OwnerConfirmed,
-                confirmedRev.SupersedesRevision, null, confirmedRev.ReplacesWordingOfRevision, nowUtc, Array.Empty<CreatedSourceLinkDto>());
+                confirmedRev.SupersedesRevision, null, confirmedRev.ReplacesWordingOfRevision, nowUtc, Array.Empty<CreatedSourceLinkDto>(), item.FolderId, confirmedRev.DisplayTitle);
         }, ct).ConfigureAwait(false);
     }
 
@@ -137,11 +137,13 @@ internal sealed class MemoryItemLifecycleService
                 throw new MemoryDomainException(422, "NOT_SHORT_TERM_MEMORY", "Only short_term memories can be closed via this endpoint.", memoryId: memoryId.Value);
             }
 
+            var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();
             await tx.UpdateMemoryItemLifecycleAsync(
                 memoryId.Value,
                 MemoryLifecycleStatus.InactiveExpired,
                 request.Reason,
                 recallEnabled: true,
+                closedAtUtc: nowUtc,
                 token).ConfigureAwait(false);
             return 0;
         }, ct).ConfigureAwait(false);

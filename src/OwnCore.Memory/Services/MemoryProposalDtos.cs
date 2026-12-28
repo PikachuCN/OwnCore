@@ -41,6 +41,9 @@ public sealed record OwnerCreateMemoryItemRequest
     [JsonPropertyName("derivationMode")]
     public DerivationMode DerivationMode { get; init; } = DerivationMode.OwnerStandaloneConclusion;
 
+    [JsonPropertyName("displayTitle")]
+    public string? DisplayTitle { get; init; }
+
     [JsonRequired]
     [JsonPropertyName("statement")]
     public required string Statement { get; init; }
@@ -69,6 +72,8 @@ public sealed record OwnerCreateMemoryItemRequest
 
 public sealed record OwnerAppendRevisionRequest
 {
+    private string? _displayTitle;
+
     [JsonRequired]
     [JsonPropertyName("expectedLatestRevision")]
     public required long ExpectedLatestRevision { get; init; }
@@ -79,6 +84,23 @@ public sealed record OwnerAppendRevisionRequest
 
     [JsonPropertyName("targetRevision")]
     public long? TargetRevision { get; init; }
+
+    [JsonPropertyName("displayTitle")]
+    public string? DisplayTitle
+    {
+        get => _displayTitle;
+        init
+        {
+            _displayTitle = value;
+            HasDisplayTitle = true;
+        }
+    }
+
+    [JsonIgnore]
+    public bool HasDisplayTitle { get; private set; }
+
+    [JsonPropertyName("clearDisplayTitle")]
+    public bool ClearDisplayTitle { get; init; }
 
     [JsonRequired]
     [JsonPropertyName("statement")]
@@ -126,4 +148,5 @@ public sealed record OwnerMemoryItemResponse(
     [property: JsonPropertyName("replacesWordingOfRevision")] long? ReplacesWordingOfRevision,
     [property: JsonPropertyName("recordedAtUtc")] DateTimeOffset RecordedAtUtc,
     [property: JsonPropertyName("sources")] IReadOnlyList<CreatedSourceLinkDto> Sources,
-    [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null);
+    [property: JsonPropertyName("folderId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null,
+    [property: JsonPropertyName("displayTitle"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DisplayTitle = null);

@@ -186,7 +186,7 @@ public static class SystemEndpoints
             return Results.Ok(new { loggedOut = true });
         });
 
-        endpoints.MapGet("/api/system/capabilities", (HttpContext httpContext, ModuleBootstrapPlan plan) =>
+        endpoints.MapGet("/api/system/capabilities", (HttpContext httpContext, ModuleBootstrapPlan plan, OwnCoreOptions options) =>
         {
             httpContext.Response.Headers.CacheControl = "no-store";
             if (!HttpContextAccessReader.TryGetAccessContext(httpContext, out var accessContext) || accessContext is null)
@@ -218,7 +218,8 @@ public static class SystemEndpoints
                 enabledModules = plan.EnabledModulesInOrder.Select(m => m.Descriptor.ModuleId).ToArray(),
                 disabledModules = plan.DisabledModules.Select(m => m.Descriptor.ModuleId).ToArray(),
                 activeFeatures = plan.ActiveFeatures.ToArray(),
-                grantedCapabilities = accessContext.Capabilities.OrderBy(c => c, StringComparer.Ordinal).ToArray()
+                grantedCapabilities = accessContext.Capabilities.OrderBy(c => c, StringComparer.Ordinal).ToArray(),
+                developerMode = options.ResolveDeveloperMode()
             });
         });
 
@@ -266,6 +267,7 @@ public static class SystemEndpoints
             return Results.Ok(new
             {
                 instanceName = options.InstanceName,
+                developerMode = options.ResolveDeveloperMode(),
                 runtimeVersion = Environment.Version.ToString(),
                 enabledModuleCount = plan.EnabledModulesInOrder.Length,
                 disabledModuleCount = plan.DisabledModules.Length,

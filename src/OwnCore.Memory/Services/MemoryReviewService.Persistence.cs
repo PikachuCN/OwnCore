@@ -12,6 +12,7 @@ internal sealed partial class MemoryReviewService
         MemoryProposalRecord proposal,
         ProposalSnapshot snap,
         ApproveMemoryProposalRequest request,
+        string? effDisplayTitle,
         string effStmt,
         string? effDet,
         ResolvedFuzzyBound vfResolved,
@@ -76,7 +77,8 @@ internal sealed partial class MemoryReviewService
                 ActorPrincipalId: proposal.SubmittedByPrincipalId,
                 ReviewerPrincipalId: actor.Principal.PrincipalId,
                 ServerProvenance: actor.ServerProvenance,
-                ClientOrigin: proposal.ClientOrigin);
+                ClientOrigin: proposal.ClientOrigin,
+                DisplayTitle: effDisplayTitle);
 
             MemoryTimelineEngine.ProjectAndValidateNoOverlapOrThrow(new[] { rev1 }, resultingMemoryId);
             await tx.InsertMemoryItemAsync(newItem, token).ConfigureAwait(false);
@@ -149,7 +151,8 @@ internal sealed partial class MemoryReviewService
                 ActorPrincipalId: proposal.SubmittedByPrincipalId,
                 ReviewerPrincipalId: actor.Principal.PrincipalId,
                 ServerProvenance: actor.ServerProvenance,
-                ClientOrigin: proposal.ClientOrigin);
+                ClientOrigin: proposal.ClientOrigin,
+                DisplayTitle: effDisplayTitle);
 
             var candidateChain = snap.TargetRevisions.Append(appended).ToArray();
             MemoryTimelineEngine.ProjectAndValidateNoOverlapOrThrow(candidateChain, resultingMemoryId);

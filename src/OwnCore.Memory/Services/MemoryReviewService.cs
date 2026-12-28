@@ -98,8 +98,9 @@ internal sealed partial class MemoryReviewService
             MemoryReviewSnapshotBuilder.ValidateChangeKindAgainstTargetOrThrow(proposal, request.ChangeKind);
             var snap = await MemoryReviewSnapshotBuilder.BuildSnapshotAsync(tx, proposal, nowUtc, token).ConfigureAwait(false);
 
-            var (effStmt, effDet, effVf, effVt) = MemoryReviewSnapshotBuilder.ResolveEffectiveFieldsOrThrow(
-                proposal, request.EditedStatement, request.EditedDetails, request.ValidFrom, request.ValidTo);
+            var (effDisplayTitle, effStmt, effDet, effVf, effVt) = MemoryReviewSnapshotBuilder.ResolveEffectiveFieldsOrThrow(
+                proposal, request.HasEditedDisplayTitle, request.EditedDisplayTitle, request.ClearDisplayTitle,
+                request.EditedStatement, request.EditedDetails, request.ValidFrom, request.ValidTo);
 
             if (request.ChangeKind == RevisionChangeKind.WordingFix)
             {
@@ -146,7 +147,7 @@ internal sealed partial class MemoryReviewService
 
             // === Step 4（最终生效内容一致性 -> 409 FINAL_CONTENT_MODIFIED_REQUIRES_PREVIEW）===
             var submittedFinalHash = MemoryReviewPolicy.ComputeFinalEffectiveHash(
-                request.ChangeKind, effStmt, effDet, effVf, effVt, request.DerivationMode, request.ExcerptShareMode);
+                request.ChangeKind, effStmt, effDet, effVf, effVt, request.DerivationMode, request.ExcerptShareMode, effDisplayTitle);
             if (!string.Equals(submittedFinalHash, ticket.FinalEffectiveHash, StringComparison.Ordinal))
             {
                 throw new MemoryDomainException(
@@ -159,6 +160,10 @@ internal sealed partial class MemoryReviewService
             // === Step 5（视图层级与高风险门禁 -> 422 EXPANDED_REVIEW_REQUIRED）===
             var vfResolved = FuzzyTimeResolver.ResolveStartBound(effVf, tz);
             var vtResolved = FuzzyTimeResolver.ResolveEndBound(effVt, tz);
+            if (request.ChangeKind != RevisionChangeKind.WordingFix)
+            {
+                MemoryWriteValidationHelpers.ValidateTemporalBoundsOrThrow(proposal.Lifecycle, vfResolved, vtResolved, proposal.ExpiresAtUtc);
+            }
             var expanded = MemoryReviewPolicy.EvaluateExpandedReview(
                 snap.Space, proposal, effStmt, effDet, effVf, effVt, vfResolved.BoundUtc,
                 request.ExcerptShareMode, snap.ModifiesOwnerConfirmedFact,
@@ -212,7 +217,7 @@ internal sealed partial class MemoryReviewService
                 tx, _previewBoundsResolver, actor, proposal, snap, nowUtc, token).ConfigureAwait(false);
 
             return await PersistApprovedProposalInTxAsync(
-                tx, actor, proposal, snap, request, effStmt, effDet, vfResolved, vtResolved, nowUtc, token).ConfigureAwait(false);
+                tx, actor, proposal, snap, request, effDisplayTitle, effStmt, effDet, vfResolved, vtResolved, nowUtc, token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 

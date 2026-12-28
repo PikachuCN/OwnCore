@@ -91,14 +91,19 @@ export class OwnCoreApiClient {
 
   async getDiagnostics(
     signal?: AbortSignal,
-  ): Promise<{ readonly instanceName: string; readonly principalKind: string }> {
-    return this.rawRequest<{ readonly instanceName: string; readonly principalKind: string }>(
-      '/api/system/diagnostics',
-      {
-        method: 'GET',
-        signal,
-      },
-    );
+  ): Promise<{
+    readonly instanceName: string;
+    readonly principalKind: string;
+    readonly developerMode?: boolean;
+  }> {
+    return this.rawRequest<{
+      readonly instanceName: string;
+      readonly principalKind: string;
+      readonly developerMode?: boolean;
+    }>('/api/system/diagnostics', {
+      method: 'GET',
+      signal,
+    });
   }
 
   async listHostIdentities(signal?: AbortSignal): Promise<HostIdentitiesListResponse> {

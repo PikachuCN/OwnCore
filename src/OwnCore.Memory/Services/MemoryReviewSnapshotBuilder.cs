@@ -147,6 +147,7 @@ internal static class MemoryReviewSnapshotBuilder
         ReviewConfirmTicketRecord ticket,
         ExpandedReviewEvaluation expanded,
         RevisionChangeKind effChangeKind,
+        string? effDisplayTitle,
         string effStmt,
         string? effDet,
         FuzzyTimeValueDto effVf,
@@ -195,7 +196,8 @@ internal static class MemoryReviewSnapshotBuilder
             TargetCurrentStatement: latestRev?.Statement,
             CompetingProposalIds: snap.CompetingPendingIds,
             Sources: sources,
-            Promotions: promos);
+            Promotions: promos,
+            EffectiveDisplayTitle: effDisplayTitle);
     }
 
     internal static void ValidateChangeKindAgainstTargetOrThrow(MemoryProposalRecord proposal, RevisionChangeKind changeKind)
@@ -211,13 +213,21 @@ internal static class MemoryReviewSnapshotBuilder
         }
     }
 
-    internal static (string Statement, string? Details, FuzzyTimeValueDto ValidFrom, FuzzyTimeValueDto? ValidTo) ResolveEffectiveFieldsOrThrow(
+    internal static (string? DisplayTitle, string Statement, string? Details, FuzzyTimeValueDto ValidFrom, FuzzyTimeValueDto? ValidTo) ResolveEffectiveFieldsOrThrow(
         MemoryProposalRecord proposal,
+        bool hasEditedDisplayTitle,
+        string? editedDisplayTitle,
+        bool clearDisplayTitle,
         string? editedStatement,
         string? editedDetails,
         FuzzyTimeValueDto? submittedValidFrom,
         FuzzyTimeValueDto? submittedValidTo)
     {
+        var displayTitle = MemoryWriteValidationHelpers.ResolveUpdatedDisplayTitleOrThrow(
+            proposal.DisplayTitle,
+            hasEditedDisplayTitle,
+            editedDisplayTitle,
+            clearDisplayTitle);
         var stmt = editedStatement is not null ? editedStatement.Trim() : proposal.Statement;
         if (string.IsNullOrWhiteSpace(stmt))
         {
@@ -231,7 +241,7 @@ internal static class MemoryReviewSnapshotBuilder
         var vt = submittedValidTo ?? (proposal.ProposedValidToPrecision.HasValue
             ? new FuzzyTimeValueDto { Raw = proposal.ProposedValidToRaw, Precision = proposal.ProposedValidToPrecision.Value }
             : null);
-        return (stmt, det, vf, vt);
+        return (displayTitle, stmt, det, vf, vt);
     }
 
     internal static void ValidateWordingFixOnSnapshotOrThrow(

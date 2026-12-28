@@ -1141,8 +1141,9 @@ public static class MemoryTask0017FolderSuite
                 await upgradedApp.StartAsync().ConfigureAwait(false);
                 try
                 {
-                    ctx.AssertEqual(2, await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(memoryDbPath).ConfigureAwait(false),
-                        "T17-U4: 真实 V1 memory.db 平滑升级至 V2 (__owncore_migrations=2)");
+                    ctx.AssertTrue(
+                        await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(memoryDbPath).ConfigureAwait(false) >= 2,
+                        "T17-U4: 真实 V1 memory.db 平滑升级至最新结构 (__owncore_migrations>=2)");
 
                     var preUpgradePkgs = Directory.GetDirectories(preUpgradePath);
                     ctx.AssertEqual(1, preUpgradePkgs.Length, "T17-U5: 升级前自动在 backups/pre-upgrade/ 生成 1 份完整一致性备份包");
@@ -1269,9 +1270,9 @@ public static class MemoryTask0017FolderSuite
             using (var v2ExportDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(v2BackupDir, "export", "memory.export.json"))))
             {
                 ctx.AssertTrue(
-                    v2ExportDoc.RootElement.GetProperty("schemaVersion").GetInt32() == 2
+                    v2ExportDoc.RootElement.GetProperty("schemaVersion").GetInt32() >= 2
                     && v2ExportDoc.RootElement.GetProperty("folders").GetArrayLength() == 1,
-                    "T17-U16: V2 备份 memory.export.json 为 schemaVersion=2 且包含完整 folders 拓扑导出");
+                    "T17-U16: 升级后冷备 memory.export.json 为 schemaVersion>=2 且包含完整 folders 拓扑导出");
             }
 
             var v2SnapRestoreDir = Path.Combine(tempRoot, "v2-restore-pathA");

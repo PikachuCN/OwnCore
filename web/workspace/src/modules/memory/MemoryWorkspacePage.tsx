@@ -39,7 +39,6 @@ import {
   type ExplorerViewMode,
 } from '../../shell/ui/resourceExplorerModel';
 import { ManualEntryCard } from './components/ManualEntryCard';
-import { MemoryFixtureSandboxModal } from './components/MemoryFixtureSandboxModal';
 import {
   CreateMemoryFolderModal,
   DeleteEmptyFolderModal,
@@ -95,11 +94,9 @@ export default function MemoryWorkspacePage({
 
   const canReview = Boolean(capabilities?.grantedCapabilities.includes('memory.review'));
   const canManageSpaces = Boolean(capabilities?.grantedCapabilities.includes('memory.space.manage'));
+  const canReadHistory = Boolean(capabilities?.grantedCapabilities.includes('memory.history.read'));
   const canManageIdentities = Boolean(
     capabilities?.grantedCapabilities.includes('system.identities.manage'),
-  );
-  const canReadDiagnostics = Boolean(
-    capabilities?.grantedCapabilities.includes('system.diagnostics.read'),
   );
 
   const initialEntry = useMemo(
@@ -115,7 +112,6 @@ export default function MemoryWorkspacePage({
   }>({ status: 'loading', data: null });
   const [identities, setIdentities] = useState<readonly HostIdentityItemDto[]>([]);
   const [pendingCount, setPendingCount] = useState<number | null>(null);
-  const [isSyntheticDemoInstance, setIsSyntheticDemoInstance] = useState(false);
 
   // 多级目录新建 / 重命名 / 移动 / 删除空目录弹窗状态
   const [createFolderDialog, setCreateFolderDialog] = useState<{
@@ -126,12 +122,8 @@ export default function MemoryWorkspacePage({
   const [movingFolderId, setMovingFolderId] = useState<string | null>(null);
   const [deletingFolderId, setDeletingFolderId] = useState<string | null>(null);
 
-  // 待我确认列表浮窗与隔离多级原型沙盒状态
+  // 待我确认列表浮窗状态（WS-12：已移除所有面向用户的测试/原型/夹具入口）
   const [pendingModalOpen, setPendingModalOpen] = useState<boolean>(initialEntry.openPendingModal);
-  const [fixtureModalOpen, setFixtureModalOpen] = useState(false);
-  const [fixtureInitialTab, setFixtureInitialTab] = useState<'explorer_proto' | 'datalist_fixture'>(
-    'datalist_fixture',
-  );
   const [rootManualModalOpen, setRootManualModalOpen] = useState(false);
   const [rootManualBusy, setRootManualBusy] = useState<string | null>(null);
   const [createSpaceModalNonce, setCreateSpaceModalNonce] = useState(0);
@@ -387,23 +379,6 @@ export default function MemoryWorkspacePage({
   const handleConsumeSpaceFocus = useCallback((nonce: number) => {
     setPendingSpaceFocus((prev) => (prev && prev.nonce === nonce ? null : prev));
   }, []);
-
-  useEffect(() => {
-    if (!canReadDiagnostics) {
-      setIsSyntheticDemoInstance(false);
-      return;
-    }
-    const controller = new AbortController();
-    apiClient
-      .getDiagnostics(controller.signal)
-      .then((diag) => {
-        setIsSyntheticDemoInstance(diag.instanceName === 'dev-workspace-demo');
-      })
-      .catch(() => {
-        setIsSyntheticDemoInstance(false);
-      });
-    return () => controller.abort();
-  }, [canReadDiagnostics]);
 
   const refreshDirectoryTree = useCallback(async () => {
     const treeGen = ++dirTreeGenRef.current;
@@ -1038,36 +1013,9 @@ export default function MemoryWorkspacePage({
       <div className="oc-page-heading-row">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="oc-page-serif-title">{t('memory.title')}</h1>
-          {isSyntheticDemoInstance && (
-            <span
-              role="region"
-              aria-label="Sample Data Instance Notice"
-              data-testid="synthetic-demo-instance-banner"
-              className="inline-flex items-center rounded-full border border-oc-notice-warm-border bg-oc-notice-warm px-2.5 py-0.5 text-xs font-medium text-oc-notice-warm-ink"
-              title={
-                isZh
-                  ? '当前连接受保护的独立开发实例 instances/dev-workspace-demo/，所有空间与记忆操作真实写入本地 SQLite 且不影响正式数据。'
-                  : 'Connected to isolated dev instance instances/dev-workspace-demo/.'
-              }
-            >
-              {isZh ? '示例数据 · 独立开发实例' : 'Sample Data · Isolated Dev'}
-            </span>
-          )}
         </div>
 
         <div className="oc-inline-actions">
-          <button
-            type="button"
-            className="oc-btn"
-            data-testid="open-explorer-prototype-btn"
-            onClick={() => {
-              setFixtureInitialTab('explorer_proto');
-              setFixtureModalOpen(true);
-            }}
-          >
-            {t('memory.explorer.prototypeBtn')}
-          </button>
-
           <button
             type="button"
             className="oc-btn"
@@ -1311,7 +1259,7 @@ export default function MemoryWorkspacePage({
                 identities={identities}
                 canReview={canReview}
                 canManageSpaces={canManageSpaces}
-                isSyntheticDemoInstance={isSyntheticDemoInstance}
+                canReadHistory={canReadHistory}
                 lockedFolderSpaceId={
                   viewScope !== 'all_spaces' ? currentLineage.spaceId : null
                 }
@@ -1515,29 +1463,6 @@ export default function MemoryWorkspacePage({
           onMemoryMutated={handleMemoryMutated}
         />
       )}
-
-      {/* 页脚研发补充入口：兼容 TASK-0013 组件夹具演练 */}
-      <div className="flex items-center justify-end pt-1 text-xs text-oc-ink-muted">
-        <button
-          type="button"
-          className="cursor-pointer border-0 bg-transparent p-0 text-xs text-oc-ink-muted hover:text-oc-accent hover:underline"
-          data-testid="open-component-fixture-btn"
-          onClick={() => {
-            setFixtureInitialTab('datalist_fixture');
-            setFixtureModalOpen(true);
-          }}
-        >
-          {isZh
-            ? '研发补充：组件夹具与多级资源浏览器演练（仅内存）'
-            : 'Dev Tool: Component & Multi-Level Explorer Fixtures (In-Memory)'}
-        </button>
-      </div>
-
-      <MemoryFixtureSandboxModal
-        open={fixtureModalOpen}
-        initialSandboxTab={fixtureInitialTab}
-        onClose={() => setFixtureModalOpen(false)}
-      />
     </div>
   );
 }

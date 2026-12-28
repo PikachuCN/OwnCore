@@ -11,9 +11,28 @@ public sealed record RejectMemoryProposalRequest
 
 public sealed record ReviewPreviewProposalRequest
 {
+    private string? _editedDisplayTitle;
+
     [JsonRequired]
     [JsonPropertyName("changeKind")]
     public required RevisionChangeKind ChangeKind { get; init; }
+
+    [JsonPropertyName("editedDisplayTitle")]
+    public string? EditedDisplayTitle
+    {
+        get => _editedDisplayTitle;
+        init
+        {
+            _editedDisplayTitle = value;
+            HasEditedDisplayTitle = true;
+        }
+    }
+
+    [JsonIgnore]
+    public bool HasEditedDisplayTitle { get; private set; }
+
+    [JsonPropertyName("clearDisplayTitle")]
+    public bool ClearDisplayTitle { get; init; }
 
     [JsonPropertyName("editedStatement")]
     public string? EditedStatement { get; init; }
@@ -68,7 +87,8 @@ public sealed record ProposalQueueItemDto(
     [property: JsonPropertyName("defaultChangeKind")] RevisionChangeKind DefaultChangeKind,
     [property: JsonPropertyName("defaultDerivationMode")] DerivationMode DefaultDerivationMode,
     [property: JsonPropertyName("defaultExcerptShareMode")] ExcerptShareMode DefaultExcerptShareMode,
-    [property: JsonPropertyName("cardReviewTicketId")] string? CardReviewTicketId);
+    [property: JsonPropertyName("cardReviewTicketId")] string? CardReviewTicketId,
+    [property: JsonPropertyName("displayTitle"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DisplayTitle = null);
 
 public sealed record ProposalPromotionPreviewDto(
     [property: JsonPropertyName("sourceMemoryId")] string SourceMemoryId,
@@ -100,4 +120,5 @@ public sealed record ProposalFullReviewResponse(
     [property: JsonPropertyName("targetCurrentStatement")] string? TargetCurrentStatement,
     [property: JsonPropertyName("competingProposalIds")] IReadOnlyList<string> CompetingProposalIds,
     [property: JsonPropertyName("sources")] IReadOnlyList<MemorySourceViewDto> Sources,
-    [property: JsonPropertyName("promotions")] IReadOnlyList<ProposalPromotionPreviewDto> Promotions);
+    [property: JsonPropertyName("promotions")] IReadOnlyList<ProposalPromotionPreviewDto> Promotions,
+    [property: JsonPropertyName("effectiveDisplayTitle"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EffectiveDisplayTitle = null);

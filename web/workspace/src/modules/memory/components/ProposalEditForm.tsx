@@ -85,6 +85,25 @@ export function ProposalEditForm({
       )}
 
       <label className="oc-field">
+        <span className="oc-field-label">
+          {t('memory.titleFieldLabel')}
+        </span>
+        <input
+          type="text"
+          className="oc-input"
+          data-testid="proposal-edit-display-title"
+          maxLength={80}
+          disabled={fieldsLocked}
+          value={draft.editedDisplayTitle}
+          onChange={(e) => onDraftChange({ editedDisplayTitle: e.target.value })}
+          placeholder={t('memory.titleFieldPlaceholder')}
+        />
+        <span className="text-[11px] text-oc-ink-muted">
+          {t('memory.titleFieldHint')}
+        </span>
+      </label>
+
+      <label className="oc-field">
         <span className="oc-field-label">{t('memory.pending.statementLabel')}</span>
         <textarea
           className="oc-textarea oc-textarea-prose"

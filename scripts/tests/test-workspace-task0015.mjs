@@ -41,6 +41,7 @@ import {
   runCommand,
   safeRemoveMarkedTempDir,
 } from '../core/lib/common.mjs';
+import { startIsolatedWorkspaceTestHarness } from './lib/isolated-harness-server.mjs';
 
 const repoRoot = findRepoRoot();
 const testTempBase = path.join(repoRoot, 'instances', 'test');
@@ -1087,120 +1088,143 @@ if (!browserBin) {
       assert.equal(recallAfterApprove.json.totalCount, 122, '采纳 2 条、否决 1 条后服务端有效记忆总数应精确变为 122 条');
     });
 
-    await test('4. 隔离多级目录与图片/文本预览原型（WS-10 + WS-11）：4 级目录钻取、同名/空目录/子目录不混入分页、分支局部重试、图文预览上下切换与关闭零占宽回位', async () => {
+    await test('4. 隔离多级目录与图片/文本预览原型（WS-10 + WS-11 + WS-12 独立测试页）：4 级目录钻取、同名/空目录/子目录不混入分页、分支局部重试、图文预览上下切换与关闭零占宽回位', async () => {
       await browser.send('Page.navigate', { url: `${baseUrl}/#/memory` });
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="open-explorer-prototype-btn"]'))`,
-        'explorer prototype button visible',
+        `() => Boolean(document.querySelector('[data-testid="memory-resource-explorer"]'))`,
+        'memory page loaded for WS-12 check',
       );
-      await browser.clickTestId('open-explorer-prototype-btn');
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="fixture-isolation-banner"]')) && Boolean(document.querySelector('[data-testid="proto-resource-explorer"]'))`,
-        'isolated ResourceExplorer prototype modal opened',
+      const userUiHasProtoBtn = await browser.evaluate(
+        `Boolean(document.querySelector('[data-testid="open-explorer-prototype-btn"]') || document.querySelector('[data-testid="open-component-fixture-btn"]'))`,
       );
+      assert.equal(userUiHasProtoBtn, false, 'WS-12：正式用户界面不得出现多级目录/预览原型测试按钮');
 
-      // 1) 样例 A（4 级隔离记忆分类目录）：验证至少三级深入、混合容器子目录在记忆上方且不混算分页、分支失败局部重试
-      await browser.doubleClickTestId('proto-folder-grid-tile-mfx_travel');
-      await browser.waitFor(
-        `() => document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key') === 'mfx_travel'`,
-        'entered level 1 mfx_travel',
-      );
-      await browser.doubleClickTestId('proto-folder-grid-tile-mfx_travel_flights');
-      await browser.waitFor(
-        `() => document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key') === 'mfx_travel_flights'`,
-        'entered level 2 mfx_travel_flights (mixed container with subfolders + direct items)',
-      );
-      const mixedCheck = await browser.evaluate(`(() => ({
-        subfoldersShown: document.querySelectorAll('[data-testid^="proto-subfolder-tile-"]').length,
-        leafTotalText: document.querySelector('[data-testid="proto-leaf-list-total-count"]')?.textContent || '',
-      }))()`);
-      assert.ok(mixedCheck.subfoldersShown >= 1, '混合目录应先展示直属子目录');
-      assert.ok(mixedCheck.leafTotalText.includes('2'), '直属记忆分页总数只统计当前层记忆，不把子目录混算进去');
+      const ws12Harness4 = await startIsolatedWorkspaceTestHarness({
+        repoRoot,
+        outDir: path.join(tempE2eDir, 'ws12-harness-dist-4'),
+      });
+      const harnessProfile4 = path.join(tempE2eDir, 'ws12-harness-chrome-4');
+      fs.mkdirSync(harnessProfile4, { recursive: true });
+      const hBrowser4 = await launchCdpBrowser(browserBin, harnessProfile4);
+      try {
+        await hBrowser4.setViewport(1920, 1080, false);
+        await hBrowser4.send('Page.navigate', { url: ws12Harness4.url });
+        await hBrowser4.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="open-explorer-prototype-btn"]'))`,
+          'isolated harness explorer prototype button visible',
+        );
+        await hBrowser4.clickTestId('open-explorer-prototype-btn');
+        await hBrowser4.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="fixture-isolation-banner"]')) && Boolean(document.querySelector('[data-testid="proto-resource-explorer"]'))`,
+          'isolated ResourceExplorer prototype modal opened',
+        );
 
-      // 再进第 3 级子目录并核对面包屑深度 >= 4 段（根 / 出行空间 / 航线与差旅 / 2026 国内航线）
-      await browser.clickTestId('proto-subfolder-open-mfx_travel_flights_dom');
-      await browser.waitFor(
-        `() => document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key') === 'mfx_travel_flights_dom'`,
-        'entered level 3 mfx_travel_flights_dom',
-      );
-      await browser.saveScreenshot('05-isolated-multilevel-explorer-1920x1080.png');
+        // 1) 样例 A（4 级隔离记忆分类目录）：验证至少三级深入、混合容器子目录在记忆上方且不混算分页、分支失败局部重试
+        await hBrowser4.doubleClickTestId('proto-folder-grid-tile-mfx_travel');
+        await hBrowser4.waitFor(
+          `() => document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key') === 'mfx_travel'`,
+          'entered level 1 mfx_travel',
+        );
+        await hBrowser4.doubleClickTestId('proto-folder-grid-tile-mfx_travel_flights');
+        await hBrowser4.waitFor(
+          `() => document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key') === 'mfx_travel_flights'`,
+          'entered level 2 mfx_travel_flights (mixed container with subfolders + direct items)',
+        );
+        const mixedCheck = await hBrowser4.evaluate(`(() => ({
+          subfoldersShown: document.querySelectorAll('[data-testid^="proto-subfolder-tile-"]').length,
+          leafTotalText: document.querySelector('[data-testid="proto-leaf-list-total-count"]')?.textContent || '',
+        }))()`);
+        assert.ok(mixedCheck.subfoldersShown >= 1, '混合目录应先展示直属子目录');
+        assert.ok(mixedCheck.leafTotalText.includes('2'), '直属记忆分页总数只统计当前层记忆，不把子目录混算进去');
 
-      // 触发模拟故障分支展开 -> 仅该分支报错 -> 点击局部重试恢复！
-      await browser.clickTestId('proto-tree-toggle-mfx_faulty_branch');
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="proto-tree-retry-mfx_faulty_branch"]'))`,
-        'local branch load failure rendered inline retry button',
-      );
-      await browser.clickTestId('proto-tree-retry-mfx_faulty_branch');
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="proto-tree-node-mfx_faulty_recovered_child"]'))`,
-        'local branch retry succeeded without resetting explorer',
-      );
+        // 再进第 3 级子目录并核对面包屑深度 >= 4 段（根 / 出行空间 / 航线与差旅 / 2026 国内航线）
+        await hBrowser4.clickTestId('proto-subfolder-open-mfx_travel_flights_dom');
+        await hBrowser4.waitFor(
+          `() => document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key') === 'mfx_travel_flights_dom'`,
+          'entered level 3 mfx_travel_flights_dom',
+        );
+        await hBrowser4.saveScreenshot('05-isolated-multilevel-explorer-1920x1080.png');
 
-      // 2) 切换到样例 B（4 级合成资料库图文预览）：验证网格/列表切换不丢搜索词、图片与纯文本预览右栏打开、上/下一项切换与关闭零占宽回位
-      await browser.clickTestId('proto-dataset-storage-btn');
-      await browser.waitFor(
-        `() => document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key') === 'sfx_media_2026'`,
-        'switched to storage preview sample directory',
-      );
+        // 触发模拟故障分支展开 -> 仅该分支报错 -> 点击局部重试恢复！
+        await hBrowser4.clickTestId('proto-tree-toggle-mfx_faulty_branch');
+        await hBrowser4.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="proto-tree-retry-mfx_faulty_branch"]'))`,
+          'local branch load failure rendered inline retry button',
+        );
+        await hBrowser4.clickTestId('proto-tree-retry-mfx_faulty_branch');
+        await hBrowser4.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="proto-tree-node-mfx_faulty_recovered_child"]'))`,
+          'local branch retry succeeded without resetting explorer',
+        );
 
-      await browser.setInputValue('proto-search-input', '手稿');
-      await browser.clickTestId('proto-explorer-view-list-btn');
-      assert.equal(
-        await browser.evaluate(`document.querySelector('[data-testid="proto-search-input"]')?.value || ''`),
-        '手稿',
-        '样例列表/网格切换不得重置搜索词',
-      );
-      await browser.setInputValue('proto-search-input', '');
-      await browser.clickTestId('proto-explorer-view-grid-btn');
+        // 2) 切换到样例 B（4 级合成资料库图文预览）：验证网格/列表切换不丢搜索词、图片与纯文本预览右栏打开、上/下一项切换与关闭零占宽回位
+        await hBrowser4.clickTestId('proto-dataset-storage-btn');
+        await hBrowser4.waitFor(
+          `() => document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key') === 'sfx_media_2026'`,
+          'switched to storage preview sample directory',
+        );
 
-      // 打开第一张合成图片预览 -> 宽屏右侧预览栏出现
-      await browser.clickTestId('proto-preview-open-sfx_item_img_01');
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="explorer-preview-pane"]')) && document.querySelector('[data-testid="explorer-preview-pane"]')?.getAttribute('data-preview-key') === 'sfx_item_img_01'`,
-        'wide desktop right preview pane opened for synthetic SVG image',
-      );
-      await browser.saveScreenshot('06-isolated-preview-pane-1920x1080.png');
+        await hBrowser4.setInputValue('proto-search-input', '手稿');
+        await hBrowser4.clickTestId('proto-explorer-view-list-btn');
+        assert.equal(
+          await hBrowser4.evaluate(`document.querySelector('[data-testid="proto-search-input"]')?.value || ''`),
+          '手稿',
+          '样例列表/网格切换不得重置搜索词',
+        );
+        await hBrowser4.setInputValue('proto-search-input', '');
+        await hBrowser4.clickTestId('proto-explorer-view-grid-btn');
 
-      // 点击「下一项」切换到纯文本预览（核对纯文本不执行 HTML 脚本标签）
-      await browser.clickTestId('explorer-preview-next-btn');
-      await browser.waitFor(
-        `() => document.querySelector('[data-testid="explorer-preview-pane"]')?.getAttribute('data-preview-key') === 'sfx_item_txt_02'`,
-        'switched preview to next plain-text item',
-      );
-      const plainTextSafe = await browser.evaluate(`(() => {
-        const box = document.querySelector('[data-testid="explorer-preview-text-body"]');
-        return {
-          hasInjectedScriptEl: Boolean(box?.querySelector('script')),
-          text: box?.textContent || '',
-        };
-      })()`);
-      assert.equal(plainTextSafe.hasInjectedScriptEl, false, '文本预览严禁解析或执行 HTML/script');
-      assert.ok(plainTextSafe.text.length > 10);
+        // 打开第一张合成图片预览 -> 宽屏右侧预览栏出现
+        await hBrowser4.clickTestId('proto-preview-open-sfx_item_img_01');
+        await hBrowser4.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="explorer-preview-pane"]')) && document.querySelector('[data-testid="explorer-preview-pane"]')?.getAttribute('data-preview-key') === 'sfx_item_img_01'`,
+          'wide desktop right preview pane opened for synthetic SVG image',
+        );
+        await hBrowser4.saveScreenshot('06-isolated-preview-pane-1920x1080.png');
 
-      // 再点「下一项」核验无图回退项
-      await browser.clickTestId('explorer-preview-next-btn');
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="explorer-preview-no-image-fallback"]'))`,
-        'no-image item displays clean fallback in preview',
-      );
+        // 点击「下一项」切换到纯文本预览（核对纯文本不执行 HTML 脚本标签）
+        await hBrowser4.clickTestId('explorer-preview-next-btn');
+        await hBrowser4.waitFor(
+          `() => document.querySelector('[data-testid="explorer-preview-pane"]')?.getAttribute('data-preview-key') === 'sfx_item_txt_02'`,
+          'switched preview to next plain-text item',
+        );
+        const plainTextSafe = await hBrowser4.evaluate(`(() => {
+          const box = document.querySelector('[data-testid="explorer-preview-text-body"]');
+          return {
+            hasInjectedScriptEl: Boolean(box?.querySelector('script')),
+            text: box?.textContent || '',
+          };
+        })()`);
+        assert.equal(plainTextSafe.hasInjectedScriptEl, false, '文本预览严禁解析或执行 HTML/script');
+        assert.ok(plainTextSafe.text.length > 10);
 
-      // 关闭预览：右侧预览栏彻底卸载不占空间，且焦点归还触发控件
-      await browser.clickTestId('explorer-preview-close-btn');
-      await browser.waitFor(
-        `() => !document.querySelector('[data-testid="explorer-preview-pane"]')`,
-        'preview pane closed and occupies zero width',
-      );
+        // 再点「下一项」核验无图回退项
+        await hBrowser4.clickTestId('explorer-preview-next-btn');
+        await hBrowser4.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="explorer-preview-no-image-fallback"]'))`,
+          'no-image item displays clean fallback in preview',
+        );
 
-      // 3) 切换到样例 C（3 级助理部门组织树）：证明同一组件承载组织汇报层级
-      await browser.clickTestId('proto-dataset-org-btn');
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="proto-tree-node-ofx_dept_tech"]'))`,
-        'assistant org tree rendered in same ResourceExplorer',
-      );
+        // 关闭预览：右侧预览栏彻底卸载不占空间，且焦点归还触发控件
+        await hBrowser4.clickTestId('explorer-preview-close-btn');
+        await hBrowser4.waitFor(
+          `() => !document.querySelector('[data-testid="explorer-preview-pane"]')`,
+          'preview pane closed and occupies zero width',
+        );
 
-      await browser.clickTestId('component-fixture-modal-close-btn');
-      await browser.waitFor(`() => !document.querySelector('[data-testid="component-fixture-modal"]')`, 'prototype modal closed');
+        // 3) 切换到样例 C（3 级助理部门组织树）：证明同一组件承载组织汇报层级
+        await hBrowser4.clickTestId('proto-dataset-org-btn');
+        await hBrowser4.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="proto-tree-node-ofx_dept_tech"]'))`,
+          'assistant org tree rendered in same ResourceExplorer',
+        );
+
+        await hBrowser4.clickTestId('component-fixture-modal-close-btn');
+        await hBrowser4.waitFor(`() => !document.querySelector('[data-testid="component-fixture-modal"]')`, 'prototype modal closed');
+      } finally {
+        await hBrowser4.close();
+        await ws12Harness4.close();
+      }
     });
 
     await test('5. 五端视口（1920 / 1024 / 834 / 414 / 390）、触屏单击直接进文件夹与连续跨断点保状态零横向溢出', async () => {
@@ -1212,8 +1236,8 @@ if (!browserBin) {
       await browser.clickTestId('explorer-scope-folder-btn');
       await browser.clickTestId('explorer-view-grid-btn');
       await browser.waitFor(
-        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-view-mode') === 'grid' && Boolean(document.querySelector('[data-testid="space-list-card"]'))`,
-        'back at My Memories root folder grid view',
+        `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-view-mode') === 'grid' && Boolean(document.querySelector('[data-testid="space-list-card"]')) && Boolean(document.querySelector('[data-testid^="space-grid-tile-"], [data-testid^="space-open-memories-"]'))`,
+        'back at My Memories root folder grid view with spaces loaded',
       );
 
       // 1024×1024 方屏与 834×1112 平板零横向溢出核验与截图
@@ -1627,38 +1651,56 @@ if (!browserBin) {
       await browser.clickTestId('space-basic-edit-modal-close-btn');
       await browser.waitFor(`() => !document.querySelector('[data-testid="space-basic-edit-modal"]')`, 'edit modal closed');
 
-      // 隔离 4 级多级目录中用真实鼠标双击文件夹：严格只进入一级（mfx_root -> mfx_travel，不跳进第 2 级 mfx_travel_flights）
-      await browser.clickTestId('open-explorer-prototype-btn');
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="proto-dataset-memory-btn"]'))`,
-        'proto explorer modal opened',
-      );
-      await browser.clickTestId('proto-dataset-memory-btn');
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="proto-folder-grid-tile-mfx_travel"]'))`,
-        'proto explorer ready for mouse double-click 1-level check',
-      );
-      const protoIconCoords = await browser.evaluate(`(() => {
-        const tile = document.querySelector('[data-testid="proto-folder-grid-tile-mfx_travel"]');
-        const svg = tile?.querySelector('svg') || tile;
-        const r = svg.getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      })()`);
-      await browser.dispatchMouseClickAt(protoIconCoords.x, protoIconCoords.y, 2);
-      await browser.waitFor(
-        `() => document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key') === 'mfx_travel'`,
-        'mouse double-click entered level 1 mfx_travel',
-      );
-      await sleep(120);
-      assert.equal(
-        await browser.evaluate(
-          `document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key')`,
-        ),
-        'mfx_travel',
-        '真实鼠标双击多级文件夹必须严格只进一级，不得穿透进入孙目录',
-      );
-      await browser.clickTestId('component-fixture-modal-close-btn');
-      await browser.waitFor(`() => !document.querySelector('[data-testid="component-fixture-modal"]')`, 'proto modal closed');
+      // 隔离 4 级多级目录（WS-12 独立测试页）中用真实鼠标双击文件夹：严格只进入一级（mfx_root -> mfx_travel，不跳进第 2 级 mfx_travel_flights）
+      const ws12Harness6 = await startIsolatedWorkspaceTestHarness({
+        repoRoot,
+        outDir: path.join(tempE2eDir, 'ws12-harness-dist-6'),
+      });
+      const harnessProfile6 = path.join(tempE2eDir, 'ws12-harness-chrome-6');
+      fs.mkdirSync(harnessProfile6, { recursive: true });
+      const hBrowser6 = await launchCdpBrowser(browserBin, harnessProfile6);
+      try {
+        await hBrowser6.setViewport(1920, 1080, false);
+        await hBrowser6.send('Page.navigate', { url: ws12Harness6.url });
+        await hBrowser6.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="open-explorer-prototype-btn"]'))`,
+          'isolated harness ready for double-click check',
+        );
+        await hBrowser6.clickTestId('open-explorer-prototype-btn');
+        await hBrowser6.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="proto-dataset-memory-btn"]'))`,
+          'proto explorer modal opened',
+        );
+        await hBrowser6.clickTestId('proto-dataset-memory-btn');
+        await hBrowser6.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="proto-folder-grid-tile-mfx_travel"]'))`,
+          'proto explorer ready for mouse double-click 1-level check',
+        );
+        const protoIconCoords = await hBrowser6.evaluate(`(() => {
+          const tile = document.querySelector('[data-testid="proto-folder-grid-tile-mfx_travel"]');
+          const svg = tile?.querySelector('svg') || tile;
+          const r = svg.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()`);
+        await hBrowser6.dispatchMouseClickAt(protoIconCoords.x, protoIconCoords.y, 2);
+        await hBrowser6.waitFor(
+          `() => document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key') === 'mfx_travel'`,
+          'mouse double-click entered level 1 mfx_travel',
+        );
+        await sleep(120);
+        assert.equal(
+          await hBrowser6.evaluate(
+            `document.querySelector('[data-testid="proto-resource-explorer"]')?.getAttribute('data-location-key')`,
+          ),
+          'mfx_travel',
+          '真实鼠标双击多级文件夹必须严格只进一级，不得穿透进入孙目录',
+        );
+        await hBrowser6.clickTestId('component-fixture-modal-close-btn');
+        await hBrowser6.waitFor(`() => !document.querySelector('[data-testid="component-fixture-modal"]')`, 'proto modal closed');
+      } finally {
+        await hBrowser6.close();
+        await ws12Harness6.close();
+      }
       await browser.setViewport(1920, 1080, false);
     });
 
@@ -1666,7 +1708,7 @@ if (!browserBin) {
       await browser.setViewport(1280, 680, false);
       await browser.send('Page.navigate', { url: `${baseUrl}/#/memory` });
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="explorer-scope-folder-btn"]'))`,
+        `() => Boolean(document.querySelector('[data-testid="explorer-scope-folder-btn"]')) && Boolean(document.querySelector('[data-testid="memory-tree-node-${writingSpace.spaceId}"]'))`,
         'My Memories explorer ready for R15-01 round 2 regression',
       );
       await browser.clickTestId('explorer-scope-folder-btn');

@@ -584,6 +584,101 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
         return _sql.QueryAsync(sql, parameters, SqliteMemoryRecordMappers.MapRecallLog, ct);
     }
 
+    public async Task<WorkingGroupClosureRecord?> GetWorkingGroupClosureReadOnlyAsync(
+        string spaceId,
+        string ownerPrincipalId,
+        string workingGroupKey,
+        CancellationToken ct = default)
+    {
+        var rows = await _sql.QueryAsync(
+            "SELECT space_id, owner_principal_id, working_group_key, close_reason, closed_by_principal_id, closed_at_utc FROM working_group_closures WHERE space_id = @sid AND owner_principal_id = @opid AND working_group_key = @wgk;",
+            new[]
+            {
+                new SqlParam("@sid", spaceId),
+                new SqlParam("@opid", ownerPrincipalId),
+                new SqlParam("@wgk", workingGroupKey)
+            },
+            SqliteMemoryRecordMappers.MapClosure,
+            ct).ConfigureAwait(false);
+        return rows.Count > 0 ? rows[0] : null;
+    }
+
+    public async Task<IReadOnlyList<WorkingGroupSummaryRecord>> ListWorkingGroupsInSpaceReadOnlyAsync(
+        string spaceId,
+        string? ownerPrincipalFilter,
+        DateTimeOffset nowUtc,
+        CancellationToken ct = default)
+    {
+        var itemParams = new List<SqlParam> { new("@sid", spaceId) };
+        var itemWhere = "WHERE space_id = @sid AND working_group_key IS NOT NULL AND working_group_owner_principal_id IS NOT NULL AND lifecycle_status != 'purged'";
+        var closureParams = new List<SqlParam> { new("@sid", spaceId) };
+        var closureWhere = "WHERE space_id = @sid";
+
+        if (!string.IsNullOrWhiteSpace(ownerPrincipalFilter))
+        {
+            itemWhere += " AND working_group_owner_principal_id = @opid";
+            itemParams.Add(new SqlParam("@opid", ownerPrincipalFilter));
+            closureWhere += " AND owner_principal_id = @opid";
+            closureParams.Add(new SqlParam("@opid", ownerPrincipalFilter));
+        }
+
+        var itemRows = await _sql.QueryAsync(
+            $"SELECT working_group_owner_principal_id, working_group_key, lifecycle_status, expires_at_utc FROM memory_items {itemWhere};",
+            itemParams,
+            r => (
+                OwnerPrincipalId: r.GetString(0),
+                WorkingGroupKey: r.GetString(1),
+                Status: MemoryWireHelpers.ParseWire<MemoryLifecycleStatus>(r.GetString(2)),
+                ExpiresAtUtc: r.IsDBNull(3) ? (DateTimeOffset?)null : MemoryWireHelpers.ParseUtc(r.GetString(3))),
+            ct).ConfigureAwait(false);
+
+        var closureRows = await _sql.QueryAsync(
+            $"SELECT space_id, owner_principal_id, working_group_key, close_reason, closed_by_principal_id, closed_at_utc FROM working_group_closures {closureWhere};",
+            closureParams,
+            SqliteMemoryRecordMappers.MapClosure,
+            ct).ConfigureAwait(false);
+
+        var closures = closureRows.ToDictionary(
+            c => (c.OwnerPrincipalId, c.WorkingGroupKey),
+            c => c);
+
+        var counts = new Dictionary<(string OwnerPrincipalId, string WorkingGroupKey), (int Active, int Total)>();
+        foreach (var row in itemRows)
+        {
+            var key = (row.OwnerPrincipalId, row.WorkingGroupKey);
+            counts.TryGetValue(key, out var cur);
+            var isActive = row.Status == MemoryLifecycleStatus.Active
+                && (!row.ExpiresAtUtc.HasValue || row.ExpiresAtUtc.Value > nowUtc);
+            counts[key] = (cur.Active + (isActive ? 1 : 0), cur.Total + 1);
+        }
+
+        var allKeys = new HashSet<(string OwnerPrincipalId, string WorkingGroupKey)>(counts.Keys);
+        foreach (var cKey in closures.Keys)
+        {
+            allKeys.Add(cKey);
+        }
+
+        return allKeys
+            .OrderBy(k => closures.ContainsKey(k) ? 1 : 0)
+            .ThenBy(k => k.WorkingGroupKey, StringComparer.Ordinal)
+            .ThenBy(k => k.OwnerPrincipalId, StringComparer.Ordinal)
+            .Select(k =>
+            {
+                closures.TryGetValue(k, out var closure);
+                counts.TryGetValue(k, out var cnt);
+                return new WorkingGroupSummaryRecord(
+                    SpaceId: spaceId,
+                    OwnerPrincipalId: k.OwnerPrincipalId,
+                    WorkingGroupKey: k.WorkingGroupKey,
+                    IsClosed: closure is not null,
+                    CloseReason: closure?.CloseReason,
+                    ClosedAtUtc: closure?.ClosedAtUtc,
+                    ActiveShortTermCount: closure is not null ? 0 : cnt.Active,
+                    TotalShortTermCount: cnt.Total);
+            })
+            .ToArray();
+    }
+
     public async Task RebuildAllEffectiveTimelinesAsync(CancellationToken ct = default)
     {
         await _sql.ExecuteInTransactionAsync(async (session, token) =>
@@ -593,11 +688,40 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
                 Array.Empty<SqlParam>(),
                 r => r.GetString(0),
                 token).ConfigureAwait(false);
+            if (ids.Count == 0)
+            {
+                return 0;
+            }
+
+            // 兼容路径 A 恢复 V1/V2/V3 任意版本快照：仅读取跨版本公共修订列（V1/V2/V3 均存在）重建有效时间线
+            var revMap = new Dictionary<string, List<MemoryRevisionRecord>>(ids.Count, StringComparer.Ordinal);
+            foreach (var chunk in ChunkValues(ids, SqlInChunkSize))
+            {
+                var (inClause, parameters) = SqliteMemoryRecordMappers.BuildInParams("m", chunk);
+                var rows = await session.QueryAsync(
+                    SqliteMemoryRecordMappers.SelectRevisionColumnsV2
+                    + $" FROM memory_revisions WHERE memory_id IN ({inClause}) ORDER BY memory_id ASC, revision ASC;",
+                    parameters,
+                    SqliteMemoryRecordMappers.MapRevision,
+                    token).ConfigureAwait(false);
+                foreach (var rev in rows)
+                {
+                    if (!revMap.TryGetValue(rev.MemoryId, out var list))
+                    {
+                        list = new List<MemoryRevisionRecord>();
+                        revMap[rev.MemoryId] = list;
+                    }
+
+                    list.Add(rev);
+                }
+            }
+
             var tx = new SqliteMemoryWriteContext(session);
-            var revMap = await tx.ListRevisionsForMemoriesAsync(ids, token).ConfigureAwait(false);
             foreach (var memoryId in ids)
             {
-                var revs = revMap.TryGetValue(memoryId, out var list) ? list : Array.Empty<MemoryRevisionRecord>();
+                IReadOnlyList<MemoryRevisionRecord> revs = revMap.TryGetValue(memoryId, out var list)
+                    ? list
+                    : Array.Empty<MemoryRevisionRecord>();
                 var timeline = MemoryTimelineEngine.BuildDerivedTimelineEntries(revs);
                 await tx.ReplaceEffectiveTimelineAsync(memoryId, timeline, token).ConfigureAwait(false);
             }
@@ -693,7 +817,8 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
                    r.statement, r.details, r.reason, r.verification_state, r.origin_kind, r.tool_evidence_ref,
                    r.valid_from_raw, r.valid_from_precision, r.valid_from_bound_utc,
                    r.valid_to_raw, r.valid_to_precision, r.valid_to_bound_utc,
-                   r.recorded_at_utc, r.actor_principal_id, r.reviewer_principal_id, r.server_provenance_json, r.client_origin_json
+                   r.recorded_at_utc, r.actor_principal_id, r.reviewer_principal_id, r.server_provenance_json, r.client_origin_json,
+                   r.display_title
             FROM memory_revisions r
             INNER JOIN memory_items i ON i.memory_id = r.memory_id
             INNER JOIN memory_spaces s ON s.space_id = i.space_id
@@ -805,7 +930,8 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
             var normText = MemoryTextNormalizer.BuildCombinedIndexDocumentText(
                 factKey,
                 span.Revision.Statement,
-                span.Revision.Details);
+                span.Revision.Details,
+                span.Revision.DisplayTitle);
 
             target.Add(new DerivedTextIndexDocument(
                 DocumentKey: $"{memoryId}:{span.Revision.Revision}",

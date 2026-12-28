@@ -59,10 +59,12 @@ internal sealed class MemoryOwnerItemService
         }
 
         MemoryWriteValidationHelpers.ValidateBasicCreateFields(request.MemoryKind, request.Lifecycle, request.SubjectKind, request.FactCardinality, request.Statement, request.OriginKind);
+        var cleanDisplayTitle = MemoryWriteValidationHelpers.ValidateOptionalDisplayTitleOrThrow(request.DisplayTitle);
         var resolvedWg = MemoryWriteValidationHelpers.ValidateAndResolveWorkingGroup(actor, spaceId, request.Lifecycle, request.WorkingGroup);
         var tz = FuzzyTimeResolver.ResolveTimeZone(await _timezoneProvider.GetCalendarTimezoneAsync(ct).ConfigureAwait(false));
         var vf = FuzzyTimeResolver.ResolveStartBound(request.ValidFrom, tz);
         var vt = FuzzyTimeResolver.ResolveEndBound(request.ValidTo, tz);
+        MemoryWriteValidationHelpers.ValidateTemporalBoundsOrThrow(request.Lifecycle, vf, vt, request.ExpiresAtUtc);
         var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();
 
         var validatedPromotions = MemoryWriteValidationHelpers.ValidatePromotedRefsInputOrThrow(request.Lifecycle, request.PromotedFromRefs);
@@ -186,7 +188,8 @@ internal sealed class MemoryOwnerItemService
                 ActorPrincipalId: actor.Principal.PrincipalId,
                 ReviewerPrincipalId: actor.Principal.PrincipalId,
                 ServerProvenance: actor.ServerProvenance,
-                ClientOrigin: null);
+                ClientOrigin: null,
+                DisplayTitle: cleanDisplayTitle);
 
             MemoryTimelineEngine.ProjectAndValidateNoOverlapOrThrow(new[] { rev }, memoryId.Value);
 
@@ -218,7 +221,7 @@ internal sealed class MemoryOwnerItemService
 
             return new OwnerMemoryItemResponse(
                 memoryId.Value, spaceId.Value, 1, RevisionChangeKind.Initial, VerificationState.OwnerConfirmed,
-                null, null, null, nowUtc, createdLinks, targetFolderId);
+                null, null, null, nowUtc, createdLinks, targetFolderId, cleanDisplayTitle);
         }, ct).ConfigureAwait(false);
     }
 
@@ -341,6 +344,17 @@ internal sealed class MemoryOwnerItemService
                 vt = FuzzyTimeResolver.ResolveEndBound(request.ValidTo, tz);
             }
 
+            if (request.ChangeKind != RevisionChangeKind.WordingFix)
+            {
+                MemoryWriteValidationHelpers.ValidateTemporalBoundsOrThrow(item.Lifecycle, vf, vt, expiresAtUtc: null);
+            }
+
+            var resolvedDisplayTitle = MemoryWriteValidationHelpers.ResolveUpdatedDisplayTitleOrThrow(
+                targetRev.DisplayTitle,
+                request.HasDisplayTitle,
+                request.DisplayTitle,
+                request.ClearDisplayTitle);
+
             var nextRevNo = latestRev.Revision + 1;
             var newRev = new MemoryRevisionRecord(
                 MemoryId: memoryId.Value,
@@ -368,7 +382,8 @@ internal sealed class MemoryOwnerItemService
                 ActorPrincipalId: actor.Principal.PrincipalId,
                 ReviewerPrincipalId: actor.Principal.PrincipalId,
                 ServerProvenance: actor.ServerProvenance,
-                ClientOrigin: null);
+                ClientOrigin: null,
+                DisplayTitle: resolvedDisplayTitle);
 
             var candidateChain = revisions.Append(newRev).ToArray();
             MemoryTimelineEngine.ProjectAndValidateNoOverlapOrThrow(candidateChain, memoryId.Value);
@@ -392,7 +407,7 @@ internal sealed class MemoryOwnerItemService
 
             return new OwnerMemoryItemResponse(
                 memoryId.Value, item.SpaceId, nextRevNo, request.ChangeKind, VerificationState.OwnerConfirmed,
-                supersedes, invalidates, replacesWording, nowUtc, Array.Empty<CreatedSourceLinkDto>(), item.FolderId);
+                supersedes, invalidates, replacesWording, nowUtc, Array.Empty<CreatedSourceLinkDto>(), item.FolderId, resolvedDisplayTitle);
         }, ct).ConfigureAwait(false);
     }
 }

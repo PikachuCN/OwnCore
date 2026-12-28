@@ -81,6 +81,8 @@ export interface SpaceGrantResolution {
 export interface ProposalReviewDraft {
   readonly proposalId: string;
   readonly changeKind: RevisionChangeKind;
+  readonly initialDisplayTitle: string | null;
+  readonly editedDisplayTitle: string;
   readonly editedStatement: string;
   readonly editedDetails: string;
   readonly validFromPrecision: TimePrecision;
@@ -104,11 +106,15 @@ export interface MemoryItemEditDraft {
   readonly memoryId: string;
   readonly baseRevision: number;
   readonly changeKind: 'wording_fix' | 'fact_change' | 'correction';
+  readonly initialDisplayTitle: string | null;
+  readonly displayTitle: string;
   readonly statement: string;
   readonly details: string;
   readonly reason: string;
   readonly validFromPrecision: TimePrecision;
   readonly validFromRaw: string;
+  readonly validToPrecision: TimePrecision | '';
+  readonly validToRaw: string;
 }
 
 export interface MemorySensitiveDetailCache {
@@ -188,9 +194,12 @@ export function createProposalReviewDraft(
   fullReview: ProposalFullReviewResponse | null,
 ): ProposalReviewDraft {
   if (fullReview && fullReview.proposalId === proposal.proposalId) {
+    const title = fullReview.effectiveDisplayTitle ?? null;
     return {
       proposalId: proposal.proposalId,
       changeKind: fullReview.effectiveChangeKind,
+      initialDisplayTitle: title,
+      editedDisplayTitle: title ?? '',
       editedStatement: fullReview.effectiveStatement,
       editedDetails: fullReview.effectiveDetails ?? '',
       validFromPrecision: fullReview.effectiveValidFrom.precision,
@@ -201,9 +210,12 @@ export function createProposalReviewDraft(
     };
   }
 
+  const title = proposal.displayTitle ?? null;
   return {
     proposalId: proposal.proposalId,
     changeKind: proposal.defaultChangeKind,
+    initialDisplayTitle: title,
+    editedDisplayTitle: title ?? '',
     editedStatement: proposal.statement,
     editedDetails: proposal.details ?? '',
     validFromPrecision: proposal.proposedValidFrom.precision,
@@ -232,6 +244,12 @@ export function isReviewDraftDirtyAgainstPreview(
   }
 
   if (draft.changeKind !== fullReview.effectiveChangeKind) {
+    return true;
+  }
+  if (
+    normalizeOptionalTrim(draft.editedDisplayTitle) !==
+    (fullReview.effectiveDisplayTitle?.trim() || null)
+  ) {
     return true;
   }
   if (draft.editedStatement.trim() !== fullReview.effectiveStatement.trim()) {
@@ -296,18 +314,77 @@ export function preserveProposalDraftOnConflict(
   };
 }
 
-export function createItemEditDraft(item: MemoryRecallItemDto): MemoryItemEditDraft {
+export function createItemEditDraft(
+  item: Pick<MemoryRecallItemDto, 'memoryId' | 'revision' | 'statement' | 'displayTitle' | 'validTo'>,
+  initialDetails: string | null = null,
+): MemoryItemEditDraft {
+  const initTitle = item.displayTitle?.trim() ? item.displayTitle.trim() : null;
   return {
     memoryId: item.memoryId,
     baseRevision: item.revision,
     changeKind: 'fact_change',
+    initialDisplayTitle: initTitle,
+    displayTitle: initTitle ?? '',
     statement: item.statement,
-    details: '',
+    details: initialDetails ?? '',
     reason: '',
     // 事实变化留空字面值时发送 validFrom: null（服务端自动按本次保存时刻起生效，避免回填旧日期引发时间轴重叠冲突）
     validFromPrecision: 'exact_utc',
     validFromRaw: '',
+    validToPrecision: item.validTo && item.validTo.precision !== 'unknown' ? item.validTo.precision : '',
+    validToRaw: item.validTo && item.validTo.precision !== 'unknown' ? (item.validTo.raw ?? '') : '',
   };
+}
+
+export const MEMORY_DISPLAY_TITLE_MAX_CHARS = 80;
+
+export type DisplayTitleValidationResult =
+  | { readonly valid: true; readonly normalized: string | null }
+  | { readonly valid: false; readonly reason: 'control_chars' | 'too_long'; readonly length: number };
+
+export function validateOptionalDisplayTitleInput(raw: string): DisplayTitleValidationResult {
+  if (raw.trim().length === 0) {
+    return { valid: true, normalized: null };
+  }
+  if (/[\u0000-\u001F\u007F]/.test(raw)) {
+    return { valid: false, reason: 'control_chars', length: Array.from(raw.trim()).length };
+  }
+  const trimmed = raw.trim();
+  const len = Array.from(trimmed).length;
+  if (len > MEMORY_DISPLAY_TITLE_MAX_CHARS) {
+    return { valid: false, reason: 'too_long', length: len };
+  }
+  return { valid: true, normalized: trimmed };
+}
+
+export function buildDisplayTitleUpdatePatch(
+  initialDisplayTitle: string | null,
+  nextInputValue: string,
+): { readonly displayTitle?: string | null; readonly clearDisplayTitle?: boolean } {
+  const prev = initialDisplayTitle?.trim() || null;
+  const next = nextInputValue.trim() || null;
+  if (prev === next) {
+    return {};
+  }
+  if (next === null) {
+    return { displayTitle: null, clearDisplayTitle: true };
+  }
+  return { displayTitle: next };
+}
+
+export function buildProposalTitleUpdatePatch(
+  initialDisplayTitle: string | null,
+  nextInputValue: string,
+): { readonly editedDisplayTitle?: string | null; readonly clearDisplayTitle?: boolean } {
+  const prev = initialDisplayTitle?.trim() || null;
+  const next = nextInputValue.trim() || null;
+  if (prev === next) {
+    return {};
+  }
+  if (next === null) {
+    return { editedDisplayTitle: null, clearDisplayTitle: true };
+  }
+  return { editedDisplayTitle: next };
 }
 
 /**
@@ -837,6 +914,7 @@ export function resolveSourcePresentation(source: MemorySourceViewDto): SourcePr
 
 export interface MemoryConcisePresentation {
   readonly displayTitle: string;
+  readonly hasExplicitTitle: boolean;
   readonly isShortSingleSentence: boolean;
   readonly remainderPreview: string | null;
   readonly hasProminentRiskOrConflict: boolean;
@@ -846,16 +924,16 @@ export interface MemoryConcisePresentation {
 }
 
 /**
- * MEM-08 简洁详情与列表标题纯推导（零 AI 伪造摘要）：
- * - 现有持久模型无独立标题字段时，取陈述首句（按换行或中文/英文句末标点切分）作为可读展示名；
- * - 短单句记忆标记 isShortSingleSentence = true，详情首屏直接展示「记住了什么」正文一次，避免标题与正文生硬重复；
- * - 长记忆或多句记忆提取首句作标题，正文原样完整展示；
- * - 历史版本、可见性模拟及内部技术标识默认全部折叠，但未经核实、冲突、计划变更或历史撤回等必要风险保持首屏可见。
+ * MEM-08 / MEM-16 / ADR-011 列表与详情标题纯推导（零 AI 伪造摘要）：
+ * - 若记忆具备已保存的独立标题 displayTitle，则直接作为主标题展示且保留完整正文，绝不混淆或覆盖；
+ * - 若 displayTitle 为空，则仅在展示层确定性取陈述首句作展示名（绝不写库编造假标题），短单句记忆避免标题与正文生硬重复；
+ * - 历史版本、可见性模拟及内部技术标识默认折叠，但未经核实、冲突、计划变更或历史撤回等必要风险保持首屏可见。
  */
 export function deriveMemoryConcisePresentation(
   item: Pick<
     MemoryRecallItemDto,
     | 'statement'
+    | 'displayTitle'
     | 'verificationState'
     | 'hasConfirmedFactConflict'
     | 'hasPendingCompetingProposal'
@@ -865,7 +943,33 @@ export function deriveMemoryConcisePresentation(
     | 'isApproximateBound'
   >,
 ): MemoryConcisePresentation {
+  const explicitTitle = item.displayTitle?.trim() || '';
+  const hasExplicitTitle = explicitTitle.length > 0;
   const raw = (item.statement ?? '').trim();
+
+  const hasProminentRiskOrConflict = Boolean(
+    item.verificationState !== 'owner_confirmed' ||
+      item.hasConfirmedFactConflict ||
+      item.hasPendingCompetingProposal ||
+      item.hasScheduledUpdate ||
+      item.postHocAudit !== null ||
+      item.validityCertainty === 'unknown_start_prior_to_record' ||
+      item.isApproximateBound,
+  );
+
+  if (hasExplicitTitle) {
+    return {
+      displayTitle: explicitTitle,
+      hasExplicitTitle: true,
+      isShortSingleSentence: false,
+      remainderPreview: raw.length > 0 ? raw : null,
+      hasProminentRiskOrConflict,
+      defaultFoldHistory: true,
+      defaultFoldSimulation: true,
+      defaultFoldTechnicalIds: true,
+    };
+  }
+
   const firstLine = (raw.split(/\r?\n/)[0] ?? '').trim();
   const sentenceMatch = firstLine.match(/^(.+?[。！？!?；;])(?:\s*|$)(.*)$/);
 
@@ -897,18 +1001,9 @@ export function deriveMemoryConcisePresentation(
     ? raw.slice(firstLine.length).trim()
     : afterFirst;
 
-  const hasProminentRiskOrConflict = Boolean(
-    item.verificationState !== 'owner_confirmed' ||
-      item.hasConfirmedFactConflict ||
-      item.hasPendingCompetingProposal ||
-      item.hasScheduledUpdate ||
-      item.postHocAudit !== null ||
-      item.validityCertainty === 'unknown_start_prior_to_record' ||
-      item.isApproximateBound,
-  );
-
   return {
     displayTitle,
+    hasExplicitTitle: false,
     isShortSingleSentence,
     remainderPreview: !isShortSingleSentence && remainderRaw.length > 0 ? remainderRaw : null,
     hasProminentRiskOrConflict,
@@ -1401,6 +1496,7 @@ export function describeMemorySpaceAudienceNotice(
  */
 export interface ManualEntryPlacementSession {
   readonly initialized: boolean;
+  readonly initialSpaceId: string;
   readonly spaceId: string;
   readonly folderId: string;
   readonly userModifiedPlacement: boolean;
@@ -1410,6 +1506,7 @@ export interface ManualEntryPlacementSession {
 
 const CLOSED_MANUAL_ENTRY_PLACEMENT_SESSION: ManualEntryPlacementSession = Object.freeze({
   initialized: false,
+  initialSpaceId: '',
   spaceId: '',
   folderId: '',
   userModifiedPlacement: false,
@@ -1467,6 +1564,7 @@ export function syncManualEntryPlacementSession(
 
     return {
       initialized: true,
+      initialSpaceId: initSpaceId,
       spaceId: initSpaceId,
       folderId: initFolderId,
       userModifiedPlacement: false,
@@ -1522,6 +1620,7 @@ export function selectManualEntrySpace(
 
   return {
     initialized: true,
+    initialSpaceId: session.initialSpaceId || cleanSpaceId,
     spaceId: cleanSpaceId,
     folderId: spaceChanged ? '' : session.folderId,
     userModifiedPlacement: true,
@@ -1546,12 +1645,114 @@ export function selectManualEntryFolder(
   return {
     ...session,
     initialized: true,
+    initialSpaceId: session.initialSpaceId || session.spaceId,
     folderId: cleanFolderId,
     userModifiedPlacement: true,
     lastKnownFolderPathLabel: cleanFolderId
       ? (folderOpt?.pathLabel ?? session.lastKnownFolderPathLabel)
       : null,
   };
+}
+
+/**
+ * MEM-16 空间可见受众宽窄分级与扩大提醒判定：
+ * 0 = owner_private（仅主人）；1 = agent_private（单助理）；2 = shared/explicit_grants（显式共享）；3 = shared/all_enabled_members（全员公共）。
+ */
+export function getMemorySpaceAudienceRank(
+  space: Pick<MemorySpaceViewDto, 'spaceKind' | 'sharedAudienceMode'> | null | undefined,
+): number {
+  if (!space) {
+    return 0;
+  }
+  if (space.spaceKind === 'owner_private') {
+    return 0;
+  }
+  if (space.spaceKind === 'agent_private') {
+    return 1;
+  }
+  if (space.sharedAudienceMode === 'all_enabled_members') {
+    return 3;
+  }
+  return 2;
+}
+
+export interface ManualEntryAudienceWideningEvaluation {
+  readonly isWidening: boolean;
+  readonly fromRank: number;
+  readonly toRank: number;
+  readonly fromSpace: MemorySpaceViewDto | null;
+  readonly toSpace: MemorySpaceViewDto | null;
+}
+
+export function evaluateManualEntryAudienceWidening(
+  session: ManualEntryPlacementSession,
+  spaces: readonly MemorySpaceViewDto[],
+): ManualEntryAudienceWideningEvaluation {
+  if (!session.initialized || !session.initialSpaceId || !session.spaceId) {
+    return { isWidening: false, fromRank: 0, toRank: 0, fromSpace: null, toSpace: null };
+  }
+  if (session.initialSpaceId === session.spaceId) {
+    return { isWidening: false, fromRank: 0, toRank: 0, fromSpace: null, toSpace: null };
+  }
+  const fromSpace = spaces.find((s) => s.spaceId === session.initialSpaceId) ?? null;
+  const toSpace = spaces.find((s) => s.spaceId === session.spaceId) ?? null;
+  if (!fromSpace || !toSpace) {
+    return { isWidening: false, fromRank: 0, toRank: 0, fromSpace, toSpace };
+  }
+  const fromRank = getMemorySpaceAudienceRank(fromSpace);
+  const toRank = getMemorySpaceAudienceRank(toSpace);
+  return {
+    isWidening: toRank > fromRank,
+    fromRank,
+    toRank,
+    fromSpace,
+    toSpace,
+  };
+}
+
+export function formatLocalDateTimeWithZone(
+  iso: string | null | undefined,
+  locale: LocaleCode,
+  timeZone?: string,
+): { readonly localText: string; readonly utcText: string; readonly resolvedTimeZone: string } {
+  const resolvedTz =
+    timeZone?.trim() ||
+    (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC') ||
+    'UTC';
+  if (!iso) {
+    return { localText: '-', utcText: '-', resolvedTimeZone: resolvedTz };
+  }
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) {
+    return { localText: iso, utcText: iso, resolvedTimeZone: resolvedTz };
+  }
+  const utcText = dt.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+  try {
+    const localText = new Intl.DateTimeFormat(locale, {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: resolvedTz,
+    }).format(dt);
+    return { localText, utcText, resolvedTimeZone: resolvedTz };
+  } catch {
+    return { localText: utcText, utcText, resolvedTimeZone: 'UTC' };
+  }
+}
+
+export function convertLocalDateTimeInputToExplicitUtc(localValue: string): string | null {
+  const trimmed = localValue.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  return parsed.toISOString();
 }
 
 export type ManualEntryTargetInvalidReason =

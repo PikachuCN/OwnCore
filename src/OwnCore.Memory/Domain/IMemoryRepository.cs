@@ -38,7 +38,7 @@ internal interface IMemoryWriteContext
     Task<IReadOnlyList<MemoryItemRecord>> ListItemsInSpacesAsync(IReadOnlyCollection<string>? spaceIds, bool includeNonActive, CancellationToken ct);
     Task InsertMemoryItemAsync(MemoryItemRecord item, CancellationToken ct);
     Task UpdateMemoryItemFolderAsync(string memoryId, string? folderId, CancellationToken ct);
-    Task UpdateMemoryItemLifecycleAsync(string memoryId, MemoryLifecycleStatus status, ShortTermInvalidationReason? invalidationReason, bool recallEnabled, CancellationToken ct);
+    Task UpdateMemoryItemLifecycleAsync(string memoryId, MemoryLifecycleStatus status, ShortTermInvalidationReason? invalidationReason, bool recallEnabled, DateTimeOffset? closedAtUtc, CancellationToken ct);
     Task PurgeMemoryItemDataAsync(string memoryId, DateTimeOffset minProtectionExpiresAtUtc, CancellationToken ct);
 
     Task<IReadOnlyList<MemoryRevisionRecord>> ListRevisionsForMemoryAsync(string memoryId, CancellationToken ct);
@@ -70,7 +70,7 @@ internal interface IMemoryWriteContext
 
     Task<WorkingGroupClosureRecord?> GetWorkingGroupClosureAsync(string spaceId, string ownerPrincipalId, string workingGroupKey, CancellationToken ct);
     Task InsertWorkingGroupClosureAsync(WorkingGroupClosureRecord closure, CancellationToken ct);
-    Task<int> CloseActiveShortTermItemsInWorkingGroupAsync(string spaceId, string ownerPrincipalId, string workingGroupKey, ShortTermInvalidationReason reason, CancellationToken ct);
+    Task<int> CloseActiveShortTermItemsInWorkingGroupAsync(string spaceId, string ownerPrincipalId, string workingGroupKey, ShortTermInvalidationReason reason, DateTimeOffset closedAtUtc, CancellationToken ct);
 
     Task<bool> HasSuppressedClaimAsync(string spaceId, string normalizedClaimKey, CancellationToken ct);
     Task InsertSuppressedClaimAsync(SuppressedClaimRecord claim, CancellationToken ct);
@@ -118,6 +118,8 @@ internal interface IMemoryRepository
     Task<IReadOnlyDictionary<string, SourceRefRecord>> GetSourceRefsByIdsReadOnlyAsync(IReadOnlyCollection<string> sourceIds, CancellationToken ct = default);
     Task<IReadOnlyList<MemoryProposalRecord>> ListPendingProposalsInSpacesReadOnlyAsync(IReadOnlyCollection<string>? spaceIds, CancellationToken ct = default);
     Task<IReadOnlyList<MemoryRecallLogRecord>> QueryRecallLogsReadOnlyAsync(string? principalId, string? memoryId, string? correlationId, int limit, CancellationToken ct = default);
+    Task<WorkingGroupClosureRecord?> GetWorkingGroupClosureReadOnlyAsync(string spaceId, string ownerPrincipalId, string workingGroupKey, CancellationToken ct = default);
+    Task<IReadOnlyList<WorkingGroupSummaryRecord>> ListWorkingGroupsInSpaceReadOnlyAsync(string spaceId, string? ownerPrincipalFilter, DateTimeOffset nowUtc, CancellationToken ct = default);
     Task RebuildAllEffectiveTimelinesAsync(CancellationToken ct = default);
 
     long CurrentAuthoritativeContentEpoch { get; }

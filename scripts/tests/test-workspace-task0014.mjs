@@ -657,9 +657,9 @@ if (!browserBin) {
             'prod overview loaded',
           );
           const hasSampleBadgeOnProd = await prodBrowser.evaluate(
-            `(() => Boolean(document.querySelector('[data-testid="shell-sample-data-badge"]') || document.querySelector('[data-testid="synthetic-demo-instance-banner"]')))()`,
+            `(() => Boolean(document.querySelector('[data-testid="shell-developer-mode-badge"]') || document.querySelector('[data-testid="shell-sample-data-badge"]') || document.querySelector('[data-testid="synthetic-demo-instance-banner"]') || document.querySelector('[data-testid="open-explorer-prototype-btn"]') || document.querySelector('[data-testid="open-component-fixture-btn"]')))()`,
           );
-          assert.equal(hasSampleBadgeOnProd, false, '生产实例界面不得出现示例数据标识');
+          assert.equal(hasSampleBadgeOnProd, false, '生产实例界面不得出现开发者模式标签或原型测试按钮');
         } finally {
           await prodBrowser.close();
         }
@@ -991,10 +991,10 @@ if (!browserBin) {
       await browser.setInputValue('unlock-credential-input', ownerCred);
       await browser.clickTestId('unlock-submit-btn');
 
-      // 1) 首页直接展示同一份已预填真实样本（3 条待我确认 + 已建立空间列表 + 低干扰“示例数据”标识）
+      // 1) 首页直接展示同一份已预填真实样本（3 条待我确认 + 已建立空间列表 + WS-12 不可点击“开发者模式”小标签）
       await browser.waitFor(
-        `() => document.querySelector('[data-testid="home-pending-card"]')?.getAttribute('data-pending-count') === '3' && Boolean(document.querySelector('[data-testid="home-spaces-card"]')) && Boolean(document.querySelector('[data-testid="shell-sample-data-badge"]'))`,
-        'home page populated with real 3 pending proposals, sample spaces, and low-interference badge',
+        `() => document.querySelector('[data-testid="home-pending-card"]')?.getAttribute('data-pending-count') === '3' && Boolean(document.querySelector('[data-testid="home-spaces-card"]')) && document.querySelector('[data-testid="shell-developer-mode-badge"]')?.tagName === 'SPAN'`,
+        'home page populated with real 3 pending proposals, sample spaces, and non-clickable developer mode badge',
       );
       await browser.saveScreenshot('01-home-1920x1080.png');
 

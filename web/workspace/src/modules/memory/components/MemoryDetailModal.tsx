@@ -1,13 +1,18 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   FuzzyTimeValueDto,
   HostIdentityItemDto,
+  MemoryItemDetailResponse,
   MemoryRecallItemDto,
 } from '../../../shell/contracts';
 import { useI18n } from '../../../shell/i18n';
 import { TechnicalDetails } from '../../../shell/TechnicalDetails';
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
-import { deriveMemoryConcisePresentation } from '../memoryState';
+import { memoryApi } from '../memoryApi';
+import {
+  deriveMemoryConcisePresentation,
+  formatLocalDateTimeWithZone,
+} from '../memoryState';
 import { MemorySourceList } from './MemorySourceList';
 import { PrincipalPreviewSection } from './PrincipalPreviewSection';
 
@@ -31,19 +36,14 @@ interface MemoryDetailModalProps {
   readonly onOpenSpaceGrants: (spaceId: string) => void;
   readonly onRequestMoveItem?: (item: MemoryRecallItemDto) => void;
   readonly onVerifyItem: () => void;
-  readonly onTransitionToEdit: (item: MemoryRecallItemDto) => void;
+  readonly onCloseShortTermItem?: (memoryId: string) => Promise<void>;
+  readonly onCloseWorkingGroup?: (
+    spaceId: string,
+    ownerPrincipalId: string,
+    workingGroupKey: string,
+  ) => Promise<void>;
+  readonly onTransitionToEdit: (item: MemoryRecallItemDto, fullDetails?: string | null) => void;
   readonly onPreviewError: (detail: string) => void;
-}
-
-function formatUtc(iso: string | null | undefined): string {
-  if (!iso) {
-    return '-';
-  }
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) {
-    return iso;
-  }
-  return dt.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
 }
 
 function formatCompactDate(iso: string | null | undefined, locale: string): string {
@@ -62,20 +62,24 @@ function formatCompactDate(iso: string | null | undefined, locale: string): stri
 function formatFuzzyTime(
   ft: FuzzyTimeValueDto | null | undefined,
   translate: (key: string) => string,
+  locale: 'zh-CN' | 'en-US',
 ): string {
   if (!ft || ft.precision === 'unknown' || !ft.raw) {
     return translate('memory.precision.unknown');
+  }
+  if (ft.precision === 'exact_utc') {
+    const f = formatLocalDateTimeWithZone(ft.raw, locale);
+    return `${f.localText} (${f.utcText})`;
   }
   return `${ft.raw} · ${translate(`memory.precision.${ft.precision}`)}`;
 }
 
 /**
- * MEM-08 / TASK-0015 简洁记忆详情浮窗：
- * - 首屏突出「标题、记住了什么、可读来源」：
- *   - 缺独立标题字段时用陈述首句作展示名，短单句记忆避免在标题与正文重复堆叠，绝不生成虚假摘要；
- *   - 可见摘录明确标注「原文摘录」（无完整原件全文绝不冒充原文）；
- * - 需主人留意的冲突、未经核实、计划变更、有效期截止与历史撤回始终保持首屏可见；
- * - 版本号、历史与真实召回记录、按主体模拟可见性高级工具及内部技术标识默认折叠（按后端真实权限返回，绝不以折叠代替鉴权）。
+ * MEM-08 / MEM-16 记忆详情浮窗：
+ * - 首屏直接呈现当前生效结论、独立标题（未填绝不编造）、有效期/到期时间（本地展示+精确 UTC）、来源与核实状态；
+ * - 清晰区分手填 / 助理提议 / 自动采纳 / 主人核实，明示「补充说明仅作背景参考，不保证随标准召回返回」；
+ * - 原文摘录严格按真实授权呈现并说明未来音视频版本化引用方向；
+ * - 支持短期记忆手动结束 / 关闭所属工作组，以及严格受 ReadHistory 保护的完整修订历史回溯。
  */
 export function MemoryDetailModal({
   open,
@@ -97,29 +101,115 @@ export function MemoryDetailModal({
   onOpenSpaceGrants,
   onRequestMoveItem,
   onVerifyItem,
+  onCloseShortTermItem,
+  onCloseWorkingGroup,
   onTransitionToEdit,
   onPreviewError,
 }: MemoryDetailModalProps): React.JSX.Element | null {
   const { locale, t } = useI18n();
   const isZh = locale === 'zh-CN';
 
+  const [fullDetail, setFullDetail] = useState<MemoryItemDetailResponse | null>(null);
+  const [confirmCloseItem, setConfirmCloseItem] = useState(false);
+  const [confirmCloseWg, setConfirmCloseWg] = useState(false);
+  const detailReqGenRef = useRef(0);
+
+  // 拉取服务端完整详情（details、修订历史、关闭时间、工作组状态），严格代次防串写
+  useEffect(() => {
+    setConfirmCloseItem(false);
+    setConfirmCloseWg(false);
+    if (!open || !item) {
+      setFullDetail(null);
+      return;
+    }
+    const targetId = item.memoryId;
+    const gen = ++detailReqGenRef.current;
+    const controller = new AbortController();
+    memoryApi
+      .getItemDetail(targetId, controller.signal)
+      .then((res) => {
+        if (gen !== detailReqGenRef.current || res.memoryId !== targetId) {
+          return;
+        }
+        setFullDetail(res);
+      })
+      .catch(() => {
+        if (gen !== detailReqGenRef.current) {
+          return;
+        }
+        setFullDetail(null);
+      });
+
+    return () => controller.abort();
+  }, [open, item?.memoryId, item?.revision, revocationEpoch]);
+
+  const alignedDetail = fullDetail && item && fullDetail.memoryId === item.memoryId ? fullDetail : null;
+
+  const effectiveDisplayTitle = alignedDetail ? (alignedDetail.displayTitle ?? null) : (item?.displayTitle ?? null);
+  const effectiveStatement = alignedDetail ? alignedDetail.statement : (item?.statement ?? '');
+  const effectiveDetails = alignedDetail ? alignedDetail.details : null;
+  const effectiveSources = alignedDetail ? alignedDetail.sources : (item?.sources ?? []);
+  const effectiveExpiresAtUtc = alignedDetail ? alignedDetail.expiresAtUtc : (item?.expiresAtUtc ?? null);
+  const effectiveClosedAtUtc = alignedDetail?.closedAtUtc ?? null;
+  const effectiveIsEnded = Boolean(alignedDetail?.isExpiredAtNow);
+
   const presentation = useMemo(
-    () => (item ? deriveMemoryConcisePresentation(item) : null),
-    [item],
+    () =>
+      item
+        ? deriveMemoryConcisePresentation({
+            ...item,
+            displayTitle: effectiveDisplayTitle,
+            statement: effectiveStatement,
+          })
+        : null,
+    [item, effectiveDisplayTitle, effectiveStatement],
   );
 
   if (!open || !item || !presentation) {
     return null;
   }
 
-  const headerTitle = presentation.isShortSingleSentence
-    ? isZh
-      ? '记忆详情'
-      : 'Memory Details'
-    : presentation.displayTitle;
+  const headerTitle = presentation.hasExplicitTitle
+    ? presentation.displayTitle
+    : presentation.isShortSingleSentence
+      ? isZh
+        ? '记忆详情'
+        : 'Memory Details'
+      : presentation.displayTitle;
 
   const effectivePathLabel = directoryPathLabel || spaceLabel;
-  const hasExplicitExpiry = Boolean(item.validTo || item.expiresAtUtc);
+  const hasExplicitExpiry = Boolean(item.validTo || effectiveExpiresAtUtc || effectiveClosedAtUtc);
+  const expiresFmt = effectiveExpiresAtUtc
+    ? formatLocalDateTimeWithZone(effectiveExpiresAtUtc, locale)
+    : null;
+  const closedFmt = effectiveClosedAtUtc
+    ? formatLocalDateTimeWithZone(effectiveClosedAtUtc, locale)
+    : null;
+  const recordedFmt = formatLocalDateTimeWithZone(item.recordedAtUtc, locale);
+
+  const provenanceLabel =
+    item.originKind === 'owner_statement'
+      ? isZh
+        ? '主人手填'
+        : 'Owner Manual Entry'
+      : item.originKind === 'agent_inferred'
+        ? isZh
+          ? '助理提议'
+          : 'Assistant Proposal'
+        : t(`memory.origin.${item.originKind}`);
+
+  const canCloseActiveShortTerm =
+    canReview &&
+    item.lifecycle === 'short_term' &&
+    !effectiveIsEnded &&
+    Boolean(onCloseShortTermItem);
+
+  const canCloseActiveWorkingGroup =
+    canReview &&
+    Boolean(alignedDetail?.workingGroupKey) &&
+    Boolean(alignedDetail?.workingGroupOwnerPrincipalId) &&
+    !alignedDetail?.workingGroupClosed &&
+    Boolean(onCloseWorkingGroup);
 
   return (
     <WorkspaceModal
@@ -130,7 +220,7 @@ export function MemoryDetailModal({
       autoFocusPrimaryField={false}
       breadcrumb={`${t('memory.title')} / ${effectivePathLabel}`}
       title={headerTitle}
-      subtitle={`${t(`memory.kind.${item.memoryKind}`)} · ${t(`memory.lifecycle.${item.lifecycle}`)} · ${t(`memory.origin.${item.originKind}`)} · ${formatCompactDate(item.recordedAtUtc, locale)}`}
+      subtitle={`${t(`memory.kind.${item.memoryKind}`)} · ${t(`memory.lifecycle.${item.lifecycle}`)} · ${provenanceLabel} · ${formatCompactDate(item.recordedAtUtc, locale)}`}
       isDirty={false}
       isSaving={busyAction !== null}
       shouldRestoreFocusOnClose={shouldRestoreFocusOnClose}
@@ -151,7 +241,7 @@ export function MemoryDetailModal({
               {t('memory.current.manageSpaceBtn')}
             </button>
           )}
-          {canManageSpaces && canMoveItem && onRequestMoveItem && (
+          {canManageSpaces && canMoveItem && onRequestMoveItem && !effectiveIsEnded && (
             <button
               type="button"
               className="oc-btn"
@@ -162,7 +252,65 @@ export function MemoryDetailModal({
               {isZh ? '移动到其他目录' : 'Move to Folder'}
             </button>
           )}
-          {canReview && item.verificationState === 'auto_accepted' && (
+          {canCloseActiveShortTerm && onCloseShortTermItem && (
+            confirmCloseItem ? (
+              <button
+                type="button"
+                className="oc-btn oc-btn-danger"
+                data-testid="detail-close-short-term-confirm-btn"
+                disabled={busyAction !== null}
+                onClick={() => {
+                  setConfirmCloseItem(false);
+                  void onCloseShortTermItem(item.memoryId);
+                }}
+              >
+                {isZh ? '确认手动结束' : 'Confirm Close'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="oc-btn"
+                data-testid="detail-close-short-term-btn"
+                disabled={busyAction !== null}
+                onClick={() => setConfirmCloseItem(true)}
+              >
+                {isZh ? '手动结束该短期记忆' : 'Close Short-Term'}
+              </button>
+            )
+          )}
+          {canCloseActiveWorkingGroup && onCloseWorkingGroup && alignedDetail && (
+            confirmCloseWg ? (
+              <button
+                type="button"
+                className="oc-btn oc-btn-danger"
+                data-testid="detail-close-wg-confirm-btn"
+                disabled={busyAction !== null}
+                onClick={() => {
+                  setConfirmCloseWg(false);
+                  void onCloseWorkingGroup(
+                    alignedDetail.spaceId,
+                    alignedDetail.workingGroupOwnerPrincipalId!,
+                    alignedDetail.workingGroupKey!,
+                  );
+                }}
+              >
+                {isZh
+                  ? `确认关闭工作组「${alignedDetail.workingGroupKey}」`
+                  : `Confirm Close Group "${alignedDetail.workingGroupKey}"`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="oc-btn"
+                data-testid="detail-close-wg-btn"
+                disabled={busyAction !== null}
+                onClick={() => setConfirmCloseWg(true)}
+              >
+                {isZh ? '关闭所属工作组' : 'Close Working Group'}
+              </button>
+            )
+          )}
+          {canReview && item.verificationState === 'auto_accepted' && !effectiveIsEnded && (
             <button
               type="button"
               className="oc-btn oc-btn-primary"
@@ -173,13 +321,18 @@ export function MemoryDetailModal({
               {t('memory.current.verifyBtn')}
             </button>
           )}
-          {canReview && (
+          {canReview && !effectiveIsEnded && (
             <button
               type="button"
               className="oc-btn oc-btn-primary"
               data-testid="toggle-edit-revision-btn"
               disabled={inlineSaving || busyAction !== null}
-              onClick={() => onTransitionToEdit(item)}
+              onClick={() =>
+                onTransitionToEdit(
+                  { ...item, displayTitle: effectiveDisplayTitle },
+                  effectiveDetails,
+                )
+              }
             >
               {t('memory.current.editToggleBtn')}
             </button>
@@ -196,7 +349,7 @@ export function MemoryDetailModal({
       )}
     >
       <div className="flex flex-col gap-4">
-        {/* 首屏核心卡片：记住了什么 + 冲突/风险保持可见 + 可读来源 */}
+        {/* 首屏核心卡片：独立标题（如有）、生效结论、来源与核实状态、有效期与可读来源 */}
         <section
           className="oc-card"
           data-testid="memory-detail-card"
@@ -213,10 +366,25 @@ export function MemoryDetailModal({
               >
                 {effectivePathLabel}
               </span>
+              <span
+                data-testid="memory-detail-provenance-badge"
+                className="oc-pill oc-pill-neutral"
+              >
+                {provenanceLabel}
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {effectiveIsEnded && (
+                <span
+                  className="oc-pill oc-pill-danger"
+                  data-testid="memory-detail-ended-badge"
+                >
+                  {isZh ? '已过期或已结束（仅历史可见）' : 'Ended / Expired (History Only)'}
+                </span>
+              )}
               <span
+                data-testid="memory-detail-verification-badge"
                 className={
                   item.verificationState === 'owner_confirmed'
                     ? 'oc-pill oc-pill-success'
@@ -241,8 +409,18 @@ export function MemoryDetailModal({
             </div>
           </div>
 
-          {/* 必要风险、有效性边界与撤回提示：始终首屏可见，绝不折叠隐藏 */}
-          {(presentation.hasProminentRiskOrConflict || hasExplicitExpiry) && (
+          {effectiveDisplayTitle && (
+            <div
+              data-testid="memory-detail-explicit-title"
+              className="mt-2.5 flex items-center gap-2 text-sm font-semibold text-oc-ink-strong"
+            >
+              <span className="oc-pill oc-pill-info">{isZh ? '标题' : 'Title'}</span>
+              <span>{effectiveDisplayTitle}</span>
+            </div>
+          )}
+
+          {/* 必要风险、有效性边界、时区与撤回提示：始终首屏可见 */}
+          {(presentation.hasProminentRiskOrConflict || hasExplicitExpiry || effectiveIsEnded) && (
             <div
               data-testid="memory-detail-visible-risk-bar"
               className="mt-3 flex flex-col gap-1.5 rounded-oc-sm border border-oc-notice-warm-border bg-oc-notice-warm px-3.5 py-2.5 text-xs text-oc-notice-warm-ink"
@@ -262,22 +440,42 @@ export function MemoryDetailModal({
                 </div>
               )}
               {item.validTo && (
-                <div>
-                  {isZh ? '生效截止：' : 'Valid until: '}
-                  {formatFuzzyTime(item.validTo, t)}
+                <div data-testid="memory-detail-valid-to">
+                  {isZh ? '生效截止（不含边界瞬间）：' : 'Valid until (exclusive): '}
+                  {formatFuzzyTime(item.validTo, t, locale)}
                 </div>
               )}
-              {item.expiresAtUtc && (
-                <div>
+              {expiresFmt && (
+                <div
+                  data-testid="memory-detail-expires-at"
+                  title={`${expiresFmt.utcText} (${expiresFmt.resolvedTimeZone})`}
+                >
                   {isZh ? '短期记忆到期时间：' : 'Short-term expiry: '}
-                  {formatUtc(item.expiresAtUtc)}
+                  {expiresFmt.localText}{' '}
+                  <span className="opacity-80">
+                    ({expiresFmt.resolvedTimeZone} · {expiresFmt.utcText})
+                  </span>
+                </div>
+              )}
+              {closedFmt && (
+                <div data-testid="memory-detail-closed-at">
+                  {isZh ? '结束/关闭时间：' : 'Closed at: '}
+                  {closedFmt.localText}{' '}
+                  <span className="opacity-80">({closedFmt.utcText})</span>
+                </div>
+              )}
+              {alignedDetail?.workingGroupKey && (
+                <div data-testid="memory-detail-working-group">
+                  {isZh
+                    ? `关联工作组：${alignedDetail.workingGroupKey}（${alignedDetail.workingGroupClosed ? '已关闭' : '活跃中'}）`
+                    : `Working group: ${alignedDetail.workingGroupKey} (${alignedDetail.workingGroupClosed ? 'Closed' : 'Open'})`}
                 </div>
               )}
               {item.postHocAudit && (
                 <div data-testid="memory-detail-posthoc-audit">
                   {isZh
-                    ? `历史撤回提示：该版本在 ${formatUtc(item.postHocAudit.retractedAtUtc)} 已被后续版本 v${item.postHocAudit.laterRetractedByRevision} 撤回更正。`
-                    : `Retracted by v${item.postHocAudit.laterRetractedByRevision} at ${formatUtc(item.postHocAudit.retractedAtUtc)}.`}
+                    ? `历史撤回提示：该版本在 ${formatLocalDateTimeWithZone(item.postHocAudit.retractedAtUtc, locale).utcText} 已被后续版本 v${item.postHocAudit.laterRetractedByRevision} 撤回更正。`
+                    : `Retracted by v${item.postHocAudit.laterRetractedByRevision} at ${formatLocalDateTimeWithZone(item.postHocAudit.retractedAtUtc, locale).utcText}.`}
                 </div>
               )}
             </div>
@@ -287,31 +485,56 @@ export function MemoryDetailModal({
             className="oc-statement-box oc-mt-3 whitespace-pre-wrap break-words text-[15px] leading-relaxed"
             data-testid="memory-detail-statement"
           >
-            {item.statement}
+            {effectiveStatement}
           </div>
+
+          {/* 补充说明（明确标注为背景参考，不保证随标准召回返回） */}
+          {effectiveDetails && (
+            <div
+              data-testid="memory-detail-background-details"
+              className="mt-3 rounded-oc-sm border border-oc-border bg-oc-surface-warm/50 p-3 text-xs"
+            >
+              <div className="mb-1 flex flex-wrap items-center gap-2">
+                <strong className="text-oc-ink-strong">
+                  {isZh ? '补充说明' : 'Background Details'}
+                </strong>
+                <span className="oc-pill oc-pill-neutral">
+                  {isZh
+                    ? '仅作背景参考 · 不保证随标准召回返回'
+                    : 'Background context · Not guaranteed in standard recall'}
+                </span>
+              </div>
+              <p className="m-0 whitespace-pre-wrap break-words leading-relaxed text-oc-ink-secondary">
+                {effectiveDetails}
+              </p>
+            </div>
+          )}
 
           <div className="oc-divider" />
 
           {/* 首屏可读来源：仅有摘录标“原文摘录”，无全文绝不冒充原文 */}
           <div data-testid="memory-sources-section">
             <h4 className="oc-subsection-title">
-              {t('memory.detail.readableSources', { count: item.sources.length })}
+              {t('memory.detail.readableSources', { count: effectiveSources.length })}
             </h4>
             <MemorySourceList
-              sources={item.sources}
+              sources={effectiveSources}
               expandedSourceIds={expandedSourceIds}
               onToggleExcerpt={onToggleExcerpt}
               testIdPrefix="memory"
               defaultExpandVisibleExcerpts
               emptyMessage={t('memory.current.noSources')}
-              canSoftDelete={canReview}
+              canSoftDelete={canReview && !effectiveIsEnded}
               busy={busyAction !== null}
               onSoftDeleteSource={onSoftDeleteSource}
             />
+            <p className="mt-2 mb-0 text-[11px] text-oc-ink-muted">
+              {t('memory.sourceMediaFutureNote')}
+            </p>
           </div>
         </section>
 
-        {/* 按需展开 1（默认折叠）：历史、版本号与真实召回记录 */}
+        {/* 按需展开 1（默认折叠）：修订历史、版本号与真实召回记录 */}
         <details
           data-testid="memory-detail-history-fold"
           className="rounded-oc-lg border border-oc-border bg-oc-surface-warm/50 px-4 py-3"
@@ -320,7 +543,13 @@ export function MemoryDetailModal({
             data-testid="memory-detail-history-summary-toggle"
             className="cursor-pointer select-none text-xs font-semibold text-oc-ink-secondary hover:text-oc-ink-strong"
           >
-            {t('memory.detail.foldHistorySummary')}（v{item.revision}）
+            {t('memory.detail.foldHistorySummary')}（v{item.revision}
+            {alignedDetail?.revisions.length
+              ? isZh
+                ? ` · 共 ${alignedDetail.revisions.length} 个版本`
+                : ` · ${alignedDetail.revisions.length} revisions`
+              : ''}
+            ）
           </summary>
 
           <div className="mt-3 flex flex-col gap-3">
@@ -331,7 +560,7 @@ export function MemoryDetailModal({
               </div>
               <div className="oc-kv-item">
                 <div className="oc-status-label">{t('memory.current.metaOrigin')}</div>
-                <div>{t(`memory.origin.${item.originKind}`)}</div>
+                <div>{provenanceLabel}</div>
               </div>
               <div className="oc-kv-item">
                 <div className="oc-status-label">{t('memory.current.metaDerivation')}</div>
@@ -339,27 +568,92 @@ export function MemoryDetailModal({
               </div>
               <div className="oc-kv-item">
                 <div className="oc-status-label">{t('memory.current.metaValidFrom')}</div>
-                <div>{formatFuzzyTime(item.validFrom, t)}</div>
+                <div>{formatFuzzyTime(item.validFrom, t, locale)}</div>
               </div>
               {item.validTo && (
                 <div className="oc-kv-item">
                   <div className="oc-status-label">{isZh ? '生效截止' : 'Valid Until'}</div>
-                  <div>{formatFuzzyTime(item.validTo, t)}</div>
+                  <div>{formatFuzzyTime(item.validTo, t, locale)}</div>
                 </div>
               )}
               <div className="oc-kv-item">
                 <div className="oc-status-label">{t('memory.current.metaRecorded')}</div>
-                <div>{formatUtc(item.recordedAtUtc)}</div>
+                <div title={recordedFmt.utcText}>
+                  {recordedFmt.localText} ({recordedFmt.utcText})
+                </div>
               </div>
             </div>
 
             <div data-testid="memory-history-summary" className="text-xs text-oc-ink-secondary">
               <p className="m-0 leading-relaxed">
                 {isZh
-                  ? `当前生效版本为 v${item.revision}（记录于 ${formatUtc(item.recordedAtUtc)}）。`
-                  : `Active revision v${item.revision} (recorded ${formatUtc(item.recordedAtUtc)}).`}
+                  ? `当前生效版本为 v${item.revision}（记录于 ${recordedFmt.localText} / ${recordedFmt.utcText}；实例日历时区：${alignedDetail?.calendarTimezone ?? 'UTC'}）。`
+                  : `Active revision v${item.revision} (recorded ${recordedFmt.utcText}; calendar timezone: ${alignedDetail?.calendarTimezone ?? 'UTC'}).`}
               </p>
             </div>
+
+            {alignedDetail?.canReadHistory && alignedDetail.revisions.length > 0 && (
+              <div
+                data-testid="memory-detail-revision-list"
+                className="flex flex-col gap-2 rounded-oc-sm border border-oc-border bg-oc-surface p-3"
+              >
+                <div className="text-xs font-semibold text-oc-ink-strong">
+                  {isZh ? '不可变修订历史链' : 'Immutable Revision History'}
+                </div>
+                {alignedDetail.revisions.map((rev) => {
+                  const revTime = formatLocalDateTimeWithZone(rev.recordedAtUtc, locale);
+                  return (
+                    <div
+                      key={rev.revision}
+                      data-testid={`memory-revision-row-v${rev.revision}`}
+                      className="rounded-oc-xs border border-oc-border/70 bg-oc-surface-warm/40 p-2.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <strong>v{rev.revision}</strong>
+                          <span className="oc-pill oc-pill-neutral">
+                            {t(`memory.changeKind.${rev.changeKind}`)}
+                          </span>
+                          {rev.isCurrentEffective && (
+                            <span className="oc-pill oc-pill-success">
+                              {isZh ? '当前生效' : 'Current'}
+                            </span>
+                          )}
+                          {rev.isRetracted && (
+                            <span className="oc-pill oc-pill-danger">
+                              {isZh ? '已撤回' : 'Retracted'}
+                            </span>
+                          )}
+                          {rev.isWordingReplaced && (
+                            <span className="oc-pill oc-pill-neutral">
+                              {isZh ? '措辞已更新' : 'Wording Updated'}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-oc-ink-muted" title={revTime.utcText}>
+                          {revTime.localText}
+                        </span>
+                      </div>
+                      {rev.displayTitle && (
+                        <div className="mt-1 font-medium text-oc-ink-strong">
+                          {isZh ? `标题：${rev.displayTitle}` : `Title: ${rev.displayTitle}`}
+                        </div>
+                      )}
+                      {rev.statement && (
+                        <div className="mt-1 whitespace-pre-wrap break-words text-oc-ink-secondary">
+                          {rev.statement}
+                        </div>
+                      )}
+                      {rev.reason && (
+                        <div className="mt-1 text-[11px] text-oc-ink-muted">
+                          {isZh ? `变更说明：${rev.reason}` : `Reason: ${rev.reason}`}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {canReview && (
               <PrincipalPreviewSection

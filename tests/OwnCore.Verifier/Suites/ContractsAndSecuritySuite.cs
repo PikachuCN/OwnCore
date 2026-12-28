@@ -211,6 +211,31 @@ public static class ContractsAndSecuritySuite
             && MemoryFolderId.TryParse(canonicalV2.FolderId, out _),
             "合成样例：Canonical JSON v2 携带合法 folderId (fld_<32hex>) 且兼容严格反序列化");
 
+        // 6c. MEM-16 / ADR-011 独立可选标题与短期关闭时间戳契约样例校验
+        var canonicalV3 = Deserialize<CanonicalMemoryItemDto>(contractsDir, "memory-item-canonical.v3.json", jsonOpts);
+        ctx.AssertTrue(
+            canonicalV3.SchemaVersion == 3
+            && MemoryId.TryParse(canonicalV3.MemoryId, out _)
+            && canonicalV3.ClosedAtUtc.HasValue
+            && canonicalV3.Revisions.Count == 1
+            && canonicalV3.Revisions[0].DisplayTitle == "本周例会临时改周四",
+            "合成样例：Canonical JSON v3 携带修订级 displayTitle 与短期 closedAtUtc 且兼容严格反序列化");
+
+        var approveTitleTriStateOmit = JsonSerializer.Deserialize<ApproveMemoryProposalRequest>(
+            """{"reviewTicketId":"revt_019c0000000070008000000000000703","changeKind":"wording_fix","derivationMode":"owner_standalone_conclusion"}""",
+            jsonOpts);
+        var approveTitleTriStateClear = JsonSerializer.Deserialize<ApproveMemoryProposalRequest>(
+            """{"reviewTicketId":"revt_019c0000000070008000000000000704","changeKind":"wording_fix","derivationMode":"owner_standalone_conclusion","editedDisplayTitle":null}""",
+            jsonOpts);
+        var approveTitleTriStateFlag = JsonSerializer.Deserialize<ApproveMemoryProposalRequest>(
+            """{"reviewTicketId":"revt_019c0000000070008000000000000705","changeKind":"wording_fix","derivationMode":"owner_standalone_conclusion","clearDisplayTitle":true}""",
+            jsonOpts);
+        ctx.AssertTrue(
+            approveTitleTriStateOmit is { HasEditedDisplayTitle: false, ClearDisplayTitle: false }
+            && approveTitleTriStateClear is { HasEditedDisplayTitle: true, EditedDisplayTitle: null, ClearDisplayTitle: false }
+            && approveTitleTriStateFlag is { HasEditedDisplayTitle: false, ClearDisplayTitle: true },
+            "MEM-16 契约三态：ApproveMemoryProposalRequest 严格区分省略标题、显式 null 清空与 clearDisplayTitle=true");
+
         // 7. R7-01 与 C1.5 审批正反用例、合法可省略字段与严格 snake_case 反序列化守卫
         // 7a. 审批两种合法派生方式 + wording_fix + 缺省 excerptShareMode 仅允许保守回落 owner_only
         var approveSourceBound = JsonSerializer.Deserialize<ApproveMemoryProposalRequest>(

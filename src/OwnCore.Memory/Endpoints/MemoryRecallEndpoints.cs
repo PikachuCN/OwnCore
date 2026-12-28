@@ -127,6 +127,34 @@ internal static class MemoryRecallEndpoints
             }
         });
 
+        endpoints.MapPost("/api/memory/history/query", async (
+            HttpContext httpContext,
+            MemoryItemDetailService detailService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            var (ok, req, _, parseErr) = await MemoryEndpointHelpers
+                .TryReadStrictJsonAsync<MemoryHistoryQueryRequest>(httpContext, httpContext.RequestAborted)
+                .ConfigureAwait(false);
+            if (!ok)
+            {
+                return parseErr!;
+            }
+
+            try
+            {
+                var history = await detailService.QueryHistoryAsync(actor, req!, httpContext.RequestAborted).ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(history);
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
         endpoints.MapGet("/api/memory/recall-logs", async (
             HttpContext httpContext,
             MemoryRecallAuditExportService auditExportService,

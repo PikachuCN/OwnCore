@@ -79,7 +79,8 @@ internal sealed class MemoryReviewTicketService
                         p.SubjectKind, p.SubjectKey, p.WorkingGroupKey, p.WorkingGroupOwnerPrincipalId,
                         p.FactKey, p.FactCardinality, p.Statement, p.Details, p.OriginKind, vfDto, vtDto,
                         p.SubmittedByPrincipalId, p.SubmittedAtUtc, p.RequiresExpandedReview, p.MandatoryExpandReasons,
-                        defCk, DerivationMode.OwnerStandaloneConclusion, ExcerptShareMode.OwnerOnly, CardReviewTicketId: null));
+                        defCk, DerivationMode.OwnerStandaloneConclusion, ExcerptShareMode.OwnerOnly, CardReviewTicketId: null,
+                        DisplayTitle: p.DisplayTitle));
                     continue;
                 }
 
@@ -95,7 +96,7 @@ internal sealed class MemoryReviewTicketService
                 {
                     var finalHash = MemoryReviewPolicy.ComputeFinalEffectiveHash(
                         snap.DefaultChangeKind, p.Statement, p.Details, vfDto, vtDto,
-                        snap.DefaultDerivationMode, snap.DefaultExcerptShareMode);
+                        snap.DefaultDerivationMode, snap.DefaultExcerptShareMode, p.DisplayTitle);
                     var ticket = new ReviewConfirmTicketRecord(
                         TicketId: ReviewTicketId.NewId().Value,
                         ProposalId: p.ProposalId,
@@ -116,7 +117,8 @@ internal sealed class MemoryReviewTicketService
                     p.SubjectKind, p.SubjectKey, p.WorkingGroupKey, p.WorkingGroupOwnerPrincipalId,
                     p.FactKey, p.FactCardinality, p.Statement, p.Details, p.OriginKind, vfDto, vtDto,
                     p.SubmittedByPrincipalId, p.SubmittedAtUtc, expanded.RequiresExpandedReview, expanded.MandatoryExpandReasons,
-                    snap.DefaultChangeKind, snap.DefaultDerivationMode, snap.DefaultExcerptShareMode, cardTicketId));
+                    snap.DefaultChangeKind, snap.DefaultDerivationMode, snap.DefaultExcerptShareMode, cardTicketId,
+                    DisplayTitle: p.DisplayTitle));
             }
 
             return list;
@@ -164,7 +166,7 @@ internal sealed class MemoryReviewTicketService
 
             var finalHash = MemoryReviewPolicy.ComputeFinalEffectiveHash(
                 snap.DefaultChangeKind, proposal.Statement, proposal.Details, vfDto, vtDto,
-                snap.DefaultDerivationMode, snap.DefaultExcerptShareMode);
+                snap.DefaultDerivationMode, snap.DefaultExcerptShareMode, proposal.DisplayTitle);
 
             var ticket = new ReviewConfirmTicketRecord(
                 TicketId: ReviewTicketId.NewId().Value,
@@ -180,7 +182,7 @@ internal sealed class MemoryReviewTicketService
 
             return MemoryReviewSnapshotBuilder.BuildFullReviewResponse(
                 proposal, snap, ticket, expanded,
-                snap.DefaultChangeKind, proposal.Statement, proposal.Details, vfDto, vtDto,
+                snap.DefaultChangeKind, proposal.DisplayTitle, proposal.Statement, proposal.Details, vfDto, vtDto,
                 snap.DefaultDerivationMode, snap.DefaultExcerptShareMode);
         }, ct).ConfigureAwait(false);
     }
@@ -223,8 +225,9 @@ internal sealed class MemoryReviewTicketService
             MemoryReviewSnapshotBuilder.ValidateChangeKindAgainstTargetOrThrow(proposal, request.ChangeKind);
             var snap = await MemoryReviewSnapshotBuilder.BuildSnapshotAsync(tx, proposal, nowUtc, token).ConfigureAwait(false);
 
-            var (effStmt, effDet, effVf, effVt) = MemoryReviewSnapshotBuilder.ResolveEffectiveFieldsOrThrow(
-                proposal, request.EditedStatement, request.EditedDetails, request.ValidFrom, request.ValidTo);
+            var (effDisplayTitle, effStmt, effDet, effVf, effVt) = MemoryReviewSnapshotBuilder.ResolveEffectiveFieldsOrThrow(
+                proposal, request.HasEditedDisplayTitle, request.EditedDisplayTitle, request.ClearDisplayTitle,
+                request.EditedStatement, request.EditedDetails, request.ValidFrom, request.ValidTo);
 
             if (request.ChangeKind == RevisionChangeKind.WordingFix)
             {
@@ -232,7 +235,11 @@ internal sealed class MemoryReviewTicketService
             }
 
             var vfResolved = FuzzyTimeResolver.ResolveStartBound(effVf, tz);
-            _ = FuzzyTimeResolver.ResolveEndBound(effVt, tz);
+            var vtResolved = FuzzyTimeResolver.ResolveEndBound(effVt, tz);
+            if (request.ChangeKind != RevisionChangeKind.WordingFix)
+            {
+                MemoryWriteValidationHelpers.ValidateTemporalBoundsOrThrow(proposal.Lifecycle, vfResolved, vtResolved, proposal.ExpiresAtUtc);
+            }
 
             var expanded = MemoryReviewPolicy.EvaluateExpandedReview(
                 snap.Space, proposal, effStmt, effDet, effVf, effVt, vfResolved.BoundUtc,
@@ -240,7 +247,7 @@ internal sealed class MemoryReviewTicketService
                 snap.CompetingPendingIds.Count > 0, snap.OverridesPublicSingleSlot, nowUtc);
 
             var finalHash = MemoryReviewPolicy.ComputeFinalEffectiveHash(
-                request.ChangeKind, effStmt, effDet, effVf, effVt, request.DerivationMode, request.ExcerptShareMode);
+                request.ChangeKind, effStmt, effDet, effVf, effVt, request.DerivationMode, request.ExcerptShareMode, effDisplayTitle);
 
             var ticket = new ReviewConfirmTicketRecord(
                 TicketId: ReviewTicketId.NewId().Value,
@@ -256,7 +263,7 @@ internal sealed class MemoryReviewTicketService
 
             return MemoryReviewSnapshotBuilder.BuildFullReviewResponse(
                 proposal, snap, ticket, expanded,
-                request.ChangeKind, effStmt, effDet, effVf, effVt,
+                request.ChangeKind, effDisplayTitle, effStmt, effDet, effVf, effVt,
                 request.DerivationMode, request.ExcerptShareMode);
         }, ct).ConfigureAwait(false);
     }

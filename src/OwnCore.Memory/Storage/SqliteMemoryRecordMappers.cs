@@ -15,8 +15,11 @@ internal static class SqliteMemoryRecordMappers
     public const string SelectItemColumnsV1 =
         "SELECT memory_id, space_id, memory_kind, lifecycle, subject_kind, subject_key, working_group_key, working_group_owner_principal_id, fact_key, fact_cardinality, derivation_mode, recall_enabled, lifecycle_status, invalidation_reason, expires_at_utc, created_at_utc, created_by_principal_id";
 
-    public const string SelectItemColumns =
+    public const string SelectItemColumnsV2 =
         SelectItemColumnsV1 + ", folder_id";
+
+    public const string SelectItemColumns =
+        SelectItemColumnsV2 + ", closed_at_utc";
 
     public const string SelectFolderColumns =
         "SELECT folder_id, space_id, parent_folder_id, display_name, normalized_name, sort_order, revision, created_at_utc, updated_at_utc, created_by_principal_id";
@@ -24,8 +27,11 @@ internal static class SqliteMemoryRecordMappers
     public const string SelectFolderAuditLogColumns =
         "SELECT audit_id, correlation_id, occurred_at_utc, actor_principal_id, space_id, action_kind, target_id, from_folder_id, to_folder_id, target_revision";
 
-    public const string SelectRevisionColumns =
+    public const string SelectRevisionColumnsV2 =
         "SELECT memory_id, revision, base_revision, change_kind, supersedes_revision, invalidates_revision, cancels_revision, restored_from_revision, replaces_wording_of_revision, statement, details, reason, verification_state, origin_kind, tool_evidence_ref, valid_from_raw, valid_from_precision, valid_from_bound_utc, valid_to_raw, valid_to_precision, valid_to_bound_utc, recorded_at_utc, actor_principal_id, reviewer_principal_id, server_provenance_json, client_origin_json";
+
+    public const string SelectRevisionColumns =
+        SelectRevisionColumnsV2 + ", display_title";
 
     public const string SelectSourceRefColumns =
         "SELECT source_id, source_space_id, source_kind, locator_redacted_label, locator_uri, excerpt, captured_at_utc, status, created_by_principal_id";
@@ -33,8 +39,11 @@ internal static class SqliteMemoryRecordMappers
     public const string SelectSourceLinkColumns =
         "SELECT link_id, source_id, target_space_id, memory_id, revision, proposal_id, excerpt_share_mode, derivation_mode, share_approved_by_principal_id, share_approved_at_utc";
 
-    public const string SelectProposalColumns =
+    public const string SelectProposalColumnsV2 =
         "SELECT proposal_id, proposal_version, space_id, target_memory_id, base_revision, proposal_kind, status, risk_level, conflict_reason, conflict_group_key, memory_kind, lifecycle, subject_kind, subject_key, working_group_key, working_group_owner_principal_id, expires_at_utc, fact_key, fact_cardinality, statement, details, origin_kind, tool_evidence_ref, proposed_valid_from_raw, proposed_valid_from_precision, proposed_valid_to_raw, proposed_valid_to_precision, requires_expanded_review, mandatory_expand_reasons_json, submitted_by_principal_id, submitted_at_utc, reviewed_by_principal_id, reviewed_at_utc, review_note, resulting_memory_id, resulting_revision, server_provenance_json, client_origin_json";
+
+    public const string SelectProposalColumns =
+        SelectProposalColumnsV2 + ", display_title";
 
     public static (string? Sql, IReadOnlyList<SqlParam> Params) BuildListItemsQuery(
         IReadOnlyCollection<string>? spaceIds,
@@ -159,7 +168,8 @@ internal static class SqliteMemoryRecordMappers
         ExpiresAtUtc: r.IsDBNull(14) ? null : MemoryWireHelpers.ParseUtc(r.GetString(14)),
         CreatedAtUtc: MemoryWireHelpers.ParseUtc(r.GetString(15)),
         CreatedByPrincipalId: r.GetString(16),
-        FolderId: r.FieldCount > 17 && !r.IsDBNull(17) ? r.GetString(17) : null);
+        FolderId: r.FieldCount > 17 && !r.IsDBNull(17) ? r.GetString(17) : null,
+        ClosedAtUtc: r.FieldCount > 18 && !r.IsDBNull(18) ? MemoryWireHelpers.ParseUtc(r.GetString(18)) : null);
 
     public static MemoryFolderRecord MapFolder(IDataRecord r) => new(
         FolderId: r.GetString(0),
@@ -211,7 +221,8 @@ internal static class SqliteMemoryRecordMappers
         ActorPrincipalId: r.GetString(22),
         ReviewerPrincipalId: r.IsDBNull(23) ? null : r.GetString(23),
         ServerProvenance: JsonSerializer.Deserialize<ServerProvenance>(r.GetString(24), MemoryWireHelpers.StrictJsonOptions)!,
-        ClientOrigin: r.IsDBNull(25) ? null : JsonSerializer.Deserialize<ClientOriginDeclaration>(r.GetString(25), MemoryWireHelpers.StrictJsonOptions));
+        ClientOrigin: r.IsDBNull(25) ? null : JsonSerializer.Deserialize<ClientOriginDeclaration>(r.GetString(25), MemoryWireHelpers.StrictJsonOptions),
+        DisplayTitle: r.FieldCount > 26 && !r.IsDBNull(26) ? r.GetString(26) : null);
 
     public static SourceRefRecord MapSourceRef(IDataRecord r) => new(
         SourceId: r.GetString(0),
@@ -282,7 +293,8 @@ internal static class SqliteMemoryRecordMappers
         ResultingMemoryId: r.IsDBNull(34) ? null : r.GetString(34),
         ResultingRevision: r.IsDBNull(35) ? null : r.GetInt64(35),
         ServerProvenance: JsonSerializer.Deserialize<ServerProvenance>(r.GetString(36), MemoryWireHelpers.StrictJsonOptions)!,
-        ClientOrigin: r.IsDBNull(37) ? null : JsonSerializer.Deserialize<ClientOriginDeclaration>(r.GetString(37), MemoryWireHelpers.StrictJsonOptions));
+        ClientOrigin: r.IsDBNull(37) ? null : JsonSerializer.Deserialize<ClientOriginDeclaration>(r.GetString(37), MemoryWireHelpers.StrictJsonOptions),
+        DisplayTitle: r.FieldCount > 38 && !r.IsDBNull(38) ? r.GetString(38) : null);
 
     public static WorkingGroupClosureRecord MapClosure(IDataRecord r) => new(
         SpaceId: r.GetString(0),

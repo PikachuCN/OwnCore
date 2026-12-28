@@ -9,12 +9,13 @@ using OwnCore.Memory.Domain;
 namespace OwnCore.Memory.Storage;
 
 /// <summary>
-/// Canonical JSON v1/v2 导出文档 DTO、物理表结构版本交叉校验与导入前严格拓扑/同空间校验（排除瞬态审阅票据与幂等表）。
+/// Canonical JSON v1/v2/v3 导出文档 DTO、物理表结构版本交叉校验与导入前严格拓扑/同空间/标题校验（排除瞬态审阅票据与幂等表）。
 /// </summary>
 internal static class MemoryExportSchema
 {
     public const int LegacyV1ExportSchemaVersion = 1;
-    public const int CurrentExportSchemaVersion = 2;
+    public const int LegacyV2ExportSchemaVersion = 2;
+    public const int CurrentExportSchemaVersion = 3;
 
     private static readonly FrozenSet<string> ExpectedV1MemoryItemColumns = new[]
     {
@@ -39,6 +40,10 @@ internal static class MemoryExportSchema
 
     private static readonly FrozenSet<string> ExpectedV2MemoryItemColumns = ExpectedV1MemoryItemColumns
         .Append("folder_id")
+        .ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly FrozenSet<string> ExpectedV3MemoryItemColumns = ExpectedV2MemoryItemColumns
+        .Append("closed_at_utc")
         .ToFrozenSet(StringComparer.Ordinal);
 
     public static readonly JsonSerializerOptions StrictExportJsonOptions = new()
@@ -80,9 +85,9 @@ internal static class MemoryExportSchema
     }
 
     /// <summary>
-    /// 在只读快照上交叉核验 __owncore_migrations 最高版本、memory_items 列结构与 memory_folders 表存在性：
-    /// - 仅放行真实 V1（version=1, memory_items=17 列, 无 memory_folders）与 V2（version=2, memory_items=18 列, 含 memory_folders 与 memory_folder_audit_logs）；
-    /// - 缺失 __owncore_migrations、未知高版本（如 V3）或版本号与物理表列矛盾一律 Fail-Closed 抛出 InvalidOperationException。
+    /// 在只读快照上交叉核验 __owncore_migrations 最高版本、memory_items/memory_revisions/memory_proposals 列结构与 memory_folders 表存在性：
+    /// - 仅放行真实 V1（version=1）、V2（version=2）与 V3（version=3）；
+    /// - 缺失 __owncore_migrations、未知高版本（如 V4）或版本号与物理表列矛盾一律 Fail-Closed 抛出 InvalidOperationException。
     /// </summary>
     public static async Task<int> DetectAndValidateMemorySchemaVersionAsync(
         IModuleReadOnlySnapshotReader reader,
@@ -109,10 +114,10 @@ internal static class MemoryExportSchema
             ct).ConfigureAwait(false);
 
         var maxVersion = maxVersionRows.Count == 1 ? maxVersionRows[0] : 0;
-        if (maxVersion is not (1 or 2))
+        if (maxVersion is not (1 or 2 or 3))
         {
             throw new InvalidOperationException(
-                $"Unsupported or unknown OwnCore.Memory migration version '{maxVersion}' in '__owncore_migrations' (expected 1 or 2).");
+                $"Unsupported or unknown OwnCore.Memory migration version '{maxVersion}' in '__owncore_migrations' (expected 1, 2, or 3).");
         }
 
         var itemColumns = await reader.QueryAsync(
@@ -121,6 +126,20 @@ internal static class MemoryExportSchema
             r => r.GetString(1),
             ct).ConfigureAwait(false);
         var itemColSet = itemColumns.ToHashSet(StringComparer.Ordinal);
+
+        var revColumns = await reader.QueryAsync(
+            "PRAGMA table_info(memory_revisions);",
+            Array.Empty<SqlParam>(),
+            r => r.GetString(1),
+            ct).ConfigureAwait(false);
+        var revColSet = revColumns.ToHashSet(StringComparer.Ordinal);
+
+        var propColumns = await reader.QueryAsync(
+            "PRAGMA table_info(memory_proposals);",
+            Array.Empty<SqlParam>(),
+            r => r.GetString(1),
+            ct).ConfigureAwait(false);
+        var propColSet = propColumns.ToHashSet(StringComparer.Ordinal);
 
         var folderTableRows = await reader.QueryAsync(
             "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('memory_folders', 'memory_folder_audit_logs');",
@@ -133,6 +152,8 @@ internal static class MemoryExportSchema
         {
             if (itemColumns.Count != ExpectedV1MemoryItemColumns.Count
                 || !itemColSet.SetEquals(ExpectedV1MemoryItemColumns)
+                || revColSet.Contains("display_title")
+                || propColSet.Contains("display_title")
                 || folderTableSet.Count > 0)
             {
                 throw new InvalidOperationException(
@@ -142,16 +163,34 @@ internal static class MemoryExportSchema
             return 1;
         }
 
-        if (itemColumns.Count != ExpectedV2MemoryItemColumns.Count
-            || !itemColSet.SetEquals(ExpectedV2MemoryItemColumns)
+        if (maxVersion == 2)
+        {
+            if (itemColumns.Count != ExpectedV2MemoryItemColumns.Count
+                || !itemColSet.SetEquals(ExpectedV2MemoryItemColumns)
+                || revColSet.Contains("display_title")
+                || propColSet.Contains("display_title")
+                || !folderTableSet.Contains("memory_folders")
+                || !folderTableSet.Contains("memory_folder_audit_logs"))
+            {
+                throw new InvalidOperationException(
+                    $"Contradictory OwnCore.Memory V2 schema: __owncore_migrations reports version 2, but memory_items has {itemColumns.Count} columns and folder tables [{string.Join(", ", folderTableSet)}].");
+            }
+
+            return 2;
+        }
+
+        if (itemColumns.Count != ExpectedV3MemoryItemColumns.Count
+            || !itemColSet.SetEquals(ExpectedV3MemoryItemColumns)
+            || !revColSet.Contains("display_title")
+            || !propColSet.Contains("display_title")
             || !folderTableSet.Contains("memory_folders")
             || !folderTableSet.Contains("memory_folder_audit_logs"))
         {
             throw new InvalidOperationException(
-                $"Contradictory OwnCore.Memory V2 schema: __owncore_migrations reports version 2, but memory_items has {itemColumns.Count} columns and folder tables [{string.Join(", ", folderTableSet)}].");
+                $"Contradictory OwnCore.Memory V3 schema: __owncore_migrations reports version 3, but columns/tables do not match V3 layout.");
         }
 
-        return 2;
+        return 3;
     }
 
     public static IReadOnlyList<ExportMemoryFolderDto> OrderFoldersTopologically(IReadOnlyList<ExportMemoryFolderDto> folders)
@@ -213,7 +252,7 @@ internal static class MemoryExportSchema
             throw new InvalidOperationException($"Expected module '{MemoryCapabilities.ModuleId}', got '{doc.Module}'.");
         }
 
-        if (doc.SchemaVersion is not (LegacyV1ExportSchemaVersion or CurrentExportSchemaVersion))
+        if (doc.SchemaVersion is not (LegacyV1ExportSchemaVersion or LegacyV2ExportSchemaVersion or CurrentExportSchemaVersion))
         {
             throw new InvalidOperationException($"Unsupported OwnCore.Memory export schemaVersion '{doc.SchemaVersion}'.");
         }
@@ -368,6 +407,16 @@ internal static class MemoryExportSchema
             _ = MemoryWireHelpers.ParseWire<DerivationMode>(m.DerivationMode);
             var status = MemoryWireHelpers.ParseWire<MemoryLifecycleStatus>(m.LifecycleStatus);
 
+            if (m.ClosedAtUtc is not null)
+            {
+                if (doc.SchemaVersion < CurrentExportSchemaVersion)
+                {
+                    throw new InvalidOperationException($"Contradictory V{doc.SchemaVersion} memory export: item '{m.MemoryId}' cannot specify closedAtUtc.");
+                }
+
+                _ = MemoryWireHelpers.ParseUtc(m.ClosedAtUtc);
+            }
+
             if (m.FolderId is not null)
             {
                 if (doc.SchemaVersion == LegacyV1ExportSchemaVersion)
@@ -396,11 +445,34 @@ internal static class MemoryExportSchema
                 throw new InvalidOperationException($"Invalid memory revision '{r.MemoryId}@{r.Revision}' in memory export.");
             }
 
+            if (r.DisplayTitle is not null)
+            {
+                if (doc.SchemaVersion < CurrentExportSchemaVersion)
+                {
+                    throw new InvalidOperationException($"Contradictory V{doc.SchemaVersion} memory export: revision '{r.MemoryId}@{r.Revision}' cannot specify displayTitle.");
+                }
+
+                ValidateExportDisplayTitle(r.DisplayTitle, $"revision '{r.MemoryId}@{r.Revision}'");
+            }
+
             _ = MemoryWireHelpers.ParseWire<RevisionChangeKind>(r.ChangeKind);
             _ = MemoryWireHelpers.ParseWire<VerificationState>(r.VerificationState);
             _ = MemoryWireHelpers.ParseWire<MemoryOriginKind>(r.OriginKind);
             _ = MemoryWireHelpers.ParseWire<TimePrecision>(r.ValidFromPrecision);
             _ = MemoryWireHelpers.ParseUtc(r.RecordedAtUtc);
+        }
+
+        foreach (var pr in doc.MemoryProposals)
+        {
+            if (pr.DisplayTitle is not null)
+            {
+                if (doc.SchemaVersion < CurrentExportSchemaVersion)
+                {
+                    throw new InvalidOperationException($"Contradictory V{doc.SchemaVersion} memory export: proposal '{pr.ProposalId}' cannot specify displayTitle.");
+                }
+
+                ValidateExportDisplayTitle(pr.DisplayTitle, $"proposal '{pr.ProposalId}'");
+            }
         }
 
         foreach (var rl in doc.MemoryRecallLogs)
@@ -414,6 +486,25 @@ internal static class MemoryExportSchema
             _ = MemoryWireHelpers.ParseWire<RecallDeliveryOutcome>(rl.DeliveryOutcome);
             _ = MemoryWireHelpers.ParseWire<RecallTraceabilityLevel>(rl.TraceabilityLevel);
             _ = MemoryWireHelpers.ParseUtc(rl.CalledAtUtc);
+        }
+    }
+
+    private static void ValidateExportDisplayTitle(string title, string ownerLabel)
+    {
+        if (string.IsNullOrWhiteSpace(title) || !string.Equals(title, title.Trim(), StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"Invalid displayTitle in {ownerLabel}: must be trimmed and non-empty.");
+        }
+
+        if (MemoryTextNormalizer.ContainsNulOrUnpairedSurrogate(title) || title.Any(char.IsControl))
+        {
+            throw new InvalidOperationException($"Invalid displayTitle in {ownerLabel}: control characters or unpaired surrogates are forbidden.");
+        }
+
+        var runes = MemoryTextNormalizer.CountValidUnicodeRunes(title);
+        if (runes < 1 || runes > MemoryConstants.MaxDisplayTitleLength)
+        {
+            throw new InvalidOperationException($"Invalid displayTitle in {ownerLabel}: length must be 1..{MemoryConstants.MaxDisplayTitleLength}.");
         }
     }
 }
@@ -459,10 +550,11 @@ internal sealed record ExportMemoryItemDto(
     string? ExpiresAtUtc,
     string CreatedAtUtc,
     string CreatedByPrincipalId,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null);
-internal sealed record ExportMemoryRevisionDto(string MemoryId, long Revision, long? BaseRevision, string ChangeKind, long? SupersedesRevision, long? InvalidatesRevision, long? CancelsRevision, long? RestoredFromRevision, long? ReplacesWordingOfRevision, string? Statement, string? Details, string? Reason, string VerificationState, string OriginKind, string? ToolEvidenceRef, string? ValidFromRaw, string ValidFromPrecision, string? ValidFromBoundUtc, string? ValidToRaw, string? ValidToPrecision, string? ValidToBoundUtc, string RecordedAtUtc, string ActorPrincipalId, string? ReviewerPrincipalId, string ServerProvenanceJson, string? ClientOriginJson);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FolderId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ClosedAtUtc = null);
+internal sealed record ExportMemoryRevisionDto(string MemoryId, long Revision, long? BaseRevision, string ChangeKind, long? SupersedesRevision, long? InvalidatesRevision, long? CancelsRevision, long? RestoredFromRevision, long? ReplacesWordingOfRevision, string? Statement, string? Details, string? Reason, string VerificationState, string OriginKind, string? ToolEvidenceRef, string? ValidFromRaw, string ValidFromPrecision, string? ValidFromBoundUtc, string? ValidToRaw, string? ValidToPrecision, string? ValidToBoundUtc, string RecordedAtUtc, string ActorPrincipalId, string? ReviewerPrincipalId, string ServerProvenanceJson, string? ClientOriginJson, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DisplayTitle = null);
 internal sealed record ExportSourceRefDto(string SourceId, string SourceSpaceId, string SourceKind, string? LocatorRedactedLabel, string? LocatorUri, string? Excerpt, string CapturedAtUtc, string Status, string CreatedByPrincipalId);
-internal sealed record ExportMemoryProposalDto(string ProposalId, int ProposalVersion, string SpaceId, string? TargetMemoryId, long? BaseRevision, string ProposalKind, string Status, string RiskLevel, string? ConflictReason, string? ConflictGroupKey, string MemoryKind, string Lifecycle, string SubjectKind, string? SubjectKey, string? WorkingGroupKey, string? WorkingGroupOwnerPrincipalId, string? ExpiresAtUtc, string? FactKey, string FactCardinality, string Statement, string? Details, string OriginKind, string? ToolEvidenceRef, string? ProposedValidFromRaw, string ProposedValidFromPrecision, string? ProposedValidToRaw, string? ProposedValidToPrecision, bool RequiresExpandedReview, string MandatoryExpandReasonsJson, string SubmittedByPrincipalId, string SubmittedAtUtc, string? ReviewedByPrincipalId, string? ReviewedAtUtc, string? ReviewNote, string? ResultingMemoryId, long? ResultingRevision, string ServerProvenanceJson, string? ClientOriginJson);
+internal sealed record ExportMemoryProposalDto(string ProposalId, int ProposalVersion, string SpaceId, string? TargetMemoryId, long? BaseRevision, string ProposalKind, string Status, string RiskLevel, string? ConflictReason, string? ConflictGroupKey, string MemoryKind, string Lifecycle, string SubjectKind, string? SubjectKey, string? WorkingGroupKey, string? WorkingGroupOwnerPrincipalId, string? ExpiresAtUtc, string? FactKey, string FactCardinality, string Statement, string? Details, string OriginKind, string? ToolEvidenceRef, string? ProposedValidFromRaw, string ProposedValidFromPrecision, string? ProposedValidToRaw, string? ProposedValidToPrecision, bool RequiresExpandedReview, string MandatoryExpandReasonsJson, string SubmittedByPrincipalId, string SubmittedAtUtc, string? ReviewedByPrincipalId, string? ReviewedAtUtc, string? ReviewNote, string? ResultingMemoryId, long? ResultingRevision, string ServerProvenanceJson, string? ClientOriginJson, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DisplayTitle = null);
 internal sealed record ExportSourceLinkDto(string LinkId, string SourceId, string TargetSpaceId, string? MemoryId, long? Revision, string? ProposalId, string ExcerptShareMode, string DerivationMode, string? ShareApprovedByPrincipalId, string? ShareApprovedAtUtc);
 internal sealed record ExportPromotionLinkDto(string PromotionLinkId, string SourceMemoryId, long SourceRevision, string? TargetMemoryId, string? TargetProposalId, string CreatedAtUtc);
 internal sealed record ExportWorkingGroupClosureDto(string SpaceId, string OwnerPrincipalId, string WorkingGroupKey, string CloseReason, string ClosedByPrincipalId, string ClosedAtUtc);

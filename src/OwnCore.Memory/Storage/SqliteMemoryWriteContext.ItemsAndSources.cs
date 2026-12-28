@@ -67,8 +67,8 @@ internal sealed partial class SqliteMemoryWriteContext
                 memory_id, space_id, memory_kind, lifecycle, subject_kind, subject_key,
                 working_group_key, working_group_owner_principal_id, fact_key, fact_cardinality,
                 derivation_mode, recall_enabled, lifecycle_status, invalidation_reason,
-                expires_at_utc, created_at_utc, created_by_principal_id, folder_id
-            ) VALUES (@mid, @sid, @mk, @lc, @sk, @skey, @wgk, @wgo, @fk, @fc, @dm, @re, @ls, @ir, @exp, @cat, @cby, @fid);
+                expires_at_utc, created_at_utc, created_by_principal_id, folder_id, closed_at_utc
+            ) VALUES (@mid, @sid, @mk, @lc, @sk, @skey, @wgk, @wgo, @fk, @fc, @dm, @re, @ls, @ir, @exp, @cat, @cby, @fid, @clat);
             """,
             new[]
             {
@@ -89,7 +89,8 @@ internal sealed partial class SqliteMemoryWriteContext
                 new SqlParam("@exp", item.ExpiresAtUtc.HasValue ? MemoryWireHelpers.FormatUtc(item.ExpiresAtUtc.Value) : null),
                 new SqlParam("@cat", MemoryWireHelpers.FormatUtc(item.CreatedAtUtc)),
                 new SqlParam("@cby", item.CreatedByPrincipalId),
-                new SqlParam("@fid", item.FolderId)
+                new SqlParam("@fid", item.FolderId),
+                new SqlParam("@clat", item.ClosedAtUtc.HasValue ? MemoryWireHelpers.FormatUtc(item.ClosedAtUtc.Value) : null)
             },
             ct);
     }
@@ -112,6 +113,7 @@ internal sealed partial class SqliteMemoryWriteContext
         MemoryLifecycleStatus status,
         ShortTermInvalidationReason? invalidationReason,
         bool recallEnabled,
+        DateTimeOffset? closedAtUtc,
         CancellationToken ct)
     {
         TouchedMemoryIds.Add(memoryId);
@@ -119,7 +121,8 @@ internal sealed partial class SqliteMemoryWriteContext
             UPDATE memory_items
             SET lifecycle_status = @ls,
                 invalidation_reason = @ir,
-                recall_enabled = @re
+                recall_enabled = @re,
+                closed_at_utc = @clat
             WHERE memory_id = @mid;
             """,
             new[]
@@ -127,7 +130,8 @@ internal sealed partial class SqliteMemoryWriteContext
                 new SqlParam("@mid", memoryId),
                 new SqlParam("@ls", MemoryWireHelpers.ToWire(status)),
                 new SqlParam("@ir", invalidationReason.HasValue ? MemoryWireHelpers.ToWire(invalidationReason.Value) : null),
-                new SqlParam("@re", recallEnabled ? 1 : 0)
+                new SqlParam("@re", recallEnabled ? 1 : 0),
+                new SqlParam("@clat", closedAtUtc.HasValue ? MemoryWireHelpers.FormatUtc(closedAtUtc.Value) : null)
             },
             ct);
     }
@@ -164,7 +168,7 @@ internal sealed partial class SqliteMemoryWriteContext
             ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync("DELETE FROM memory_proposals WHERE target_memory_id = @mid OR resulting_memory_id = @mid;", new[] { new SqlParam("@mid", memoryId) }, ct).ConfigureAwait(false);
         await session.ExecuteNonQueryAsync(
-            "UPDATE memory_items SET lifecycle_status = 'purged', recall_enabled = 0, fact_key = NULL, expires_at_utc = NULL, subject_key = NULL, working_group_key = NULL, folder_id = NULL WHERE memory_id = @mid;",
+            "UPDATE memory_items SET lifecycle_status = 'purged', recall_enabled = 0, fact_key = NULL, expires_at_utc = NULL, subject_key = NULL, working_group_key = NULL, folder_id = NULL, closed_at_utc = NULL WHERE memory_id = @mid;",
             new[] { new SqlParam("@mid", memoryId) },
             ct).ConfigureAwait(false);
     }
@@ -217,14 +221,16 @@ internal sealed partial class SqliteMemoryWriteContext
                 statement, details, reason, verification_state, origin_kind, tool_evidence_ref,
                 valid_from_raw, valid_from_precision, valid_from_bound_utc,
                 valid_to_raw, valid_to_precision, valid_to_bound_utc,
-                recorded_at_utc, actor_principal_id, reviewer_principal_id, server_provenance_json, client_origin_json
+                recorded_at_utc, actor_principal_id, reviewer_principal_id, server_provenance_json, client_origin_json,
+                display_title
             ) VALUES (
                 @mid, @rev, @base, @ck,
                 @sup, @inv, @can, @res, @repw,
                 @stmt, @det, @rsn, @vs, @ok, @ter,
                 @vfr, @vfp, @vfb,
                 @vtr, @vtp, @vtb,
-                @rec, @act, @rvw, @spj, @coj
+                @rec, @act, @rvw, @spj, @coj,
+                @dtitle
             );
             """,
             new[]
@@ -254,7 +260,8 @@ internal sealed partial class SqliteMemoryWriteContext
                 new SqlParam("@act", rev.ActorPrincipalId),
                 new SqlParam("@rvw", rev.ReviewerPrincipalId),
                 new SqlParam("@spj", JsonSerializer.Serialize(rev.ServerProvenance, MemoryWireHelpers.StrictJsonOptions)),
-                new SqlParam("@coj", rev.ClientOrigin is null ? null : JsonSerializer.Serialize(rev.ClientOrigin, MemoryWireHelpers.StrictJsonOptions))
+                new SqlParam("@coj", rev.ClientOrigin is null ? null : JsonSerializer.Serialize(rev.ClientOrigin, MemoryWireHelpers.StrictJsonOptions)),
+                new SqlParam("@dtitle", rev.DisplayTitle)
             },
             ct);
     }

@@ -211,6 +211,29 @@ internal static class MemorySpaceEndpoints
             }
         });
 
+        endpoints.MapGet("/api/memory/spaces/{spaceId}/working-groups", async (
+            string spaceId,
+            HttpContext httpContext,
+            MemoryWorkingGroupService workingGroupService) =>
+        {
+            if (!MemoryEndpointHelpers.TryRequireAccessContext(httpContext, out var actor, out var err))
+            {
+                return err!;
+            }
+
+            try
+            {
+                var workingGroups = await workingGroupService
+                    .ListWorkingGroupsInSpaceAsync(actor, spaceId, httpContext.RequestAborted)
+                    .ConfigureAwait(false);
+                return MemoryEndpointHelpers.JsonOk(new { spaceId, workingGroups });
+            }
+            catch (MemoryDomainException ex)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(ex);
+            }
+        });
+
         endpoints.MapPost("/api/memory/spaces/{spaceId}/working-groups/{workingGroupKey}/close", async (
             string spaceId,
             string workingGroupKey,

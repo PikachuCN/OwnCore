@@ -62,6 +62,7 @@ internal sealed class MemoryProposalService
         }
 
         MemoryWriteValidationHelpers.ValidateBasicCreateFields(request.MemoryKind, request.Lifecycle, request.SubjectKind, request.FactCardinality, request.Statement, request.OriginKind);
+        var cleanDisplayTitle = MemoryWriteValidationHelpers.ValidateOptionalDisplayTitleOrThrow(request.DisplayTitle);
 
         if (request.OriginKind == MemoryOriginKind.ToolVerified && actor.Principal.Kind != PrincipalKind.Owner)
         {
@@ -128,6 +129,7 @@ internal sealed class MemoryProposalService
         var tz = FuzzyTimeResolver.ResolveTimeZone(await _timezoneProvider.GetCalendarTimezoneAsync(ct).ConfigureAwait(false));
         var vf = FuzzyTimeResolver.ResolveStartBound(request.ProposedValidFrom, tz);
         var vt = FuzzyTimeResolver.ResolveEndBound(request.ProposedValidTo, tz);
+        MemoryWriteValidationHelpers.ValidateTemporalBoundsOrThrow(request.Lifecycle, vf, vt, request.ExpiresAtUtc);
         var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();
         var cleanIdemKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim();
         var requestHash = cleanIdemKey is null ? null : MemoryTextNormalizer.ComputeSha256Hex(rawBodyForHash);
@@ -396,7 +398,8 @@ internal sealed class MemoryProposalService
                 ResultingMemoryId: null,
                 ResultingRevision: null,
                 ServerProvenance: actor.ServerProvenance,
-                ClientOrigin: request.ClientOrigin);
+                ClientOrigin: request.ClientOrigin,
+                DisplayTitle: cleanDisplayTitle);
 
             var expandedEval = MemoryReviewPolicy.EvaluateExpandedReview(
                 space, tempProposal, cleanStmt, cleanDetails, vfDto, vtDto, vf.BoundUtc,
@@ -411,7 +414,7 @@ internal sealed class MemoryProposalService
                 (resultingMemoryId, resultingRevision) = await MemoryWriteValidationHelpers
                     .PersistAutoAcceptedMemoryInTxAsync(
                         tx, actor, spaceId, request, cleanSubjectKey, resolvedWg, cleanFactKey,
-                        effectiveCardinality, cleanStmt, cleanDetails, vf, vt, nowUtc, token)
+                        effectiveCardinality, cleanDisplayTitle, cleanStmt, cleanDetails, vf, vt, nowUtc, token)
                     .ConfigureAwait(false);
                 verificationState = VerificationState.AutoAccepted;
             }

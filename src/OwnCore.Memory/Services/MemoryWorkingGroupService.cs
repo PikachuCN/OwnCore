@@ -150,6 +150,7 @@ internal sealed class MemoryWorkingGroupService
                 resolvedOwnerPrincipalId,
                 workingGroupKey,
                 request.CloseReason,
+                nowUtc,
                 token).ConfigureAwait(false);
 
             return new CloseWorkingGroupResponse(
@@ -161,5 +162,46 @@ internal sealed class MemoryWorkingGroupService
                 AffectedCount: affected,
                 ClosedAtUtc: nowUtc);
         }, ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<WorkingGroupSummaryDto>> ListWorkingGroupsInSpaceAsync(
+        AccessContext actor,
+        string rawSpaceId,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        if (!SpaceId.TryParse(rawSpaceId, out var spaceId))
+        {
+            throw new MemoryDomainException(422, "INVALID_IDENTIFIER", $"Invalid spaceId '{rawSpaceId}'.", invalidIdentifier: rawSpaceId);
+        }
+
+        MemorySpaceRequestScope.TryCreateForSingleSpace(spaceId.Value, out var reqScope, out _, out _);
+        var authScope = await _grantResolver.ResolveAuthorizedSpacesAsync(actor, ct).ConfigureAwait(false);
+        var check = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(actor, MemoryAccessOperation.Recall, reqScope!, authScope);
+        MemorySpaceService.ThrowIfRejected(check, spaceId.Value);
+
+        var space = await _repo.GetSpaceReadOnlyAsync(spaceId.Value, ct).ConfigureAwait(false);
+        if (space is null)
+        {
+            throw actor.Principal.Kind == PrincipalKind.Owner
+                ? new MemoryDomainException(404, "SPACE_NOT_FOUND", $"Space '{spaceId}' was not found.", spaceId: spaceId.Value)
+                : new MemoryDomainException(403, "SPACE_ACCESS_DENIED", "Space access denied.", spaceId: spaceId.Value);
+        }
+
+        var ownerFilter = actor.Principal.Kind == PrincipalKind.Owner ? null : actor.Principal.PrincipalId;
+        var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();
+        var records = await _repo
+            .ListWorkingGroupsInSpaceReadOnlyAsync(spaceId.Value, ownerFilter, nowUtc, ct)
+            .ConfigureAwait(false);
+
+        return records.Select(r => new WorkingGroupSummaryDto(
+            SpaceId: r.SpaceId,
+            OwnerPrincipalId: r.OwnerPrincipalId,
+            WorkingGroupKey: r.WorkingGroupKey,
+            IsClosed: r.IsClosed,
+            CloseReason: r.CloseReason,
+            ClosedAtUtc: r.ClosedAtUtc,
+            ActiveShortTermCount: r.ActiveShortTermCount,
+            TotalShortTermCount: r.TotalShortTermCount)).ToArray();
     }
 }

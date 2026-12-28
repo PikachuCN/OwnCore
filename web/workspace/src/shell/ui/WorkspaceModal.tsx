@@ -152,6 +152,17 @@ export function WorkspaceModal({
       return;
     }
     window.requestAnimationFrame(() => {
+      const curActive = document.activeElement as HTMLElement | null;
+      if (
+        curActive &&
+        curActive !== document.body &&
+        curActive !== document.documentElement &&
+        curActive !== targetToFocus &&
+        document.contains(curActive) &&
+        !curActive.closest('[role="dialog"]')
+      ) {
+        return;
+      }
       if (
         targetToFocus &&
         targetToFocus !== document.body &&

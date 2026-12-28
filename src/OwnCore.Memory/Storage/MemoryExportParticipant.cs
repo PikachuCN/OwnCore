@@ -104,8 +104,12 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                     r.IsDBNull(9) ? null : r.GetInt64(9)),
                 ct).ConfigureAwait(false);
 
+            var itemSelectSql = dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion
+                ? SqliteMemoryRecordMappers.SelectItemColumns
+                : SqliteMemoryRecordMappers.SelectItemColumnsV2;
+
             items = await snapshotReader.QueryAsync(
-                SqliteMemoryRecordMappers.SelectItemColumns + " FROM memory_items ORDER BY memory_id ASC;",
+                itemSelectSql + " FROM memory_items ORDER BY memory_id ASC;",
                 Array.Empty<SqlParam>(),
                 r => new ExportMemoryItemDto(
                     r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3),
@@ -115,12 +119,19 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                     r.GetInt64(11) != 0, r.GetString(12),
                     r.IsDBNull(13) ? null : r.GetString(13), r.IsDBNull(14) ? null : r.GetString(14),
                     r.GetString(15), r.GetString(16),
-                    r.IsDBNull(17) ? null : r.GetString(17)),
+                    r.IsDBNull(17) ? null : r.GetString(17),
+                    dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion && r.FieldCount > 18 && !r.IsDBNull(18)
+                        ? r.GetString(18)
+                        : null),
                 ct).ConfigureAwait(false);
         }
 
+        var revSelectSql = dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion
+            ? SqliteMemoryRecordMappers.SelectRevisionColumns
+            : SqliteMemoryRecordMappers.SelectRevisionColumnsV2;
+
         var revisions = await snapshotReader.QueryAsync(
-            SqliteMemoryRecordMappers.SelectRevisionColumns + " FROM memory_revisions ORDER BY memory_id ASC, revision ASC;",
+            revSelectSql + " FROM memory_revisions ORDER BY memory_id ASC, revision ASC;",
             Array.Empty<SqlParam>(),
             r => new ExportMemoryRevisionDto(
                 r.GetString(0), r.GetInt64(1), r.IsDBNull(2) ? null : r.GetInt64(2), r.GetString(3),
@@ -132,7 +143,10 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                 r.IsDBNull(15) ? null : r.GetString(15), r.GetString(16), r.IsDBNull(17) ? null : r.GetString(17),
                 r.IsDBNull(18) ? null : r.GetString(18), r.IsDBNull(19) ? null : r.GetString(19),
                 r.IsDBNull(20) ? null : r.GetString(20), r.GetString(21), r.GetString(22),
-                r.IsDBNull(23) ? null : r.GetString(23), r.GetString(24), r.IsDBNull(25) ? null : r.GetString(25)),
+                r.IsDBNull(23) ? null : r.GetString(23), r.GetString(24), r.IsDBNull(25) ? null : r.GetString(25),
+                dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion && r.FieldCount > 26 && !r.IsDBNull(26)
+                    ? r.GetString(26)
+                    : null),
             ct).ConfigureAwait(false);
 
         var sources = await snapshotReader.QueryAsync(
@@ -144,8 +158,12 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                 r.IsDBNull(5) ? null : r.GetString(5), r.GetString(6), r.GetString(7), r.GetString(8)),
             ct).ConfigureAwait(false);
 
+        var propSelectSql = dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion
+            ? SqliteMemoryRecordMappers.SelectProposalColumns
+            : SqliteMemoryRecordMappers.SelectProposalColumnsV2;
+
         var proposals = await snapshotReader.QueryAsync(
-            SqliteMemoryRecordMappers.SelectProposalColumns + " FROM memory_proposals ORDER BY proposal_id ASC;",
+            propSelectSql + " FROM memory_proposals ORDER BY proposal_id ASC;",
             Array.Empty<SqlParam>(),
             r => new ExportMemoryProposalDto(
                 r.GetString(0), r.GetInt32(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
@@ -161,7 +179,10 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                 r.GetInt64(27) != 0, r.GetString(28), r.GetString(29), r.GetString(30),
                 r.IsDBNull(31) ? null : r.GetString(31), r.IsDBNull(32) ? null : r.GetString(32),
                 r.IsDBNull(33) ? null : r.GetString(33), r.IsDBNull(34) ? null : r.GetString(34),
-                r.IsDBNull(35) ? null : r.GetInt64(35), r.GetString(36), r.IsDBNull(37) ? null : r.GetString(37)),
+                r.IsDBNull(35) ? null : r.GetInt64(35), r.GetString(36), r.IsDBNull(37) ? null : r.GetString(37),
+                dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion && r.FieldCount > 38 && !r.IsDBNull(38)
+                    ? r.GetString(38)
+                    : null),
             ct).ConfigureAwait(false);
 
         var sourceLinks = await snapshotReader.QueryAsync(
@@ -206,9 +227,12 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                 r.GetString(9), r.GetString(10), r.GetString(11)),
             ct).ConfigureAwait(false);
 
-        var exportSchemaVersion = dbSchemaVersion == MemoryExportSchema.LegacyV1ExportSchemaVersion
-            ? MemoryExportSchema.LegacyV1ExportSchemaVersion
-            : MemoryExportSchema.CurrentExportSchemaVersion;
+        var exportSchemaVersion = dbSchemaVersion switch
+        {
+            MemoryExportSchema.LegacyV1ExportSchemaVersion => MemoryExportSchema.LegacyV1ExportSchemaVersion,
+            MemoryExportSchema.LegacyV2ExportSchemaVersion => MemoryExportSchema.LegacyV2ExportSchemaVersion,
+            _ => MemoryExportSchema.CurrentExportSchemaVersion
+        };
 
         var doc = new CanonicalMemoryExportDocument(
             Module: MemoryCapabilities.ModuleId,

@@ -1763,7 +1763,8 @@ async function main() {
     !instName.startsWith('task0013-') &&
     !instName.startsWith('task0014-') &&
     !instName.startsWith('task0015-') &&
-    !instName.startsWith('task0017-')
+    !instName.startsWith('task0017-') &&
+    !instName.startsWith('task0018-')
   ) {
     throw new Error(
       `安全拒绝：目标服务 InstanceName="${instName}" 不是受保护的独立开发示例实例（要求 dev-workspace-demo），拒绝写入样本数据。`,

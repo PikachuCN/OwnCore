@@ -83,7 +83,7 @@ internal sealed partial class SqliteMemoryWriteContext
                 submitted_by_principal_id, submitted_at_utc,
                 reviewed_by_principal_id, reviewed_at_utc, review_note,
                 resulting_memory_id, resulting_revision,
-                server_provenance_json, client_origin_json
+                server_provenance_json, client_origin_json, display_title
             ) VALUES (
                 @pid, @pver, @sid, @tmid, @brev,
                 @pk, @st, @rl, @cr, @cgk,
@@ -97,7 +97,7 @@ internal sealed partial class SqliteMemoryWriteContext
                 @sby, @sat,
                 @rby, @rat, @rnote,
                 @rmid, @rrev,
-                @spj, @coj
+                @spj, @coj, @dtitle
             );
             """,
             new[]
@@ -139,7 +139,8 @@ internal sealed partial class SqliteMemoryWriteContext
                 new SqlParam("@rmid", p.ResultingMemoryId),
                 new SqlParam("@rrev", p.ResultingRevision),
                 new SqlParam("@spj", JsonSerializer.Serialize(p.ServerProvenance, MemoryWireHelpers.StrictJsonOptions)),
-                new SqlParam("@coj", p.ClientOrigin is null ? null : JsonSerializer.Serialize(p.ClientOrigin, MemoryWireHelpers.StrictJsonOptions))
+                new SqlParam("@coj", p.ClientOrigin is null ? null : JsonSerializer.Serialize(p.ClientOrigin, MemoryWireHelpers.StrictJsonOptions)),
+                new SqlParam("@dtitle", p.DisplayTitle)
             },
             ct);
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { MemoryLifecycle } from '../../../shell/contracts';
-import { useI18n } from '../../../shell/i18n';
+import type { MemoryLifecycle } from '../src/shell/contracts';
+import { useI18n } from '../src/shell/i18n';
 import {
   applyControlledListQuery,
   createInlineEditSession,
@@ -10,11 +10,11 @@ import {
   type InlineEditSessionState,
   type InlineTransitionReason,
   type SortDirection,
-} from '../../../shell/ui/dataListModel';
+} from '../src/shell/ui/dataListModel';
 import {
   ExplorerFolderGridTile,
   ResourceExplorer,
-} from '../../../shell/ui/ResourceExplorer';
+} from '../src/shell/ui/ResourceExplorer';
 import {
   beginExplorerBranchLoad,
   buildExplorerNodeIndex,
@@ -39,7 +39,7 @@ import {
   toggleExplorerTreeExpand,
   type BranchLoadTracker,
   type ExplorerState,
-} from '../../../shell/ui/resourceExplorerModel';
+} from '../src/shell/ui/resourceExplorerModel';
 import {
   createInitialSyntheticCatalogRecords,
   getSyntheticCatalogRowKey,
@@ -47,26 +47,26 @@ import {
   SYNTHETIC_CATALOG_COMPARATORS,
   type SyntheticCatalogRecord,
   type SyntheticCatalogStatus,
-} from '../../../shell/ui/syntheticCatalogFixture';
+} from '../src/shell/ui/syntheticCatalogFixture';
 import {
   createIsolatedAssistantOrgFixture,
   createIsolatedMemoryHierarchyFixture,
   createIsolatedStoragePreviewFixture,
   type SyntheticExplorerLeafItem,
-} from '../../../shell/ui/syntheticExplorerFixtures';
-import { ThumbnailCell } from '../../../shell/ui/ThumbnailCell';
+} from '../src/shell/ui/syntheticExplorerFixtures';
+import { ThumbnailCell } from '../src/shell/ui/ThumbnailCell';
 import {
   WorkspaceDataList,
   type WorkspaceExternalInlineDiscardRequest,
   type WorkspaceListColumn,
-} from '../../../shell/ui/WorkspaceDataList';
-import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
+} from '../src/shell/ui/WorkspaceDataList';
+import { WorkspaceModal } from '../src/shell/ui/WorkspaceModal';
 import {
   createSyntheticMemoryFixtureDataset,
   matchesSyntheticMemoryFilter,
   SYNTHETIC_MEMORY_COMPARATORS,
   type SyntheticMemoryFixtureItem,
-} from '../syntheticMemoryFixture';
+} from '../src/modules/memory/syntheticMemoryFixture';
 
 interface MemoryFixtureSandboxModalProps {
   readonly open: boolean;

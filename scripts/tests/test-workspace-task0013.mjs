@@ -32,6 +32,7 @@ import {
   runCommand,
   safeRemoveMarkedTempDir,
 } from '../core/lib/common.mjs';
+import { startIsolatedWorkspaceTestHarness } from './lib/isolated-harness-server.mjs';
 
 const repoRoot = findRepoRoot();
 const testTempBase = path.join(repoRoot, 'instances', 'test');
@@ -842,9 +843,24 @@ if (!browserBin) {
         '120 memories loaded in table',
       );
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="synthetic-demo-instance-banner"]') && document.querySelector('[data-testid="synthetic-demo-checklist"]'))`,
-        'synthetic demo instance banner and checklist visible',
+        `() => Boolean(document.querySelector('[data-testid="shell-developer-mode-badge"]'))`,
+        'developer mode badge visible on dev-workspace-demo',
       );
+      const ws12Check13 = await browser.evaluate(`(() => {
+        const badge = document.querySelector('[data-testid="shell-developer-mode-badge"]');
+        return {
+          tagName: badge?.tagName || '',
+          hasOldBanner: Boolean(document.querySelector('[data-testid="synthetic-demo-instance-banner"]')),
+          hasOldChecklist: Boolean(document.querySelector('[data-testid="synthetic-demo-checklist"]')),
+          hasProtoBtn: Boolean(document.querySelector('[data-testid="open-explorer-prototype-btn"]')),
+          hasFixtureBtn: Boolean(document.querySelector('[data-testid="open-component-fixture-btn"]')),
+        };
+      })()`);
+      assert.equal(ws12Check13.tagName, 'SPAN', 'WS-12：开发者模式标识必须是不可点击的 SPAN 小标签');
+      assert.equal(ws12Check13.hasOldBanner, false, 'WS-12：移除面向用户的合成演示横幅');
+      assert.equal(ws12Check13.hasOldChecklist, false, 'WS-12：移除面向用户的合成核对清单');
+      assert.equal(ws12Check13.hasProtoBtn, false, 'WS-12：面向用户界面不得保留多级目录原型测试按钮');
+      assert.equal(ws12Check13.hasFixtureBtn, false, 'WS-12：面向用户界面不得保留组件夹具测试按钮');
 
       // 遍历第 1 页至第 12 页（含跨第 50 条的第 5 页 -> 第 6 页），验证 120 条真实服务端分页无重复无遗漏
       const collectedIds = [];
@@ -1616,39 +1632,58 @@ if (!browserBin) {
       assert.equal(grantsCheck.json.grants.length, 2, '重试完成后两位勾选助理均已真实写入服务端授权表');
     });
 
-    await test('真实浏览器：隔离内存组件夹具（四列全局排序、缩略图预览与重试、第二种非记忆记录与单格崩溃重试）及多端切屏保草稿与只读权限', async () => {
+    await test('真实浏览器：隔离内存组件夹具（迁移至 WS-12 独立测试页：四列全局排序、缩略图预览与重试、第二种非记忆记录与单格崩溃重试）及多端切屏保草稿与只读权限', async () => {
       await browser.clickTestId('explorer-scope-all-memories-btn');
-      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="open-component-fixture-btn"]'))`, 'fixture btn ready');
-      await browser.clickTestId('open-component-fixture-btn');
-      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="fixture-isolation-banner"]'))`, 'fixture modal open');
-
-      // 1) 夹具 A：多列排序切换 + 本地 SVG 缩略图放大预览（Esc 关闭归还焦点）
-      await browser.clickTestId('fixture-mem-list-th-sort-space');
-      const firstThumbTestId = await browser.evaluate(`(() => {
-        return document.querySelector('[data-testid^="thumb-preview-btn-"]')?.getAttribute('data-testid') || null;
-      })()`);
-      assert.ok(firstThumbTestId, '夹具应渲染可预览的本地安全 SVG 缩略图');
-      await browser.clickTestId(firstThumbTestId);
-      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="thumbnail-preview-dialog"]'))`, 'thumbnail preview dialog open');
-      await browser.evaluate(`(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))()`);
-      await browser.waitFor(`() => !document.querySelector('[data-testid="thumbnail-preview-dialog"]')`, 'thumbnail preview closed by Esc');
-
-      // 2) 切换到数据源 2（非记忆整理摘记样表）：翻到第 2 页验证单元格异常局部边界与局部重试恢复！
-      await browser.clickTestId('fixture-switch-catalog-btn');
-      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="fixture-cat-list-card"]'))`, 'second catalog rendered');
-      await browser.clickTestId('fixture-cat-list-next-page');
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="cell-error-fallback-cat_007-statusBadge"]'))`,
-        'single cell error boundary isolated crash on cat_007',
+      const userUiHasFixtureBtn = await browser.evaluate(
+        `Boolean(document.querySelector('[data-testid="open-component-fixture-btn"]'))`,
       );
-      await browser.clickTestId('cell-retry-btn-cat_007-statusBadge');
-      await browser.waitFor(
-        `() => !document.querySelector('[data-testid="cell-error-fallback-cat_007-statusBadge"]')`,
-        'single cell recovered via local retry',
-      );
+      assert.equal(userUiHasFixtureBtn, false, 'WS-12：正式用户界面不得出现组件夹具按钮');
 
-      await browser.clickTestId('component-fixture-modal-close-btn');
-      await browser.waitFor(`() => !document.querySelector('[data-testid="component-fixture-modal"]')`, 'fixture modal closed');
+      const ws12Harness = await startIsolatedWorkspaceTestHarness({
+        repoRoot,
+        outDir: path.join(tempInstanceDir, 'ws12-harness-dist'),
+      });
+      const harnessProfileDir = path.join(tempInstanceDir, 'ws12-harness-chrome');
+      fs.mkdirSync(harnessProfileDir, { recursive: true });
+      const harnessBrowser = await launchCdpBrowser(browserBin, harnessProfileDir);
+      try {
+        await harnessBrowser.setViewport(1920, 1080, false);
+        await harnessBrowser.send('Page.navigate', { url: ws12Harness.url });
+        await harnessBrowser.waitFor(`() => Boolean(document.querySelector('[data-testid="open-component-fixture-btn"]'))`, 'isolated harness fixture btn ready');
+        await harnessBrowser.clickTestId('open-component-fixture-btn');
+        await harnessBrowser.waitFor(`() => Boolean(document.querySelector('[data-testid="fixture-isolation-banner"]'))`, 'fixture modal open');
+
+        // 1) 夹具 A：多列排序切换 + 本地 SVG 缩略图放大预览（Esc 关闭归还焦点）
+        await harnessBrowser.clickTestId('fixture-mem-list-th-sort-space');
+        const firstThumbTestId = await harnessBrowser.evaluate(`(() => {
+          return document.querySelector('[data-testid^="thumb-preview-btn-"]')?.getAttribute('data-testid') || null;
+        })()`);
+        assert.ok(firstThumbTestId, '夹具应渲染可预览的本地安全 SVG 缩略图');
+        await harnessBrowser.clickTestId(firstThumbTestId);
+        await harnessBrowser.waitFor(`() => Boolean(document.querySelector('[data-testid="thumbnail-preview-dialog"]'))`, 'thumbnail preview dialog open');
+        await harnessBrowser.evaluate(`(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))()`);
+        await harnessBrowser.waitFor(`() => !document.querySelector('[data-testid="thumbnail-preview-dialog"]')`, 'thumbnail preview closed by Esc');
+
+        // 2) 切换到数据源 2（非记忆整理摘记样表）：翻到第 2 页验证单元格异常局部边界与局部重试恢复！
+        await harnessBrowser.clickTestId('fixture-switch-catalog-btn');
+        await harnessBrowser.waitFor(`() => Boolean(document.querySelector('[data-testid="fixture-cat-list-card"]'))`, 'second catalog rendered');
+        await harnessBrowser.clickTestId('fixture-cat-list-next-page');
+        await harnessBrowser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="cell-error-fallback-cat_007-statusBadge"]'))`,
+          'single cell error boundary isolated crash on cat_007',
+        );
+        await harnessBrowser.clickTestId('cell-retry-btn-cat_007-statusBadge');
+        await harnessBrowser.waitFor(
+          `() => !document.querySelector('[data-testid="cell-error-fallback-cat_007-statusBadge"]')`,
+          'single cell recovered via local retry',
+        );
+
+        await harnessBrowser.clickTestId('component-fixture-modal-close-btn');
+        await harnessBrowser.waitFor(`() => !document.querySelector('[data-testid="component-fixture-modal"]')`, 'fixture modal closed');
+      } finally {
+        await harnessBrowser.close();
+        await ws12Harness.close();
+      }
 
       // 3) 1920 -> 1024 -> 834 -> 414 -> 390 -> 1920 跨全部断点连续拖动：保留行内快改草稿、414/390 切换为移动端卡片且零横向溢出
       await browser.waitFor(

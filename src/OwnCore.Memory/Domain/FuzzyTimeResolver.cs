@@ -128,16 +128,18 @@ internal static class FuzzyTimeResolver
         switch (input.Precision)
         {
             case TimePrecision.ExactUtc:
-                if (!DateTimeOffset.TryParse(
+                if (!HasExplicitTimezoneDesignator(raw)
+                    || !DateTimeOffset.TryParse(
                         raw,
                         CultureInfo.InvariantCulture,
-                        DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal | DateTimeStyles.AllowWhiteSpaces,
+                        DateTimeStyles.RoundtripKind | DateTimeStyles.AllowWhiteSpaces,
                         out var exact))
                 {
-                    throw new MemoryDomainException(422, "INVALID_TIME_VALUE", $"Invalid exact_utc timestamp '{raw}'.");
+                    throw new MemoryDomainException(422, "INVALID_TIME_VALUE", $"Invalid exact_utc timestamp '{raw}'. Explicit UTC ('Z') or timezone offset ('+HH:MM'/'-HH:MM') is required.");
                 }
 
-                return new ResolvedFuzzyBound(exact.ToString("O"), TimePrecision.ExactUtc, exact, IsApproximateBound: false);
+                var exactUtc = exact.ToUniversalTime();
+                return new ResolvedFuzzyBound(exactUtc.ToString("O"), TimePrecision.ExactUtc, exactUtc, IsApproximateBound: false);
 
             case TimePrecision.Date:
                 if (!DateOnly.TryParseExact(raw, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
@@ -170,6 +172,45 @@ internal static class FuzzyTimeResolver
             default:
                 throw new MemoryDomainException(422, "INVALID_TIME_VALUE", $"Unsupported time precision '{input.Precision}'.");
         }
+    }
+
+    private static bool HasExplicitTimezoneDesignator(string raw)
+    {
+        if (raw.EndsWith('Z') || raw.EndsWith('z'))
+        {
+            return true;
+        }
+
+        var tIdx = raw.IndexOf('T');
+        if (tIdx < 0)
+        {
+            tIdx = raw.IndexOf('t');
+        }
+
+        if (tIdx < 0)
+        {
+            tIdx = raw.IndexOf(' ');
+        }
+
+        if (tIdx < 0 || tIdx >= raw.Length - 1)
+        {
+            return false;
+        }
+
+        var timePart = raw[(tIdx + 1)..];
+        var signIdx = timePart.LastIndexOfAny(new[] { '+', '-' });
+        if (signIdx < 0)
+        {
+            return false;
+        }
+
+        var offsetPart = timePart[(signIdx + 1)..];
+        return (offsetPart.Length == 5 && offsetPart[2] == ':'
+                && char.IsDigit(offsetPart[0]) && char.IsDigit(offsetPart[1])
+                && char.IsDigit(offsetPart[3]) && char.IsDigit(offsetPart[4]))
+               || (offsetPart.Length == 4
+                   && char.IsDigit(offsetPart[0]) && char.IsDigit(offsetPart[1])
+                   && char.IsDigit(offsetPart[2]) && char.IsDigit(offsetPart[3]));
     }
 
     private static DateTimeOffset LocalToUtc(DateTime unspecifiedLocal, TimeZoneInfo tz)

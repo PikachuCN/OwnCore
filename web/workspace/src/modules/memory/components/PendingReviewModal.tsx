@@ -26,12 +26,14 @@ import {
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
 import { memoryApi } from '../memoryApi';
 import {
+  buildProposalTitleUpdatePatch,
   createProposalReviewDraft,
   deriveMemoryConcisePresentation,
   evaluateProposalActionEligibility,
   isAccessRevocationStatus,
   isReviewDraftDirtyAgainstPreview,
   preserveProposalDraftOnConflict,
+  validateOptionalDisplayTitleInput,
   type ConflictNotice,
   type ProposalReviewDraft,
 } from '../memoryState';
@@ -548,10 +550,24 @@ export function PendingReviewModal({
     setErrorBanner(null);
     setStatusBanner(null);
     try {
+      const titleCheck = validateOptionalDisplayTitleInput(activeDraft.editedDisplayTitle);
+      if (!titleCheck.valid) {
+        setErrorBanner(
+          titleCheck.reason === 'too_long'
+            ? t('memory.titleErrorTooLong')
+            : t('memory.titleErrorControlChars'),
+        );
+        return;
+      }
+      const titlePatch = buildProposalTitleUpdatePatch(
+        activeDraft.initialDisplayTitle,
+        activeDraft.editedDisplayTitle,
+      );
       const previewed = await memoryApi.previewProposalReview(
         targetId,
         {
           changeKind: activeDraft.changeKind,
+          ...titlePatch,
           editedStatement: activeDraft.editedStatement,
           editedDetails: activeDraft.editedDetails.trim() ? activeDraft.editedDetails : null,
           validFrom:
@@ -656,12 +672,17 @@ export function PendingReviewModal({
     try {
       const expectedLatestRevision =
         alignedFullReview?.targetLatestRevision ?? selectedProposal.baseRevision ?? null;
+      const titlePatch = buildProposalTitleUpdatePatch(
+        submittedDraft.initialDisplayTitle,
+        submittedDraft.editedDisplayTitle,
+      );
       const approved = await memoryApi.approveProposal(
         targetId,
         {
           reviewTicketId: ticketId,
           expectedLatestRevision,
           changeKind: submittedDraft.changeKind,
+          ...titlePatch,
           editedStatement: submittedDraft.editedStatement,
           editedDetails: submittedDraft.editedDetails.trim() ? submittedDraft.editedDetails : null,
           validFrom:
@@ -855,6 +876,7 @@ export function PendingReviewModal({
         renderCell: (p) => {
           const concise = deriveMemoryConcisePresentation({
             statement: p.statement,
+            displayTitle: p.displayTitle ?? null,
             verificationState: 'auto_accepted',
             hasConfirmedFactConflict: p.riskLevel === 'high_conflict',
             hasPendingCompetingProposal: false,
@@ -1232,6 +1254,14 @@ export function PendingReviewModal({
               >
                 <div className="oc-card-header-row">
                   <div>
+                    {(alignedFullReview?.effectiveDisplayTitle ?? selectedProposal.displayTitle) && (
+                      <div
+                        className="mb-1 text-xs font-semibold text-oc-accent"
+                        data-testid="proposal-detail-display-title"
+                      >
+                        {alignedFullReview?.effectiveDisplayTitle ?? selectedProposal.displayTitle}
+                      </div>
+                    )}
                     <h3 className="oc-section-title" data-testid="proposal-detail-statement">
                       {selectedProposal.statement}
                     </h3>

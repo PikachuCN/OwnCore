@@ -3,7 +3,9 @@ import type { MemoryRecallItemDto, TimePrecision } from '../../../shell/contract
 import { useI18n } from '../../../shell/i18n';
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
 import {
+  MEMORY_DISPLAY_TITLE_MAX_CHARS,
   rebaseItemEditDraftToRevision,
+  validateOptionalDisplayTitleInput,
   type ConflictNotice,
   type MemoryItemEditDraft,
 } from '../memoryState';
@@ -42,9 +44,18 @@ export function MemoryEditModal({
   const { locale, t } = useI18n();
   const isZh = locale === 'zh-CN';
 
+  const titleValidation = useMemo(
+    () => (draft ? validateOptionalDisplayTitleInput(draft.displayTitle) : { valid: true as const, normalized: null }),
+    [draft],
+  );
+  const titleLen = useMemo(() => (draft ? Array.from(draft.displayTitle.trim()).length : 0), [draft]);
+
   const isDirty = useMemo(() => {
     if (!targetItem || !draft) {
       return false;
+    }
+    if ((draft.displayTitle.trim() || null) !== (draft.initialDisplayTitle?.trim() || null)) {
+      return true;
     }
     if (draft.statement.trim() !== targetItem.statement.trim()) {
       return true;
@@ -68,6 +79,7 @@ export function MemoryEditModal({
   const requiresReason = draft.changeKind === 'wording_fix';
   const canSave =
     !isSaving &&
+    titleValidation.valid &&
     draft.statement.trim().length > 0 &&
     (!requiresReason || draft.reason.trim().length > 0);
 
@@ -117,8 +129,52 @@ export function MemoryEditModal({
       )}
     >
       <div className="flex flex-col gap-4" data-testid="item-edit-section">
-        {/* 第 2 层：主要输入（记忆正文与补充说明） */}
+        {/* 第 2 层：主要输入（可选独立标题、记忆正文与补充说明） */}
         <div className="flex flex-col gap-3">
+          <div className="oc-field">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="item-edit-display-title-field" className="oc-field-label">
+                {t('memory.titleFieldLabel')}
+              </label>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-oc-ink-muted">
+                  {titleLen}/{MEMORY_DISPLAY_TITLE_MAX_CHARS}
+                </span>
+                {draft.displayTitle.trim().length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="item-edit-clear-title-btn"
+                    disabled={isSaving}
+                    className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-oc-accent hover:underline"
+                    onClick={() => onChangeDraft({ ...draft, displayTitle: '' })}
+                  >
+                    {isZh ? '清空标题' : 'Clear Title'}
+                  </button>
+                )}
+              </div>
+            </div>
+            <input
+              id="item-edit-display-title-field"
+              type="text"
+              className="oc-input"
+              data-testid="item-edit-display-title"
+              disabled={isSaving}
+              aria-invalid={!titleValidation.valid ? 'true' : 'false'}
+              value={draft.displayTitle}
+              onChange={(e) => onChangeDraft({ ...draft, displayTitle: e.target.value })}
+              placeholder={t('memory.titleFieldPlaceholder')}
+            />
+            {!titleValidation.valid ? (
+              <span className="text-xs text-oc-danger" role="alert">
+                {titleValidation.reason === 'too_long'
+                  ? t('memory.titleErrorTooLong')
+                  : t('memory.titleErrorControlChars')}
+              </span>
+            ) : (
+              <span className="text-[11px] text-oc-ink-muted">{t('memory.titleFieldHint')}</span>
+            )}
+          </div>
+
           <label className="oc-field">
             <span className="oc-field-label">
               {isZh ? '记忆内容（正文）' : t('memory.pending.statementLabel')}
@@ -144,6 +200,7 @@ export function MemoryEditModal({
               onChange={(e) => onChangeDraft({ ...draft, details: e.target.value })}
               placeholder={t('memory.current.detailsPlaceholder')}
             />
+            <span className="text-[11px] text-oc-ink-muted">{t('memory.detailsCaveat')}</span>
           </label>
         </div>
 
@@ -185,8 +242,8 @@ export function MemoryEditModal({
                   reason:
                     nextKind === 'wording_fix' && !draft.reason.trim()
                       ? isZh
-                        ? '润色表述，不改变原意'
-                        : 'Wording polish without changing meaning'
+                        ? '调整标题或润色表述，不改变原意'
+                        : 'Title or wording polish without changing meaning'
                       : draft.reason,
                 });
               }}
@@ -195,13 +252,20 @@ export function MemoryEditModal({
               <option value="fact_change">{t('memory.changeKind.fact_change')}</option>
               <option value="correction">{t('memory.changeKind.correction')}</option>
             </select>
+            {draft.changeKind === 'fact_change' && (
+              <span className="text-[11px] text-oc-ink-muted">
+                {isZh
+                  ? '「事实发生变化」用于永久替代旧结论；如果只是短期临时例外，请新建一条短期记忆。'
+                  : 'Fact Change permanently replaces the previous conclusion. For temporary overrides, create a separate short-term memory.'}
+              </span>
+            )}
           </label>
 
           <label className="oc-field">
             <span className="oc-field-label">
               {requiresReason
                 ? isZh
-                  ? '修改原因（仅润色表述时必填）'
+                  ? '修改原因（仅润色表述/改标题时必填）'
                   : 'Reason (required for wording_fix)'
                 : t('memory.current.editReasonLabel')}
             </span>
@@ -220,38 +284,81 @@ export function MemoryEditModal({
           {draft.changeKind === 'wording_fix' ? (
             <p className="m-0 text-xs text-oc-ink-secondary">{t('memory.pending.wordingFixHint')}</p>
           ) : (
-            <div className="grid grid-cols-1 gap-3 tablet:grid-cols-2">
-              <label className="oc-field">
-                <span className="oc-field-label">{t('memory.pending.validFromPrecisionLabel')}</span>
-                <select
-                  className="oc-input"
-                  disabled={isSaving}
-                  value={draft.validFromPrecision}
-                  onChange={(e) =>
-                    onChangeDraft({
-                      ...draft,
-                      validFromPrecision: e.target.value as TimePrecision,
-                    })
-                  }
-                >
-                  <option value="exact_utc">{t('memory.precision.exact_utc')}</option>
-                  <option value="date">{t('memory.precision.date')}</option>
-                  <option value="month">{t('memory.precision.month')}</option>
-                  <option value="year">{t('memory.precision.year')}</option>
-                  <option value="unknown">{t('memory.precision.unknown')}</option>
-                </select>
-              </label>
-              <label className="oc-field">
-                <span className="oc-field-label">{t('memory.pending.validFromRawLabel')}</span>
-                <input
-                  type="text"
-                  className="oc-input"
-                  disabled={isSaving || draft.validFromPrecision === 'unknown'}
-                  value={draft.validFromPrecision === 'unknown' ? '' : draft.validFromRaw}
-                  onChange={(e) => onChangeDraft({ ...draft, validFromRaw: e.target.value })}
-                  placeholder="2026-12-25"
-                />
-              </label>
+            <div className="flex flex-col gap-3">
+              <div className="grid grid-cols-1 gap-3 tablet:grid-cols-2">
+                <label className="oc-field">
+                  <span className="oc-field-label">{t('memory.pending.validFromPrecisionLabel')}</span>
+                  <select
+                    className="oc-input"
+                    disabled={isSaving}
+                    value={draft.validFromPrecision}
+                    onChange={(e) =>
+                      onChangeDraft({
+                        ...draft,
+                        validFromPrecision: e.target.value as TimePrecision,
+                      })
+                    }
+                  >
+                    <option value="exact_utc">{t('memory.precision.exact_utc')}</option>
+                    <option value="date">{t('memory.precision.date')}</option>
+                    <option value="month">{t('memory.precision.month')}</option>
+                    <option value="year">{t('memory.precision.year')}</option>
+                    <option value="unknown">{t('memory.precision.unknown')}</option>
+                  </select>
+                </label>
+                <label className="oc-field">
+                  <span className="oc-field-label">{t('memory.pending.validFromRawLabel')}</span>
+                  <input
+                    type="text"
+                    className="oc-input"
+                    disabled={isSaving || draft.validFromPrecision === 'unknown'}
+                    value={draft.validFromPrecision === 'unknown' ? '' : draft.validFromRaw}
+                    onChange={(e) => onChangeDraft({ ...draft, validFromRaw: e.target.value })}
+                    placeholder="2026-12-28"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 tablet:grid-cols-2">
+                <label className="oc-field">
+                  <span className="oc-field-label">
+                    {isZh ? '生效结束边界精度（可选）' : 'Valid-Until Precision (optional)'}
+                  </span>
+                  <select
+                    className="oc-input"
+                    data-testid="item-edit-valid-to-precision"
+                    disabled={isSaving}
+                    value={draft.validToPrecision}
+                    onChange={(e) =>
+                      onChangeDraft({
+                        ...draft,
+                        validToPrecision: e.target.value as TimePrecision | '',
+                        validToRaw: e.target.value === '' ? '' : draft.validToRaw,
+                      })
+                    }
+                  >
+                    <option value="">{isZh ? '不设结束边界' : 'No end boundary'}</option>
+                    <option value="date">{t('memory.precision.date')}</option>
+                    <option value="exact_utc">{t('memory.precision.exact_utc')}</option>
+                  </select>
+                </label>
+                <label className="oc-field">
+                  <span className="oc-field-label">
+                    {isZh ? '结束边界值（显式 UTC 或 YYYY-MM-DD）' : 'End Boundary Value'}
+                  </span>
+                  <input
+                    type="text"
+                    className="oc-input"
+                    data-testid="item-edit-valid-to-raw"
+                    disabled={isSaving || draft.validToPrecision === ''}
+                    value={draft.validToPrecision === '' ? '' : draft.validToRaw}
+                    onChange={(e) => onChangeDraft({ ...draft, validToRaw: e.target.value })}
+                    placeholder={
+                      draft.validToPrecision === 'exact_utc' ? '2026-12-31T16:00:00Z' : '2026-12-31'
+                    }
+                  />
+                </label>
+              </div>
             </div>
           )}
         </div>
@@ -267,11 +374,7 @@ export function MemoryEditModal({
         </div>
 
         {errorMessage && (
-          <div
-            className="oc-alert-error"
-            role="alert"
-            data-testid="item-edit-error-box"
-          >
+          <div className="oc-alert-error" role="alert" data-testid="item-edit-error-box">
             {errorMessage}
           </div>
         )}

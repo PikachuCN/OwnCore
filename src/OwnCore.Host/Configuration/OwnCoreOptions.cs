@@ -5,6 +5,10 @@ public sealed class OwnCoreOptions
     public const string SectionName = "OwnCore";
 
     public string InstanceName { get; set; } = "local";
+    /// <summary>
+    /// 服务端真实开发者模式开关（默认 null，仅在显式配置 true 或受保护独立开发示例实例 dev-workspace-demo 时启用；严禁由前端网址参数伪造）。
+    /// </summary>
+    public bool? DeveloperMode { get; set; }
     public string DataDirectory { get; set; } = "instances/local/data";
     public string? StateDirectory { get; set; }
     public string? AttachmentsDirectory { get; set; }
@@ -16,6 +20,9 @@ public sealed class OwnCoreOptions
     public BackupOptions Backup { get; set; } = new();
     public LoggingOptions Logging { get; set; } = new();
     public Dictionary<string, ModuleToggleOptions> Modules { get; set; } = new(StringComparer.Ordinal);
+
+    public bool ResolveDeveloperMode() =>
+        DeveloperMode ?? string.Equals(InstanceName, "dev-workspace-demo", StringComparison.Ordinal);
 
     public string ResolveStateDirectory()
     {

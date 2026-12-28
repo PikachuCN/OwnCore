@@ -58,6 +58,7 @@
 | [memory-folder-not-empty.409.json](memory-folder-not-empty.409.json) | 非空文件夹删除拒绝响应（`409 Conflict` / `FOLDER_NOT_EMPTY`，仅允许删除已确认空目录，禁止递归级联删除） |
 | [memory-folder-revision-conflict.409.json](memory-folder-revision-conflict.409.json) | 文件夹并发改名/移动乐观并发冲突响应（`409 Conflict` / `FOLDER_REVISION_CONFLICT`，返回服务端当前修订号与父目录提示刷新） |
 | [memory-item-canonical.v2.json](memory-item-canonical.v2.json) | 引擎无关 Canonical JSON v2 规范导出样例（携带可选归属目录 `folderId`，无目录记忆保持兼容省略） |
+| [memory-item-canonical.v3.json](memory-item-canonical.v3.json) | 引擎无关 Canonical JSON v3 规范导出样例（MEM-16 / ADR-011：修订级可选独立标题 `displayTitle` 与短期关闭精确时间戳 `closedAtUtc`；未填标题保持省略不编造） |
 
 ## 4. 旧 9 份样例处置追溯表
 

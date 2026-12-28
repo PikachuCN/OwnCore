@@ -28,15 +28,16 @@ public sealed class MemoryModule
     private static readonly IReadOnlyList<IModuleMigration> Migrations = new IModuleMigration[]
     {
         new MemoryMigrationV1(),
-        new MemoryMigrationV2()
+        new MemoryMigrationV2(),
+        new MemoryMigrationV3()
     };
 
     public ModuleDescriptor Descriptor { get; } = new(
         moduleId: MemoryCapabilities.ModuleId,
-        version: "0.3.0",
+        version: "0.4.0",
         contractVersion: "1.0",
         dependencies: Array.Empty<ModuleDependency>(),
-        declaredFeatures: new[] { "memory.core", "memory.folders" },
+        declaredFeatures: new[] { "memory.core", "memory.folders", "memory.titles", "memory.lifecycle" },
         declaredCapabilities: MemoryCapabilities.AllDeclarations);
 
     public IReadOnlyList<IModuleMigration> GetMigrations() => Migrations;
@@ -59,6 +60,7 @@ public sealed class MemoryModule
         services.AddSingleton<MemoryReviewTicketService>();
         services.AddSingleton<MemoryReviewService>();
         services.AddSingleton<MemoryRecallService>();
+        services.AddSingleton<MemoryItemDetailService>();
         services.AddSingleton(sp => new MemorySearchDiagnosticsService(
             sp.GetRequiredService<IMemoryRepository>(),
             sp.GetRequiredService<MemoryRecallService>()));

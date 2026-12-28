@@ -49,8 +49,10 @@ import { ManualEntryCard } from './components/ManualEntryCard';
 import { MemoryDetailModal } from './components/MemoryDetailModal';
 import { MemoryEditModal } from './components/MemoryEditModal';
 import { MoveMemoryItemModal } from './components/MemoryFolderModals';
+import { MemoryHistoryPanel } from './components/MemoryHistoryPanel';
 import { memoryApi } from './memoryApi';
 import {
+  buildDisplayTitleUpdatePatch,
   buildMemoryQuerySignature,
   closeMemoryDetailModalState,
   createInitialMemoryDetailModalState,
@@ -80,7 +82,7 @@ interface CurrentMemoriesTabProps {
   readonly identities: readonly HostIdentityItemDto[];
   readonly canReview: boolean;
   readonly canManageSpaces: boolean;
-  readonly isSyntheticDemoInstance?: boolean;
+  readonly canReadHistory?: boolean;
   readonly lockedFolderSpaceId?: string | null;
   readonly lockedFolderId?: string | null;
   readonly activeBrowseScope?: MemoryViewScope;
@@ -170,7 +172,7 @@ export function CurrentMemoriesTab({
   identities,
   canReview,
   canManageSpaces,
-  isSyntheticDemoInstance = false,
+  canReadHistory = false,
   lockedFolderSpaceId = null,
   lockedFolderId = null,
   activeBrowseScope,
@@ -226,9 +228,11 @@ export function CurrentMemoriesTab({
   detailModalStateRef.current = detailModalState;
   const suppressDetailCloseFocusRef = useRef(false);
 
-  // 手动录入弹窗与记忆同根移动弹窗
+  // 手动录入弹窗、记忆同根移动弹窗与历史回溯视图状态
   const [showManualModal, setShowManualModal] = useState(false);
   const [movingMemoryItem, setMovingMemoryItem] = useState<MemoryRecallItemDto | null>(null);
+  const [historyViewOpen, setHistoryViewOpen] = useState(false);
+  const [externalDetailItem, setExternalDetailItem] = useState<MemoryRecallItemDto | null>(null);
 
   // R13-02：统一行内快改原子会话状态（绑定 sessionEpoch + rowKey + savingReqId，杜绝跨行状态干扰与草稿静默丢失）
   const [inlineSession, setInlineSession] = useState<InlineEditSessionState | null>(null);
@@ -858,13 +862,15 @@ export function CurrentMemoriesTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revocationEpoch]);
 
-  const detailItem = useMemo(
-    () =>
-      detailModalState.open && detailModalState.memoryId
-        ? items.find((i) => i.memoryId === detailModalState.memoryId) ?? null
-        : null,
-    [detailModalState, items],
-  );
+  const detailItem = useMemo(() => {
+    if (!detailModalState.open || !detailModalState.memoryId) {
+      return null;
+    }
+    return (
+      items.find((i) => i.memoryId === detailModalState.memoryId) ??
+      (externalDetailItem?.memoryId === detailModalState.memoryId ? externalDetailItem : null)
+    );
+  }, [detailModalState, items, externalDetailItem]);
 
   const activeFilteredSpace = useMemo(
     () => (queryState.spaceFilter ? spaces.find((s) => s.spaceId === queryState.spaceFilter) ?? null : null),
@@ -947,6 +953,7 @@ export function CurrentMemoriesTab({
     presetDraft?: MemoryItemEditDraft,
     presetConflict?: ConflictNotice | null,
     triggerKind: MemoryEditTriggerKind = 'row-modal',
+    initialDetails?: string | null,
   ): void {
     suppressModalAutoFocusRef.current = false;
     modalTriggerKindRef.current = triggerKind;
@@ -955,19 +962,50 @@ export function CurrentMemoriesTab({
     setDetailModalState(closeMemoryDetailModalState());
     onQueryStateChange({ selectedMemoryId: item.memoryId });
     setModalTargetItem(item);
-    setEditDraft(presetDraft ?? createItemEditDraft(item));
+    setEditDraft(presetDraft ?? createItemEditDraft(item, initialDetails ?? null));
     setEditConflict(presetConflict ?? null);
     setModalSaveError(null);
+
+    if (!presetDraft && initialDetails === undefined) {
+      const targetId = item.memoryId;
+      void memoryApi
+        .getItemDetail(targetId)
+        .then((det) => {
+          if (det.memoryId !== targetId) {
+            return;
+          }
+          setEditDraft((prev) => {
+            if (!prev || prev.memoryId !== targetId) {
+              return prev;
+            }
+            const nextDetails = prev.details.length === 0 && det.details ? det.details : prev.details;
+            const nextInitTitle = det.displayTitle?.trim() || null;
+            const titleUnchanged = prev.displayTitle === (prev.initialDisplayTitle ?? '');
+            return {
+              ...prev,
+              initialDisplayTitle: nextInitTitle,
+              displayTitle: titleUnchanged ? (nextInitTitle ?? '') : prev.displayTitle,
+              details: nextDetails,
+            };
+          });
+        })
+        .catch(() => {
+          // 忽略背景补全失败，保留当前可编辑草稿
+        });
+    }
   }
 
-  function handleTransitionFromDetailToEdit(item: MemoryRecallItemDto): void {
+  function handleTransitionFromDetailToEdit(
+    item: MemoryRecallItemDto,
+    fullDetails?: string | null,
+  ): void {
     const handoff = transitionDetailModalToEditModal(detailModalStateRef.current);
     if (!handoff.editTargetMemoryId) {
       return;
     }
     suppressDetailCloseFocusRef.current = true;
     setDetailModalState(handoff.nextDetailState);
-    openEditModalForItemImmediate(item, undefined, null, 'detail-modal');
+    openEditModalForItemImmediate(item, undefined, null, 'detail-modal', fullDetails ?? null);
   }
 
   function openEditModalForItem(
@@ -1161,19 +1199,36 @@ export function CurrentMemoriesTab({
                 }
               : null;
 
+      const validTo: FuzzyTimeValueDto | null =
+        draftToSubmit.changeKind === 'wording_fix' || !draftToSubmit.validToPrecision
+          ? null
+          : draftToSubmit.validToRaw.trim()
+            ? {
+                raw: draftToSubmit.validToRaw.trim(),
+                precision: draftToSubmit.validToPrecision,
+              }
+            : null;
+
+      const titlePatch = buildDisplayTitleUpdatePatch(
+        draftToSubmit.initialDisplayTitle,
+        draftToSubmit.displayTitle,
+      );
+
       const updated = await memoryApi.appendRevision(draftToSubmit.memoryId, {
         expectedLatestRevision: draftToSubmit.baseRevision,
         changeKind: draftToSubmit.changeKind,
+        ...titlePatch,
         statement: draftToSubmit.statement.trim(),
         details: draftToSubmit.details.trim() ? draftToSubmit.details.trim() : null,
         reason: draftToSubmit.reason.trim()
           ? draftToSubmit.reason.trim()
           : draftToSubmit.changeKind === 'wording_fix'
             ? isZh
-              ? '润色文字表述'
-              : 'Wording polish'
+              ? '调整标题或润色文字表述'
+              : 'Title or wording polish'
             : null,
         validFrom,
+        validTo,
       });
 
       const editedSpaceId = modalTargetItem?.spaceId ?? '';
@@ -1209,6 +1264,62 @@ export function CurrentMemoriesTab({
       } else {
         setModalSaveError(t('memory.actionFailed', { detail: formatError(err) }));
       }
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleCloseShortTermItem(memoryId: string): Promise<void> {
+    setBusyAction('close-short-term');
+    setErrorBanner(null);
+    setStatusBanner(null);
+    try {
+      await memoryApi.closeShortTermItem(memoryId, 'closed_by_actor');
+      setDetailModalState(closeMemoryDetailModalState());
+      setExternalDetailItem(null);
+      await onRefreshDirectoryTree?.();
+      selfMutatingCountRef.current += 1;
+      onMemoryMutated();
+      setStatusBanner({
+        text: isZh
+          ? '该短期记忆已手动结束，不再进入正常召回与有效目录计数，仍保留在「历史与已结束」中。'
+          : 'Short-term memory closed. It is removed from active recall and counts, and preserved in History.',
+        techItems: [{ label: t('memory.tech.memoryId'), value: memoryId }],
+      });
+      await runSearch();
+    } catch (err) {
+      setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleCloseWorkingGroup(
+    spaceId: string,
+    ownerPrincipalId: string,
+    workingGroupKey: string,
+  ): Promise<void> {
+    setBusyAction('close-working-group');
+    setErrorBanner(null);
+    setStatusBanner(null);
+    try {
+      const res = await memoryApi.closeWorkingGroup(spaceId, workingGroupKey, {
+        ownerPrincipalId,
+        closeReason: 'task_completed',
+      });
+      setDetailModalState(closeMemoryDetailModalState());
+      setExternalDetailItem(null);
+      await onRefreshDirectoryTree?.();
+      selfMutatingCountRef.current += 1;
+      onMemoryMutated();
+      setStatusBanner({
+        text: isZh
+          ? `已关闭工作组「${workingGroupKey}」，同步结束 ${res.affectedCount} 条短期记忆（均保留在历史中）。`
+          : `Closed working group "${workingGroupKey}" and ended ${res.affectedCount} short-term item(s) (preserved in history).`,
+      });
+      await runSearch();
+    } catch (err) {
+      setErrorBanner(t('memory.actionFailed', { detail: formatError(err) }));
     } finally {
       setBusyAction(null);
     }
@@ -1291,7 +1402,14 @@ export function CurrentMemoriesTab({
                     <span>{item.statement}</span>
                   ) : (
                     <>
-                      <span className="block font-semibold text-oc-ink-strong">
+                      <span
+                        className="block font-semibold text-oc-ink-strong"
+                        data-testid={
+                          concise.hasExplicitTitle
+                            ? `memory-item-explicit-title-${item.memoryId}`
+                            : undefined
+                        }
+                      >
                         {concise.displayTitle}
                       </span>
                       <span className="mt-0.5 block text-xs font-normal text-oc-ink-secondary">
@@ -1653,6 +1771,21 @@ export function CurrentMemoriesTab({
                   : isZh
                     ? '成员与权限'
                     : 'Members & Access'}
+              </button>
+            )}
+            {canReadHistory && (
+              <button
+                type="button"
+                className={historyViewOpen ? 'oc-btn oc-btn-primary py-1 text-xs' : 'oc-btn py-1 text-xs'}
+                data-testid="toggle-history-view-btn"
+                disabled={inlineSaving}
+                onClick={() =>
+                  runGuardedInlineTransition('change_filter', () =>
+                    setHistoryViewOpen((prev) => !prev),
+                  )
+                }
+              >
+                {historyViewOpen ? t('memory.historyBackActiveBtn') : t('memory.historyViewBtn')}
               </button>
             )}
             {canReview && (
@@ -2084,7 +2217,33 @@ export function CurrentMemoriesTab({
           </section>
         )}
 
-      {showMemoryCardGrid ? (
+      {historyViewOpen && canReadHistory ? (
+        <MemoryHistoryPanel
+          spaceIds={
+            effectiveBrowseScope !== 'all_spaces' && lockedFolderSpaceId
+              ? [lockedFolderSpaceId]
+              : queryState.spaceFilter
+                ? [queryState.spaceFilter]
+                : null
+          }
+          folderId={effectiveBrowseScope !== 'all_spaces' ? lockedFolderId : null}
+          folderScope={
+            effectiveBrowseScope !== 'all_spaces' && lockedFolderSpaceId
+              ? effectiveBrowseScope === 'subtree'
+                ? 'subtree'
+                : 'direct'
+              : null
+          }
+          formatItemDirectoryPath={formatItemDirectoryPath}
+          onInspectHistoryItem={(histItem) => {
+            suppressDetailCloseFocusRef.current = false;
+            setExternalDetailItem(histItem);
+            setExpandedSourceIds([]);
+            setDetailModalState(openMemoryDetailModalState(histItem.memoryId, 'row-statement'));
+          }}
+          onBackToActive={() => setHistoryViewOpen(false)}
+        />
+      ) : showMemoryCardGrid ? (
         /* 记忆卡片网格视图（与详细列表展示同一份服务端分页结果，切换不重置查询） */
         <section
           className="overflow-hidden rounded-oc-lg border border-oc-border bg-oc-surface shadow-oc-sm"
@@ -2414,125 +2573,6 @@ export function CurrentMemoriesTab({
       />
       )}
 
-      {/* 仅在独立合成演示实例中展示：对账核对表与一键验证入口 */}
-      {isSyntheticDemoInstance && (
-        <details
-          className="rounded-oc-md border border-oc-border bg-oc-surface-warm/80 px-4 py-3 text-xs text-oc-ink-secondary"
-          data-testid="synthetic-demo-checklist"
-        >
-          <summary className="cursor-pointer font-semibold text-oc-ink-strong">
-            {isZh
-              ? '核对演示数据 · 初始答案与一键验证（独立合成实例真实 SQLite 读写）'
-              : 'Verify Synthetic Demo Dataset · Expected Answers'}
-          </summary>
-          <div className="mt-2.5 flex flex-col gap-2">
-            <div>
-              {directoryFolders.length > 0
-                ? isZh
-                  ? '初始标准答案（Mock V2）：总计 120 条有效记忆 · 6 个业务根分类空间（个人生活 24 / 家庭与成长 22 / 旅行与出行 22 / 工作与协作 20 / 项目档案 16 / 学习与创作 16）+ 系统内置公共空间 0 条 + 多级子文件夹 · 长期 60 条 / 短期 60 条 · 待审 3 条 · 全局搜索“直飞”命中 10 条 · 叠加“短期”命中 0 条。'
-                  : 'Initial baseline (Mock V2): 120 total memories · 6 business root spaces (24 / 22 / 22 / 20 / 16 / 16) + built-in shared space (0) + multi-level subfolders · 60 long-term / 60 short-term · 3 pending proposals · query "直飞" = 10 items · "直飞" + short_term = 0 items.'
-                : isZh
-                  ? '初始标准答案：总计 120 条有效记忆 · 6 个非空空间各 20 条（另含空空间「空白备用空间」0 条及同名空间） · 长期 60 条 / 短期 60 条 · 搜索“直飞”命中 10 条 · 搜索“直飞”叠加“短期”命中 0 条 · 第 5→6 页跨越第 50 条边界。'
-                  : 'Initial baseline: 120 total memories · 6 non-empty spaces × 20 items (+ empty space & homonym spaces) · 60 long-term / 60 short-term · query "直飞" = 10 items · "直飞" + short_term = 0 items.'}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                className="oc-btn py-1 text-xs"
-                data-testid="demo-shortcut-all-120"
-                disabled={inlineSaving}
-                onClick={() => handleResetFilters()}
-              >
-                {isZh ? '查看全部（初始 120 条）' : 'All (120)'}
-              </button>
-              <button
-                type="button"
-                className="oc-btn py-1 text-xs"
-                data-testid="demo-shortcut-direct-flight"
-                disabled={inlineSaving}
-                onClick={() =>
-                  runGuardedInlineTransition('change_filter', () => {
-                    setDraftQueryInput('直飞');
-                    onQueryStateChange({
-                      queryText: '直飞',
-                      spaceFilter: '',
-                      lifecycleFilter: '',
-                      onlyConfirmed: false,
-                      pageIndex: 0,
-                    });
-                    void runSearch({
-                      queryText: '直飞',
-                      spaceFilter: '',
-                      lifecycleFilter: '',
-                      onlyConfirmed: false,
-                      pageIndex: 0,
-                    });
-                  })
-                }
-              >
-                {isZh ? '搜“直飞”（验 10 条）' : 'Query "直飞" (10)'}
-              </button>
-              <button
-                type="button"
-                className="oc-btn py-1 text-xs"
-                data-testid="demo-shortcut-direct-flight-short"
-                disabled={inlineSaving}
-                onClick={() =>
-                  runGuardedInlineTransition('change_filter', () => {
-                    setDraftQueryInput('直飞');
-                    onQueryStateChange({
-                      queryText: '直飞',
-                      spaceFilter: '',
-                      lifecycleFilter: 'short_term',
-                      onlyConfirmed: false,
-                      pageIndex: 0,
-                    });
-                    void runSearch({
-                      queryText: '直飞',
-                      spaceFilter: '',
-                      lifecycleFilter: 'short_term',
-                      onlyConfirmed: false,
-                      pageIndex: 0,
-                    });
-                  })
-                }
-              >
-                {isZh ? '“直飞”+短期（验 0 条）' : '"直飞" + Short-term (0)'}
-              </button>
-              <button
-                type="button"
-                className="oc-btn py-1 text-xs"
-                data-testid="demo-shortcut-page-6"
-                disabled={inlineSaving}
-                onClick={() =>
-                  runGuardedInlineTransition('change_filter', () => {
-                    setDraftQueryInput('');
-                    onQueryStateChange({
-                      queryText: '',
-                      spaceFilter: '',
-                      lifecycleFilter: '',
-                      onlyConfirmed: false,
-                      pageSize: 10,
-                      pageIndex: 5,
-                    });
-                    void runSearch({
-                      queryText: '',
-                      spaceFilter: '',
-                      lifecycleFilter: '',
-                      onlyConfirmed: false,
-                      pageSize: 10,
-                      pageIndex: 5,
-                    });
-                  })
-                }
-              >
-                {isZh ? '跳至第 6 页（跨第 50 条）' : 'Jump Page 6 (Items 51-60)'}
-              </button>
-            </div>
-          </div>
-        </details>
-      )}
-
       {/* 按需只读记忆详情浮窗（取代原底部常驻详情区，支持键盘触发、手机全屏与零叠层转入编辑） */}
       <MemoryDetailModal
         open={detailModalState.open && detailItem !== null}
@@ -2561,11 +2601,13 @@ export function CurrentMemoriesTab({
         onClose={() => {
           suppressDetailCloseFocusRef.current = false;
           setDetailModalState(closeMemoryDetailModalState());
+          setExternalDetailItem(null);
         }}
         onToggleExcerpt={toggleSourceExcerpt}
         onSoftDeleteSource={handleSoftDeleteSource}
         onOpenSpaceGrants={(spaceId) => {
           setDetailModalState(closeMemoryDetailModalState());
+          setExternalDetailItem(null);
           onOpenSpaceGrants(spaceId);
         }}
         onRequestMoveItem={(itemToMove) => {
@@ -2574,6 +2616,8 @@ export function CurrentMemoriesTab({
           setMovingMemoryItem(itemToMove);
         }}
         onVerifyItem={() => void handleVerifyItem()}
+        onCloseShortTermItem={handleCloseShortTermItem}
+        onCloseWorkingGroup={handleCloseWorkingGroup}
         onTransitionToEdit={handleTransitionFromDetailToEdit}
         onPreviewError={(detail) => setErrorBanner(t('memory.actionFailed', { detail }))}
       />

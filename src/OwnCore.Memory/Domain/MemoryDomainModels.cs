@@ -25,6 +25,7 @@ internal static class MemoryConstants
     public const int CardStatementMaxLength = 160;
     public const int MaxFolderDisplayNameLength = 120;
     public const int MaxFolderDepth = 8;
+    public const int MaxDisplayTitleLength = 80;
 }
 
 /// <summary>
@@ -182,7 +183,8 @@ internal sealed record MemoryItemRecord(
     DateTimeOffset? ExpiresAtUtc,
     DateTimeOffset CreatedAtUtc,
     string CreatedByPrincipalId,
-    string? FolderId = null);
+    string? FolderId = null,
+    DateTimeOffset? ClosedAtUtc = null);
 
 internal sealed record MemoryRevisionRecord(
     string MemoryId,
@@ -210,7 +212,8 @@ internal sealed record MemoryRevisionRecord(
     string ActorPrincipalId,
     string? ReviewerPrincipalId,
     ServerProvenance ServerProvenance,
-    ClientOriginDeclaration? ClientOrigin);
+    ClientOriginDeclaration? ClientOrigin,
+    string? DisplayTitle = null);
 
 internal sealed record EffectiveTimelineEntry(
     string MemoryId,
@@ -288,7 +291,18 @@ internal sealed record MemoryProposalRecord(
     string? ResultingMemoryId,
     long? ResultingRevision,
     ServerProvenance ServerProvenance,
-    ClientOriginDeclaration? ClientOrigin);
+    ClientOriginDeclaration? ClientOrigin,
+    string? DisplayTitle = null);
+
+internal sealed record WorkingGroupSummaryRecord(
+    string SpaceId,
+    string OwnerPrincipalId,
+    string WorkingGroupKey,
+    bool IsClosed,
+    ShortTermInvalidationReason? CloseReason,
+    DateTimeOffset? ClosedAtUtc,
+    int ActiveShortTermCount,
+    int TotalShortTermCount);
 
 internal sealed record WorkingGroupClosureRecord(
     string SpaceId,
