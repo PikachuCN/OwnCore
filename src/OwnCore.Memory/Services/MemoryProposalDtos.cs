@@ -68,6 +68,30 @@ public sealed record OwnerCreateMemoryItemRequest
 
     [JsonPropertyName("promotedFromRefs")]
     public IReadOnlyList<MemoryRevisionRefDto> PromotedFromRefs { get; init; } = Array.Empty<MemoryRevisionRefDto>();
+
+    /// <summary>
+    /// R18-01 可选写时空间受众前置预期：在单事务内原子核对目标空间当前 spaceKind、sharedAudienceMode、活跃授权 ID 集合及有效可读主体，
+    /// 消除前端预检与实际落库之间的并发时间差（不匹配时 409 SPACE_AUDIENCE_CHANGED 零写入）。
+    /// </summary>
+    [JsonPropertyName("expectedAudience")]
+    public ExpectedSpaceAudienceDto? ExpectedAudience { get; init; }
+}
+
+public sealed record ExpectedSpaceAudienceDto
+{
+    [JsonRequired]
+    [JsonPropertyName("spaceKind")]
+    public required MemorySpaceKind SpaceKind { get; init; }
+
+    [JsonRequired]
+    [JsonPropertyName("sharedAudienceMode")]
+    public required SharedAudienceMode SharedAudienceMode { get; init; }
+
+    [JsonPropertyName("activeSpaceGrantIds")]
+    public IReadOnlyList<string>? ActiveSpaceGrantIds { get; init; }
+
+    [JsonPropertyName("expectedEffectiveReaderPrincipalIds")]
+    public IReadOnlyList<string>? ExpectedEffectiveReaderPrincipalIds { get; init; }
 }
 
 public sealed record OwnerAppendRevisionRequest

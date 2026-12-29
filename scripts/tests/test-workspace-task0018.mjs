@@ -155,6 +155,7 @@ function createOwnerCookieClient(baseUrl) {
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
     });
     captureCookies(res);
     const text = await res.text();
@@ -236,6 +237,9 @@ function startHostProcess({ instanceDir, instanceName, developerMode, port, secr
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  // 持续排空子进程标准输出与错误管道，防止长测试套件日志写满 Windows 管道缓冲区导致服务端阻塞
+  child.stdout?.resume();
+  child.stderr?.resume();
 
   async function stop() {
     if (child.exitCode !== null) return;
@@ -1271,6 +1275,413 @@ async function main() {
           if (window.__origFetchR1801) {
             window.fetch = window.__origFetchR1801;
             delete window.__origFetchR1801;
+          }
+        })()`);
+      }
+    });
+
+    await test('5C. R18-01 二审真实双会话回归：另一主人会话将目标空间或原位空间改为全员共享、前端预检后至落库前微秒级并发竞争拦截、确认前零写入、重确认仅写一次及三助理可见性对照', async () => {
+      // 建立独立第二个主人 HTTP 会话（独立 Cookie 与 CSRF），模拟另一窗口并发修改空间共享模式
+      const ownerSessionB = createOwnerCookieClient(devUrl);
+      await ownerSessionB.unlock(devCred);
+
+      const [spacesRes, treeRes, idsRes] = await Promise.all([
+        ownerApi.request('GET', '/api/memory/spaces'),
+        ownerApi.request('GET', '/api/memory/directory-tree'),
+        ownerApi.request('GET', '/api/host/identities'),
+      ]);
+      assert.equal(spacesRes.status, 200);
+      assert.equal(treeRes.status, 200);
+      assert.equal(idsRes.status, 200);
+
+      const travelSpace = spacesRes.json.spaces.find((s) => s.displayName === '旅行与出行');
+      const workSpace = spacesRes.json.spaces.find((s) => s.displayName === '工作与协作');
+      const transportFolder = treeRes.json.folders.find(
+        (f) => f.spaceId === travelSpace.spaceId && f.displayName === '交通偏好',
+      );
+      const agents = (idsRes.json.identities ?? []).filter((i) => i.principalKind === 'Agent');
+      const travelAgent = agents.find((i) => i.displayName.includes('出行'));
+      const workAgent = agents.find((i) => i.displayName.includes('办公'));
+      const writerAgent = agents.find((i) => i.displayName.includes('写作'));
+      assert.ok(
+        travelSpace && workSpace && transportFolder && travelAgent && workAgent && writerAgent,
+        '旅行/工作空间、交通偏好子目录及出行/办公/写作三位助理齐全',
+      );
+
+      // 按 [出行助理, 办公助理, 写作助理] 固定顺序核对指定 memoryId 的实际可见性（含来源脱敏状态）
+      const previewThreeAssistants = async (memoryId, query) => {
+        const ordered = [travelAgent, workAgent, writerAgent];
+        const hits = [];
+        for (const agt of ordered) {
+          const res = await ownerApi.request('POST', '/api/memory/preview-as-principal', {
+            targetPrincipalId: agt.principalId,
+            query,
+            includeSourceRefs: true,
+          });
+          assert.equal(res.status, 200);
+          const matched = (res.json.items ?? []).find((it) => it.memoryId === memoryId) ?? null;
+          if (matched && matched.sources && matched.sources.length > 0) {
+            assert.equal(matched.sources[0].availability, 'restricted', 'owner_only 原文摘录对助理必须保持 restricted');
+            assert.equal(matched.sources[0].excerpt, null);
+          }
+          hits.push(Boolean(matched));
+        }
+        return hits;
+      };
+
+      const enterTransportFolder5C = async () => {
+        await browser.clickTestId(`memory-tree-node-${travelSpace.spaceId}`);
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="memory-tree-node-${transportFolder.folderId}"], [data-testid="subfolder-grid-tile-${transportFolder.folderId}"], [data-testid="subfolder-open-btn-${transportFolder.folderId}"]'))`,
+          'transport folder visible in 5C',
+        );
+        if (await browser.evaluate(`Boolean(document.querySelector('[data-testid="memory-tree-node-${transportFolder.folderId}"]'))`)) {
+          await browser.clickTestId(`memory-tree-node-${transportFolder.folderId}`);
+        } else if (await browser.evaluate(`Boolean(document.querySelector('[data-testid="subfolder-open-btn-${transportFolder.folderId}"]'))`)) {
+          await browser.clickTestId(`subfolder-open-btn-${transportFolder.folderId}`);
+        } else {
+          await browser.doubleClickTestId(`subfolder-grid-tile-${transportFolder.folderId}`);
+        }
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="current-directory-heading"]')?.textContent?.includes('交通偏好') && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false'`,
+          'entered transport folder in 5C',
+        );
+      };
+
+      await browser.evaluate(`(() => {
+        window.__r1802PostStatuses = [];
+        window.__r1802InjectToctouSpaceId = null;
+        if (!window.__origFetchR1802) {
+          window.__origFetchR1802 = window.fetch.bind(window);
+          window.fetch = async (...args) => {
+            const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+            const method = (args[1]?.method || 'GET').toUpperCase();
+            if (method === 'POST' && url.endsWith('/api/memory/items')) {
+              if (typeof window.__r1802BeforeItemPostHook === 'function') {
+                const fn = window.__r1802BeforeItemPostHook;
+                window.__r1802BeforeItemPostHook = null;
+                await fn();
+              }
+              const resp = await window.__origFetchR1802(...args);
+              window.__r1802PostStatuses.push(resp.status);
+              return resp;
+            }
+            return window.__origFetchR1802(...args);
+          };
+        }
+      })()`);
+
+      try {
+        // =====================================================================
+        // 1) 无并发对照基线：旅行与出行/交通偏好 -> 工作与协作（explicit_grants），确认后保存，三助理可见性 [否, 是, 否]
+        // =====================================================================
+        await enterTransportFolder5C();
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-entry-card"]'))`, '5C-1 modal open');
+        const stmtCtrl = 'R1801二审无并发对照唯一句：周三早会仅与办公组同步排期。';
+        await browser.setInputValue('manual-statement-input', stmtCtrl);
+        await browser.setInputValue('manual-space-select', workSpace.spaceId);
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="manual-audience-widen-warning"]')?.textContent?.includes('办公助理')`,
+          '5C-1 warning lists workAgent',
+        );
+        assert.equal(await browser.evaluate(`Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled)`), true);
+        await browser.clickTestId('manual-audience-widen-confirm');
+        assert.equal(await browser.evaluate(`Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled)`), false);
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(`() => !document.querySelector('[data-testid="manual-entry-card"]')`, '5C-1 saved');
+
+        const ctrlRecall = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1801二审无并发对照唯一句',
+          spaceIds: [workSpace.spaceId],
+        });
+        assert.equal(ctrlRecall.json.totalCount, 1);
+        assert.deepEqual(
+          await previewThreeAssistants(ctrlRecall.json.items[0].memoryId, 'R1801二审无并发对照唯一句'),
+          [false, true, false],
+          '无并发对照下 [出行, 办公, 写作] 可见性必须严格为 [false, true, false]',
+        );
+
+        // =====================================================================
+        // 2) Hermes 二审复现 1：跨空间切至工作与协作并已勾选确认后，另一会话将其改为 all_enabled_members -> 点保存必须拦截（零写入+保留草稿+刷新全员提示），重新确认后仅写一次且三助理 [是, 是, 是]
+        // =====================================================================
+        const treeBeforeCase2 = (await ownerApi.request('GET', '/api/memory/directory-tree')).json;
+        const workCountBeforeCase2 = treeBeforeCase2.spaces.find((s) => s.spaceId === workSpace.spaceId).subtreeMemoryCount;
+
+        await enterTransportFolder5C();
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-entry-card"]'))`, '5C-2 modal open');
+        await browser.clickTestId('manual-title-toggle-btn');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-display-title-input"]'))`, '5C-2 title open');
+
+        const titleCase2 = 'R1801二审跨空间模式变更标题';
+        const stmtCase2 = 'R1801二审跨空间改全员唯一句：评审材料改放到协作空间统一归档。';
+        const excerptCase2 = 'R1801二审跨空间仅主人可见原话：含内部预算草算。';
+        await browser.setInputValue('manual-display-title-input', titleCase2);
+        await browser.setInputValue('manual-statement-input', stmtCase2);
+        await browser.clickTestId('manual-attach-source-checkbox');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-source-excerpt"]'))`, '5C-2 source open');
+        await browser.setInputValue('manual-source-locator', 'R1801二审纪要A');
+        await browser.setInputValue('manual-source-excerpt', excerptCase2);
+
+        await browser.setInputValue('manual-space-select', workSpace.spaceId);
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="manual-audience-widen-warning"]')?.textContent?.includes('办公助理')`,
+          '5C-2 initial explicit_grants warning shown',
+        );
+        await browser.clickTestId('manual-audience-widen-confirm');
+        assert.equal(await browser.evaluate(`Boolean(document.querySelector('[data-testid="manual-audience-widen-confirm"]')?.checked)`), true);
+
+        // 独立第二主人会话在勾选后、点保存前将「工作与协作」改为 all_enabled_members
+        const patchWorkPublic = await ownerSessionB.request('PATCH', `/api/memory/spaces/${workSpace.spaceId}`, {
+          sharedAudienceMode: 'all_enabled_members',
+        });
+        assert.equal(patchWorkPublic.status, 200);
+        const checkWorkSpaces = await ownerSessionB.request('GET', '/api/memory/spaces');
+        assert.equal(
+          checkWorkSpaces.json.spaces.find((s) => s.spaceId === workSpace.spaceId).sharedAudienceMode,
+          'all_enabled_members',
+        );
+
+        const postCountBefore2 = await browser.evaluate(`window.__r1802PostStatuses.length`);
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="manual-audience-widen-confirm"]')?.checked === false && Boolean(document.querySelector('[data-testid="manual-entry-error-alert"]')) && document.querySelector('[data-testid="manual-audience-widen-warning"]')?.getAttribute('data-target-audience-mode') === 'all_enabled_members'`,
+          '5C-2 stale explicit_grants confirmation invalidated and updated to all_enabled_members',
+        );
+
+        // 核验重新确认前：零 POST 写入、服务端 0 命中、目录计数未变、用户全部草稿字段完整保留、新提示列出新增的写作助理！
+        const recallZeroCase2 = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1801二审跨空间改全员唯一句',
+        });
+        assert.equal(recallZeroCase2.json.totalCount, 0, '旧确认失效时数据库必须零写入');
+        const treeMidCase2 = (await ownerApi.request('GET', '/api/memory/directory-tree')).json;
+        assert.equal(
+          treeMidCase2.spaces.find((s) => s.spaceId === workSpace.spaceId).subtreeMemoryCount,
+          workCountBeforeCase2,
+          '旧确认失效时目标空间计数不得增加',
+        );
+
+        const preservedDraft2 = await browser.evaluate(`(() => ({
+          postCount: window.__r1802PostStatuses.length,
+          title: document.querySelector('[data-testid="manual-display-title-input"]')?.value || '',
+          stmt: document.querySelector('[data-testid="manual-statement-input"]')?.value || '',
+          excerpt: document.querySelector('[data-testid="manual-source-excerpt"]')?.value || '',
+          targetNotice: document.querySelector('[data-testid="manual-target-path-notice"]')?.textContent || '',
+          widenWarning: document.querySelector('[data-testid="manual-audience-widen-warning"]')?.textContent || '',
+          submitDisabled: Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled),
+        }))()`);
+        assert.equal(preservedDraft2.postCount, postCountBefore2, '前端复核发现共享模式变更时不得发出写入请求');
+        assert.equal(preservedDraft2.title, titleCase2, '必须完整保留用户已填标题草稿');
+        assert.equal(preservedDraft2.stmt, stmtCase2, '必须完整保留用户已填正文草稿');
+        assert.equal(preservedDraft2.excerpt, excerptCase2, '必须完整保留用户已填来源草稿');
+        assert.equal(preservedDraft2.submitDisabled, true, '重新确认前保存按钮必须禁用');
+        assert.ok(preservedDraft2.targetNotice.includes('所有已启用助理可读'), `应刷新展示全员共享受众，实际 ${preservedDraft2.targetNotice}`);
+        assert.ok(
+          preservedDraft2.widenWarning.includes('办公助理') && preservedDraft2.widenWarning.includes('写作助理'),
+          `应展示最新扩大后的新增可见成员（含办公助理与写作助理），实际 ${preservedDraft2.widenWarning}`,
+        );
+
+        // 用户核对新受众后重新勾选确认并保存：仅落库一次，三助理可见性 [是, 是, 是]
+        await browser.clickTestId('manual-audience-widen-confirm');
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(`() => !document.querySelector('[data-testid="manual-entry-card"]')`, '5C-2 saved after re-confirm');
+
+        const recallDoneCase2 = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1801二审跨空间改全员唯一句',
+          spaceIds: [workSpace.spaceId],
+          includeSourceRefs: true,
+        });
+        assert.equal(recallDoneCase2.json.totalCount, 1, '重新确认后必须精确写入 1 条');
+        const memCase2 = recallDoneCase2.json.items[0];
+        assert.equal(memCase2.displayTitle, titleCase2);
+        assert.equal(memCase2.sources.length, 1);
+        assert.deepEqual(
+          await previewThreeAssistants(memCase2.memoryId, 'R1801二审跨空间改全员唯一句'),
+          [true, true, true],
+          '全员共享重新确认写入后 [出行, 办公, 写作] 可见性必须为 [true, true, true]',
+        );
+
+        // 恢复「工作与协作」为 explicit_grants
+        assert.equal(
+          (await ownerSessionB.request('PATCH', `/api/memory/spaces/${workSpace.spaceId}`, { sharedAudienceMode: 'explicit_grants' })).status,
+          200,
+        );
+
+        // =====================================================================
+        // 3) Hermes 二审复现 2：原位新建记忆（不切空间）—— 未变时一步快记 [是, 否, 否]；编辑期间另一会话将原空间改为全员共享则零写入拦截并保留草稿，确认后写一次 [是, 是, 是]
+        // =====================================================================
+        await browser.clickTestId('memory-refresh-all-btn');
+        await enterTransportFolder5C();
+
+        // (3a) 原位未变一步快速保存对照
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-entry-card"]'))`, '5C-3a modal open');
+        const stmtInPlaceCtrl = 'R1801二审原位未变一步快记唯一句：优先预定靠过道席位。';
+        await browser.setInputValue('manual-statement-input', stmtInPlaceCtrl);
+        assert.equal(await browser.evaluate(`Boolean(document.querySelector('[data-testid="manual-audience-widen-warning"]'))`), false);
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(`() => !document.querySelector('[data-testid="manual-entry-card"]')`, '5C-3a one-step quick save succeeded');
+
+        const recallInPlaceCtrl = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1801二审原位未变一步快记唯一句',
+          spaceIds: [travelSpace.spaceId],
+          folderId: transportFolder.folderId,
+          folderScope: 'direct',
+        });
+        assert.equal(recallInPlaceCtrl.json.totalCount, 1);
+        assert.deepEqual(
+          await previewThreeAssistants(recallInPlaceCtrl.json.items[0].memoryId, 'R1801二审原位未变一步快记唯一句'),
+          [true, false, false],
+          '原位未变一步保存后 [出行, 办公, 写作] 可见性必须为 [true, false, false]',
+        );
+
+        // (3b) 原位草拟期间另一会话将「旅行与出行」改为 all_enabled_members -> 点击保存必须拦截（零写入、保留草稿与当前子目录）
+        const treeBefore3b = (await ownerApi.request('GET', '/api/memory/directory-tree')).json;
+        const transportCountBefore3b = treeBefore3b.folders.find((f) => f.folderId === transportFolder.folderId).directMemoryCount;
+
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-entry-card"]'))`, '5C-3b modal open');
+        // 等待首次基线锁定完成（无任何警告）
+        await browser.evaluate(`new Promise((r) => setTimeout(r, 40))`);
+        const stmtInPlaceWiden = 'R1801二审原位编辑期改全员唯一句：临时改签规则同步备查。';
+        await browser.setInputValue('manual-statement-input', stmtInPlaceWiden);
+        await browser.clickTestId('manual-attach-source-checkbox');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-source-excerpt"]'))`, '5C-3b source open');
+        await browser.setInputValue('manual-source-excerpt', 'R1801二审原位仅主人可见票务备注。');
+
+        const patchTravelPublic = await ownerSessionB.request('PATCH', `/api/memory/spaces/${travelSpace.spaceId}`, {
+          sharedAudienceMode: 'all_enabled_members',
+        });
+        assert.equal(patchTravelPublic.status, 200);
+
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-audience-widen-warning"]')) && Boolean(document.querySelector('[data-testid="manual-entry-error-alert"]')) && document.querySelector('[data-testid="manual-audience-widen-warning"]')?.getAttribute('data-target-audience-mode') === 'all_enabled_members'`,
+          '5C-3b in-place audience widening blocked save and surfaced confirmation',
+        );
+
+        const recallZero3b = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1801二审原位编辑期改全员唯一句',
+        });
+        assert.equal(recallZero3b.json.totalCount, 0, '原位编辑期空间扩大未确认前必须零写入');
+        const treeMid3b = (await ownerApi.request('GET', '/api/memory/directory-tree')).json;
+        assert.equal(
+          treeMid3b.folders.find((f) => f.folderId === transportFolder.folderId).directMemoryCount,
+          transportCountBefore3b,
+          '未确认前子目录计数不得增加',
+        );
+
+        const inPlacePreserved = await browser.evaluate(`(() => ({
+          stmt: document.querySelector('[data-testid="manual-statement-input"]')?.value || '',
+          folderVal: document.querySelector('[data-testid="manual-folder-select"]')?.value || '',
+          notice: document.querySelector('[data-testid="manual-target-path-notice"]')?.textContent || '',
+          warning: document.querySelector('[data-testid="manual-audience-widen-warning"]')?.textContent || '',
+          submitDisabled: Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled),
+        }))()`);
+        assert.equal(inPlacePreserved.stmt, stmtInPlaceWiden);
+        assert.equal(inPlacePreserved.folderVal, transportFolder.folderId, '原位拦截后仍须保留原选定子目录交通偏好');
+        assert.equal(inPlacePreserved.submitDisabled, true);
+        assert.ok(inPlacePreserved.notice.includes('所有已启用助理可读'));
+        assert.ok(inPlacePreserved.warning.includes('办公助理') && inPlacePreserved.warning.includes('写作助理'));
+
+        await browser.clickTestId('manual-audience-widen-confirm');
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(`() => !document.querySelector('[data-testid="manual-entry-card"]')`, '5C-3b saved after confirm');
+
+        const recallDone3b = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1801二审原位编辑期改全员唯一句',
+          spaceIds: [travelSpace.spaceId],
+          folderId: transportFolder.folderId,
+          folderScope: 'direct',
+          includeSourceRefs: true,
+        });
+        assert.equal(recallDone3b.json.totalCount, 1, '重新确认后仅落库 1 条');
+        assert.deepEqual(
+          await previewThreeAssistants(recallDone3b.json.items[0].memoryId, 'R1801二审原位编辑期改全员唯一句'),
+          [true, true, true],
+        );
+
+        // 恢复「旅行与出行」为 explicit_grants
+        assert.equal(
+          (await ownerSessionB.request('PATCH', `/api/memory/spaces/${travelSpace.spaceId}`, { sharedAudienceMode: 'explicit_grants' })).status,
+          200,
+        );
+
+        // =====================================================================
+        // 4) 前端预检与实际落库之间的微秒级并发时间差演练：在预检 GET 已通过后、POST /api/memory/items 发往服务端前挂钩触发另一会话改全员 -> 服务端 409 SPACE_AUDIENCE_CHANGED 零写入拦截，前端保留草稿重确认后仅写一次！
+        // =====================================================================
+        await browser.clickTestId('memory-refresh-all-btn');
+        await enterTransportFolder5C();
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-entry-card"]'))`, '5C-4 modal open');
+        await browser.evaluate(`new Promise((r) => setTimeout(r, 40))`);
+
+        const stmtToctou = 'R1801二审预检后落库前并发窗口唯一句：服务端单事务拦截。';
+        await browser.setInputValue('manual-statement-input', stmtToctou);
+
+        // 注入一次性钩子：利用浏览器内第二个独立 fetch（同源或经 node 轮询标志）在前端预检全部完成、即将真正发出 POST /api/memory/items 的瞬间由会话 B 修改服务端空间模式！
+        await browser.evaluate(`(() => {
+          window.__r1802ToctouReadyToPatch = false;
+          window.__r1802ToctouPatchedAck = false;
+          window.__r1802BeforeItemPostHook = async () => {
+            window.__r1802ToctouReadyToPatch = true;
+            const deadline = Date.now() + 5000;
+            while (!window.__r1802ToctouPatchedAck && Date.now() < deadline) {
+              await new Promise((r) => setTimeout(r, 10));
+            }
+          };
+        })()`);
+
+        const clickPromise = browser.clickTestId('manual-create-submit');
+        await browser.waitFor(`() => window.__r1802ToctouReadyToPatch === true`, '5C-4 reached post-precheck / pre-POST window');
+        const racePatch = await ownerSessionB.request('PATCH', `/api/memory/spaces/${travelSpace.spaceId}`, {
+          sharedAudienceMode: 'all_enabled_members',
+        });
+        assert.equal(racePatch.status, 200);
+        await browser.evaluate(`(() => { window.__r1802ToctouPatchedAck = true; })()`);
+        await clickPromise;
+
+        await browser.waitFor(
+          `() => window.__r1802PostStatuses.includes(409) && Boolean(document.querySelector('[data-testid="manual-audience-widen-warning"]')) && Boolean(document.querySelector('[data-testid="manual-entry-error-alert"]'))`,
+          '5C-4 server returned 409 SPACE_AUDIENCE_CHANGED and frontend recovered preserving draft',
+        );
+
+        const recallZero4 = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1801二审预检后落库前并发窗口唯一句',
+        });
+        assert.equal(recallZero4.json.totalCount, 0, '服务端 409 SPACE_AUDIENCE_CHANGED 拦截后数据库必须零写入');
+        assert.equal(
+          await browser.evaluate(`document.querySelector('[data-testid="manual-statement-input"]')?.value || ''`),
+          stmtToctou,
+          '409 拦截后必须完整保留草稿',
+        );
+
+        await browser.clickTestId('manual-audience-widen-confirm');
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(`() => !document.querySelector('[data-testid="manual-entry-card"]')`, '5C-4 saved once after re-confirm');
+
+        const recallDone4 = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1801二审预检后落库前并发窗口唯一句',
+          spaceIds: [travelSpace.spaceId],
+        });
+        assert.equal(recallDone4.json.totalCount, 1, '409 恢复确认后精确落库 1 条');
+        assert.deepEqual(
+          await previewThreeAssistants(recallDone4.json.items[0].memoryId, 'R1801二审预检后落库前并发窗口唯一句'),
+          [true, true, true],
+        );
+      } finally {
+        await ownerSessionB
+          .request('PATCH', `/api/memory/spaces/${workSpace.spaceId}`, { sharedAudienceMode: 'explicit_grants' })
+          .catch(() => {});
+        await ownerSessionB
+          .request('PATCH', `/api/memory/spaces/${travelSpace.spaceId}`, { sharedAudienceMode: 'explicit_grants' })
+          .catch(() => {});
+        await browser.evaluate(`(() => {
+          delete window.__r1802BeforeItemPostHook;
+          if (window.__origFetchR1802) {
+            window.fetch = window.__origFetchR1802;
+            delete window.__origFetchR1802;
           }
         })()`);
       }

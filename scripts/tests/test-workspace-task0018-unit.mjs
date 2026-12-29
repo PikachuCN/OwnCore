@@ -255,6 +255,108 @@ async function main() {
     assert.deepEqual(evalBackToShared.addedPrincipalIds, ['agt_travel']);
   });
 
+  await test('4B. R18-01 二审补充：原位编辑期间空间改为全员共享/新增授权、已确认目标改为全员共享失效与 expectedAudience 前置快照构造', async () => {
+    const baseSpaces = [
+      { spaceId: 's_travel', spaceKind: 'shared', sharedAudienceMode: 'explicit_grants', ownerPrincipalId: null, displayName: '旅行与出行', writePolicy: 'manual_review', sensitivityLevel: 'standard', isArchived: false, createdAtUtc: '', updatedAtUtc: 't1' },
+      { spaceId: 's_work', spaceKind: 'shared', sharedAudienceMode: 'explicit_grants', ownerPrincipalId: null, displayName: '工作与协作', writePolicy: 'manual_review', sensitivityLevel: 'standard', isArchived: false, createdAtUtc: '', updatedAtUtc: 't1' },
+    ];
+    const threeAgents = [
+      { principalId: 'agt_travel', principalKind: 'Agent', displayName: '出行助理', isEnabled: true, allowedCapabilities: ['memory.read'], effectiveCapabilities: ['memory.read'], resourceRestrictionMode: 'unrestricted_by_host', allowedResourceIds: [] },
+      { principalId: 'agt_work', principalKind: 'Agent', displayName: '办公助理', isEnabled: true, allowedCapabilities: ['memory.read'], effectiveCapabilities: ['memory.read'], resourceRestrictionMode: 'unrestricted_by_host', allowedResourceIds: [] },
+      { principalId: 'agt_writer', principalKind: 'Agent', displayName: '写作助理', isEnabled: true, allowedCapabilities: ['memory.read'], effectiveCapabilities: ['memory.read'], resourceRestrictionMode: 'unrestricted_by_host', allowedResourceIds: [] },
+    ];
+    const mkAllow = (grantId, spaceId, principalId) => ({
+      grantId,
+      spaceId,
+      principalId,
+      accessEffect: 'allow',
+      canRead: true,
+      canPropose: false,
+      canReadHistory: false,
+      canReadSource: false,
+      canExport: false,
+    });
+    const initGrants = new Map([
+      ['s_travel', [mkAllow('gnt_t1', 's_travel', 'agt_travel')]],
+      ['s_work', [mkAllow('gnt_w1', 's_work', 'agt_work')]],
+    ]);
+    const initOpts = { spaceGrantsBySpaceId: initGrants, identities: threeAgents, hasCompleteIdentities: true };
+
+    // 1) 原位打开并锁定初始基线：权限未变时保持一步快记（requiresConfirmation === false）
+    const openedInTravel = memoryState.lockManualEntrySessionAudienceBaselines(
+      memoryState.syncManualEntryPlacementSession(
+        memoryState.createClosedManualEntryPlacementSession(),
+        { isSessionOpen: true, spaces: baseSpaces, folders: [], defaultSpaceId: 's_travel', defaultFolderId: null },
+      ),
+      baseSpaces,
+      initOpts,
+    );
+    assert.equal(
+      memoryState.evaluateManualEntryAudienceWidening(openedInTravel, baseSpaces, initOpts).requiresConfirmation,
+      false,
+      '原位新建且空间权限未变化时保持一步快记',
+    );
+
+    // 2) 原位编辑期间另一会话将 s_travel 改为 all_enabled_members -> 必须拦截并提示新增办公与写作助理！
+    const travelWidenedSpaces = baseSpaces.map((s) =>
+      s.spaceId === 's_travel' ? { ...s, sharedAudienceMode: 'all_enabled_members', updatedAtUtc: 't2' } : s,
+    );
+    const evalInPlaceModeWidened = memoryState.evaluateManualEntryAudienceWidening(
+      openedInTravel,
+      travelWidenedSpaces,
+      initOpts,
+    );
+    assert.equal(evalInPlaceModeWidened.requiresConfirmation, true, '原位空间被改为全员共享时必须要求确认');
+    assert.equal(evalInPlaceModeWidened.reason, 'adds_readers');
+    assert.deepEqual(evalInPlaceModeWidened.addedPrincipalIds, ['agt_work', 'agt_writer']);
+
+    // 3) 即使原空间已包含当前全部助理，将 explicit_grants 改为 all_enabled_members 仍因共享模式放宽要求确认（reason='mode_widened'）
+    const singleAgentList = [threeAgents[0]];
+    const singleAgentOpts = { spaceGrantsBySpaceId: initGrants, identities: singleAgentList, hasCompleteIdentities: true };
+    const openedSingleAgent = memoryState.lockManualEntrySessionAudienceBaselines(
+      memoryState.syncManualEntryPlacementSession(
+        memoryState.createClosedManualEntryPlacementSession(),
+        { isSessionOpen: true, spaces: baseSpaces, folders: [], defaultSpaceId: 's_travel', defaultFolderId: null },
+      ),
+      baseSpaces,
+      singleAgentOpts,
+    );
+    const evalModeOnlyWidened = memoryState.evaluateManualEntryAudienceWidening(
+      openedSingleAgent,
+      travelWidenedSpaces,
+      singleAgentOpts,
+    );
+    assert.equal(evalModeOnlyWidened.requiresConfirmation, true);
+    assert.equal(evalModeOnlyWidened.reason, 'mode_widened');
+
+    // 4) 跨空间切至 s_work 并勾选确认后，另一会话将 s_work 从 explicit_grants 改为 all_enabled_members -> 旧确认签名立即失效！
+    const switchedToWork = memoryState.lockManualEntrySessionAudienceBaselines(
+      memoryState.selectManualEntrySpace(openedInTravel, 's_work', baseSpaces),
+      baseSpaces,
+      initOpts,
+    );
+    const beforePatchEval = memoryState.evaluateManualEntryAudienceWidening(switchedToWork, baseSpaces, initOpts);
+    assert.equal(beforePatchEval.requiresConfirmation, true);
+    const oldConfirmedSig = beforePatchEval.confirmationSignature;
+
+    const workWidenedSpaces = baseSpaces.map((s) =>
+      s.spaceId === 's_work' ? { ...s, sharedAudienceMode: 'all_enabled_members', updatedAtUtc: 't3' } : s,
+    );
+    const afterPatchEval = memoryState.evaluateManualEntryAudienceWidening(switchedToWork, workWidenedSpaces, initOpts);
+    assert.equal(afterPatchEval.requiresConfirmation, true);
+    assert.notEqual(afterPatchEval.confirmationSignature, oldConfirmedSig, '共享模式改为 all_enabled_members 后旧确认签名必须失效');
+    assert.deepEqual(afterPatchEval.addedPrincipalIds, ['agt_work', 'agt_writer']);
+
+    // 5) 写时原子预期载荷构造
+    const precondition = memoryState.buildExpectedSpaceAudiencePrecondition(baseSpaces[1], initOpts);
+    assert.deepEqual(precondition, {
+      spaceKind: 'shared',
+      sharedAudienceMode: 'explicit_grants',
+      activeSpaceGrantIds: ['gnt_w1'],
+      expectedEffectiveReaderPrincipalIds: ['agt_work'],
+    });
+  });
+
   await test('5. 时间格式化与本地时间输入换算：同时保留本地与精确 UTC 表示', async () => {
     const formatted = memoryState.formatLocalDateTimeWithZone('2026-12-31T10:00:00Z', 'zh-CN', 'Asia/Shanghai');
     assert.ok(formatted.localText.includes('18:00'), `上海本地应显示 18:00，实际 ${formatted.localText}`);

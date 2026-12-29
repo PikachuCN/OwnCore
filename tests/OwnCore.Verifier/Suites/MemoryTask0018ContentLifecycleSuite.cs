@@ -37,6 +37,7 @@ public static class MemoryTask0018ContentLifecycleSuite
         await RunSharedSourceProvenanceAndDetailAuthAsync(ctx).ConfigureAwait(false);
         await RunLifecycleTemporaryOverrideTimezoneAndConcurrencyAsync(ctx).ConfigureAwait(false);
         await RunR1802TemporalBoundsRevisionAndProposalRegressionAsync(ctx).ConfigureAwait(false);
+        await RunR1801ExpectedAudienceAtomicWritePreconditionAsync(ctx).ConfigureAwait(false);
         await RunSchemaV2ToV3MigrationBackupAndRollbackDrillAsync(ctx).ConfigureAwait(false);
     }
 
@@ -1465,6 +1466,298 @@ public static class MemoryTask0018ContentLifecycleSuite
             {
                 VerifierContext.SafeDeleteMarkedTempDirectory(ctx.RepoRoot, tempRoot);
             }
+        }
+    }
+
+    private static async Task RunR1801ExpectedAudienceAtomicWritePreconditionAsync(VerifierContext ctx)
+    {
+        Console.WriteLine("--- [TASK-0018 Part 3C / R18-01] 写时空间受众原子前置校验（共享模式切换 / 授权变更 / 宿主身份启用并发拦截与三助理预览） ---");
+        var tempRoot = VerifierContext.CreateMarkedTempDirectory(ctx.RepoRoot, "t18-r1801-atomic");
+        try
+        {
+            var dataDir = Path.Combine(tempRoot, "data");
+            var stateDir = Path.Combine(tempRoot, "state");
+            var backupDir = Path.Combine(tempRoot, "backups");
+            var ownerSecret = $"oc-r1801-secret-{Guid.NewGuid():N}";
+            var ownerToken = $"oc-r1801-owner-{Guid.NewGuid():N}";
+            var creds = new RuntimeCredentials(ownerSecret, ownerToken, null, false);
+            var clock = new MutableClock(DateTimeOffset.Parse("2027-01-16T09:00:00Z"));
+            var opts = CreateTestOptions("t18-r1801-atomic", dataDir, stateDir, backupDir);
+
+            await using var app = CreateSilentTestApp(true, opts, creds, clock);
+            await app.StartAsync().ConfigureAwait(false);
+            try
+            {
+                var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
+                using var ownerA = CreateBearerClient(baseUri, ownerToken);
+                using var ownerB = CreateBearerClient(baseUri, ownerToken);
+
+                var (agtTravelId, _) = await CreateAgentWithCredentialAsync(ownerA, "出行助理", new[] { "memory.read" }).ConfigureAwait(false);
+                var (agtWorkId, _) = await CreateAgentWithCredentialAsync(ownerA, "办公助理", new[] { "memory.read" }).ConfigureAwait(false);
+                var (agtWriterId, _) = await CreateAgentWithCredentialAsync(ownerA, "写作助理", new[] { "memory.read" }).ConfigureAwait(false);
+
+                // 先将办公助理停用（但保留空间授权行），用于后续测试“空间表与授权表未变、仅宿主身份并发启用导致新增有效读者”的写时拦截
+                (await ownerB.PatchAsJsonAsync($"/api/host/identities/{agtWorkId}", new
+                {
+                    isEnabled = false
+                }).ConfigureAwait(false)).EnsureSuccessStatusCode();
+
+                var spcId = (await (await ownerA.PostAsJsonAsync("/api/memory/spaces", new
+                {
+                    spaceKind = "shared",
+                    sharedAudienceMode = "explicit_grants",
+                    displayName = "R1801并发受众校验空间",
+                    writePolicy = "manual_review"
+                }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("spaceId").GetString()!;
+
+                var fldId = (await (await ownerA.PostAsJsonAsync($"/api/memory/spaces/{spcId}/folders", new
+                {
+                    displayName = "R1801并发子目录"
+                }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("folderId").GetString()!;
+
+                var gntTravel = (await (await ownerA.PutAsJsonAsync($"/api/memory/spaces/{spcId}/grants", new
+                {
+                    principalId = agtTravelId,
+                    accessEffect = "allow",
+                    canRead = true,
+                    canPropose = false,
+                    canReadHistory = false,
+                    canReadSource = false,
+                    canExport = false
+                }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("grantId").GetString()!;
+
+                var gntWork = (await (await ownerA.PutAsJsonAsync($"/api/memory/spaces/{spcId}/grants", new
+                {
+                    principalId = agtWorkId,
+                    accessEffect = "allow",
+                    canRead = true,
+                    canPropose = false,
+                    canReadHistory = false,
+                    canReadSource = false,
+                    canExport = false
+                }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("grantId").GetString()!;
+
+                // 1. expectedAudience 输入严格校验：重复或非法标识均必须 422 拒绝（绝不静默去重）
+                var dupGrantRes = await ownerA.PostAsJsonAsync("/api/memory/items", new
+                {
+                    spaceId = spcId,
+                    folderId = fldId,
+                    memoryKind = "fact",
+                    lifecycle = "long_term",
+                    statement = "R1801重复授权ID不应落库",
+                    expectedAudience = new
+                    {
+                        spaceKind = "shared",
+                        sharedAudienceMode = "explicit_grants",
+                        activeSpaceGrantIds = new[] { gntTravel, gntTravel }
+                    }
+                }).ConfigureAwait(false);
+                var dupGrantJson = await dupGrantRes.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                ctx.AssertTrue(
+                    dupGrantRes.StatusCode == HttpStatusCode.UnprocessableEntity
+                    && dupGrantJson.GetProperty("errorCode").GetString() == "DUPLICATE_IDENTIFIER",
+                    "R18-01-S1: expectedAudience.activeSpaceGrantIds 含重复 ID 严格返回 422 DUPLICATE_IDENTIFIER");
+
+                var badGrantRes = await ownerA.PostAsJsonAsync("/api/memory/items", new
+                {
+                    spaceId = spcId,
+                    folderId = fldId,
+                    memoryKind = "fact",
+                    lifecycle = "long_term",
+                    statement = "R1801非法授权ID不应落库",
+                    expectedAudience = new
+                    {
+                        spaceKind = "shared",
+                        sharedAudienceMode = "explicit_grants",
+                        activeSpaceGrantIds = new[] { "invalid_grant_id" }
+                    }
+                }).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.UnprocessableEntity, badGrantRes.StatusCode,
+                    "R18-01-S2: expectedAudience.activeSpaceGrantIds 非法格式严格返回 422 INVALID_IDENTIFIER");
+
+                // 2. 会话 B 将空间从 explicit_grants 改为 all_enabled_members 后，会话 A 携带旧 explicit_grants 预期写入 -> 409 SPACE_AUDIENCE_CHANGED 零写入
+                (await ownerB.PatchAsJsonAsync($"/api/memory/spaces/{spcId}", new
+                {
+                    sharedAudienceMode = "all_enabled_members"
+                }).ConfigureAwait(false)).EnsureSuccessStatusCode();
+
+                var staleModeStmt = "R1801写时并发共享模式扩大唯一句";
+                var staleModeCreate = await ownerA.PostAsJsonAsync("/api/memory/items", new
+                {
+                    spaceId = spcId,
+                    folderId = fldId,
+                    memoryKind = "fact",
+                    lifecycle = "long_term",
+                    statement = staleModeStmt,
+                    expectedAudience = new
+                    {
+                        spaceKind = "shared",
+                        sharedAudienceMode = "explicit_grants",
+                        activeSpaceGrantIds = new[] { gntTravel, gntWork },
+                        expectedEffectiveReaderPrincipalIds = new[] { agtTravelId }
+                    }
+                }).ConfigureAwait(false);
+                var staleModeJson = await staleModeCreate.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                var recallZeroAfterStaleMode = await (await ownerA.PostAsJsonAsync("/api/memory/recall", new
+                {
+                    query = staleModeStmt,
+                    spaceIds = new[] { spcId }
+                }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                var treeZeroAfterStaleMode = await ownerA.GetFromJsonAsync<JsonElement>("/api/memory/directory-tree").ConfigureAwait(false);
+                var fldCountZero = treeZeroAfterStaleMode.GetProperty("folders").EnumerateArray()
+                    .Single(f => f.GetProperty("folderId").GetString() == fldId)
+                    .GetProperty("directMemoryCount").GetInt32();
+
+                ctx.AssertTrue(
+                    staleModeCreate.StatusCode == HttpStatusCode.Conflict
+                    && staleModeJson.GetProperty("errorCode").GetString() == "SPACE_AUDIENCE_CHANGED"
+                    && recallZeroAfterStaleMode.GetProperty("totalCount").GetInt32() == 0
+                    && fldCountZero == 0,
+                    "R18-01-S3: 另一会话将空间改为 all_enabled_members 后，旧 explicit_grants 预期写入返回 409 SPACE_AUDIENCE_CHANGED 且数据库与目录计数零写入");
+
+                // 会话 A 刷新确认最新 all_enabled_members 状态后重新提交 -> 201 仅落库一条，三助理可见性 [是(出行), 否(停用办公), 是(写作)]
+                var confirmedModeCreate = await ownerA.PostAsJsonAsync("/api/memory/items", new
+                {
+                    spaceId = spcId,
+                    folderId = fldId,
+                    memoryKind = "fact",
+                    lifecycle = "long_term",
+                    statement = staleModeStmt,
+                    expectedAudience = new
+                    {
+                        spaceKind = "shared",
+                        sharedAudienceMode = "all_enabled_members",
+                        activeSpaceGrantIds = new[] { gntTravel, gntWork },
+                        expectedEffectiveReaderPrincipalIds = new[] { agtTravelId, agtWriterId }
+                    }
+                }).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Created, confirmedModeCreate.StatusCode, "R18-01-S4: 按最新 all_enabled_members 受众确认后写入返回 201");
+                var mem1Id = (await confirmedModeCreate.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("memoryId").GetString()!;
+
+                async Task<bool> CanAgentPreviewAsync(string pid, string targetMemId, string q)
+                {
+                    var pRes = await ownerA.PostAsJsonAsync("/api/memory/preview-as-principal", new
+                    {
+                        targetPrincipalId = pid,
+                        query = q
+                    }).ConfigureAwait(false);
+                    if (pRes.StatusCode != HttpStatusCode.OK)
+                    {
+                        return false;
+                    }
+                    var pJson = await pRes.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                    return pJson.GetProperty("items").EnumerateArray().Any(x => x.GetProperty("memoryId").GetString() == targetMemId);
+                }
+
+                ctx.AssertTrue(
+                    await CanAgentPreviewAsync(agtTravelId, mem1Id, staleModeStmt).ConfigureAwait(false)
+                    && !await CanAgentPreviewAsync(agtWorkId, mem1Id, staleModeStmt).ConfigureAwait(false)
+                    && await CanAgentPreviewAsync(agtWriterId, mem1Id, staleModeStmt).ConfigureAwait(false),
+                    "R18-01-S5: all_enabled_members 下三助理（出行启用、办公停用、写作启用）实际可见性为 [是, 否, 是]");
+
+                // 3. 切回 explicit_grants，测试空间授权变更（会话 B 新增写作助理授权）与宿主身份启用变更（会话 B 重新启用已授权的办公助理）双并发拦截
+                (await ownerB.PatchAsJsonAsync($"/api/memory/spaces/{spcId}", new
+                {
+                    sharedAudienceMode = "explicit_grants"
+                }).ConfigureAwait(false)).EnsureSuccessStatusCode();
+
+                var gntWriter = (await (await ownerB.PutAsJsonAsync($"/api/memory/spaces/{spcId}/grants", new
+                {
+                    principalId = agtWriterId,
+                    accessEffect = "allow",
+                    canRead = true,
+                    canPropose = false,
+                    canReadHistory = false,
+                    canReadSource = false,
+                    canExport = false
+                }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("grantId").GetString()!;
+
+                var staleGrantsCreate = await ownerA.PostAsJsonAsync("/api/memory/items", new
+                {
+                    spaceId = spcId,
+                    folderId = fldId,
+                    memoryKind = "fact",
+                    lifecycle = "long_term",
+                    statement = "R1801授权行并发新增拦截句",
+                    expectedAudience = new
+                    {
+                        spaceKind = "shared",
+                        sharedAudienceMode = "explicit_grants",
+                        activeSpaceGrantIds = new[] { gntTravel, gntWork },
+                        expectedEffectiveReaderPrincipalIds = new[] { agtTravelId }
+                    }
+                }).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Conflict, staleGrantsCreate.StatusCode,
+                    "R18-01-S6: 活跃空间授权集合并发变化时写入返回 409 SPACE_AUDIENCE_CHANGED 且零写入");
+
+                // 会话 B 重新启用已持有 gntWork 授权的办公助理（此时 memory_spaces 与 space_grants 均未再变，但有效可读成员增加了办公助理！）
+                var reEnableAttempt = await ownerB.PatchAsJsonAsync($"/api/host/identities/{agtWorkId}", new
+                {
+                    isEnabled = true
+                }).ConfigureAwait(false);
+                if (reEnableAttempt.StatusCode == HttpStatusCode.Conflict)
+                {
+                    var widenDoc = await reEnableAttempt.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                    var digest = widenDoc.GetProperty("wideningConfirmationDigest").GetString()!;
+                    reEnableAttempt = await ownerB.PatchAsJsonAsync($"/api/host/identities/{agtWorkId}", new
+                    {
+                        isEnabled = true,
+                        wideningConfirmationDigest = digest
+                    }).ConfigureAwait(false);
+                }
+                reEnableAttempt.EnsureSuccessStatusCode();
+
+                var staleReaderStmt = "R1801已授权助理并发启用拦截句";
+                var staleReaderCreate = await ownerA.PostAsJsonAsync("/api/memory/items", new
+                {
+                    spaceId = spcId,
+                    folderId = fldId,
+                    memoryKind = "fact",
+                    lifecycle = "long_term",
+                    statement = staleReaderStmt,
+                    expectedAudience = new
+                    {
+                        spaceKind = "shared",
+                        sharedAudienceMode = "explicit_grants",
+                        activeSpaceGrantIds = new[] { gntTravel, gntWork, gntWriter },
+                        expectedEffectiveReaderPrincipalIds = new[] { agtTravelId, agtWriterId }
+                    }
+                }).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Conflict, staleReaderCreate.StatusCode,
+                    "R18-01-S7: 已授权助理在宿主侧并发恢复启用获得实际读权时，写入返回 409 SPACE_AUDIENCE_CHANGED 且零写入");
+
+                var confirmedAllThreeCreate = await ownerA.PostAsJsonAsync("/api/memory/items", new
+                {
+                    spaceId = spcId,
+                    folderId = fldId,
+                    memoryKind = "fact",
+                    lifecycle = "long_term",
+                    statement = staleReaderStmt,
+                    expectedAudience = new
+                    {
+                        spaceKind = "shared",
+                        sharedAudienceMode = "explicit_grants",
+                        activeSpaceGrantIds = new[] { gntTravel, gntWork, gntWriter },
+                        expectedEffectiveReaderPrincipalIds = new[] { agtTravelId, agtWorkId, agtWriterId }
+                    }
+                }).ConfigureAwait(false);
+                ctx.AssertEqual(HttpStatusCode.Created, confirmedAllThreeCreate.StatusCode,
+                    "R18-01-S8: 刷新确认三位有效读者后写入成功 (201)");
+                var mem2Id = (await confirmedAllThreeCreate.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("memoryId").GetString()!;
+                ctx.AssertTrue(
+                    await CanAgentPreviewAsync(agtTravelId, mem2Id, staleReaderStmt).ConfigureAwait(false)
+                    && await CanAgentPreviewAsync(agtWorkId, mem2Id, staleReaderStmt).ConfigureAwait(false)
+                    && await CanAgentPreviewAsync(agtWriterId, mem2Id, staleReaderStmt).ConfigureAwait(false),
+                    "R18-01-S9: 确认后三助理（出行、办公、写作）实际可见性均为 [是, 是, 是]");
+            }
+            finally
+            {
+                await app.StopAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            VerifierContext.SafeDeleteMarkedTempDirectory(ctx.RepoRoot, tempRoot);
         }
     }
 

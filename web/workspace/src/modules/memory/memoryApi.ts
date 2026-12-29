@@ -6,6 +6,7 @@ import type {
   CloseWorkingGroupResponse,
   CreateMemoryFolderRequest,
   CreateMemorySpaceRequest,
+  HostIdentityItemDto,
   MemoryDirectoryTreeResponse,
   MemoryFolderViewDto,
   MemoryHistoryQueryRequest,
@@ -16,6 +17,7 @@ import type {
   MemoryRecallLogQueryEntryDto,
   MemoryRecallRequest,
   MemoryRecallResponse,
+  MemorySpaceKind,
   MemorySpaceViewDto,
   MoveMemoryItemRequest,
   MoveMemoryItemResponse,
@@ -28,6 +30,7 @@ import type {
   RejectMemoryProposalRequest,
   RejectMemoryProposalResponse,
   ReviewPreviewProposalRequest,
+  SharedAudienceMode,
   ShortTermInvalidationReason,
   SpaceGrantViewDto,
   UpdateMemoryFolderRequest,
@@ -35,6 +38,18 @@ import type {
   UpsertSpaceGrantRequest,
   WorkingGroupSummaryDto,
 } from '../../shell/contracts';
+
+export interface ExpectedSpaceAudiencePreconditionDto {
+  readonly spaceKind: MemorySpaceKind;
+  readonly sharedAudienceMode: SharedAudienceMode;
+  readonly activeSpaceGrantIds?: readonly string[] | null;
+  readonly expectedEffectiveReaderPrincipalIds?: readonly string[] | null;
+}
+
+export interface OwnerCreateMemoryItemWithAudienceGuardRequest
+  extends OwnerCreateMemoryItemRequest {
+  readonly expectedAudience?: ExpectedSpaceAudiencePreconditionDto | null;
+}
 
 /**
  * OwnCore.Memory 正式工作台客户端封装。
@@ -228,8 +243,13 @@ export const memoryApi = {
     return res.logs;
   },
 
+  async listHostIdentities(signal?: AbortSignal): Promise<readonly HostIdentityItemDto[]> {
+    const res = await apiClient.listHostIdentities(signal);
+    return res.identities;
+  },
+
   async createItem(
-    body: OwnerCreateMemoryItemRequest,
+    body: OwnerCreateMemoryItemWithAudienceGuardRequest,
     signal?: AbortSignal,
   ): Promise<OwnerMemoryItemResponse> {
     return apiClient.requestJson<OwnerMemoryItemResponse>('/api/memory/items', {

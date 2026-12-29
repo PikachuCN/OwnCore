@@ -9,10 +9,12 @@ import type {
   MemoryRecallItemDto,
   MemoryRecallLogItemDto,
   MemorySourceViewDto,
+  MemorySpaceKind,
   MemorySpaceViewDto,
   ProposalFullReviewResponse,
   ProposalQueueItemDto,
   RevisionChangeKind,
+  SharedAudienceMode,
   SpaceGrantEffect,
   SpaceGrantViewDto,
   TimePrecision,
@@ -1495,6 +1497,19 @@ export function describeMemorySpaceAudienceNotice(
  * 3. 用户显式切换空间时仅清空不适用的旧子目录（设为新空间根层 ''）；
  * 4. 原选定空间或子目录在打开期间消失、归档或失权时，保留原目标标识以触发 Fail-Closed 失效阻断提示，严禁静默改投至空间根层或其他空间。
  */
+export interface ManualEntrySpaceBaselineSnapshot {
+  readonly spaceId: string;
+  readonly displayName: string;
+  readonly spaceKind: MemorySpaceKind;
+  readonly sharedAudienceMode: SharedAudienceMode;
+  readonly ownerPrincipalId: string | null;
+  /** 会话首次观测到该空间时锁定的活跃授权快照；undefined 表示尚未完成首次授权解析或当前主体无权读取授权 */
+  readonly initialGrants?: readonly SpaceGrantViewDto[];
+  /** 会话首次观测到该空间时锁定的宿主身份列表快照 */
+  readonly initialIdentities?: readonly HostIdentityItemDto[] | null;
+  readonly hasCompleteInitialIdentities?: boolean;
+}
+
 export interface ManualEntryPlacementSession {
   readonly initialized: boolean;
   readonly initialSpaceId: string;
@@ -1505,6 +1520,8 @@ export interface ManualEntryPlacementSession {
   readonly lastKnownFolderPathLabel: string | null;
   /** 本次新建会话期间曾作为归属目标的所有空间 ID（按访问顺序去重，用于捕捉私密空间草拟后切回原共享空间等受众扩大场景）。 */
   readonly referenceSpaceIds?: readonly string[];
+  /** 本次新建会话期间各空间首次被选定时的受众基线快照（含初始空间，用于拦截编辑期间原位空间或其他会话并发扩大共享模式/成员）。 */
+  readonly baselineBySpaceId?: Readonly<Record<string, ManualEntrySpaceBaselineSnapshot>>;
 }
 
 const CLOSED_MANUAL_ENTRY_PLACEMENT_SESSION: ManualEntryPlacementSession = Object.freeze({
@@ -1516,15 +1533,37 @@ const CLOSED_MANUAL_ENTRY_PLACEMENT_SESSION: ManualEntryPlacementSession = Objec
   lastKnownSpaceLabel: null,
   lastKnownFolderPathLabel: null,
   referenceSpaceIds: Object.freeze([]),
+  baselineBySpaceId: Object.freeze({}),
 });
 
 export function createClosedManualEntryPlacementSession(): ManualEntryPlacementSession {
   return CLOSED_MANUAL_ENTRY_PLACEMENT_SESSION;
 }
 
+type SpacePlacementMetadataLike = Pick<
+  MemorySpaceViewDto,
+  'spaceId' | 'displayName' | 'isArchived'
+> &
+  Partial<Pick<MemorySpaceViewDto, 'spaceKind' | 'sharedAudienceMode' | 'ownerPrincipalId'>>;
+
+function tryCreateSpaceBaselineSnapshot(
+  space: SpacePlacementMetadataLike | null | undefined,
+): ManualEntrySpaceBaselineSnapshot | null {
+  if (!space || !space.spaceKind || !space.sharedAudienceMode) {
+    return null;
+  }
+  return {
+    spaceId: space.spaceId,
+    displayName: space.displayName,
+    spaceKind: space.spaceKind,
+    sharedAudienceMode: space.sharedAudienceMode,
+    ownerPrincipalId: space.ownerPrincipalId ?? null,
+  };
+}
+
 export interface SyncManualEntryPlacementInput {
   readonly isSessionOpen: boolean;
-  readonly spaces: readonly Pick<MemorySpaceViewDto, 'spaceId' | 'displayName' | 'isArchived'>[];
+  readonly spaces: readonly SpacePlacementMetadataLike[];
   readonly folders: readonly MemoryFolderViewDto[];
   readonly defaultSpaceId?: string | null;
   readonly defaultFolderId?: string | null;
@@ -1565,6 +1604,7 @@ export function syncManualEntryPlacementSession(
             (o) => o.folderId === initFolderId,
           ) ?? null)
         : null;
+    const initBaseline = tryCreateSpaceBaselineSnapshot(matchedSpace);
 
     return {
       initialized: true,
@@ -1575,10 +1615,11 @@ export function syncManualEntryPlacementSession(
       lastKnownSpaceLabel: spaceLabel,
       lastKnownFolderPathLabel: folderOpt ? folderOpt.pathLabel : null,
       referenceSpaceIds: initSpaceId ? [initSpaceId] : [],
+      baselineBySpaceId: initBaseline ? { [initSpaceId]: initBaseline } : {},
     };
   }
 
-  // 会话已初始化：严禁因正文变化、defaultSpaceId/defaultFolderId 变化或数据刷新改写 spaceId / folderId；
+  // 会话已初始化：严禁因正文变化、defaultSpaceId/defaultFolderId 变化或数据刷新改写 spaceId / folderId 或已锁定的初始受众基线；
   // 仅在目标仍存活时同步其最新展示名（如目录被重命名），若目标已消失则保留最后已知名称供失效警告展示。
   const currentSpace = activeSpaces.find((s) => s.spaceId === session.spaceId) ?? null;
   const nextSpaceLabel = currentSpace
@@ -1610,10 +1651,68 @@ export function syncManualEntryPlacementSession(
   };
 }
 
+/**
+ * 在会话首次解析出空间活跃授权与宿主身份时一次性锁定基线受众（绝不覆盖会话打开时刻已捕获的 spaceKind / sharedAudienceMode，也不覆盖已锁定过的 initialGrants）。
+ */
+export function lockManualEntrySessionAudienceBaselines(
+  session: ManualEntryPlacementSession,
+  spaces: readonly SpacePlacementMetadataLike[],
+  options?: EvaluateManualEntryAudienceOptions,
+): ManualEntryPlacementSession {
+  if (!session.initialized) {
+    return session;
+  }
+  const existingMap = session.baselineBySpaceId ?? {};
+  const grantsMap = options?.spaceGrantsBySpaceId ?? null;
+  const candidateIds = new Set<string>(
+    [
+      session.initialSpaceId,
+      session.spaceId,
+      ...(session.referenceSpaceIds ?? []),
+    ].filter(Boolean),
+  );
+
+  let changed = false;
+  const nextMap: Record<string, ManualEntrySpaceBaselineSnapshot> = { ...existingMap };
+
+  for (const sid of candidateIds) {
+    const prevBase = nextMap[sid];
+    const spaceMeta = spaces.find((s) => s.spaceId === sid) ?? null;
+    const baseMeta = prevBase ?? tryCreateSpaceBaselineSnapshot(spaceMeta);
+    if (!baseMeta) {
+      continue;
+    }
+    if (!prevBase) {
+      nextMap[sid] = baseMeta;
+      changed = true;
+    }
+    const cur = nextMap[sid]!;
+    if (cur.initialGrants === undefined && grantsMap && grantsMap.has(sid)) {
+      nextMap[sid] = {
+        ...cur,
+        initialGrants: [...(grantsMap.get(sid) ?? [])],
+        initialIdentities: options?.identities ? [...options.identities] : null,
+        hasCompleteInitialIdentities: Boolean(
+          options?.hasCompleteIdentities && options?.identities,
+        ),
+      };
+      changed = true;
+    }
+  }
+
+  if (!changed) {
+    return session;
+  }
+  return {
+    ...session,
+    baselineBySpaceId: nextMap,
+  };
+}
+
 export function selectManualEntrySpace(
   session: ManualEntryPlacementSession,
   nextSpaceId: string,
-  spaces: readonly Pick<MemorySpaceViewDto, 'spaceId' | 'displayName' | 'isArchived'>[],
+  spaces: readonly SpacePlacementMetadataLike[],
   resolveSpaceLabel?: (spaceId: string) => string | null,
 ): ManualEntryPlacementSession {
   const cleanSpaceId = nextSpaceId.trim();
@@ -1637,6 +1736,16 @@ export function selectManualEntrySpace(
     visitedSet.add(cleanSpaceId);
   }
 
+  const nextBaselines: Record<string, ManualEntrySpaceBaselineSnapshot> = {
+    ...(session.baselineBySpaceId ?? {}),
+  };
+  if (cleanSpaceId && !nextBaselines[cleanSpaceId]) {
+    const snap = tryCreateSpaceBaselineSnapshot(matchedSpace);
+    if (snap) {
+      nextBaselines[cleanSpaceId] = snap;
+    }
+  }
+
   return {
     initialized: true,
     initialSpaceId: session.initialSpaceId || cleanSpaceId,
@@ -1646,6 +1755,7 @@ export function selectManualEntrySpace(
     lastKnownSpaceLabel: spaceLabel,
     lastKnownFolderPathLabel: spaceChanged ? null : session.lastKnownFolderPathLabel,
     referenceSpaceIds: Array.from(visitedSet),
+    baselineBySpaceId: nextBaselines,
   };
 }
 
@@ -1696,7 +1806,11 @@ export function getMemorySpaceAudienceRank(
   return 2;
 }
 
-export type ManualEntryAudienceWideningReason = 'none' | 'adds_readers' | 'unverified_audience';
+export type ManualEntryAudienceWideningReason =
+  | 'none'
+  | 'adds_readers'
+  | 'mode_widened'
+  | 'unverified_audience';
 
 export interface EvaluateManualEntryAudienceOptions {
   readonly spaceGrantsBySpaceId?: ReadonlyMap<string, readonly SpaceGrantViewDto[]> | null;
@@ -1905,13 +2019,89 @@ function resolveSpaceReaderBounds(
   };
 }
 
+function baselineToSyntheticSpaceDto(
+  baseline: ManualEntrySpaceBaselineSnapshot,
+  fallback?: MemorySpaceViewDto | null,
+): MemorySpaceViewDto {
+  return {
+    spaceId: baseline.spaceId,
+    spaceKind: baseline.spaceKind,
+    sharedAudienceMode: baseline.sharedAudienceMode,
+    ownerPrincipalId: baseline.ownerPrincipalId,
+    displayName: baseline.displayName,
+    writePolicy: fallback?.writePolicy ?? 'manual_review',
+    sensitivityLevel: fallback?.sensitivityLevel ?? 'standard',
+    isArchived: false,
+    createdAtUtc: fallback?.createdAtUtc ?? '',
+    updatedAtUtc: fallback?.updatedAtUtc ?? '',
+  };
+}
+
+function resolveBaselineReaderBounds(
+  baseline: ManualEntrySpaceBaselineSnapshot,
+  fallbackSpace: MemorySpaceViewDto | null,
+  liveOptions?: EvaluateManualEntryAudienceOptions,
+): ResolvedSpaceReaderBounds {
+  const spaceDto = baselineToSyntheticSpaceDto(baseline, fallbackSpace);
+  if (baseline.initialGrants !== undefined) {
+    return resolveSpaceReaderBounds(spaceDto, {
+      spaceGrantsBySpaceId: new Map([[baseline.spaceId, baseline.initialGrants]]),
+      identities: baseline.initialIdentities ?? liveOptions?.identities ?? null,
+      hasCompleteIdentities:
+        baseline.hasCompleteInitialIdentities ?? Boolean(liveOptions?.hasCompleteIdentities),
+    });
+  }
+  return resolveSpaceReaderBounds(spaceDto, liveOptions);
+}
+
 /**
- * R18-01 手动录入空间切换受众扩大精确判定（集合比较 + 会话轨迹基线 + 保守兜底）：
- * 1. 未曾跨空间切换（仅在初始空间保存或仅在同空间内切子文件夹）-> 不要求确认；
- * 2. 目标空间的非 Owner 可读集合确定为空集（如 owner_private）-> 不要求确认；
- * 3. 与本次录入会话中曾选定的任一先前空间相比，若目标空间新增了任何可见成员（含同等级显式共享空间换人、超集共享、或先切到私密空间草拟再切回原共享空间）-> 要求显式确认；
- * 4. 当缺少空间授权或完整身份信息、无法证明目标受众是所有先前选定空间受众的子集时 -> 采取保守确认策略，且不向无权限主体暴露成员清单；
- * 5. 生成绑定目标空间及其当前解析受众指纹的 confirmationSignature，目标空间或空间授权集合一旦变化即自动使旧确认失效。
+ * 构造发送给 POST /api/memory/items 的写时空间受众前置预期快照（用于服务端单事务原子防并发扩大校验）。
+ */
+export function buildExpectedSpaceAudiencePrecondition(
+  targetSpace: Pick<MemorySpaceViewDto, 'spaceId' | 'spaceKind' | 'sharedAudienceMode' | 'ownerPrincipalId' | 'displayName' | 'writePolicy' | 'sensitivityLevel' | 'isArchived' | 'createdAtUtc' | 'updatedAtUtc'>,
+  options?: EvaluateManualEntryAudienceOptions,
+): {
+  readonly spaceKind: MemorySpaceKind;
+  readonly sharedAudienceMode: SharedAudienceMode;
+  readonly activeSpaceGrantIds?: readonly string[];
+  readonly expectedEffectiveReaderPrincipalIds?: readonly string[];
+} {
+  const grantsMap = options?.spaceGrantsBySpaceId ?? null;
+  const grantsLoaded = Boolean(grantsMap && grantsMap.has(targetSpace.spaceId));
+  const activeSpaceGrantIds = grantsLoaded
+    ? Array.from(
+        new Set(
+          (grantsMap!.get(targetSpace.spaceId) ?? [])
+            .map((g) => g.grantId)
+            .filter(Boolean),
+        ),
+      ).sort()
+    : undefined;
+
+  const bounds = resolveSpaceReaderBounds(targetSpace as MemorySpaceViewDto, options);
+  const expectedEffectiveReaderPrincipalIds = bounds.certain
+    ? Array.from(bounds.effectiveUpper).sort()
+    : undefined;
+
+  return {
+    spaceKind: targetSpace.spaceKind,
+    sharedAudienceMode: targetSpace.sharedAudienceMode,
+    ...(activeSpaceGrantIds !== undefined ? { activeSpaceGrantIds } : {}),
+    ...(expectedEffectiveReaderPrincipalIds !== undefined
+      ? { expectedEffectiveReaderPrincipalIds }
+      : {}),
+  };
+}
+
+/**
+ * R18-01 手动录入受众扩大精确判定（最新空间共享模式 + 实际有效读者集合比较 + 原位编辑基线保护 + 会话轨迹基线 + 保守兜底）：
+ * 1. 同时核对目标空间的最新共享模式（spaceKind + sharedAudienceMode）与实际有效可读成员：
+ *    - 即使当前启用助理集合相同，将空间模式从私密/显式授权放宽为更广共享模式（如 explicit_grants -> all_enabled_members）也必须确认；
+ *    - 原位新建记忆若在编辑期间未发生共享模式放宽或新增读者，保持一步快速保存；若另一会话在编辑期间扩大了该空间的共享模式或成员，立即要求确认；
+ * 2. 目标空间的非 Owner 可读集合确定为空集且共享等级未放宽（如 owner_private）-> 不要求确认；
+ * 3. 与本次录入会话中曾选定的任一空间基线相比，若目标空间放宽了共享模式或新增了任何可见成员 -> 要求显式确认；
+ * 4. 当缺少空间授权或完整身份信息、无法证明目标受众未扩大时 -> 采取保守确认策略，且不向无权限主体暴露成员清单；
+ * 5. 生成绑定目标空间、最新共享模式及当前解析受众指纹的 confirmationSignature，任何模式或成员变化均自动使旧确认失效。
  */
 export function evaluateManualEntryAudienceWidening(
   session: ManualEntryPlacementSession,
@@ -1945,6 +2135,10 @@ export function evaluateManualEntryAudienceWidening(
     return noWidening(initialSpace, null);
   }
 
+  const toRank = getMemorySpaceAudienceRank(toSpace);
+  const targetBounds = resolveSpaceReaderBounds(toSpace, options);
+  const signatureBase = `${toSpace.spaceId}|${toSpace.spaceKind}|${toSpace.sharedAudienceMode}|${targetBounds.fingerprint}`;
+
   const rawRefs =
     session.referenceSpaceIds && session.referenceSpaceIds.length > 0
       ? session.referenceSpaceIds
@@ -1952,38 +2146,209 @@ export function evaluateManualEntryAudienceWidening(
   const priorSpaceIds = Array.from(
     new Set(rawRefs.filter((id) => Boolean(id) && id !== session.spaceId)),
   );
+  const sameSpaceBaseline = session.baselineBySpaceId?.[session.spaceId] ?? null;
 
-  // 从未切换到其他空间（原位保存或仅在同一空间内切换子目录）：保持零打扰快速录入
+  // 原位新建记忆（从未跨空间切换）：保持权限未变时一步快记，同时拦截编辑期间另一会话扩大当前空间的共享模式或有效读者
   if (priorSpaceIds.length === 0) {
-    return noWidening(toSpace, toSpace);
+    if (!sameSpaceBaseline) {
+      return noWidening(toSpace, toSpace);
+    }
+
+    const baseSpaceDto = baselineToSyntheticSpaceDto(sameSpaceBaseline, toSpace);
+    const baseRank = getMemorySpaceAudienceRank(sameSpaceBaseline);
+    if (
+      targetBounds.certain &&
+      targetBounds.effectiveUpper.size === 0 &&
+      targetBounds.policyReaders.size === 0 &&
+      toRank <= baseRank
+    ) {
+      return noWidening(baseSpaceDto, toSpace, true);
+    }
+
+    const modeChanged =
+      toSpace.spaceKind !== sameSpaceBaseline.spaceKind ||
+      toSpace.sharedAudienceMode !== sameSpaceBaseline.sharedAudienceMode;
+    const modeWidened = toRank > baseRank;
+
+    if (!modeChanged && sameSpaceBaseline.initialGrants === undefined) {
+      // 会话刚打开首次预取尚未返回或无授权管理权限，且空间共享模式未变化：不阻断原位快速录入
+      return noWidening(baseSpaceDto, toSpace, true);
+    }
+
+    if (sameSpaceBaseline.initialGrants !== undefined) {
+      const baseBounds = resolveBaselineReaderBounds(sameSpaceBaseline, toSpace, options);
+      if (targetBounds.certain && baseBounds.certain) {
+        const addedInPlace: string[] = [];
+        for (const pid of targetBounds.effectiveUpper) {
+          if (!baseBounds.effectiveLower.has(pid)) {
+            addedInPlace.push(pid);
+          }
+        }
+        for (const pid of targetBounds.policyReaders) {
+          if (!baseBounds.policyReaders.has(pid) && !addedInPlace.includes(pid)) {
+            addedInPlace.push(pid);
+          }
+        }
+        if (addedInPlace.length > 0) {
+          return {
+            isWidening: true,
+            requiresConfirmation: true,
+            reason: 'adds_readers',
+            isAudienceResolved: true,
+            fromRank: baseRank,
+            toRank,
+            fromSpace: baseSpaceDto,
+            toSpace,
+            addedPrincipalIds: addedInPlace.sort(),
+            confirmationSignature: signatureBase,
+          };
+        }
+        if (modeWidened) {
+          return {
+            isWidening: true,
+            requiresConfirmation: true,
+            reason: 'mode_widened',
+            isAudienceResolved: true,
+            fromRank: baseRank,
+            toRank,
+            fromSpace: baseSpaceDto,
+            toSpace,
+            addedPrincipalIds: [],
+            confirmationSignature: signatureBase,
+          };
+        }
+        return noWidening(baseSpaceDto, toSpace, true);
+      }
+
+      // 仅有空间授权但缺少完整宿主身份列表（例如具备 memory.space.manage 但无 system.identities.manage）：按空间授权行保守对比
+      const currentGrants = options?.spaceGrantsBySpaceId?.get(toSpace.spaceId);
+      if (!modeChanged && currentGrants) {
+        const initAllowSet = new Set(
+          sameSpaceBaseline.initialGrants
+            .filter((g) => g.accessEffect === 'allow' && g.canRead)
+            .map((g) => g.principalId),
+        );
+        const initDenySet = new Set(
+          sameSpaceBaseline.initialGrants
+            .filter((g) => g.accessEffect === 'deny' || !g.canRead)
+            .map((g) => g.principalId),
+        );
+        const curAllowAdded = currentGrants.some(
+          (g) => g.accessEffect === 'allow' && g.canRead && !initAllowSet.has(g.principalId),
+        );
+        const curDenyRemoved =
+          toSpace.sharedAudienceMode === 'all_enabled_members' &&
+          Array.from(initDenySet).some(
+            (pid) =>
+              !currentGrants.some(
+                (g) => g.principalId === pid && (g.accessEffect === 'deny' || !g.canRead),
+              ),
+          );
+        if (!curAllowAdded && !curDenyRemoved) {
+          return noWidening(baseSpaceDto, toSpace, true);
+        }
+      }
+    }
+
+    if (modeWidened) {
+      return {
+        isWidening: true,
+        requiresConfirmation: true,
+        reason: targetBounds.certain ? 'mode_widened' : 'unverified_audience',
+        isAudienceResolved: targetBounds.certain,
+        fromRank: baseRank,
+        toRank,
+        fromSpace: baseSpaceDto,
+        toSpace,
+        addedPrincipalIds: [],
+        confirmationSignature: signatureBase,
+      };
+    }
+
+    return {
+      isWidening: true,
+      requiresConfirmation: true,
+      reason: 'unverified_audience',
+      isAudienceResolved: false,
+      fromRank: baseRank,
+      toRank,
+      fromSpace: baseSpaceDto,
+      toSpace,
+      addedPrincipalIds: [],
+      confirmationSignature: signatureBase,
+    };
   }
 
-  const targetBounds = resolveSpaceReaderBounds(toSpace, options);
-  const signatureBase = `${toSpace.spaceId}|${toSpace.spaceKind}|${toSpace.sharedAudienceMode}|${targetBounds.fingerprint}`;
+  // 跨空间切换：当目标空间确定零非 Owner 读者且未提升空间共享等级（如切向 owner_private）时绝不扩大受众
+  const minPriorRank = priorSpaceIds.reduce((acc, id) => {
+    const baseSnap = session.baselineBySpaceId?.[id];
+    const liveSp = spaces.find((s) => s.spaceId === id);
+    const r = baseSnap
+      ? getMemorySpaceAudienceRank(baseSnap)
+      : liveSp
+        ? getMemorySpaceAudienceRank(liveSp)
+        : 0;
+    return Math.min(acc, r);
+  }, Number.POSITIVE_INFINITY);
 
-  // 目标空间已确定零非 Owner 读者（例如切换到 owner_private 个人私密空间）：绝不新增可见成员
   if (
     targetBounds.certain &&
     targetBounds.effectiveUpper.size === 0 &&
-    targetBounds.policyReaders.size === 0
+    targetBounds.policyReaders.size === 0 &&
+    toRank <= minPriorRank
   ) {
     return noWidening(initialSpace, toSpace, true);
   }
 
-  const priorSpaces = priorSpaceIds
-    .map((id) => spaces.find((s) => s.spaceId === id) ?? null)
-    .filter((s): s is MemorySpaceViewDto => s !== null);
+  // 构造所有需要比对的参考空间快照（同时覆盖先前空间的当前态与会话打开/首次选定时的锁定基线态）
+  interface ReferenceCheckEntry {
+    readonly spaceDto: MemorySpaceViewDto;
+    readonly bounds: ResolvedSpaceReaderBounds;
+    readonly rank: number;
+  }
 
-  // 若先前参考空间已在列表中消失，无法证明受众未扩大 -> 保守确认
-  if (priorSpaces.length !== priorSpaceIds.length || !targetBounds.certain) {
-    const fallbackFrom = priorSpaces[priorSpaces.length - 1] ?? initialSpace;
+  const refEntries: ReferenceCheckEntry[] = [];
+  let missingPriorSpace = false;
+
+  for (const id of priorSpaceIds) {
+    const liveSp = spaces.find((s) => s.spaceId === id) ?? null;
+    const baseSnap = session.baselineBySpaceId?.[id] ?? null;
+    if (!liveSp && !baseSnap) {
+      missingPriorSpace = true;
+      continue;
+    }
+    if (baseSnap) {
+      const dto = baselineToSyntheticSpaceDto(baseSnap, liveSp);
+      refEntries.push({
+        spaceDto: dto,
+        bounds: resolveBaselineReaderBounds(baseSnap, liveSp, options),
+        rank: getMemorySpaceAudienceRank(baseSnap),
+      });
+    }
+    if (
+      liveSp &&
+      (!baseSnap ||
+        liveSp.spaceKind !== baseSnap.spaceKind ||
+        liveSp.sharedAudienceMode !== baseSnap.sharedAudienceMode ||
+        baseSnap.initialGrants === undefined)
+    ) {
+      refEntries.push({
+        spaceDto: liveSp,
+        bounds: resolveSpaceReaderBounds(liveSp, options),
+        rank: getMemorySpaceAudienceRank(liveSp),
+      });
+    }
+  }
+
+  if (missingPriorSpace || !targetBounds.certain) {
+    const fallbackFrom = refEntries[0]?.spaceDto ?? initialSpace;
     return {
       isWidening: true,
       requiresConfirmation: true,
       reason: 'unverified_audience',
       isAudienceResolved: false,
       fromRank: getMemorySpaceAudienceRank(fallbackFrom),
-      toRank: getMemorySpaceAudienceRank(toSpace),
+      toRank,
       fromSpace: fallbackFrom,
       toSpace,
       addedPrincipalIds: [],
@@ -1995,27 +2360,34 @@ export function evaluateManualEntryAudienceWidening(
   let primaryNarrowerSpace: MemorySpaceViewDto | null = null;
   let primaryNarrowerRank = Number.POSITIVE_INFINITY;
   let anyUnverifiedRef = false;
+  let anyModeWidened = false;
 
-  for (const refSpace of priorSpaces) {
-    const refBounds = resolveSpaceReaderBounds(refSpace, options);
-    if (!refBounds.certain) {
+  for (const ref of refEntries) {
+    if (toRank > ref.rank) {
+      anyModeWidened = true;
+      if (ref.rank < primaryNarrowerRank) {
+        primaryNarrowerRank = ref.rank;
+        primaryNarrowerSpace = ref.spaceDto;
+      }
+    }
+
+    if (!ref.bounds.certain) {
       anyUnverifiedRef = true;
-      const refRank = getMemorySpaceAudienceRank(refSpace);
-      if (refRank < primaryNarrowerRank) {
-        primaryNarrowerRank = refRank;
-        primaryNarrowerSpace = refSpace;
+      if (ref.rank < primaryNarrowerRank) {
+        primaryNarrowerRank = ref.rank;
+        primaryNarrowerSpace = ref.spaceDto;
       }
       continue;
     }
 
     const addedVsThisRef: string[] = [];
     for (const pid of targetBounds.effectiveUpper) {
-      if (!refBounds.effectiveLower.has(pid)) {
+      if (!ref.bounds.effectiveLower.has(pid)) {
         addedVsThisRef.push(pid);
       }
     }
     for (const pid of targetBounds.policyReaders) {
-      if (!refBounds.policyReaders.has(pid) && !addedVsThisRef.includes(pid)) {
+      if (!ref.bounds.policyReaders.has(pid) && !addedVsThisRef.includes(pid)) {
         addedVsThisRef.push(pid);
       }
     }
@@ -2024,16 +2396,15 @@ export function evaluateManualEntryAudienceWidening(
       for (const pid of addedVsThisRef) {
         addedSet.add(pid);
       }
-      const refRank = getMemorySpaceAudienceRank(refSpace);
-      if (refRank < primaryNarrowerRank) {
-        primaryNarrowerRank = refRank;
-        primaryNarrowerSpace = refSpace;
+      if (ref.rank < primaryNarrowerRank) {
+        primaryNarrowerRank = ref.rank;
+        primaryNarrowerSpace = ref.spaceDto;
       }
     }
   }
 
   if (addedSet.size > 0) {
-    const fromSpace = primaryNarrowerSpace ?? priorSpaces[0] ?? initialSpace;
+    const fromSpace = primaryNarrowerSpace ?? refEntries[0]?.spaceDto ?? initialSpace;
     const sortedAdded = Array.from(addedSet).sort();
     return {
       isWidening: true,
@@ -2041,7 +2412,7 @@ export function evaluateManualEntryAudienceWidening(
       reason: 'adds_readers',
       isAudienceResolved: !anyUnverifiedRef,
       fromRank: getMemorySpaceAudienceRank(fromSpace),
-      toRank: getMemorySpaceAudienceRank(toSpace),
+      toRank,
       fromSpace,
       toSpace,
       addedPrincipalIds: sortedAdded,
@@ -2049,15 +2420,15 @@ export function evaluateManualEntryAudienceWidening(
     };
   }
 
-  if (anyUnverifiedRef) {
-    const fromSpace = primaryNarrowerSpace ?? priorSpaces[0] ?? initialSpace;
+  if (anyModeWidened) {
+    const fromSpace = primaryNarrowerSpace ?? refEntries[0]?.spaceDto ?? initialSpace;
     return {
       isWidening: true,
       requiresConfirmation: true,
-      reason: 'unverified_audience',
-      isAudienceResolved: false,
+      reason: 'mode_widened',
+      isAudienceResolved: !anyUnverifiedRef,
       fromRank: getMemorySpaceAudienceRank(fromSpace),
-      toRank: getMemorySpaceAudienceRank(toSpace),
+      toRank,
       fromSpace,
       toSpace,
       addedPrincipalIds: [],
@@ -2065,7 +2436,84 @@ export function evaluateManualEntryAudienceWidening(
     };
   }
 
-  return noWidening(priorSpaces[0] ?? initialSpace, toSpace, true);
+  if (anyUnverifiedRef) {
+    const fromSpace = primaryNarrowerSpace ?? refEntries[0]?.spaceDto ?? initialSpace;
+    return {
+      isWidening: true,
+      requiresConfirmation: true,
+      reason: 'unverified_audience',
+      isAudienceResolved: false,
+      fromRank: getMemorySpaceAudienceRank(fromSpace),
+      toRank,
+      fromSpace,
+      toSpace,
+      addedPrincipalIds: [],
+      confirmationSignature: signatureBase,
+    };
+  }
+
+  // 若相对先前其他空间本已收窄（例如从双人空间切到单人空间），还须核对目标空间自用户选定以来是否在编辑期间被另一会话并发扩大
+  if (sameSpaceBaseline) {
+    const baseDto = baselineToSyntheticSpaceDto(sameSpaceBaseline, toSpace);
+    const baseRank = getMemorySpaceAudienceRank(sameSpaceBaseline);
+    const baseBounds = resolveBaselineReaderBounds(sameSpaceBaseline, toSpace, options);
+    if (toRank > baseRank) {
+      const addedSinceSelect: string[] = [];
+      if (baseBounds.certain) {
+        for (const pid of targetBounds.effectiveUpper) {
+          if (!baseBounds.effectiveLower.has(pid)) {
+            addedSinceSelect.push(pid);
+          }
+        }
+        for (const pid of targetBounds.policyReaders) {
+          if (!baseBounds.policyReaders.has(pid) && !addedSinceSelect.includes(pid)) {
+            addedSinceSelect.push(pid);
+          }
+        }
+      }
+      return {
+        isWidening: true,
+        requiresConfirmation: true,
+        reason: addedSinceSelect.length > 0 ? 'adds_readers' : 'mode_widened',
+        isAudienceResolved: baseBounds.certain,
+        fromRank: baseRank,
+        toRank,
+        fromSpace: baseDto,
+        toSpace,
+        addedPrincipalIds: addedSinceSelect.sort(),
+        confirmationSignature: signatureBase,
+      };
+    }
+    if (sameSpaceBaseline.initialGrants !== undefined && baseBounds.certain) {
+      const addedSinceSelect: string[] = [];
+      for (const pid of targetBounds.effectiveUpper) {
+        if (!baseBounds.effectiveLower.has(pid)) {
+          addedSinceSelect.push(pid);
+        }
+      }
+      for (const pid of targetBounds.policyReaders) {
+        if (!baseBounds.policyReaders.has(pid) && !addedSinceSelect.includes(pid)) {
+          addedSinceSelect.push(pid);
+        }
+      }
+      if (addedSinceSelect.length > 0) {
+        return {
+          isWidening: true,
+          requiresConfirmation: true,
+          reason: 'adds_readers',
+          isAudienceResolved: true,
+          fromRank: baseRank,
+          toRank,
+          fromSpace: baseDto,
+          toSpace,
+          addedPrincipalIds: addedSinceSelect.sort(),
+          confirmationSignature: signatureBase,
+        };
+      }
+    }
+  }
+
+  return noWidening(refEntries[0]?.spaceDto ?? initialSpace, toSpace, true);
 }
 
 export function formatLocalDateTimeWithZone(

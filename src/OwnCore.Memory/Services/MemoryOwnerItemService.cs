@@ -1,4 +1,5 @@
 using OwnCore.Core.Security;
+using OwnCore.Hosting.Security;
 using OwnCore.Hosting.Storage;
 using OwnCore.Memory.Contracts;
 using OwnCore.Memory.Domain;
@@ -10,19 +11,24 @@ namespace OwnCore.Memory.Services;
 /// </summary>
 internal sealed class MemoryOwnerItemService
 {
+    internal const string SpaceAudienceChangedErrorCode = "SPACE_AUDIENCE_CHANGED";
+
     private readonly IMemoryRepository _repo;
     private readonly IMemorySpaceGrantResolver _grantResolver;
+    private readonly IHostPrincipalPreviewBoundsResolver _previewBoundsResolver;
     private readonly IHostCalendarTimezoneProvider _timezoneProvider;
     private readonly TimeProvider _timeProvider;
 
     public MemoryOwnerItemService(
         IMemoryRepository repo,
         IMemorySpaceGrantResolver grantResolver,
+        IHostPrincipalPreviewBoundsResolver previewBoundsResolver,
         IHostCalendarTimezoneProvider timezoneProvider,
         TimeProvider timeProvider)
     {
         _repo = repo ?? throw new ArgumentNullException(nameof(repo));
         _grantResolver = grantResolver ?? throw new ArgumentNullException(nameof(grantResolver));
+        _previewBoundsResolver = previewBoundsResolver ?? throw new ArgumentNullException(nameof(previewBoundsResolver));
         _timezoneProvider = timezoneProvider ?? throw new ArgumentNullException(nameof(timezoneProvider));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
@@ -70,6 +76,76 @@ internal sealed class MemoryOwnerItemService
         var validatedPromotions = MemoryWriteValidationHelpers.ValidatePromotedRefsInputOrThrow(request.Lifecycle, request.PromotedFromRefs);
         MemoryWriteValidationHelpers.ValidateSourcesInputDistinctOrThrow(request.Sources);
 
+        HashSet<string>? expectedActiveGrantIds = null;
+        HashSet<string>? expectedEffectiveReaders = null;
+        if (request.ExpectedAudience is not null)
+        {
+            if (!Enum.IsDefined(request.ExpectedAudience.SpaceKind)
+                || !Enum.IsDefined(request.ExpectedAudience.SharedAudienceMode))
+            {
+                throw new MemoryDomainException(
+                    422,
+                    "INVALID_REQUEST",
+                    "Invalid expectedAudience.spaceKind or expectedAudience.sharedAudienceMode.",
+                    spaceId: spaceId.Value);
+            }
+
+            if (request.ExpectedAudience.ActiveSpaceGrantIds is not null)
+            {
+                expectedActiveGrantIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var rawGrantId in request.ExpectedAudience.ActiveSpaceGrantIds)
+                {
+                    if (!SpaceGrantId.TryParse(rawGrantId, out var parsedGrantId))
+                    {
+                        throw new MemoryDomainException(
+                            422,
+                            "INVALID_IDENTIFIER",
+                            $"Invalid space grant identifier '{rawGrantId}' in expectedAudience.",
+                            spaceId: spaceId.Value,
+                            invalidIdentifier: rawGrantId);
+                    }
+
+                    if (!expectedActiveGrantIds.Add(parsedGrantId.Value))
+                    {
+                        throw new MemoryDomainException(
+                            422,
+                            "DUPLICATE_IDENTIFIER",
+                            $"Duplicate space grant identifier '{parsedGrantId.Value}' in expectedAudience.",
+                            spaceId: spaceId.Value,
+                            duplicateIdentifier: parsedGrantId.Value);
+                    }
+                }
+            }
+
+            if (request.ExpectedAudience.ExpectedEffectiveReaderPrincipalIds is not null)
+            {
+                expectedEffectiveReaders = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var rawPid in request.ExpectedAudience.ExpectedEffectiveReaderPrincipalIds)
+                {
+                    if (string.IsNullOrWhiteSpace(rawPid)
+                        || rawPid.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+                    {
+                        throw new MemoryDomainException(
+                            422,
+                            "INVALID_IDENTIFIER",
+                            "Invalid principalId in expectedAudience.expectedEffectiveReaderPrincipalIds.",
+                            spaceId: spaceId.Value,
+                            invalidIdentifier: rawPid);
+                    }
+
+                    if (!expectedEffectiveReaders.Add(rawPid))
+                    {
+                        throw new MemoryDomainException(
+                            422,
+                            "DUPLICATE_IDENTIFIER",
+                            $"Duplicate principalId '{rawPid}' in expectedAudience.expectedEffectiveReaderPrincipalIds.",
+                            spaceId: spaceId.Value,
+                            duplicateIdentifier: rawPid);
+                    }
+                }
+            }
+        }
+
         // 先入口拦截跨空间来源（零 DB 写入）
         foreach (var src in request.Sources)
         {
@@ -97,6 +173,64 @@ internal sealed class MemoryOwnerItemService
             if (space.IsArchived)
             {
                 throw new MemoryDomainException(409, "SPACE_ARCHIVED", $"Space '{spaceId}' is archived.", spaceId: spaceId.Value);
+            }
+
+            if (request.ExpectedAudience is not null)
+            {
+                if (space.SpaceKind != request.ExpectedAudience.SpaceKind
+                    || space.SharedAudienceMode != request.ExpectedAudience.SharedAudienceMode)
+                {
+                    throw new MemoryDomainException(
+                        409,
+                        SpaceAudienceChangedErrorCode,
+                        "Target space sharing mode changed before write; refresh current audience and confirm before saving.",
+                        spaceId: spaceId.Value);
+                }
+
+                if (expectedActiveGrantIds is not null || expectedEffectiveReaders is not null)
+                {
+                    var activeGrants = await tx.ListActiveGrantsForSpaceAsync(spaceId.Value, token).ConfigureAwait(false);
+                    if (expectedActiveGrantIds is not null)
+                    {
+                        var liveGrantIds = activeGrants.Select(g => g.GrantId).ToHashSet(StringComparer.Ordinal);
+                        if (!liveGrantIds.SetEquals(expectedActiveGrantIds))
+                        {
+                            throw new MemoryDomainException(
+                                409,
+                                SpaceAudienceChangedErrorCode,
+                                "Target space grants changed before write; refresh current audience and confirm before saving.",
+                                spaceId: spaceId.Value);
+                        }
+                    }
+
+                    if (expectedEffectiveReaders is not null)
+                    {
+                        foreach (var g in activeGrants)
+                        {
+                            if (g.AccessEffect != SpaceGrantEffect.Allow
+                                || !g.CanRead
+                                || expectedEffectiveReaders.Contains(g.PrincipalId))
+                            {
+                                continue;
+                            }
+
+                            var boundsRes = await _previewBoundsResolver
+                                .ResolvePreviewBoundsAsync(g.PrincipalId, targetCredentialId: null, nowUtc, token)
+                                .ConfigureAwait(false);
+                            if (boundsRes.IsResolved
+                                && boundsRes.Snapshot is not null
+                                && boundsRes.Snapshot.EffectiveCapabilities.Contains(MemoryCapabilities.Read)
+                                && boundsRes.Snapshot.Scope.AllowsResource(spaceId.Value))
+                            {
+                                throw new MemoryDomainException(
+                                    409,
+                                    SpaceAudienceChangedErrorCode,
+                                    "A granted principal gained read access to the target space before write; refresh current audience and confirm before saving.",
+                                    spaceId: spaceId.Value);
+                            }
+                        }
+                    }
+                }
             }
 
             if (targetFolderId is not null)
