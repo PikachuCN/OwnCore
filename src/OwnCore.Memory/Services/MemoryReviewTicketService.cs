@@ -236,9 +236,22 @@ internal sealed class MemoryReviewTicketService
 
             var vfResolved = FuzzyTimeResolver.ResolveStartBound(effVf, tz);
             var vtResolved = FuzzyTimeResolver.ResolveEndBound(effVt, tz);
-            if (request.ChangeKind != RevisionChangeKind.WordingFix)
+            if (snap.TargetMemory is not null)
             {
-                MemoryWriteValidationHelpers.ValidateTemporalBoundsOrThrow(proposal.Lifecycle, vfResolved, vtResolved, proposal.ExpiresAtUtc);
+                MemoryWriteValidationHelpers.ValidateTargetRevisionTemporalBoundsOrThrow(
+                    snap.TargetMemory,
+                    request.ChangeKind,
+                    vfResolved,
+                    vtResolved,
+                    implicitFactChangeStartUtc: nowUtc);
+            }
+            else if (request.ChangeKind != RevisionChangeKind.WordingFix)
+            {
+                MemoryWriteValidationHelpers.ValidateTemporalBoundsOrThrow(
+                    proposal.Lifecycle,
+                    vfResolved,
+                    vtResolved,
+                    proposal.ExpiresAtUtc);
             }
 
             var expanded = MemoryReviewPolicy.EvaluateExpandedReview(

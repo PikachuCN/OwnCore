@@ -905,6 +905,377 @@ async function main() {
       await browser.waitFor(`() => !document.querySelector('[data-testid="memory-history-panel"]')`, 'back to active view');
     });
 
+    await test('5B. R18-01 共享受众扩大确认（同级换人、超集共享、私密草拟切回原共享、确认绑定失效）与 R18-02 编辑时间边界校验', async () => {
+      const [spacesRes, treeRes, idsRes] = await Promise.all([
+        ownerApi.request('GET', '/api/memory/spaces'),
+        ownerApi.request('GET', '/api/memory/directory-tree'),
+        ownerApi.request('GET', '/api/host/identities'),
+      ]);
+      assert.equal(spacesRes.status, 200);
+      assert.equal(treeRes.status, 200);
+      assert.equal(idsRes.status, 200);
+
+      const spaces = spacesRes.json.spaces;
+      const travelSpace = spaces.find((s) => s.displayName === '旅行与出行');
+      const workSpace = spaces.find((s) => s.displayName === '工作与协作');
+      const personalSpace = spaces.find((s) => s.displayName === '个人生活');
+      const commonSpace = spaces.find((s) => s.sharedAudienceMode === 'all_enabled_members');
+      const transportFolder = treeRes.json.folders.find(
+        (f) => f.spaceId === travelSpace.spaceId && f.displayName === '交通偏好',
+      );
+      const identities = idsRes.json.identities ?? [];
+      const travelAgent = identities.find(
+        (i) => i.principalKind === 'Agent' && i.displayName.includes('出行'),
+      );
+      const workAgent = identities.find(
+        (i) => i.principalKind === 'Agent' && i.displayName.includes('办公'),
+      );
+      assert.ok(
+        travelSpace && workSpace && personalSpace && commonSpace && transportFolder && travelAgent && workAgent,
+        '旅行/工作/个人/公共空间、交通偏好子目录及出行/办公助理均已就绪',
+      );
+
+      const previewCanReadMemory = async (principalId, memoryId, query) => {
+        const res = await ownerApi.request('POST', '/api/memory/preview-as-principal', {
+          targetPrincipalId: principalId,
+          query,
+          includeSourceRefs: true,
+        });
+        assert.equal(res.status, 200);
+        const hit = (res.json.items ?? []).find((it) => it.memoryId === memoryId) ?? null;
+        return hit;
+      };
+
+      const enterTransportSubfolder = async () => {
+        await browser.clickTestId(`memory-tree-node-${travelSpace.spaceId}`);
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="memory-tree-node-${transportFolder.folderId}"], [data-testid="subfolder-grid-tile-${transportFolder.folderId}"], [data-testid="subfolder-open-btn-${transportFolder.folderId}"]'))`,
+          'transport folder visible in travel space',
+        );
+        if (await browser.evaluate(`Boolean(document.querySelector('[data-testid="memory-tree-node-${transportFolder.folderId}"]'))`)) {
+          await browser.clickTestId(`memory-tree-node-${transportFolder.folderId}`);
+        } else if (await browser.evaluate(`Boolean(document.querySelector('[data-testid="subfolder-open-btn-${transportFolder.folderId}"]'))`)) {
+          await browser.clickTestId(`subfolder-open-btn-${transportFolder.folderId}`);
+        } else {
+          await browser.doubleClickTestId(`subfolder-grid-tile-${transportFolder.folderId}`);
+        }
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="current-directory-heading"]')?.textContent?.includes('交通偏好') && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false'`,
+          'inside transport folder',
+        );
+      };
+
+      // 拦截前端发出的 POST /api/memory/items 请求计数，核验未确认前 requestSubmit() 零发包
+      await browser.evaluate(`(() => {
+        window.__r1801ItemPostCount = 0;
+        if (!window.__origFetchR1801) {
+          window.__origFetchR1801 = window.fetch.bind(window);
+          window.fetch = async (...args) => {
+            const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+            const method = (args[1]?.method || 'GET').toUpperCase();
+            if (method === 'POST' && url.endsWith('/api/memory/items')) {
+              window.__r1801ItemPostCount += 1;
+            }
+            return window.__origFetchR1801(...args);
+          };
+        }
+      })()`);
+
+      let grantedTravelOnWork = false;
+      try {
+        // =====================================================================
+        // 反例 1：同等级显式共享空间换人（旅行与出行[出行助理] -> 工作与协作[办公助理]）+ 确认后再次切空间/改授权必须失效
+        // =====================================================================
+        await enterTransportSubfolder();
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-entry-card"]'))`,
+          'manual entry open for R18-01 case 1',
+        );
+
+        const stmtDisjoint = 'R1801同级显式共享换人唯一句：周四下午两点与设计组对齐季度排期。';
+        await browser.setInputValue('manual-statement-input', stmtDisjoint);
+        await browser.clickTestId('manual-attach-source-checkbox');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-source-excerpt"]'))`, 'source input visible');
+        await browser.setInputValue('manual-source-locator', 'R1801日程纪要');
+        await browser.setInputValue('manual-source-excerpt', 'R1801仅主人可见纪要原话：外部报价细节暂不对外开放。');
+
+        await browser.setInputValue('manual-space-select', workSpace.spaceId);
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="manual-audience-widen-warning"]')?.getAttribute('data-widening-reason') === 'adds_readers'`,
+          'same-rank disjoint shared space switch resolved added readers and triggered audience widening warning',
+        );
+
+        // 未勾选前按钮禁用，且强制 form.requestSubmit() 零写入请求
+        await browser.evaluate(
+          `document.querySelector('[data-testid="manual-statement-input"]').closest('form').requestSubmit()`,
+        );
+        const beforeConfirm1 = await browser.evaluate(`(() => ({
+          submitDisabled: Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled),
+          postCount: window.__r1801ItemPostCount,
+          warningText: document.querySelector('[data-testid="manual-audience-widen-warning"]')?.textContent || '',
+          hasAlert: Boolean(document.querySelector('[data-testid="manual-entry-error-alert"]')),
+        }))()`);
+        assert.equal(beforeConfirm1.submitDisabled, true, '同级共享换人未确认前必须禁用保存');
+        assert.equal(beforeConfirm1.postCount, 0, '未确认前强制提交绝不能发出 POST /api/memory/items');
+        assert.equal(beforeConfirm1.hasAlert, true, '强制提交被拦截时应给出明确错误提示');
+        assert.ok(beforeConfirm1.warningText.includes('办公助理'), `应提示新增可见成员办公助理，实际 ${beforeConfirm1.warningText}`);
+
+        // 勾选确认后可提交；若再次改变目标空间（如切到全员共享再切回工作与协作），先前确认必须失效！
+        await browser.clickTestId('manual-audience-widen-confirm');
+        assert.equal(
+          await browser.evaluate(`Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled)`),
+          false,
+        );
+        await browser.setInputValue('manual-space-select', commonSpace.spaceId);
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="manual-audience-widen-confirm"]')?.checked === false`,
+          'switching target space invalidated prior confirmation',
+        );
+        await browser.setInputValue('manual-space-select', workSpace.spaceId);
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="manual-audience-widen-confirm"]')?.checked === false && Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled)`,
+          'switching back to work space still requires fresh confirmation',
+        );
+
+        await browser.clickTestId('manual-audience-widen-confirm');
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(
+          `() => !document.querySelector('[data-testid="manual-entry-card"]')`,
+          'saved R18-01 case 1 memory after confirmation',
+        );
+
+        const recallCase1 = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1801同级显式共享换人唯一句',
+          spaceIds: [workSpace.spaceId],
+          includeSourceRefs: true,
+        });
+        assert.equal(recallCase1.json.totalCount, 1);
+        const memCase1 = recallCase1.json.items[0];
+        assert.equal(memCase1.spaceId, workSpace.spaceId);
+        assert.equal(memCase1.folderId ?? null, null);
+        assert.equal(memCase1.sources.length, 1);
+        assert.equal(await previewCanReadMemory(travelAgent.principalId, memCase1.memoryId, 'R1801同级显式共享换人唯一句'), null, '出行助理不可读工作与协作');
+        const workHit1 = await previewCanReadMemory(workAgent.principalId, memCase1.memoryId, 'R1801同级显式共享换人唯一句');
+        assert.ok(workHit1, '办公助理可读工作与协作中的该结论');
+        assert.equal(workHit1.sources[0].availability, 'restricted', 'owner_only 来源对办公助理保持 restricted');
+        assert.equal(workHit1.sources[0].excerpt, null);
+
+        // =====================================================================
+        // 反例 2：同等级显式共享空间严格超集（旅行与出行[出行] -> 工作与协作[出行 + 办公]）+ 打开期间受众变化使已勾选确认自动失效
+        // =====================================================================
+        await enterTransportSubfolder();
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-entry-card"]'))`, 'open modal for superset & live audience invalidation');
+        const stmtSuperset = 'R1801同级显式共享超集唯一句：跨部门差旅报销单周五前统一归档。';
+        await browser.setInputValue('manual-statement-input', stmtSuperset);
+        await browser.setInputValue('manual-space-select', workSpace.spaceId);
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-audience-widen-confirm"]')) && document.querySelector('[data-testid="manual-audience-widen-warning"]')?.getAttribute('data-widening-reason') === 'adds_readers'`,
+          'confirm checkbox ready on resolved workSpace before grant mutation',
+        );
+        // 先在 [办公助理] 受众下勾选确认，随后在弹窗仍保持打开时通过正式接口把出行助理也加入工作与协作（受众集合改变！）
+        await browser.clickTestId('manual-audience-widen-confirm');
+        assert.equal(await browser.evaluate(`Boolean(document.querySelector('[data-testid="manual-audience-widen-confirm"]')?.checked)`), true);
+
+        const addGrantRes = await ownerApi.request('PUT', `/api/memory/spaces/${workSpace.spaceId}/grants`, {
+          principalId: travelAgent.principalId,
+          accessEffect: 'allow',
+          canRead: true,
+          canPropose: false,
+          canReadHistory: false,
+          canReadSource: false,
+          canExport: false,
+        });
+        assert.equal(addGrantRes.status, 200);
+        grantedTravelOnWork = true;
+
+        // 此时直接点击保存：提交前受众指纹复核必须发现工作与协作授权集合已变化，立即作废旧确认并阻断写入（0 新增 POST /api/memory/items）！
+        const postCountBeforeStaleSubmit = await browser.evaluate(`window.__r1801ItemPostCount`);
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="manual-audience-widen-confirm"]')?.checked === false && Boolean(document.querySelector('[data-testid="manual-entry-error-alert"]'))`,
+          'out-of-band space grant change invalidated prior confirmation and blocked write',
+        );
+        assert.equal(
+          await browser.evaluate(`window.__r1801ItemPostCount`),
+          postCountBeforeStaleSubmit,
+          '受众变化导致旧确认失效时绝不能发出 POST /api/memory/items',
+        );
+        assert.equal(
+          await browser.evaluate(`Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled)`),
+          true,
+          '旧确认失效后保存按钮必须重新置为禁用',
+        );
+
+        // 重新打开弹窗从头核验反例 2（旅行与出行[出行] -> 工作与协作[出行 + 办公] 严格超集）：仍须显式确认，确认后方可落库
+        await browser.clickTestId('manual-cancel-btn');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-entry-modal-confirm-discard-btn"]'))`, 'discard bar for reopen');
+        await browser.clickTestId('manual-entry-modal-confirm-discard-btn');
+        await browser.waitFor(`() => !document.querySelector('[data-testid="manual-entry-card"]')`, 'modal closed');
+
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-entry-card"]'))`, 'reopened modal under superset grants');
+        await browser.setInputValue('manual-statement-input', stmtSuperset);
+        await browser.setInputValue('manual-space-select', workSpace.spaceId);
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-audience-widen-warning"]')) && !document.querySelector('[data-testid="manual-audience-widen-confirm"]')?.disabled`,
+          'superset explicit_grants switch still requires explicit confirmation',
+        );
+        assert.equal(
+          await browser.evaluate(`Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled)`),
+          true,
+          '同级超集共享未确认前必须禁止保存',
+        );
+        await browser.clickTestId('manual-audience-widen-confirm');
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(`() => !document.querySelector('[data-testid="manual-entry-card"]')`, 'saved R18-01 case 2 superset memory');
+
+        const recallCase2 = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1801同级显式共享超集唯一句',
+          spaceIds: [workSpace.spaceId],
+        });
+        assert.equal(recallCase2.json.totalCount, 1);
+        const memCase2Id = recallCase2.json.items[0].memoryId;
+        assert.ok(await previewCanReadMemory(travelAgent.principalId, memCase2Id, 'R1801同级显式共享超集唯一句'), '超集授权后出行助理可读');
+        assert.ok(await previewCanReadMemory(workAgent.principalId, memCase2Id, 'R1801同级显式共享超集唯一句'), '超集授权后办公助理亦可读');
+
+        // 撤销临时新增的出行助理对工作与协作的授权，恢复原种子受众隔离
+        const revokeRes = await ownerApi.request(
+          'DELETE',
+          `/api/memory/spaces/${workSpace.spaceId}/grants/${travelAgent.principalId}`,
+        );
+        assert.equal(revokeRes.status, 200);
+        grantedTravelOnWork = false;
+
+        // =====================================================================
+        // 反例 3：在共享子目录打开 -> 显式切到「个人生活」私密空间输入正文 -> 再切回原共享空间「旅行与出行」-> 必须要求确认！
+        // =====================================================================
+        await enterTransportSubfolder();
+        await browser.clickTestId('toggle-manual-entry-btn');
+        await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-entry-card"]'))`, 'open modal for private-draft-then-back-to-shared');
+        await browser.setInputValue('manual-space-select', personalSpace.spaceId);
+        assert.equal(
+          await browser.evaluate(`Boolean(document.querySelector('[data-testid="manual-audience-widen-warning"]'))`),
+          false,
+          '切向个人生活私密空间时不应误报受众扩大',
+        );
+        const stmtBackToShared = 'R1801私密空间草拟后切回原共享空间唯一句：周六早班机提前两小时到机场。';
+        await browser.setInputValue('manual-statement-input', stmtBackToShared);
+
+        // 切回初始所在的「旅行与出行」空间根层
+        await browser.setInputValue('manual-space-select', travelSpace.spaceId);
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="manual-audience-widen-warning"]')) && !document.querySelector('[data-testid="manual-audience-widen-confirm"]')?.disabled`,
+          'switching from private draft back to original shared space triggered widening confirmation',
+        );
+        const postCountBeforeCase3 = await browser.evaluate(`window.__r1801ItemPostCount`);
+        await browser.evaluate(
+          `document.querySelector('[data-testid="manual-statement-input"]').closest('form').requestSubmit()`,
+        );
+        assert.equal(
+          await browser.evaluate(`window.__r1801ItemPostCount`),
+          postCountBeforeCase3,
+          '私密草拟切回原共享空间未确认前强制提交必须零发包',
+        );
+        assert.equal(
+          await browser.evaluate(`Boolean(document.querySelector('[data-testid="manual-create-submit"]')?.disabled)`),
+          true,
+        );
+
+        await browser.clickTestId('manual-audience-widen-confirm');
+        await browser.clickTestId('manual-create-submit');
+        await browser.waitFor(`() => !document.querySelector('[data-testid="manual-entry-card"]')`, 'saved R18-01 case 3 memory after confirm');
+
+        const recallCase3 = await ownerApi.request('POST', '/api/memory/recall', {
+          query: 'R1801私密空间草拟后切回原共享空间唯一句',
+          spaceIds: [travelSpace.spaceId],
+        });
+        assert.equal(recallCase3.json.totalCount, 1);
+        const memCase3Id = recallCase3.json.items[0].memoryId;
+        assert.ok(await previewCanReadMemory(travelAgent.principalId, memCase3Id, 'R1801私密空间草拟后切回原共享空间唯一句'), '确认后写入旅行与出行对出行助理可见');
+        assert.equal(await previewCanReadMemory(workAgent.principalId, memCase3Id, 'R1801私密空间草拟后切回原共享空间唯一句'), null, '办公助理不可见旅行与出行');
+
+        // =====================================================================
+        // R18-02 浏览器编辑弹窗核验：带截止时间的短期记忆展示截止提示，修改 validFrom 晚于截止时间被拒绝且不丢草稿、不增版本
+        // =====================================================================
+        const nowMs = Date.now();
+        const vfIso = new Date(nowMs - 24 * 3600 * 1000).toISOString();
+        const expIso = new Date(nowMs + 24 * 3600 * 1000).toISOString();
+        const badLateVfIso = new Date(nowMs + 48 * 3600 * 1000).toISOString();
+
+        const r1802Create = await ownerApi.request('POST', '/api/memory/items', {
+          spaceId: workSpace.spaceId,
+          memoryKind: 'context',
+          lifecycle: 'short_term',
+          expiresAtUtc: expIso,
+          validFrom: { raw: vfIso, precision: 'exact_utc' },
+          statement: 'R1802浏览器编辑校验唯一句：临时值班电话保持畅通。',
+          originKind: 'owner_statement',
+        });
+        assert.equal(r1802Create.status, 201);
+        const r1802MemId = r1802Create.json.memoryId;
+
+        await browser.clickTestId('explorer-scope-all-memories-btn');
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false'`,
+          'all memories loaded for R18-02 UI check',
+        );
+        await browser.setInputValue('memory-search-input', 'R1802浏览器编辑校验唯一句');
+        await browser.clickTestId('memory-search-submit');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="memory-modal-edit-${r1802MemId}"]'))`,
+          'expiring short-term memory row visible',
+        );
+
+        await browser.clickTestId(`memory-modal-edit-${r1802MemId}`);
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="item-edit-fixed-expiry-hint"]'))`,
+          'edit modal shows fixed short-term expiration hint',
+        );
+
+        // 将生效开始时间填为晚于截止时间的 T+48h 提交，服务端拒绝 422 INVALID_TIME_RANGE，前端展示错误横幅且保留草稿
+        await browser.evaluate(`((badRaw) => {
+          const inputs = Array.from(document.querySelectorAll('[data-testid="item-edit-section"] input[type="text"]'));
+          const vfInput = inputs.find((el) => el.placeholder === '2026-12-28');
+          if (!vfInput) throw new Error('validFrom input not found');
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(vfInput, badRaw);
+          vfInput.dispatchEvent(new Event('input', { bubbles: true }));
+          vfInput.dispatchEvent(new Event('change', { bubbles: true }));
+        })(${JSON.stringify(badLateVfIso)})`);
+        await browser.clickTestId('item-edit-submit-btn');
+        await browser.waitFor(
+          `() => document.querySelector('[data-testid="item-edit-error-box"]')?.textContent?.includes('INVALID_TIME_RANGE')`,
+          'edit modal surfaced 422 INVALID_TIME_RANGE without closing',
+        );
+
+        const detailAfterUiReject = await ownerApi.request('GET', `/api/memory/items/${r1802MemId}`);
+        assert.equal(detailAfterUiReject.json.currentRevision, 1, '被拒后服务端仍保持 v1 零新增版本');
+
+        await browser.clickTestId('memory-edit-cancel-btn');
+        await browser.waitFor(
+          `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-confirm-discard-btn"]'))`,
+          'discard prompt for dirty edit draft',
+        );
+        await browser.clickTestId('memory-edit-modal-confirm-discard-btn');
+        await browser.waitFor(`() => !document.querySelector('[data-testid="item-edit-section"]')`, 'edit modal closed');
+        await browser.clickTestId('memory-reset-filters');
+      } finally {
+        if (grantedTravelOnWork) {
+          await ownerApi
+            .request('DELETE', `/api/memory/spaces/${workSpace.spaceId}/grants/${travelAgent.principalId}`)
+            .catch(() => {});
+        }
+        await browser.evaluate(`(() => {
+          if (window.__origFetchR1801) {
+            window.fetch = window.__origFetchR1801;
+            delete window.__origFetchR1801;
+          }
+        })()`);
+      }
+    });
+
     await test('6. 开发者模式多端视口（1920 / 1024 / 834 / 390）零横向溢出与重启持久化核验', async () => {
       for (const [w, h, mob, shotName] of [
         [1024, 1024, false, null],

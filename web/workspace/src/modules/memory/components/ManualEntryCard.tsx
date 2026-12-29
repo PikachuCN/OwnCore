@@ -8,6 +8,7 @@ import type {
   MemoryLifecycle,
   MemorySpaceViewDto,
   OwnerMemoryItemResponse,
+  SpaceGrantViewDto,
   WorkingGroupSummaryDto,
 } from '../../../shell/contracts';
 import {
@@ -37,6 +38,9 @@ interface ManualEntryCardProps {
   readonly spaces: readonly MemorySpaceViewDto[];
   readonly folders?: readonly MemoryFolderViewDto[];
   readonly identities?: readonly HostIdentityItemDto[];
+  readonly canManageSpaces?: boolean;
+  readonly canManageIdentities?: boolean;
+  readonly audienceRefreshEpoch?: number;
   readonly defaultSpaceId?: string;
   readonly defaultFolderId?: string | null;
   readonly modalOpen?: boolean;
@@ -53,6 +57,9 @@ export function ManualEntryCard({
   spaces,
   folders = [],
   identities = [],
+  canManageSpaces = false,
+  canManageIdentities = false,
+  audienceRefreshEpoch = 0,
   defaultSpaceId = '',
   defaultFolderId = null,
   modalOpen,
@@ -86,6 +93,7 @@ export function ManualEntryCard({
   const validToDateId = useId();
   const targetNoticeId = useId();
   const targetInvalidAlertId = useId();
+  const audienceConfirmId = useId();
 
   const principalDisplayMap = useMemo(
     () => buildPrincipalDisplayMap(identities, locale),
@@ -110,7 +118,11 @@ export function ManualEntryCard({
   const [selectedWorkingGroupComposite, setSelectedWorkingGroupComposite] = useState('');
   const [spaceWorkingGroups, setSpaceWorkingGroups] = useState<readonly WorkingGroupSummaryDto[]>([]);
   const [loadingWorkingGroups, setLoadingWorkingGroups] = useState(false);
-  const [audienceWidenConfirmed, setAudienceWidenConfirmed] = useState(false);
+  const [spaceGrantsBySpaceId, setSpaceGrantsBySpaceId] = useState<
+    ReadonlyMap<string, readonly SpaceGrantViewDto[]>
+  >(() => new Map());
+  const [loadingAudienceGrants, setLoadingAudienceGrants] = useState(false);
+  const [confirmedAudienceSignature, setConfirmedAudienceSignature] = useState<string | null>(null);
   const [factKey, setFactKey] = useState('');
   const [cardinality, setCardinality] = useState<FactCardinality>('single');
   const [validFromDate, setValidFromDate] = useState('');
@@ -125,6 +137,7 @@ export function ManualEntryCard({
 
   const wasSessionOpenRef = useRef(false);
   const wgReqGenRef = useRef(0);
+  const grantsReqGenRef = useRef(0);
 
   const localTimezoneName = useMemo(() => {
     try {
@@ -145,7 +158,7 @@ export function ManualEntryCard({
     setSelectedWorkingGroupComposite('');
     setSpaceWorkingGroups([]);
     setLoadingWorkingGroups(false);
-    setAudienceWidenConfirmed(false);
+    setConfirmedAudienceSignature(null);
     setFactKey('');
     setCardinality('single');
     setValidFromDate('');
@@ -166,6 +179,9 @@ export function ManualEntryCard({
 
     if (justOpened || justClosed) {
       resetDraftFields();
+      grantsReqGenRef.current += 1;
+      setSpaceGrantsBySpaceId(new Map());
+      setLoadingAudienceGrants(false);
     }
 
     setPlacementSession((prev) => {
@@ -191,9 +207,114 @@ export function ManualEntryCard({
     [placementSession, spaces, folders],
   );
 
+  const activeSpaces = useMemo(() => spaces.filter((s) => !s.isArchived), [spaces]);
+  const activeSpacesGrantWatchKey = useMemo(
+    () =>
+      activeSpaces
+        .map((s) => `${s.spaceId}:${s.spaceKind}:${s.sharedAudienceMode}:${s.updatedAtUtc}`)
+        .join('|'),
+    [activeSpaces],
+  );
+
+  // R18-01：仅在当前主体具备 memory.space.manage 时预取与刷新全部活跃空间的真实授权集合；
+  // 不把 placementSession.spaceId 放入依赖以免切换下拉框时中断正在进行的预取请求。
+  useEffect(() => {
+    if (!isSessionOpen || !canManageSpaces || activeSpaces.length === 0) {
+      setLoadingAudienceGrants(false);
+      return;
+    }
+
+    const gen = ++grantsReqGenRef.current;
+    const controller = new AbortController();
+    setLoadingAudienceGrants(true);
+
+    Promise.allSettled(
+      activeSpaces.map(async (sp) => {
+        const grants = await memoryApi.listSpaceGrants(sp.spaceId, controller.signal);
+        return [sp.spaceId, grants] as const;
+      }),
+    )
+      .then((results) => {
+        if (gen !== grantsReqGenRef.current || controller.signal.aborted) {
+          return;
+        }
+        setSpaceGrantsBySpaceId((prev) => {
+          const next = new Map<string, readonly SpaceGrantViewDto[]>(prev);
+          for (const res of results) {
+            if (res.status === 'fulfilled') {
+              next.set(res.value[0], res.value[1]);
+            } else {
+              next.delete(
+                activeSpaces[results.indexOf(res)]?.spaceId ?? '',
+              );
+            }
+          }
+          return next;
+        });
+      })
+      .finally(() => {
+        if (gen === grantsReqGenRef.current) {
+          setLoadingAudienceGrants(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [
+    isSessionOpen,
+    canManageSpaces,
+    activeSpacesGrantWatchKey,
+    audienceRefreshEpoch,
+  ]);
+
+  const canInspectAudienceDetails = Boolean(
+    canManageSpaces && canManageIdentities && identities.length > 0,
+  );
+
+  const audienceOptions = useMemo(
+    () => ({
+      spaceGrantsBySpaceId: canManageSpaces ? spaceGrantsBySpaceId : null,
+      identities: canInspectAudienceDetails ? identities : null,
+      hasCompleteIdentities: canInspectAudienceDetails,
+    }),
+    [canInspectAudienceDetails, canManageSpaces, identities, spaceGrantsBySpaceId],
+  );
+
   const audienceWidening = useMemo(
-    () => evaluateManualEntryAudienceWidening(placementSession, spaces),
-    [placementSession, spaces],
+    () => evaluateManualEntryAudienceWidening(placementSession, spaces, audienceOptions),
+    [placementSession, spaces, audienceOptions],
+  );
+
+  // 若用户在弹窗刚打开、首次授权预取尚未返回的毫秒窗口内已针对同一目标空间勾选了保守确认，
+  // 当首次解析落地且目标空间仍需确认时将签名一次性收敛至解析态；此后若已解析受众再发生任何变化，绝不自动顺延，立即使旧确认失效。
+  useLayoutEffect(() => {
+    if (
+      !confirmedAudienceSignature ||
+      !confirmedAudienceSignature.endsWith('|unverified') ||
+      !audienceWidening.requiresConfirmation ||
+      !audienceWidening.isAudienceResolved ||
+      !audienceWidening.toSpace
+    ) {
+      return;
+    }
+    const targetPrefix = `${audienceWidening.toSpace.spaceId}|${audienceWidening.toSpace.spaceKind}|${audienceWidening.toSpace.sharedAudienceMode}|`;
+    if (
+      confirmedAudienceSignature === `${targetPrefix}unverified` &&
+      audienceWidening.confirmationSignature.startsWith(`${targetPrefix}resolved:`)
+    ) {
+      setConfirmedAudienceSignature(audienceWidening.confirmationSignature);
+    }
+  }, [
+    audienceWidening.confirmationSignature,
+    audienceWidening.isAudienceResolved,
+    audienceWidening.requiresConfirmation,
+    audienceWidening.toSpace,
+    confirmedAudienceSignature,
+  ]);
+
+  const audienceWidenConfirmed = Boolean(
+    audienceWidening.requiresConfirmation &&
+      audienceWidening.confirmationSignature.length > 0 &&
+      confirmedAudienceSignature === audienceWidening.confirmationSignature,
   );
 
   // 短期记忆按需拉取当前目标空间真实存在的可关闭工作组（零伪造任务；带代次防迟到响应串写）
@@ -241,7 +362,6 @@ export function ManualEntryCard({
     return () => controller.abort();
   }, [isSessionOpen, lifecycle, targetValidity.selectedSpace?.spaceId]);
 
-  const activeSpaces = useMemo(() => spaces.filter((s) => !s.isArchived), [spaces]);
   const selectedSpaceObj = targetValidity.selectedSpace;
   const spaceFolderOptions = targetValidity.spaceFolderOptions;
   const matchedFolder = targetValidity.selectedFolderOption;
@@ -310,7 +430,8 @@ export function ManualEntryCard({
     placementSession.lastKnownSpaceLabel,
   ]);
 
-  const blockedByAudienceWidening = audienceWidening.isWidening && !audienceWidenConfirmed;
+  const blockedByAudienceWidening =
+    audienceWidening.requiresConfirmation && !audienceWidenConfirmed;
 
   async function submitCreate(): Promise<void> {
     if (busy) {
@@ -334,12 +455,22 @@ export function ManualEntryCard({
       return;
     }
 
-    if (blockedByAudienceWidening) {
+    const liveAudience = evaluateManualEntryAudienceWidening(
+      placementSession,
+      spaces,
+      audienceOptions,
+    );
+    const liveConfirmed =
+      liveAudience.requiresConfirmation &&
+      liveAudience.confirmationSignature.length > 0 &&
+      confirmedAudienceSignature === liveAudience.confirmationSignature;
+    if (liveAudience.requiresConfirmation && !liveConfirmed) {
       setLocalError(
         isZh
-          ? '目标空间受众范围比初始位置更广，请先勾选下方受众扩大确认框再保存。'
-          : 'The selected destination widens visibility beyond the starting folder. Please confirm audience widening before saving.',
+          ? '目标空间可能新增可见成员或扩大受众范围，请先勾选下方受众确认框再保存。'
+          : 'The selected destination may expose this memory to additional members. Please check the audience confirmation box before saving.',
       );
+      document.getElementById(audienceConfirmId)?.focus();
       return;
     }
 
@@ -420,6 +551,46 @@ export function ManualEntryCard({
     setLocalError(null);
     onBusyChange('manual-create');
     try {
+      // R18-01：提交前对需要受众确认的目标空间实时复核最新授权指纹；
+      // 若勾选确认后空间授权集合在后台/其他标签页被修改，立即使旧确认失效并阻断写入（0 发包）。
+      if (liveAudience.requiresConfirmation && canManageSpaces) {
+        let freshGrantsMap: Map<string, readonly SpaceGrantViewDto[]>;
+        try {
+          const latestTargetGrants = await memoryApi.listSpaceGrants(verifiedSpaceId);
+          freshGrantsMap = new Map(spaceGrantsBySpaceId);
+          freshGrantsMap.set(verifiedSpaceId, latestTargetGrants);
+        } catch {
+          freshGrantsMap = new Map(spaceGrantsBySpaceId);
+          freshGrantsMap.delete(verifiedSpaceId);
+        }
+        setSpaceGrantsBySpaceId(freshGrantsMap);
+
+        const freshAudience = evaluateManualEntryAudienceWidening(placementSession, spaces, {
+          ...audienceOptions,
+          spaceGrantsBySpaceId: freshGrantsMap,
+        });
+        const targetPrefix = `${liveValidity.selectedSpace.spaceId}|${liveValidity.selectedSpace.spaceKind}|${liveValidity.selectedSpace.sharedAudienceMode}|`;
+        const settledFromInitialUnverified =
+          confirmedAudienceSignature === `${targetPrefix}unverified` &&
+          freshAudience.confirmationSignature.startsWith(`${targetPrefix}resolved:`);
+        if (
+          freshAudience.requiresConfirmation &&
+          !settledFromInitialUnverified &&
+          freshAudience.confirmationSignature !== confirmedAudienceSignature
+        ) {
+          setConfirmedAudienceSignature(null);
+          setLocalError(
+            isZh
+              ? '目标空间的可见受众在确认后发生了变化，原确认已失效；请核对最新受众范围后重新勾选确认。'
+              : 'Target space audience changed after your confirmation. Please review the updated audience and confirm again.',
+          );
+          window.requestAnimationFrame(() => {
+            document.getElementById(audienceConfirmId)?.focus();
+          });
+          return;
+        }
+      }
+
       const sources =
         attachSource && sourceExcerpt.trim()
           ? [
@@ -600,7 +771,7 @@ export function ManualEntryCard({
                     (sid) => spaceDisplayMap.get(sid)?.label ?? null,
                   ),
                 );
-                setAudienceWidenConfirmed(false);
+                setConfirmedAudienceSignature(null);
                 setLocalError(null);
               }}
               required
@@ -1085,43 +1256,94 @@ export function ManualEntryCard({
           </div>
         )}
 
-        {/* MEM-16 受众扩大显式确认（从更私密空间切至更广受众空间时必须主动确认） */}
-        {targetValidity.valid && audienceWidening.isWidening && audienceWidening.toSpace && (
-          <div
-            data-testid="manual-audience-widen-warning"
-            className="flex flex-col gap-2 rounded-oc-md border border-oc-notice-warm-border bg-oc-notice-warm px-3.5 py-2.5 text-xs text-oc-notice-warm-ink"
-          >
-            <strong>
-              {isZh
-                ? '注意：目标空间比当前位置可见范围更广'
-                : 'Notice: Target space has a wider audience than where you started'}
-            </strong>
-            <span>
-              {isZh
-                ? `你已将保存位置切换到「${spaceDisplayMap.get(audienceWidening.toSpace.spaceId)?.label ?? audienceWidening.toSpace.displayName}」（${describeMemorySpaceAudienceNotice(audienceWidening.toSpace, locale)}）。确认允许该范围内的成员按权限读取此结论后再保存。`
-                : `Destination changed to "${spaceDisplayMap.get(audienceWidening.toSpace.spaceId)?.label ?? audienceWidening.toSpace.displayName}" (${describeMemorySpaceAudienceNotice(audienceWidening.toSpace, locale)}). Confirm before saving.`}
-            </span>
-            <label className="oc-checkbox-item">
-              <input
-                type="checkbox"
-                data-testid="manual-audience-widen-confirm"
-                disabled={busy}
-                checked={audienceWidenConfirmed}
-                onChange={(e) => {
-                  setAudienceWidenConfirmed(e.target.checked);
-                  if (e.target.checked) {
-                    setLocalError(null);
-                  }
-                }}
-              />
+        {/* MEM-16 / R18-01 受众扩大显式确认（同级共享换人、超集共享、私密草拟后切回共享、或无法证明受众未扩大时均须主动确认，目标或受众变化后旧确认即作废） */}
+        {targetValidity.valid &&
+          audienceWidening.requiresConfirmation &&
+          audienceWidening.toSpace && (
+            <div
+              data-testid="manual-audience-widen-warning"
+              data-widening-reason={audienceWidening.reason}
+              className="flex flex-col gap-2 rounded-oc-md border border-oc-notice-warm-border bg-oc-notice-warm px-3.5 py-2.5 text-xs text-oc-notice-warm-ink"
+            >
+              <strong>
+                {audienceWidening.reason === 'adds_readers'
+                  ? isZh
+                    ? '注意：目标空间包含此前位置未授权的可见成员（受众扩大）'
+                    : 'Notice: Target space exposes this memory to additional members'
+                  : isZh
+                    ? '注意：无法证明目标空间受众未扩大，保存前需显式确认'
+                    : 'Notice: Audience non-widening cannot be verified — confirmation required'}
+              </strong>
               <span>
-                {isZh
-                  ? '我已确认将该记忆保存到更广受众范围的空间'
-                  : 'I confirm saving this memory into a wider-audience space'}
+                {(() => {
+                  const toSpaceLabel =
+                    spaceDisplayMap.get(audienceWidening.toSpace.spaceId)?.label ??
+                    audienceWidening.toSpace.displayName;
+                  const toOwnerAgentLabel =
+                    audienceWidening.toSpace.spaceKind === 'agent_private' &&
+                    audienceWidening.toSpace.ownerPrincipalId
+                      ? formatPrincipalReference(
+                          audienceWidening.toSpace.ownerPrincipalId,
+                          principalDisplayMap,
+                          locale,
+                        )
+                      : null;
+                  const toAudienceSummary = describeMemorySpaceAudienceNotice(
+                    audienceWidening.toSpace,
+                    locale,
+                    toOwnerAgentLabel,
+                  );
+                  const fromSpaceLabel = audienceWidening.fromSpace
+                    ? (spaceDisplayMap.get(audienceWidening.fromSpace.spaceId)?.label ??
+                      audienceWidening.fromSpace.displayName)
+                    : null;
+
+                  if (
+                    canInspectAudienceDetails &&
+                    audienceWidening.reason === 'adds_readers' &&
+                    audienceWidening.addedPrincipalIds.length > 0
+                  ) {
+                    const addedLabels = audienceWidening.addedPrincipalIds
+                      .map((pid) => formatPrincipalReference(pid, principalDisplayMap, locale))
+                      .join(isZh ? '、' : ', ');
+                    return isZh
+                      ? `你已将保存位置切换到「${toSpaceLabel}」（${toAudienceSummary}）。与本次录入曾选定的${fromSpaceLabel ? `「${fromSpaceLabel}」` : '原位置'}相比，将新增可见成员：${addedLabels}。请确认允许上述受众按权限读取此结论后再保存。`
+                      : `Destination changed to "${toSpaceLabel}" (${toAudienceSummary}). Compared with ${fromSpaceLabel ? `"${fromSpaceLabel}"` : 'your previous selection'} in this session, additional members will gain read access: ${addedLabels}. Confirm before saving.`;
+                  }
+
+                  return isZh
+                    ? `你已将保存位置切换到「${toSpaceLabel}」（${toAudienceSummary}）。${
+                        loadingAudienceGrants && !audienceWidening.isAudienceResolved
+                          ? '正在核对目标空间的可见受众范围；为防止误扩大共享范围，请确认允许目标空间受众读取后再保存。'
+                          : '当前无法证明目标空间的可见受众不超出此前选定位置，为防止误扩大共享范围，请确认允许目标空间受众读取后再保存。'
+                      }`
+                    : `Destination changed to "${toSpaceLabel}" (${toAudienceSummary}). Because target audience cannot be proven narrower than or equal to your previous selection, please confirm visibility before saving.`;
+                })()}
               </span>
-            </label>
-          </div>
-        )}
+              <label htmlFor={audienceConfirmId} className="oc-checkbox-item">
+                <input
+                  id={audienceConfirmId}
+                  type="checkbox"
+                  data-testid="manual-audience-widen-confirm"
+                  disabled={busy}
+                  checked={audienceWidenConfirmed}
+                  onChange={(e) => {
+                    if (e.target.checked && audienceWidening.confirmationSignature) {
+                      setConfirmedAudienceSignature(audienceWidening.confirmationSignature);
+                      setLocalError(null);
+                    } else {
+                      setConfirmedAudienceSignature(null);
+                    }
+                  }}
+                />
+                <span>
+                  {isZh
+                    ? '我已确认目标空间的可见受众范围，允许保存此记忆'
+                    : 'I confirm the target space audience and allow saving this memory'}
+                </span>
+              </label>
+            </div>
+          )}
 
         {localError && localError !== targetInvalidMessage && (
           <div className="oc-alert-error" role="alert" data-testid="manual-entry-error-alert">

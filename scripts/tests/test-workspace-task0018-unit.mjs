@@ -112,28 +112,147 @@ async function main() {
     });
   });
 
-  await test('4. 空间受众扩大判定：仅当范围扩大时要求显式确认，缩小与同级不误报', async () => {
+  await test('4. R18-01 空间受众扩大精确判定：原位零打扰、同级共享换人/超集、私密草拟切回原共享、保守兜底与受众签名失效', async () => {
     const spaces = [
-      { spaceId: 's1', spaceKind: 'owner_private', sharedAudienceMode: 'explicit_grants', displayName: '私密' },
-      { spaceId: 's2', spaceKind: 'shared', sharedAudienceMode: 'explicit_grants', displayName: '指定共享' },
-      { spaceId: 's3', spaceKind: 'shared', sharedAudienceMode: 'all_enabled_members', displayName: '全员共享' },
+      { spaceId: 's_priv', spaceKind: 'owner_private', sharedAudienceMode: 'explicit_grants', ownerPrincipalId: null, displayName: '个人生活', isArchived: false },
+      { spaceId: 's_travel', spaceKind: 'shared', sharedAudienceMode: 'explicit_grants', ownerPrincipalId: null, displayName: '旅行与出行', isArchived: false },
+      { spaceId: 's_work', spaceKind: 'shared', sharedAudienceMode: 'explicit_grants', ownerPrincipalId: null, displayName: '工作与协作', isArchived: false },
+      { spaceId: 's_common', spaceKind: 'shared', sharedAudienceMode: 'all_enabled_members', ownerPrincipalId: null, displayName: '通用共享', isArchived: false },
     ];
-    const mkSession = (initialSpaceId, spaceId) => ({
-      initialized: true,
-      initialSpaceId,
+    const identities = [
+      {
+        principalId: 'agt_travel',
+        principalKind: 'Agent',
+        displayName: '出行助理',
+        isEnabled: true,
+        allowedCapabilities: ['memory.read', 'memory.propose'],
+        effectiveCapabilities: ['memory.read', 'memory.propose'],
+        resourceRestrictionMode: 'unrestricted_by_host',
+        allowedResourceIds: [],
+      },
+      {
+        principalId: 'agt_work',
+        principalKind: 'Agent',
+        displayName: '办公助理',
+        isEnabled: true,
+        allowedCapabilities: ['memory.read', 'memory.propose'],
+        effectiveCapabilities: ['memory.read', 'memory.propose'],
+        resourceRestrictionMode: 'unrestricted_by_host',
+        allowedResourceIds: [],
+      },
+    ];
+    const mkAllow = (spaceId, principalId) => ({
+      grantId: `gnt_${spaceId}_${principalId}`,
       spaceId,
-      folderId: '',
-      userModifiedPlacement: initialSpaceId !== spaceId,
-      lastKnownSpaceLabel: null,
-      lastKnownFolderPathLabel: null,
+      principalId,
+      accessEffect: 'allow',
+      canRead: true,
+      canPropose: true,
+      canReadHistory: false,
+      canReadSource: false,
+      canExport: false,
+    });
+    const mkDeny = (spaceId, principalId) => ({
+      grantId: `gnt_deny_${spaceId}_${principalId}`,
+      spaceId,
+      principalId,
+      accessEffect: 'deny',
+      canRead: false,
+      canPropose: false,
+      canReadHistory: false,
+      canReadSource: false,
+      canExport: false,
     });
 
-    assert.equal(memoryState.evaluateManualEntryAudienceWidening(mkSession('s1', 's2'), spaces).isWidening, true);
-    assert.equal(memoryState.evaluateManualEntryAudienceWidening(mkSession('s1', 's3'), spaces).isWidening, true);
-    assert.equal(memoryState.evaluateManualEntryAudienceWidening(mkSession('s2', 's3'), spaces).isWidening, true);
-    assert.equal(memoryState.evaluateManualEntryAudienceWidening(mkSession('s2', 's1'), spaces).isWidening, false);
-    assert.equal(memoryState.evaluateManualEntryAudienceWidening(mkSession('s3', 's2'), spaces).isWidening, false);
-    assert.equal(memoryState.evaluateManualEntryAudienceWidening(mkSession('s2', 's2'), spaces).isWidening, false);
+    const disjointGrants = new Map([
+      ['s_priv', []],
+      ['s_travel', [mkAllow('s_travel', 'agt_travel')]],
+      ['s_work', [mkAllow('s_work', 'agt_work')]],
+      ['s_common', []],
+    ]);
+    const resolvedOpts = {
+      spaceGrantsBySpaceId: disjointGrants,
+      identities,
+      hasCompleteIdentities: true,
+    };
+
+    // (a) 原位直接保存或同空间切子文件夹：无需二次确认
+    const initInTravel = memoryState.syncManualEntryPlacementSession(
+      memoryState.createClosedManualEntryPlacementSession(),
+      { isSessionOpen: true, spaces, folders: [], defaultSpaceId: 's_travel', defaultFolderId: null },
+    );
+    assert.equal(memoryState.evaluateManualEntryAudienceWidening(initInTravel, spaces, resolvedOpts).requiresConfirmation, false);
+    const folderSwitchSameSpace = memoryState.selectManualEntryFolder(initInTravel, 'fld_sub', []);
+    assert.equal(memoryState.evaluateManualEntryAudienceWidening(folderSwitchSameSpace, spaces, resolvedOpts).requiresConfirmation, false);
+
+    // (b) 切向 owner_private 个人私密空间（即使未加载 grants）：确定不新增非 Owner 读者，无需确认
+    const travelToPriv = memoryState.selectManualEntrySpace(initInTravel, 's_priv', spaces);
+    assert.equal(memoryState.evaluateManualEntryAudienceWidening(travelToPriv, spaces).requiresConfirmation, false);
+    assert.equal(memoryState.evaluateManualEntryAudienceWidening(travelToPriv, spaces, resolvedOpts).requiresConfirmation, false);
+
+    // (c) 反例 1：同等级显式共享空间换人（旅行[出行] -> 工作[办公]）-> 必须确认且识别新增办公助理
+    const travelToWorkDisjoint = memoryState.selectManualEntrySpace(initInTravel, 's_work', spaces);
+    const evalDisjoint = memoryState.evaluateManualEntryAudienceWidening(travelToWorkDisjoint, spaces, resolvedOpts);
+    assert.equal(evalDisjoint.isWidening, true);
+    assert.equal(evalDisjoint.requiresConfirmation, true);
+    assert.equal(evalDisjoint.reason, 'adds_readers');
+    assert.deepEqual(evalDisjoint.addedPrincipalIds, ['agt_work']);
+
+    // (d) 反例 2：同等级显式共享空间超集（旅行[出行] -> 工作[出行, 办公]）-> 必须确认，且确认签名随受众变化而改变（旧确认失效）
+    const supersetGrants = new Map([
+      ['s_priv', []],
+      ['s_travel', [mkAllow('s_travel', 'agt_travel')]],
+      ['s_work', [mkAllow('s_work', 'agt_travel'), mkAllow('s_work', 'agt_work')]],
+      ['s_common', []],
+    ]);
+    const supersetOpts = { spaceGrantsBySpaceId: supersetGrants, identities, hasCompleteIdentities: true };
+    const evalSuperset = memoryState.evaluateManualEntryAudienceWidening(travelToWorkDisjoint, spaces, supersetOpts);
+    assert.equal(evalSuperset.requiresConfirmation, true);
+    assert.equal(evalSuperset.reason, 'adds_readers');
+    assert.deepEqual(evalSuperset.addedPrincipalIds, ['agt_work']);
+    assert.notEqual(
+      evalSuperset.confirmationSignature,
+      evalDisjoint.confirmationSignature,
+      '目标空间授权成员变化后 confirmationSignature 必须改变，使原先勾选的确认立即失效',
+    );
+
+    // (e) 已证实严格收窄（工作[出行, 办公] -> 旅行[出行]）时不误报；但若缺少授权数据无法证明未扩大，则采取保守确认策略且不泄露成员列表
+    const initInWork = memoryState.syncManualEntryPlacementSession(
+      memoryState.createClosedManualEntryPlacementSession(),
+      { isSessionOpen: true, spaces, folders: [], defaultSpaceId: 's_work', defaultFolderId: null },
+    );
+    const workToTravel = memoryState.selectManualEntrySpace(initInWork, 's_travel', spaces);
+    assert.equal(memoryState.evaluateManualEntryAudienceWidening(workToTravel, spaces, supersetOpts).requiresConfirmation, false);
+    const unverifiedEval = memoryState.evaluateManualEntryAudienceWidening(workToTravel, spaces);
+    assert.equal(unverifiedEval.requiresConfirmation, true);
+    assert.equal(unverifiedEval.reason, 'unverified_audience');
+    assert.deepEqual(unverifiedEval.addedPrincipalIds, [], '保守兜底模式不得暴露任何成员 ID');
+
+    // (f) 全员公共空间存在显式 deny 时切向允许该成员的显式共享空间 -> 识别新增读者并要求确认
+    const commonWithDenyGrants = new Map([
+      ['s_travel', [mkAllow('s_travel', 'agt_travel')]],
+      ['s_common', [mkDeny('s_common', 'agt_travel')]],
+    ]);
+    const initInCommon = memoryState.syncManualEntryPlacementSession(
+      memoryState.createClosedManualEntryPlacementSession(),
+      { isSessionOpen: true, spaces, folders: [], defaultSpaceId: 's_common', defaultFolderId: null },
+    );
+    const commonToTravel = memoryState.selectManualEntrySpace(initInCommon, 's_travel', spaces);
+    const evalCommonDenyToTravel = memoryState.evaluateManualEntryAudienceWidening(commonToTravel, spaces, {
+      spaceGrantsBySpaceId: commonWithDenyGrants,
+      identities,
+      hasCompleteIdentities: true,
+    });
+    assert.equal(evalCommonDenyToTravel.requiresConfirmation, true);
+    assert.deepEqual(evalCommonDenyToTravel.addedPrincipalIds, ['agt_travel']);
+
+    // (g) 反例 3：共享空间打开 -> 显式切换到私密空间输入草稿 -> 再切回原共享空间（spaceId === initialSpaceId）-> 必须要求确认！
+    const backToOriginalTravel = memoryState.selectManualEntrySpace(travelToPriv, 's_travel', spaces);
+    assert.equal(backToOriginalTravel.spaceId, backToOriginalTravel.initialSpaceId);
+    const evalBackToShared = memoryState.evaluateManualEntryAudienceWidening(backToOriginalTravel, spaces, resolvedOpts);
+    assert.equal(evalBackToShared.requiresConfirmation, true);
+    assert.equal(evalBackToShared.reason, 'adds_readers');
+    assert.deepEqual(evalBackToShared.addedPrincipalIds, ['agt_travel']);
   });
 
   await test('5. 时间格式化与本地时间输入换算：同时保留本地与精确 UTC 表示', async () => {

@@ -2,6 +2,7 @@ import type {
   ApiErrorPayload,
   DerivationMode,
   ExcerptShareMode,
+  HostIdentityItemDto,
   LocaleCode,
   MemoryFolderScopeMode,
   MemoryFolderViewDto,
@@ -1502,6 +1503,8 @@ export interface ManualEntryPlacementSession {
   readonly userModifiedPlacement: boolean;
   readonly lastKnownSpaceLabel: string | null;
   readonly lastKnownFolderPathLabel: string | null;
+  /** 本次新建会话期间曾作为归属目标的所有空间 ID（按访问顺序去重，用于捕捉私密空间草拟后切回原共享空间等受众扩大场景）。 */
+  readonly referenceSpaceIds?: readonly string[];
 }
 
 const CLOSED_MANUAL_ENTRY_PLACEMENT_SESSION: ManualEntryPlacementSession = Object.freeze({
@@ -1512,6 +1515,7 @@ const CLOSED_MANUAL_ENTRY_PLACEMENT_SESSION: ManualEntryPlacementSession = Objec
   userModifiedPlacement: false,
   lastKnownSpaceLabel: null,
   lastKnownFolderPathLabel: null,
+  referenceSpaceIds: Object.freeze([]),
 });
 
 export function createClosedManualEntryPlacementSession(): ManualEntryPlacementSession {
@@ -1570,6 +1574,7 @@ export function syncManualEntryPlacementSession(
       userModifiedPlacement: false,
       lastKnownSpaceLabel: spaceLabel,
       lastKnownFolderPathLabel: folderOpt ? folderOpt.pathLabel : null,
+      referenceSpaceIds: initSpaceId ? [initSpaceId] : [],
     };
   }
 
@@ -1618,6 +1623,20 @@ export function selectManualEntrySpace(
     ? (resolveSpaceLabel?.(cleanSpaceId) ?? matchedSpace.displayName)
     : null;
 
+  const priorRefs =
+    session.referenceSpaceIds && session.referenceSpaceIds.length > 0
+      ? session.referenceSpaceIds
+      : session.initialSpaceId
+        ? [session.initialSpaceId]
+        : [];
+  const visitedSet = new Set<string>(priorRefs.filter(Boolean));
+  if (session.spaceId) {
+    visitedSet.add(session.spaceId);
+  }
+  if (cleanSpaceId) {
+    visitedSet.add(cleanSpaceId);
+  }
+
   return {
     initialized: true,
     initialSpaceId: session.initialSpaceId || cleanSpaceId,
@@ -1626,6 +1645,7 @@ export function selectManualEntrySpace(
     userModifiedPlacement: true,
     lastKnownSpaceLabel: spaceLabel,
     lastKnownFolderPathLabel: spaceChanged ? null : session.lastKnownFolderPathLabel,
+    referenceSpaceIds: Array.from(visitedSet),
   };
 }
 
@@ -1676,38 +1696,376 @@ export function getMemorySpaceAudienceRank(
   return 2;
 }
 
+export type ManualEntryAudienceWideningReason = 'none' | 'adds_readers' | 'unverified_audience';
+
+export interface EvaluateManualEntryAudienceOptions {
+  readonly spaceGrantsBySpaceId?: ReadonlyMap<string, readonly SpaceGrantViewDto[]> | null;
+  readonly identities?: readonly HostIdentityItemDto[] | null;
+  readonly hasCompleteIdentities?: boolean;
+}
+
 export interface ManualEntryAudienceWideningEvaluation {
   readonly isWidening: boolean;
+  readonly requiresConfirmation: boolean;
+  readonly reason: ManualEntryAudienceWideningReason;
+  readonly isAudienceResolved: boolean;
   readonly fromRank: number;
   readonly toRank: number;
   readonly fromSpace: MemorySpaceViewDto | null;
   readonly toSpace: MemorySpaceViewDto | null;
+  readonly addedPrincipalIds: readonly string[];
+  readonly confirmationSignature: string;
 }
 
+interface ResolvedSpaceReaderBounds {
+  readonly certain: boolean;
+  /** 目标空间上界：可能具备读取权限的所有非 Owner 主体集合 */
+  readonly effectiveUpper: ReadonlySet<string>;
+  /** 参考空间下界：已证实当前同时满足空间策略与宿主身份上限的非 Owner 可读主体集合 */
+  readonly effectiveLower: ReadonlySet<string>;
+  /** 空间级策略（space_grants + all_enabled_members）允许读取的非 Owner 主体集合 */
+  readonly policyReaders: ReadonlySet<string>;
+  readonly fingerprint: string;
+}
+
+function canIdentityReadSpaceAtHostCeiling(
+  identity: HostIdentityItemDto,
+  spaceId: string,
+): boolean {
+  if (identity.principalKind === 'Owner' || !identity.isEnabled) {
+    return false;
+  }
+  const caps = identity.effectiveCapabilities ?? identity.allowedCapabilities ?? [];
+  if (!caps.includes('memory.read')) {
+    return false;
+  }
+  if (identity.resourceRestrictionMode === 'unrestricted_by_host') {
+    return true;
+  }
+  if (identity.resourceRestrictionMode === 'explicit_set') {
+    return (identity.allowedResourceIds ?? []).includes(spaceId);
+  }
+  return false;
+}
+
+function resolveSpaceReaderBounds(
+  space: MemorySpaceViewDto,
+  options?: EvaluateManualEntryAudienceOptions,
+): ResolvedSpaceReaderBounds {
+  const grantsMap = options?.spaceGrantsBySpaceId ?? null;
+  const grantsLoaded = Boolean(grantsMap && grantsMap.has(space.spaceId));
+  const activeGrants = grantsLoaded ? (grantsMap!.get(space.spaceId) ?? []) : [];
+  const hasCompleteIdentities = Boolean(options?.hasCompleteIdentities && options?.identities);
+  const identities = hasCompleteIdentities ? (options!.identities ?? []) : [];
+  const identityById = new Map<string, HostIdentityItemDto>(
+    identities.filter((i) => i.principalKind !== 'Owner').map((i) => [i.principalId, i] as const),
+  );
+
+  // owner_private 默认零非 Owner 读者；若已加载 grants 且不存在任何显式 allow+canRead 行，可确定为空集
+  if (space.spaceKind === 'owner_private') {
+    const hasExplicitAllowRead =
+      grantsLoaded && activeGrants.some((g) => g.accessEffect === 'allow' && g.canRead);
+    if (!hasExplicitAllowRead) {
+      const empty = new Set<string>();
+      return {
+        certain: true,
+        effectiveUpper: empty,
+        effectiveLower: empty,
+        policyReaders: empty,
+        fingerprint: 'resolved:eff=|pol=',
+      };
+    }
+  }
+
+  // 全员公共空间必须同时拿到该空间活跃授权（检查是否存在显式 deny / canRead=false 覆盖）与完整身份清单
+  if (space.spaceKind === 'shared' && space.sharedAudienceMode === 'all_enabled_members') {
+    if (!grantsLoaded || !hasCompleteIdentities) {
+      const empty = new Set<string>();
+      return {
+        certain: false,
+        effectiveUpper: empty,
+        effectiveLower: empty,
+        policyReaders: empty,
+        fingerprint: 'unverified',
+      };
+    }
+
+    const grantByPrincipal = new Map<string, SpaceGrantViewDto>();
+    for (const g of activeGrants) {
+      grantByPrincipal.set(g.principalId, g);
+    }
+
+    const candidatePids = new Set<string>([
+      ...identityById.keys(),
+      ...grantByPrincipal.keys(),
+    ]);
+    const effectiveUpper = new Set<string>();
+    const effectiveLower = new Set<string>();
+    const policyReaders = new Set<string>();
+
+    for (const pid of candidatePids) {
+      const ident = identityById.get(pid);
+      const grant = grantByPrincipal.get(pid);
+      const canReadByPolicy = grant
+        ? grant.accessEffect === 'allow' && grant.canRead
+        : Boolean(ident && (ident.principalKind === 'Agent' || ident.principalKind === 'Service'));
+      if (!canReadByPolicy) {
+        continue;
+      }
+      policyReaders.add(pid);
+      if (ident) {
+        if (canIdentityReadSpaceAtHostCeiling(ident, space.spaceId)) {
+          effectiveUpper.add(pid);
+          effectiveLower.add(pid);
+        }
+      } else {
+        // 授权行指向未出现在身份列表中的主体：目标取保守上界包含，参考取保守下界排除
+        effectiveUpper.add(pid);
+      }
+    }
+
+    const sortedUpper = Array.from(effectiveUpper).sort();
+    const sortedPolicy = Array.from(policyReaders).sort();
+    return {
+      certain: true,
+      effectiveUpper,
+      effectiveLower,
+      policyReaders,
+      fingerprint: `resolved:eff=${sortedUpper.join(',')}|pol=${sortedPolicy.join(',')}`,
+    };
+  }
+
+  // agent_private 与 shared/explicit_grants（及存在异常授权行的 owner_private）：严格取决于活跃 space_grants
+  if (!grantsLoaded) {
+    const empty = new Set<string>();
+    return {
+      certain: false,
+      effectiveUpper: empty,
+      effectiveLower: empty,
+      policyReaders: empty,
+      fingerprint: 'unverified',
+    };
+  }
+
+  const allowReadPids = Array.from(
+    new Set(
+      activeGrants
+        .filter((g) => g.accessEffect === 'allow' && g.canRead)
+        .map((g) => g.principalId),
+    ),
+  );
+
+  // 若目标空间无任何活跃 allow+canRead 授权行，则非 Owner 可读集合确定为空集（无需依赖 identities 即可证明不扩大）
+  if (allowReadPids.length === 0) {
+    const empty = new Set<string>();
+    return {
+      certain: true,
+      effectiveUpper: empty,
+      effectiveLower: empty,
+      policyReaders: empty,
+      fingerprint: 'resolved:eff=|pol=',
+    };
+  }
+
+  if (!hasCompleteIdentities) {
+    const empty = new Set<string>();
+    return {
+      certain: false,
+      effectiveUpper: empty,
+      effectiveLower: empty,
+      policyReaders: empty,
+      fingerprint: 'unverified',
+    };
+  }
+
+  const effectiveUpper = new Set<string>();
+  const effectiveLower = new Set<string>();
+  const policyReaders = new Set<string>(allowReadPids);
+
+  for (const pid of allowReadPids) {
+    const ident = identityById.get(pid);
+    if (ident) {
+      if (canIdentityReadSpaceAtHostCeiling(ident, space.spaceId)) {
+        effectiveUpper.add(pid);
+        effectiveLower.add(pid);
+      }
+    } else {
+      effectiveUpper.add(pid);
+    }
+  }
+
+  const sortedUpper = Array.from(effectiveUpper).sort();
+  const sortedPolicy = Array.from(policyReaders).sort();
+  return {
+    certain: true,
+    effectiveUpper,
+    effectiveLower,
+    policyReaders,
+    fingerprint: `resolved:eff=${sortedUpper.join(',')}|pol=${sortedPolicy.join(',')}`,
+  };
+}
+
+/**
+ * R18-01 手动录入空间切换受众扩大精确判定（集合比较 + 会话轨迹基线 + 保守兜底）：
+ * 1. 未曾跨空间切换（仅在初始空间保存或仅在同空间内切子文件夹）-> 不要求确认；
+ * 2. 目标空间的非 Owner 可读集合确定为空集（如 owner_private）-> 不要求确认；
+ * 3. 与本次录入会话中曾选定的任一先前空间相比，若目标空间新增了任何可见成员（含同等级显式共享空间换人、超集共享、或先切到私密空间草拟再切回原共享空间）-> 要求显式确认；
+ * 4. 当缺少空间授权或完整身份信息、无法证明目标受众是所有先前选定空间受众的子集时 -> 采取保守确认策略，且不向无权限主体暴露成员清单；
+ * 5. 生成绑定目标空间及其当前解析受众指纹的 confirmationSignature，目标空间或空间授权集合一旦变化即自动使旧确认失效。
+ */
 export function evaluateManualEntryAudienceWidening(
   session: ManualEntryPlacementSession,
   spaces: readonly MemorySpaceViewDto[],
+  options?: EvaluateManualEntryAudienceOptions,
 ): ManualEntryAudienceWideningEvaluation {
-  if (!session.initialized || !session.initialSpaceId || !session.spaceId) {
-    return { isWidening: false, fromRank: 0, toRank: 0, fromSpace: null, toSpace: null };
-  }
-  if (session.initialSpaceId === session.spaceId) {
-    return { isWidening: false, fromRank: 0, toRank: 0, fromSpace: null, toSpace: null };
-  }
-  const fromSpace = spaces.find((s) => s.spaceId === session.initialSpaceId) ?? null;
-  const toSpace = spaces.find((s) => s.spaceId === session.spaceId) ?? null;
-  if (!fromSpace || !toSpace) {
-    return { isWidening: false, fromRank: 0, toRank: 0, fromSpace, toSpace };
-  }
-  const fromRank = getMemorySpaceAudienceRank(fromSpace);
-  const toRank = getMemorySpaceAudienceRank(toSpace);
-  return {
-    isWidening: toRank > fromRank,
-    fromRank,
-    toRank,
+  const noWidening = (
+    fromSpace: MemorySpaceViewDto | null = null,
+    toSpace: MemorySpaceViewDto | null = null,
+    isAudienceResolved = true,
+  ): ManualEntryAudienceWideningEvaluation => ({
+    isWidening: false,
+    requiresConfirmation: false,
+    reason: 'none',
+    isAudienceResolved,
+    fromRank: getMemorySpaceAudienceRank(fromSpace),
+    toRank: getMemorySpaceAudienceRank(toSpace),
     fromSpace,
     toSpace,
-  };
+    addedPrincipalIds: [],
+    confirmationSignature: '',
+  });
+
+  if (!session.initialized || !session.initialSpaceId || !session.spaceId) {
+    return noWidening();
+  }
+
+  const toSpace = spaces.find((s) => s.spaceId === session.spaceId) ?? null;
+  const initialSpace = spaces.find((s) => s.spaceId === session.initialSpaceId) ?? null;
+  if (!toSpace) {
+    return noWidening(initialSpace, null);
+  }
+
+  const rawRefs =
+    session.referenceSpaceIds && session.referenceSpaceIds.length > 0
+      ? session.referenceSpaceIds
+      : [session.initialSpaceId];
+  const priorSpaceIds = Array.from(
+    new Set(rawRefs.filter((id) => Boolean(id) && id !== session.spaceId)),
+  );
+
+  // 从未切换到其他空间（原位保存或仅在同一空间内切换子目录）：保持零打扰快速录入
+  if (priorSpaceIds.length === 0) {
+    return noWidening(toSpace, toSpace);
+  }
+
+  const targetBounds = resolveSpaceReaderBounds(toSpace, options);
+  const signatureBase = `${toSpace.spaceId}|${toSpace.spaceKind}|${toSpace.sharedAudienceMode}|${targetBounds.fingerprint}`;
+
+  // 目标空间已确定零非 Owner 读者（例如切换到 owner_private 个人私密空间）：绝不新增可见成员
+  if (
+    targetBounds.certain &&
+    targetBounds.effectiveUpper.size === 0 &&
+    targetBounds.policyReaders.size === 0
+  ) {
+    return noWidening(initialSpace, toSpace, true);
+  }
+
+  const priorSpaces = priorSpaceIds
+    .map((id) => spaces.find((s) => s.spaceId === id) ?? null)
+    .filter((s): s is MemorySpaceViewDto => s !== null);
+
+  // 若先前参考空间已在列表中消失，无法证明受众未扩大 -> 保守确认
+  if (priorSpaces.length !== priorSpaceIds.length || !targetBounds.certain) {
+    const fallbackFrom = priorSpaces[priorSpaces.length - 1] ?? initialSpace;
+    return {
+      isWidening: true,
+      requiresConfirmation: true,
+      reason: 'unverified_audience',
+      isAudienceResolved: false,
+      fromRank: getMemorySpaceAudienceRank(fallbackFrom),
+      toRank: getMemorySpaceAudienceRank(toSpace),
+      fromSpace: fallbackFrom,
+      toSpace,
+      addedPrincipalIds: [],
+      confirmationSignature: signatureBase,
+    };
+  }
+
+  const addedSet = new Set<string>();
+  let primaryNarrowerSpace: MemorySpaceViewDto | null = null;
+  let primaryNarrowerRank = Number.POSITIVE_INFINITY;
+  let anyUnverifiedRef = false;
+
+  for (const refSpace of priorSpaces) {
+    const refBounds = resolveSpaceReaderBounds(refSpace, options);
+    if (!refBounds.certain) {
+      anyUnverifiedRef = true;
+      const refRank = getMemorySpaceAudienceRank(refSpace);
+      if (refRank < primaryNarrowerRank) {
+        primaryNarrowerRank = refRank;
+        primaryNarrowerSpace = refSpace;
+      }
+      continue;
+    }
+
+    const addedVsThisRef: string[] = [];
+    for (const pid of targetBounds.effectiveUpper) {
+      if (!refBounds.effectiveLower.has(pid)) {
+        addedVsThisRef.push(pid);
+      }
+    }
+    for (const pid of targetBounds.policyReaders) {
+      if (!refBounds.policyReaders.has(pid) && !addedVsThisRef.includes(pid)) {
+        addedVsThisRef.push(pid);
+      }
+    }
+
+    if (addedVsThisRef.length > 0) {
+      for (const pid of addedVsThisRef) {
+        addedSet.add(pid);
+      }
+      const refRank = getMemorySpaceAudienceRank(refSpace);
+      if (refRank < primaryNarrowerRank) {
+        primaryNarrowerRank = refRank;
+        primaryNarrowerSpace = refSpace;
+      }
+    }
+  }
+
+  if (addedSet.size > 0) {
+    const fromSpace = primaryNarrowerSpace ?? priorSpaces[0] ?? initialSpace;
+    const sortedAdded = Array.from(addedSet).sort();
+    return {
+      isWidening: true,
+      requiresConfirmation: true,
+      reason: 'adds_readers',
+      isAudienceResolved: !anyUnverifiedRef,
+      fromRank: getMemorySpaceAudienceRank(fromSpace),
+      toRank: getMemorySpaceAudienceRank(toSpace),
+      fromSpace,
+      toSpace,
+      addedPrincipalIds: sortedAdded,
+      confirmationSignature: signatureBase,
+    };
+  }
+
+  if (anyUnverifiedRef) {
+    const fromSpace = primaryNarrowerSpace ?? priorSpaces[0] ?? initialSpace;
+    return {
+      isWidening: true,
+      requiresConfirmation: true,
+      reason: 'unverified_audience',
+      isAudienceResolved: false,
+      fromRank: getMemorySpaceAudienceRank(fromSpace),
+      toRank: getMemorySpaceAudienceRank(toSpace),
+      fromSpace,
+      toSpace,
+      addedPrincipalIds: [],
+      confirmationSignature: signatureBase,
+    };
+  }
+
+  return noWidening(priorSpaces[0] ?? initialSpace, toSpace, true);
 }
 
 export function formatLocalDateTimeWithZone(

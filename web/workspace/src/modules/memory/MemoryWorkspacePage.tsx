@@ -1259,6 +1259,7 @@ export default function MemoryWorkspacePage({
                 identities={identities}
                 canReview={canReview}
                 canManageSpaces={canManageSpaces}
+                canManageIdentities={canManageIdentities}
                 canReadHistory={canReadHistory}
                 lockedFolderSpaceId={
                   viewScope !== 'all_spaces' ? currentLineage.spaceId : null
@@ -1313,6 +1314,9 @@ export default function MemoryWorkspacePage({
           spaces={spaces}
           folders={directoryFolders}
           identities={identities}
+          canManageSpaces={canManageSpaces}
+          canManageIdentities={canManageIdentities}
+          audienceRefreshEpoch={memoryMutationEpoch + sharedRefreshEpoch + revocationEpoch}
           defaultSpaceId=""
           defaultFolderId={null}
           modalOpen={rootManualModalOpen}

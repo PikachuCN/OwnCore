@@ -454,4 +454,34 @@ internal static class MemoryWriteValidationHelpers
                 "expiresAtUtc must be strictly later than validFrom (half-open interval [from, to)).");
         }
     }
+
+    internal static void ValidateTargetRevisionTemporalBoundsOrThrow(
+        MemoryItemRecord targetItem,
+        RevisionChangeKind changeKind,
+        ResolvedFuzzyBound vf,
+        ResolvedFuzzyBound? vt,
+        DateTimeOffset? implicitFactChangeStartUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(targetItem);
+
+        if (changeKind == RevisionChangeKind.WordingFix)
+        {
+            return;
+        }
+
+        var effectiveVf = vf;
+        if (!effectiveVf.BoundUtc.HasValue
+            && changeKind == RevisionChangeKind.FactChange
+            && implicitFactChangeStartUtc.HasValue)
+        {
+            var startUtc = implicitFactChangeStartUtc.Value.ToUniversalTime();
+            effectiveVf = new ResolvedFuzzyBound(
+                MemoryWireHelpers.FormatUtc(startUtc),
+                TimePrecision.ExactUtc,
+                startUtc,
+                IsApproximateBound: false);
+        }
+
+        ValidateTemporalBoundsOrThrow(targetItem.Lifecycle, effectiveVf, vt, targetItem.ExpiresAtUtc);
+    }
 }

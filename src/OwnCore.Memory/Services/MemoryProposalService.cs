@@ -252,6 +252,26 @@ internal sealed class MemoryProposalService
 
                 var targetRevs = await tx.ListRevisionsForMemoryAsync(targetMem.MemoryId, token).ConfigureAwait(false);
                 targetHasOwnerConfirmed = targetRevs.Any(r => r.VerificationState == VerificationState.OwnerConfirmed);
+
+                if (targetMem.Lifecycle == MemoryLifecycle.LongTerm && request.ExpiresAtUtc.HasValue)
+                {
+                    throw new MemoryDomainException(
+                        422,
+                        MemoryContractErrorCodes.InvalidExpiryLifecycle,
+                        "Proposals targeting a long_term memory cannot specify expiresAtUtc.",
+                        memoryId: targetMem.MemoryId,
+                        spaceId: spaceId.Value);
+                }
+
+                var impliedChangeKind = request.ProposalKind == ProposalKind.Correction
+                    ? RevisionChangeKind.Correction
+                    : RevisionChangeKind.FactChange;
+                MemoryWriteValidationHelpers.ValidateTargetRevisionTemporalBoundsOrThrow(
+                    targetMem,
+                    impliedChangeKind,
+                    vf,
+                    vt,
+                    implicitFactChangeStartUtc: null);
             }
 
             var effectiveCardinality = request.FactCardinality;

@@ -82,6 +82,7 @@ interface CurrentMemoriesTabProps {
   readonly identities: readonly HostIdentityItemDto[];
   readonly canReview: boolean;
   readonly canManageSpaces: boolean;
+  readonly canManageIdentities?: boolean;
   readonly canReadHistory?: boolean;
   readonly lockedFolderSpaceId?: string | null;
   readonly lockedFolderId?: string | null;
@@ -172,6 +173,7 @@ export function CurrentMemoriesTab({
   identities,
   canReview,
   canManageSpaces,
+  canManageIdentities = false,
   canReadHistory = false,
   lockedFolderSpaceId = null,
   lockedFolderId = null,
@@ -2628,6 +2630,9 @@ export function CurrentMemoriesTab({
           spaces={spaces}
           folders={directoryFolders}
           identities={identities}
+          canManageSpaces={canManageSpaces}
+          canManageIdentities={canManageIdentities}
+          audienceRefreshEpoch={memoryMutationEpoch + revocationEpoch}
           defaultSpaceId={
             effectiveBrowseScope !== 'all_spaces' && lockedFolderSpaceId
               ? lockedFolderSpaceId

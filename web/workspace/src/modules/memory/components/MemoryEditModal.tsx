@@ -3,6 +3,7 @@ import type { MemoryRecallItemDto, TimePrecision } from '../../../shell/contract
 import { useI18n } from '../../../shell/i18n';
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
 import {
+  formatLocalDateTimeWithZone,
   MEMORY_DISPLAY_TITLE_MAX_CHARS,
   rebaseItemEditDraftToRevision,
   validateOptionalDisplayTitleInput,
@@ -222,6 +223,16 @@ export function MemoryEditModal({
               <div className="rounded-oc-sm border border-oc-border bg-oc-surface px-3 py-2 text-sm text-oc-ink">
                 {t(`memory.lifecycle.${targetItem.lifecycle}`)} · {t(`memory.kind.${targetItem.memoryKind}`)}
               </div>
+              {targetItem.lifecycle === 'short_term' && targetItem.expiresAtUtc && (
+                <span className="text-[11px] text-oc-ink-muted" data-testid="item-edit-fixed-expiry-hint">
+                  {(() => {
+                    const fmt = formatLocalDateTimeWithZone(targetItem.expiresAtUtc, locale);
+                    return isZh
+                      ? `截止时刻：${fmt.localText}（${fmt.utcText}），生效开始时间须早于该截止时刻。`
+                      : `Expires at ${fmt.localText} (${fmt.utcText}); valid-from must be earlier than this boundary.`;
+                  })()}
+                </span>
+              )}
             </div>
           </div>
 

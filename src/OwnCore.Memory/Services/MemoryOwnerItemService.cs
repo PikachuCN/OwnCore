@@ -344,10 +344,12 @@ internal sealed class MemoryOwnerItemService
                 vt = FuzzyTimeResolver.ResolveEndBound(request.ValidTo, tz);
             }
 
-            if (request.ChangeKind != RevisionChangeKind.WordingFix)
-            {
-                MemoryWriteValidationHelpers.ValidateTemporalBoundsOrThrow(item.Lifecycle, vf, vt, expiresAtUtc: null);
-            }
+            MemoryWriteValidationHelpers.ValidateTargetRevisionTemporalBoundsOrThrow(
+                item,
+                request.ChangeKind,
+                vf,
+                vt,
+                implicitFactChangeStartUtc: nowUtc);
 
             var resolvedDisplayTitle = MemoryWriteValidationHelpers.ResolveUpdatedDisplayTitleOrThrow(
                 targetRev.DisplayTitle,

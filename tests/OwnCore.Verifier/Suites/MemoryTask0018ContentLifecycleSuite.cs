@@ -36,6 +36,7 @@ public static class MemoryTask0018ContentLifecycleSuite
         await RunTitleAndFtsDualPathParityAsync(ctx).ConfigureAwait(false);
         await RunSharedSourceProvenanceAndDetailAuthAsync(ctx).ConfigureAwait(false);
         await RunLifecycleTemporaryOverrideTimezoneAndConcurrencyAsync(ctx).ConfigureAwait(false);
+        await RunR1802TemporalBoundsRevisionAndProposalRegressionAsync(ctx).ConfigureAwait(false);
         await RunSchemaV2ToV3MigrationBackupAndRollbackDrillAsync(ctx).ConfigureAwait(false);
     }
 
@@ -1102,6 +1103,367 @@ public static class MemoryTask0018ContentLifecycleSuite
                     Array.Empty<SqlParam>(),
                     ct).ConfigureAwait(false);
                 throw new InvalidOperationException("Simulated mid-migration failure in Memory V3.");
+            }
+        }
+    }
+
+    private static async Task RunR1802TemporalBoundsRevisionAndProposalRegressionAsync(VerifierContext ctx)
+    {
+        Console.WriteLine("--- [TASK-0018 Part 3B / R18-02] 短期记忆截止时间与修订/提议复核全链路边界校验（FTS5 双路零污染） ---");
+        foreach (var enableFts in new[] { false, true })
+        {
+            var modeTag = enableFts ? "FTS5=ON" : "FTS5=OFF";
+            var tempRoot = VerifierContext.CreateMarkedTempDirectory(ctx.RepoRoot, $"t18-r1802-{(enableFts ? "fts" : "scan")}");
+            try
+            {
+                var dataDir = Path.Combine(tempRoot, "data");
+                var stateDir = Path.Combine(tempRoot, "state");
+                var backupDir = Path.Combine(tempRoot, "backups");
+                var ownerSecret = $"oc-r1802-secret-{Guid.NewGuid():N}";
+                var ownerToken = $"oc-r1802-owner-{Guid.NewGuid():N}";
+                var creds = new RuntimeCredentials(ownerSecret, ownerToken, null, false);
+                var t0 = DateTimeOffset.Parse("2027-01-15T10:00:00Z");
+                var clock = new MutableClock(t0);
+                var opts = CreateTestOptions($"t18-r1802-{modeTag}", dataDir, stateDir, backupDir);
+
+                await using var app = CreateSilentTestApp(enableFts, opts, creds, clock);
+                await app.StartAsync().ConfigureAwait(false);
+                try
+                {
+                    var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
+                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    var (agtId, agtToken) = await CreateAgentWithCredentialAsync(
+                        owner,
+                        "R1802提案助理",
+                        new[] { "memory.read", "memory.propose" }).ConfigureAwait(false);
+                    using var agent = CreateBearerClient(baseUri, agtToken);
+
+                    var spcId = (await (await owner.PostAsJsonAsync("/api/memory/spaces", new
+                    {
+                        spaceKind = "shared",
+                        sharedAudienceMode = "explicit_grants",
+                        displayName = "R1802时间边界校验空间",
+                        writePolicy = "manual_review"
+                    }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("spaceId").GetString()!;
+
+                    (await owner.PutAsJsonAsync($"/api/memory/spaces/{spcId}/grants", new
+                    {
+                        principalId = agtId,
+                        accessEffect = "allow",
+                        canRead = true,
+                        canPropose = true,
+                        canReadHistory = false,
+                        canReadSource = false,
+                        canExport = false
+                    }).ConfigureAwait(false)).EnsureSuccessStatusCode();
+
+                    var folderId = (await (await owner.PostAsJsonAsync($"/api/memory/spaces/{spcId}/folders", new
+                    {
+                        displayName = "R1802短期项目组"
+                    }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("folderId").GetString()!;
+
+                    var tMinus24h = t0.AddHours(-24).ToString("O");
+                    var tMinus12h = t0.AddHours(-12).ToString("O");
+                    var tPlus2h = t0.AddHours(2).ToString("O");
+                    var tPlus4h = t0.AddHours(4).ToString("O");
+                    var tPlus6h = t0.AddHours(6).ToString("O");
+                    var tExpires = t0.AddHours(24).ToString("O");
+                    var tPlus48h = t0.AddHours(48).ToString("O");
+
+                    // 1. 新建阶段：validFrom 等于或晚于 expiresAtUtc 均必须拒绝 422 INVALID_TIME_RANGE 且零落库
+                    foreach (var badStart in new[] { tExpires, tPlus48h })
+                    {
+                        var badCreate = await owner.PostAsJsonAsync("/api/memory/items", new
+                        {
+                            spaceId = spcId,
+                            folderId,
+                            memoryKind = "context",
+                            lifecycle = "short_term",
+                            expiresAtUtc = tExpires,
+                            statement = "R1802非法新建不应落库",
+                            originKind = "owner_statement",
+                            validFrom = new { raw = badStart, precision = "exact_utc" }
+                        }).ConfigureAwait(false);
+                        var badCreateJson = await badCreate.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                        ctx.AssertTrue(
+                            badCreate.StatusCode == HttpStatusCode.UnprocessableEntity
+                            && badCreateJson.GetProperty("errorCode").GetString() == MemoryContractErrorCodes.InvalidTimeRange,
+                            $"R18-02-1({modeTag}): 新建短期记忆 validFrom={badStart} >= expiresAtUtc 必须拒绝 422 INVALID_TIME_RANGE");
+                    }
+
+                    // 创建合法的短期记忆（expiresAtUtc = T+24h, validFrom = T-24h，含标题、来源与目录）
+                    var initTitle = "R1802短期门禁排班";
+                    var initStatement = "R1802初始结论：明日十点前走临时北门通道。";
+                    var initSourceExcerpt = "R1802仅主人可见原始通知：北门施工期间开放刷卡。";
+                    var createRes = await owner.PostAsJsonAsync("/api/memory/items", new
+                    {
+                        spaceId = spcId,
+                        folderId,
+                        memoryKind = "context",
+                        lifecycle = "short_term",
+                        expiresAtUtc = tExpires,
+                        displayTitle = initTitle,
+                        statement = initStatement,
+                        originKind = "owner_statement",
+                        validFrom = new { raw = tMinus24h, precision = "exact_utc" },
+                        sources = new[]
+                        {
+                            new
+                            {
+                                sourceSpaceId = spcId,
+                                excerptShareMode = "owner_only",
+                                sourceKind = "owner_manual_note",
+                                locatorRedactedLabel = "R1802排班通知",
+                                excerpt = initSourceExcerpt
+                            }
+                        }
+                    }).ConfigureAwait(false);
+                    ctx.AssertEqual(HttpStatusCode.Created, createRes.StatusCode, $"R18-02-2({modeTag}): 合法短期记忆创建成功 (201)");
+                    var memId = (await createRes.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("memoryId").GetString()!;
+
+                    // 2. 直接修订（correction 与 fact_change）：等于或晚于 expiresAtUtc，以及 validTo <= validFrom 全部拒绝 422 INVALID_TIME_RANGE
+                    foreach (var ck in new[] { "correction", "fact_change" })
+                    {
+                        foreach (var (label, badStart) in new[] { ("等于截止时间", tExpires), ("晚于截止时间", tPlus48h) })
+                        {
+                            var badRevRes = await owner.PostAsJsonAsync($"/api/memory/items/{memId}/revisions", new
+                            {
+                                expectedLatestRevision = 1,
+                                changeKind = ck,
+                                statement = $"R1802非法修订_{ck}_{label}_绝不可写入",
+                                validFrom = new { raw = badStart, precision = "exact_utc" }
+                            }).ConfigureAwait(false);
+                            var badRevJson = await badRevRes.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                            ctx.AssertTrue(
+                                badRevRes.StatusCode == HttpStatusCode.UnprocessableEntity
+                                && badRevJson.GetProperty("errorCode").GetString() == MemoryContractErrorCodes.InvalidTimeRange,
+                                $"R18-02-3({modeTag}): 直接追加 {ck} 修订（{label}）必须拒绝 422 INVALID_TIME_RANGE");
+                        }
+                    }
+
+                    var invertedVtRes = await owner.PostAsJsonAsync($"/api/memory/items/{memId}/revisions", new
+                    {
+                        expectedLatestRevision = 1,
+                        changeKind = "correction",
+                        statement = "R1802非法倒置validTo修订",
+                        validFrom = new { raw = tMinus12h, precision = "exact_utc" },
+                        validTo = new { raw = tMinus12h, precision = "exact_utc" }
+                    }).ConfigureAwait(false);
+                    ctx.AssertEqual(HttpStatusCode.UnprocessableEntity, invertedVtRes.StatusCode,
+                        $"R18-02-4({modeTag}): 修订 validTo <= validFrom 必须拒绝 422 INVALID_TIME_RANGE");
+
+                    // 核验全部被拒后：原记录版本号、标题、正文、来源、目录计数与检索结果 100% 未改变！
+                    var detailAfterRejects = await owner.GetFromJsonAsync<JsonElement>($"/api/memory/items/{memId}").ConfigureAwait(false);
+                    var treeAfterRejects = await owner.GetFromJsonAsync<JsonElement>("/api/memory/directory-tree").ConfigureAwait(false);
+                    var fldCountAfterRejects = treeAfterRejects.GetProperty("folders").EnumerateArray()
+                        .Single(f => f.GetProperty("folderId").GetString() == folderId)
+                        .GetProperty("directMemoryCount").GetInt32();
+                    var recallAfterRejects = await (await owner.PostAsJsonAsync("/api/memory/recall", new
+                    {
+                        query = "北门通道",
+                        spaceIds = new[] { spcId },
+                        includeSourceRefs = true
+                    }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                    var recallRejectedLeak = await (await owner.PostAsJsonAsync("/api/memory/recall", new
+                    {
+                        query = "绝不可写入",
+                        spaceIds = new[] { spcId }
+                    }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+
+                    ctx.AssertTrue(
+                        detailAfterRejects.GetProperty("currentRevision").GetInt64() == 1
+                        && detailAfterRejects.GetProperty("revisions").GetArrayLength() == 1
+                        && detailAfterRejects.GetProperty("displayTitle").GetString() == initTitle
+                        && detailAfterRejects.GetProperty("statement").GetString() == initStatement
+                        && detailAfterRejects.GetProperty("sources").GetArrayLength() == 1
+                        && detailAfterRejects.GetProperty("sources")[0].GetProperty("excerpt").GetString() == initSourceExcerpt
+                        && fldCountAfterRejects == 1
+                        && recallAfterRejects.GetProperty("totalCount").GetInt32() == 1
+                        && recallRejectedLeak.GetProperty("totalCount").GetInt32() == 0,
+                        $"R18-02-5({modeTag}): 非法修订被拒后零新增版本，原正文、标题、来源、目录计数与检索结果完全不变");
+
+                    // 3. 合法早于截止时间的历史纠错（correction: T-12h < T+24h）与事实变化（fact_change: T+2h < T+24h）必须正常落库并可召回
+                    var validCorrRes = await owner.PostAsJsonAsync($"/api/memory/items/{memId}/revisions", new
+                    {
+                        expectedLatestRevision = 1,
+                        changeKind = "correction",
+                        statement = "R1802合法纠错结论：明日十点前走临时东门通道。",
+                        validFrom = new { raw = tMinus12h, precision = "exact_utc" }
+                    }).ConfigureAwait(false);
+                    ctx.AssertEqual(HttpStatusCode.Created, validCorrRes.StatusCode, $"R18-02-6({modeTag}): 早于截止时间的合法历史纠错成功 (201)");
+
+                    var validFactRes = await owner.PostAsJsonAsync($"/api/memory/items/{memId}/revisions", new
+                    {
+                        expectedLatestRevision = 2,
+                        changeKind = "fact_change",
+                        statement = "R1802合法变更结论：今日中午十二点后改走临时南门通道。",
+                        validFrom = new { raw = tPlus2h, precision = "exact_utc" }
+                    }).ConfigureAwait(false);
+                    ctx.AssertEqual(HttpStatusCode.Created, validFactRes.StatusCode, $"R18-02-7({modeTag}): 早于截止时间的合法事实变化成功 (201)");
+
+                    clock.SetUtcNow(t0.AddHours(3));
+                    var recallAtPlus3h = await (await owner.PostAsJsonAsync("/api/memory/recall", new
+                    {
+                        query = "南门通道",
+                        spaceIds = new[] { spcId }
+                    }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                    ctx.AssertTrue(
+                        recallAtPlus3h.GetProperty("totalCount").GetInt32() == 1
+                        && recallAtPlus3h.GetProperty("items")[0].GetProperty("revision").GetInt64() == 3,
+                        $"R18-02-8({modeTag}): 合法修订后在截止时间前正常命中最新 v3 结论");
+
+                    // 4. 提议与审批链路（提交提议、review-preview、单条 approve 与 batch-approve）统一校验目标短期记忆 expiresAtUtc
+                    foreach (var (pk, badStart) in new[] { ("correction", tExpires), ("fact_change", tPlus48h) })
+                    {
+                        var badPropRes = await agent.PostAsJsonAsync("/api/memory/proposals", new
+                        {
+                            spaceId = spcId,
+                            targetMemoryId = memId,
+                            baseRevision = 3,
+                            proposalKind = pk,
+                            memoryKind = "context",
+                            lifecycle = "short_term",
+                            statement = $"R1802非法提议_{pk}",
+                            originKind = "agent_inferred",
+                            proposedValidFrom = new { raw = badStart, precision = "exact_utc" }
+                        }).ConfigureAwait(false);
+                        var badPropJson = await badPropRes.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                        ctx.AssertTrue(
+                            badPropRes.StatusCode == HttpStatusCode.UnprocessableEntity
+                            && badPropJson.GetProperty("errorCode").GetString() == MemoryContractErrorCodes.InvalidTimeRange,
+                            $"R18-02-9({modeTag}): 指向既有短期记忆的 {pk} 提议 proposedValidFrom={badStart} >= expiresAtUtc 必须拒绝 422 INVALID_TIME_RANGE");
+                    }
+
+                    // 提交一条合法更新提议（proposedValidFrom = T+4h < T+24h），验证 review-preview 改写为 T+24h / T+48h 被拒，改写为 T+6h 采纳成功
+                    var validPropCreate = await agent.PostAsJsonAsync("/api/memory/proposals", new
+                    {
+                        spaceId = spcId,
+                        targetMemoryId = memId,
+                        baseRevision = 3,
+                        proposalKind = "fact_change",
+                        memoryKind = "context",
+                        lifecycle = "short_term",
+                        statement = "R1802提议更新：下午四点后改走西门通道。",
+                        originKind = "agent_inferred",
+                        proposedValidFrom = new { raw = tPlus4h, precision = "exact_utc" }
+                    }).ConfigureAwait(false);
+                    ctx.AssertEqual(HttpStatusCode.Created, validPropCreate.StatusCode, $"R18-02-10({modeTag}): 早于截止时间的更新提议创建成功");
+                    var validPropId = (await validPropCreate.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("proposalId").GetString()!;
+
+                    foreach (var badEditStart in new[] { tExpires, tPlus48h })
+                    {
+                        var badPreview = await owner.PostAsJsonAsync($"/api/memory/proposals/{validPropId}/review-preview", new
+                        {
+                            changeKind = "fact_change",
+                            validFrom = new { raw = badEditStart, precision = "exact_utc" },
+                            derivationMode = "owner_standalone_conclusion",
+                            excerptShareMode = "owner_only"
+                        }).ConfigureAwait(false);
+                        var badPreviewJson = await badPreview.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                        ctx.AssertTrue(
+                            badPreview.StatusCode == HttpStatusCode.UnprocessableEntity
+                            && badPreviewJson.GetProperty("errorCode").GetString() == MemoryContractErrorCodes.InvalidTimeRange,
+                            $"R18-02-11({modeTag}): review-preview 将 validFrom 改写至 {badEditStart} >= 目标 expiresAtUtc 时必须拒绝 422 INVALID_TIME_RANGE");
+                    }
+
+                    // 额外验证隐式当前时刻生效（proposedValidFrom=null 的 fact_change 提议）在时钟越过目标 expiresAtUtc 后执行单条与批量审批均被拦截且零写入
+                    var implicitPropId = (await (await agent.PostAsJsonAsync("/api/memory/proposals", new
+                    {
+                        spaceId = spcId,
+                        targetMemoryId = memId,
+                        baseRevision = 3,
+                        proposalKind = "fact_change",
+                        memoryKind = "context",
+                        lifecycle = "short_term",
+                        statement = "R1802未指定开始时刻的迟到提议",
+                        originKind = "agent_inferred"
+                    }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("proposalId").GetString()!;
+
+                    clock.SetUtcNow(t0.AddHours(30)); // 已过 T+24h 截止时刻
+                    var lateTicket = (await owner.GetFromJsonAsync<JsonElement>($"/api/memory/proposals/{implicitPropId}/full-review").ConfigureAwait(false))
+                        .GetProperty("reviewTicketId").GetString()!;
+
+                    var lateApproveRes = await owner.PostAsJsonAsync($"/api/memory/proposals/{implicitPropId}/approve", new
+                    {
+                        reviewTicketId = lateTicket,
+                        expectedLatestRevision = 3,
+                        changeKind = "fact_change",
+                        derivationMode = "owner_standalone_conclusion",
+                        excerptShareMode = "owner_only"
+                    }).ConfigureAwait(false);
+                    var lateApproveJson = await lateApproveRes.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+
+                    var lateBatchRes = await owner.PostAsJsonAsync("/api/memory/proposals/batch-approve", new
+                    {
+                        items = new[]
+                        {
+                            new
+                            {
+                                proposalId = implicitPropId,
+                                approval = new
+                                {
+                                    reviewTicketId = lateTicket,
+                                    expectedLatestRevision = 3,
+                                    changeKind = "fact_change",
+                                    derivationMode = "owner_standalone_conclusion",
+                                    excerptShareMode = "owner_only"
+                                }
+                            }
+                        }
+                    }).ConfigureAwait(false);
+                    var lateBatchJson = await lateBatchRes.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                    var detailStillV3 = await owner.GetFromJsonAsync<JsonElement>($"/api/memory/items/{memId}").ConfigureAwait(false);
+
+                    ctx.AssertTrue(
+                        lateApproveRes.StatusCode == HttpStatusCode.UnprocessableEntity
+                        && lateApproveJson.GetProperty("errorCode").GetString() == MemoryContractErrorCodes.InvalidTimeRange
+                        && lateBatchRes.StatusCode == HttpStatusCode.OK
+                        && lateBatchJson.GetProperty("results")[0].GetProperty("status").GetString() == "rejected"
+                        && lateBatchJson.GetProperty("results")[0].GetProperty("errorCode").GetString() == MemoryContractErrorCodes.InvalidTimeRange
+                        && detailStillV3.GetProperty("currentRevision").GetInt64() == 3,
+                        $"R18-02-12({modeTag}): 目标短期记忆过期后未显式回溯 validFrom 的 fact_change 单条/批量审批均拒绝 INVALID_TIME_RANGE 且版本保持 v3");
+
+                    // 回到截止前 T+5h，对 validPropId 预览改写为合法早于截止时间的 T+6h 并批准落库 v4
+                    clock.SetUtcNow(t0.AddHours(5));
+                    var goodPreview = await (await owner.PostAsJsonAsync($"/api/memory/proposals/{validPropId}/review-preview", new
+                    {
+                        changeKind = "fact_change",
+                        validFrom = new { raw = tPlus6h, precision = "exact_utc" },
+                        derivationMode = "owner_standalone_conclusion",
+                        excerptShareMode = "owner_only"
+                    }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                    var goodTicket = goodPreview.GetProperty("reviewTicketId").GetString()!;
+
+                    var goodApprove = await owner.PostAsJsonAsync($"/api/memory/proposals/{validPropId}/approve", new
+                    {
+                        reviewTicketId = goodTicket,
+                        expectedLatestRevision = 3,
+                        changeKind = "fact_change",
+                        validFrom = new { raw = tPlus6h, precision = "exact_utc" },
+                        derivationMode = "owner_standalone_conclusion",
+                        excerptShareMode = "owner_only"
+                    }).ConfigureAwait(false);
+                    ctx.AssertEqual(HttpStatusCode.OK, goodApprove.StatusCode, $"R18-02-13({modeTag}): 改写为合法早于截止时间的提议审批成功 (200)");
+
+                    clock.SetUtcNow(t0.AddHours(8));
+                    var recallV4 = await (await owner.PostAsJsonAsync("/api/memory/recall", new
+                    {
+                        query = "西门通道",
+                        spaceIds = new[] { spcId }
+                    }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
+                    ctx.AssertTrue(
+                        recallV4.GetProperty("totalCount").GetInt32() == 1
+                        && recallV4.GetProperty("items")[0].GetProperty("revision").GetInt64() == 4,
+                        $"R18-02-14({modeTag}): 提议采纳后的 v4 版本在 [T+6h, T+24h) 窗口内正常召回");
+                }
+                finally
+                {
+                    await app.StopAsync().ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                VerifierContext.SafeDeleteMarkedTempDirectory(ctx.RepoRoot, tempRoot);
             }
         }
     }
