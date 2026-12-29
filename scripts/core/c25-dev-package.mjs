@@ -108,9 +108,13 @@ export async function packageC25DevExperience({
 
   if (!skipBuild) {
     log('=== 1. 构建前端 OwnCore.Workspace（冻结依赖 + 严格类型检查 + 生产打包）===');
-    runCommand('pnpm', ['--dir', 'web/workspace', 'install', '--frozen-lockfile'], { cwd: repoRoot, useWindowsShellForBatch: true });
-    runCommand('pnpm', ['--dir', 'web/workspace', 'run', 'typecheck'], { cwd: repoRoot, useWindowsShellForBatch: true });
-    runCommand('pnpm', ['--dir', 'web/workspace', 'run', 'build'], { cwd: repoRoot, useWindowsShellForBatch: true });
+    // pnpm is a batch entry on Windows. Keep the shell command fixed and the working path separate.
+    const pnpm = (args) => process.platform === 'win32'
+      ? runCommand('cmd.exe', ['/d', '/c', 'pnpm.cmd', '--dir', 'web/workspace', ...args], { cwd: repoRoot })
+      : runCommand('pnpm', ['--dir', 'web/workspace', ...args], { cwd: repoRoot });
+    pnpm(['install', '--frozen-lockfile']);
+    pnpm(['run', 'typecheck']);
+    pnpm(['run', 'build']);
   }
 
   const webDistDir = path.join(repoRoot, 'web', 'workspace', 'dist');

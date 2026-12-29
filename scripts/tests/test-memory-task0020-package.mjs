@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Run only against the development archive built from this checkout.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,9 +11,14 @@ import {
   createMarkedTempDir, findRepoRoot, runCommand, runGit, safeRemoveMarkedTempDir,
   sha256File, verifySha256Sums,
 } from '../core/lib/common.mjs';
-import { findFreePort } from './lib/workspace-browser.mjs';
+import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
+import { findFreePort, waitForHealth } from './lib/workspace-browser.mjs';
+import { runTopicBrowser } from './test-workspace-task0020.mjs';
 
-const { values } = parseArgs({ options: { dir: { type: 'string', default: 'artifacts/c25-win-dev' } } });
+const { values } = parseArgs({ options: {
+  dir: { type: 'string', default: 'artifacts/c25-win-dev' },
+  'screenshots-dir': { type: 'string' },
+} });
 if (process.platform !== 'win32') {
   console.log('[NOT RUN] Windows startup wrapper requires Windows');
   process.exit(0);
@@ -21,6 +28,7 @@ const root = findRepoRoot();
 const dir = path.resolve(values.dir);
 const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package-manifest.json'), 'utf8'));
 assert.equal(manifest.commitSha, runGit(root, ['rev-parse', 'HEAD']).stdout.trim());
+assert.equal(manifest.sourceClean, true, 'Rebuild the development package from a clean checkout');
 assert.equal(manifest.initialDataset, 'v3');
 assert.equal(manifest.archiveFile, 'owncore-c25-win-dev-' + manifest.commitSha.slice(0, 12) + '.zip');
 assert.equal(manifest.defaultStartupEntry, '启动-C2.5开发体验.cmd');
@@ -29,6 +37,45 @@ assert.ok(checks.ok && checks.entries['package-manifest.json'] && checks.entries
 const archive = path.join(dir, manifest.archiveFile);
 assert.equal(fs.statSync(archive).size, manifest.archiveSizeBytes);
 assert.equal(await sha256File(archive), manifest.archiveSha256);
+
+// Run the same flow against the actual archive, using only the just-created demo instance.
+async function checkPublishedWorkspace(unpacked, instanceDir, initial, screenshots) {
+  const configPath = path.join(instanceDir, 'owncore.json');
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8')).OwnCore;
+  const webRoot = path.join(unpacked, 'host/wwwroot');
+  assert.equal(path.resolve(config.StaticWorkspaceDirectory), webRoot);
+  const dist = path.join(root, 'web/workspace/dist');
+  for (const file of fs.readdirSync(dist, { recursive: true })) {
+    const built = path.join(dist, file);
+    if (!fs.statSync(built).isFile()) continue;
+    assert.equal(await sha256File(path.join(webRoot, file)), await sha256File(built));
+  }
+
+  const url = 'http://127.0.0.1:' + config.Network.Port;
+  const secretFile = path.join(instanceDir, 'secrets/owner-credential.secret');
+  const env = { ...process.env, OWNCORE_CONFIG_PATH: configPath, OWNCORE_OWNER_CREDENTIAL_FILE: secretFile };
+  delete env.OWNCORE_OWNER_CREDENTIAL;
+  delete env.OWNCORE_OWNER_API_TOKEN;
+  delete env.OWNCORE_TEST_RESTRICTED_TOKEN;
+  const host = spawn('dotnet', [path.join(unpacked, 'host/OwnCore.Host.dll')], {
+    cwd: unpacked, windowsHide: true, env, stdio: 'ignore',
+  });
+  try {
+    await waitForHealth(url);
+    assert.equal(host.exitCode, null, 'Packaged Host exited');
+    const owner = createOwnerClient(url);
+    const credential = fs.readFileSync(secretFile, 'utf8').trim();
+    await owner.unlock(credential);
+    await runTopicBrowser({ owner, credential, url, instanceDir, readLedger: () => initial }, screenshots);
+    console.log('[PASS] Packaged Host, matching frontend files and real browser flow');
+  } finally {
+    if (host.exitCode === null) {
+      const done = once(host, 'exit');
+      host.kill();
+      await done;
+    }
+  }
+}
 
 const temp = createMarkedTempDir(os.tmpdir(), 'owncore-check');
 try {
@@ -80,6 +127,9 @@ try {
   const initial = await launch();
   assert.deepEqual(await launch(), initial);
   console.log('[PASS] Windows wrapper started twice in an empty path containing spaces and Chinese, V3 ledger unchanged');
+  if (values['screenshots-dir']) {
+    await checkPublishedWorkspace(unpacked, demo, initial, values['screenshots-dir']);
+  }
 } finally {
   safeRemoveMarkedTempDir(os.tmpdir(), temp);
 }

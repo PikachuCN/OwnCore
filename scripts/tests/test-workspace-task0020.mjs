@@ -3,15 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { findBrowserBinary, launchCdpBrowser, sleep } from './lib/workspace-browser.mjs';
 import { expectStatus, withTopicInstance } from './lib/topic-instance.mjs';
-
-const { values } = parseArgs({ options: { 'screenshots-dir': { type: 'string' } } });
-const screenshots = values['screenshots-dir'];
-if (screenshots) fs.mkdirSync(screenshots, { recursive: true });
-const binary = findBrowserBinary();
-assert.ok(binary, '[BLOCKED] Set OWNCORE_BROWSER_BIN to run the browser test');
 
 async function run(app, browser, address, requests) {
   const { roots, folders, records } = app.readLedger();
@@ -291,8 +286,10 @@ async function run(app, browser, address, requests) {
   console.log('[PASS] Create, read, edit, revision history, plain text HTML, code, no outgoing resource requests');
 }
 
-await withTopicInstance({}, async (app) => {
-  app.initialize();
+export async function runTopicBrowser(app, screenshots) {
+  const binary = findBrowserBinary();
+  assert.ok(binary, '[BLOCKED] Set OWNCORE_BROWSER_BIN to run the browser test');
+  if (screenshots) fs.mkdirSync(screenshots, { recursive: true });
   const requests = [];
   const sink = createServer((req, res) => {
     requests.push(req.url);
@@ -307,4 +304,12 @@ await withTopicInstance({}, async (app) => {
     await browser?.close();
     await new Promise((resolve) => sink.close(resolve));
   }
-});
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { values } = parseArgs({ options: { 'screenshots-dir': { type: 'string' } } });
+  await withTopicInstance({}, async (app) => {
+    app.initialize();
+    await runTopicBrowser(app, values['screenshots-dir']);
+  });
+}

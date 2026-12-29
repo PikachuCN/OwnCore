@@ -1463,11 +1463,16 @@ if (!browserBin) {
         luggageFolder.folderId,
         springFolderNow.folderId,
       ]) {
-        await browser.evaluate(`((nid) => {
-          const btn = document.querySelector('[data-testid="memory-tree-toggle-' + nid + '"]');
-          if (btn && btn.getAttribute('aria-expanded') === 'false') btn.click();
-        })(${JSON.stringify(nodeId)})`);
-        await sleep(60);
+        // The newly created child may still be in flight when the old tree is visible.
+        const toggle = `document.querySelector('[data-testid="memory-tree-toggle-${nodeId}"]')`;
+        await browser.waitFor(`() => Boolean(${toggle})`, 'branch present after refresh: ' + nodeId);
+        if (await browser.evaluate(`${toggle}.getAttribute('aria-expanded') === 'false'`)) {
+          await browser.clickTestId('memory-tree-toggle-' + nodeId);
+        }
+        await browser.waitFor(
+          `() => ${toggle}?.getAttribute('aria-expanded') === 'true'`,
+          'branch expanded: ' + nodeId,
+        );
       }
       await browser.waitFor(
         `() => Boolean(document.querySelector('[data-testid="memory-tree-node-${r17OriginFolder.folderId}"]'))`,

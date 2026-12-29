@@ -57,6 +57,13 @@ node scripts/tests/test-memory-task0020-recall.mjs --fts both --out artifacts/to
 
 浏览器用例需要本地 Chromium 系浏览器，可通过 `OWNCORE_BROWSER_BIN` 选择。HTTP 评测在两个全新合成实例分别关闭和启用 FTS，使用同一套[问题](../scripts/tests/fixtures/topic-questions.json)。不同实例的 ID 独立生成，用样例编号对齐。旧版演示测试分别指定 `--dataset legacy-14spaces` 或 `--dataset v2`，不能在已有实例上切换数据集。
 
+Windows 上可以从干净提交制作开发包并复跑相同的浏览器用例。包测试会校验 SHA-256，在含中文和空格的新路径实际运行两次启动入口，核对实例状态。传入 `--screenshots-dir` 时还会比较包内前端文件与工作区构建产物，并使用包内 Host 与网页完成读写。
+
+```text
+node scripts/core/c25-dev-package.mjs --output-dir artifacts/c25-win-dev
+node scripts/tests/test-memory-task0020-package.mjs --dir artifacts/c25-win-dev --screenshots-dir artifacts/packaged-screens
+```
+
 | 方法 | 接口调用与取舍 |
 | --- | --- |
 | 原句 | 整个问题作为一次 `query`，最多取 6 条。 |
