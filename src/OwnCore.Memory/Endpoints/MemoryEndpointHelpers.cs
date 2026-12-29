@@ -55,6 +55,14 @@ internal static class MemoryEndpointHelpers
 
             return (true, value, rawBody, null);
         }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            // Keep the server's request-size policy, including for streamed JSON.
+            return (false, default, null, Results.Json(new MemoryContractErrorResponse(
+                MemoryContractErrorCodes.RequestBodyTooLarge,
+                "The request exceeds the server body size limit. Reduce the content and retry."),
+                StrictJson, statusCode: StatusCodes.Status413PayloadTooLarge));
+        }
         catch (JsonException ex)
         {
             return (false, default, null, Results.Json(new MemoryContractErrorResponse(

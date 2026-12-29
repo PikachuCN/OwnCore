@@ -10,7 +10,7 @@
  *    支持 root / 顶层空间 / 深层子文件夹 fld_ 在「本层 (directory)」、「含下级 (subtree)」与「全部获准记忆 (all_spaces)」间双向往返还原；
  * 5. 目录删除与空间撤权安全回退（pruneUnauthorizedExplorerState）：
  *    子目录删除优先退回最近仍可访问的父目录/所属空间，空间整体撤权则退回 root 并彻底清除无权历史栈与预览；
- * 6. 新版 Mock V2 默认体验数据规格与旧 14 空间工程回归夹具分离守卫。
+ * 6. 历史 Mock V2 样本规格与旧 14 空间工程回归夹具分离守卫。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -320,9 +320,9 @@ await test('4. 三档范围（本层 / 含下级 / 全部获准记忆）与深�
   assert.ok(afterSpaceRevoked.historyEntries.every((h) => h.locationKey === 'root'));
 });
 
-await test('5. Mock V2 默认体验数据清单逐项对账（6 业务根空间 24/22/22/20/16/16 = 120 条 + 内置公共空间 0 条 + 二级目录 + 3 条待审）', async () => {
+await test('5. Mock V2 体验数据清单逐项对账（6 业务根空间 24/22/22/20/16/16 = 120 条 + 内置公共空间 0 条 + 二级目录 + 3 条待审）', async () => {
   const seedMod = await import('../core/workspace-synthetic-demo-seed.mjs?task0017-v2=1');
-  const bp = seedMod.getDemoDatasetBlueprint();
+  const bp = seedMod.getMockV2DatasetBlueprint();
 
   assert.equal(bp.datasetVersion, 'v2');
   assert.equal(bp.preservesBuiltinCommonSpaceZeroItems, true);

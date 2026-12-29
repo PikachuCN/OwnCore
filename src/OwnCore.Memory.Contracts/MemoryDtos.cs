@@ -47,6 +47,7 @@ internal sealed class StrictRequiredStringJsonConverter : JsonConverter<string>
 
 public static class MemoryContractErrorCodes
 {
+    public const string RequestBodyTooLarge = "REQUEST_BODY_TOO_LARGE";
     public const string ReviewTicketRequiredOrInvalid = "REVIEW_TICKET_REQUIRED_OR_INVALID";
     public const string ReviewSnapshotStale = "REVIEW_SNAPSHOT_STALE";
     public const string FinalContentModifiedRequiresPreview = "FINAL_CONTENT_MODIFIED_REQUIRES_PREVIEW";
@@ -376,6 +377,11 @@ public sealed record BatchApproveProposalsResponse(
 /// </summary>
 public sealed record MemoryRecallRequest
 {
+    /// <summary>按稳定 ID 收窄已授权、已裁决的召回结果。省略时保持原有行为。</summary>
+    [JsonPropertyName("memoryId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MemoryId { get; init; }
+
     [JsonPropertyName("query")]
     public string? Query { get; init; }
 

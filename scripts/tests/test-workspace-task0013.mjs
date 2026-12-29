@@ -558,6 +558,7 @@ await test('R13-03 演示目录归属门禁：禁止启动自动接管无标记/
       fs.copyFileSync(demoPsPath, path.join(tempPkgRoot, 'scripts', 'dev-workspace-demo.ps1'));
       fs.copyFileSync(seedScriptPath, path.join(tempPkgRoot, 'scripts', 'core', 'workspace-synthetic-demo-seed.mjs'));
 
+      fs.cpSync(path.join(repoRoot, 'scripts/core/demo'), path.join(tempPkgRoot, 'scripts/core/demo'), { recursive: true });
       const tempDemoScript = path.join(tempPkgRoot, 'scripts', 'dev-workspace-demo.ps1');
       const demoDir = path.join(tempPkgRoot, 'instances', 'dev-workspace-demo');
       const demoMarker = path.join(demoDir, '.owncore-dev-workspace-demo-marker');

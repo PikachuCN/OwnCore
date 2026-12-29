@@ -18,7 +18,7 @@ interface MemoryHistoryPanelProps {
   readonly folderId: string | null;
   readonly folderScope: MemoryFolderScopeMode | null;
   readonly formatItemDirectoryPath: (spaceId: string, folderId: string | null | undefined) => string;
-  readonly onInspectHistoryItem: (item: MemoryRecallItemDto) => void;
+  readonly onInspectHistoryItem: (item: MemoryRecallItemDto, view: 'history' | 'as-of') => void;
   readonly onBackToActive: () => void;
 }
 
@@ -362,7 +362,7 @@ export function MemoryHistoryPanel({
                       type="button"
                       data-testid={`history-open-detail-${h.memoryId}`}
                       className="m-0 cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-semibold text-oc-ink-strong hover:text-oc-accent hover:underline"
-                      onClick={() => onInspectHistoryItem(toRecallLikeItem(h))}
+                      onClick={() => onInspectHistoryItem(toRecallLikeItem(h), 'history')}
                     >
                       {concise.isShortSingleSentence ? h.statement : concise.displayTitle}
                     </button>
@@ -386,7 +386,7 @@ export function MemoryHistoryPanel({
                     </div>
                   </div>
                   {!concise.isShortSingleSentence && (
-                    <div className="text-xs text-oc-ink-secondary">{h.statement}</div>
+                    <div className="line-clamp-2 break-words text-xs text-oc-ink-secondary">{concise.remainderPreview}</div>
                   )}
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-oc-ink-muted">
                     <span>{formatItemDirectoryPath(h.spaceId, h.folderId)}</span>
@@ -440,14 +440,14 @@ export function MemoryHistoryPanel({
                     type="button"
                     data-testid={`history-open-detail-${it.memoryId}`}
                     className="m-0 cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-semibold text-oc-ink-strong hover:text-oc-accent hover:underline"
-                    onClick={() => onInspectHistoryItem(it)}
+                    onClick={() => onInspectHistoryItem(it, 'as-of')}
                   >
                     {concise.isShortSingleSentence ? it.statement : concise.displayTitle}
                   </button>
                   <span className="oc-pill oc-pill-neutral">v{it.revision}</span>
                 </div>
                 {!concise.isShortSingleSentence && (
-                  <div className="text-xs text-oc-ink-secondary">{it.statement}</div>
+                  <div className="line-clamp-2 break-words text-xs text-oc-ink-secondary">{concise.remainderPreview}</div>
                 )}
               </article>
             );

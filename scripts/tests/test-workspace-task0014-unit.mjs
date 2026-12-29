@@ -10,7 +10,7 @@
  *    PATCH /api/memory/spaces/{spaceId} 支持字段 vs 不可变契约字段诚实区分、成员授权弹窗脏草稿检测；
  * 3. 全部记忆只读详情浮窗状态机与回焦规划：默认不弹出、转入编辑弹窗原子切换零叠层、撤权清理、
  *    详情转编辑保存后回焦原行触发点；
- * 4. 开发体验默认样本规格对账：120 条记忆（6 非空空间×20，长短期各 60，直飞 10/0）+ 足够空空间使默认空间列表跨页，
+ * 4. 历史 14 空间样本规格对账：120 条记忆（6 非空空间×20，长短期各 60，直飞 10/0）+ 足够空空间使默认空间列表跨页，
  *    覆盖四用途、同名空间、同名助理与长名称空间。
  */
 import assert from 'node:assert/strict';
@@ -45,7 +45,7 @@ async function test(name, fn) {
   }
 }
 
-console.log('=== OwnCore TASK-0014 空间列表、默认样本规格、详情浮窗与通用数字分页 TDD 单元测试 ===');
+console.log('=== OwnCore TASK-0014 空间列表、历史样本规格、详情浮窗与通用数字分页 TDD 单元测试 ===');
 
 await test('1. 通用数字分页纯模型（buildPaginationModel）：空结果零虚假页码、首尾与省略号、手机紧凑窗口、末页收缩与每页 100 条', async () => {
   const uiFiles = [
@@ -426,12 +426,12 @@ await test('3. 全部记忆只读详情浮窗状态机：默认不弹出、转�
   );
 });
 
-await test('4. 历史 14 空间回归夹具与新版 Mock V2 默认样本分离守卫：独立保留 14 空间跨页/同名/长名/四用途夹具，默认开箱样本采用 Mock V2', async () => {
+await test('4. 历史 14 空间回归夹具与 Mock V2 分离守卫：独立保留 14 空间跨页/同名/长名/四用途夹具，另查 Mock V2', async () => {
   const seedMod = await import('../core/workspace-synthetic-demo-seed.mjs?spec-check=1');
-  assert.equal(typeof seedMod.getDemoDatasetBlueprint, 'function', '种子脚本应导出 getDemoDatasetBlueprint 供默认 Mock V2 对账');
+  assert.equal(typeof seedMod.getMockV2DatasetBlueprint, 'function', '种子脚本应导出 getMockV2DatasetBlueprint 供历史 Mock V2 对账');
   assert.equal(typeof seedMod.getLegacy14SpacesDatasetBlueprint, 'function', '种子脚本应独立保留 getLegacy14SpacesDatasetBlueprint 供历史 14 空间回归对账');
 
-  const v2Bp = seedMod.getDemoDatasetBlueprint();
+  const v2Bp = seedMod.getMockV2DatasetBlueprint();
   assert.equal(v2Bp.datasetVersion, 'v2');
   assert.equal(v2Bp.expectedBusinessSpaceCount, 6);
   assert.equal(v2Bp.expectedTotalMemories, 120);
@@ -460,11 +460,11 @@ await test('4. 历史 14 空间回归夹具与新版 Mock V2 默认样本分离�
   }
   assert.ok(
     Array.from(nameCounts.values()).some((c) => c >= 2),
-    '默认样本空间必须覆盖同名空间消歧',
+    '历史样本空间必须覆盖同名空间消歧',
   );
   assert.ok(
     allSpaceDefs.some((s) => s.displayName.length >= 28),
-    '默认样本空间必须覆盖长名称空间排版核验',
+    '历史样本空间必须覆盖长名称空间排版核验',
   );
   const kindsAndModes = new Set(allSpaceDefs.map((s) => `${s.spaceKind}:${s.sharedAudienceMode}`));
   assert.ok(kindsAndModes.has('owner_private:explicit_grants'), '必须覆盖「留给自己」用途');

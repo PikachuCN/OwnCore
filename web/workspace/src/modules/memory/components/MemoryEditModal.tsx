@@ -273,7 +273,7 @@ export function MemoryEditModal({
                 <textarea
                   className="oc-textarea oc-textarea-prose"
                   data-testid="item-edit-statement"
-                  rows={5}
+                  rows={draft.statement.includes('\n') || draft.statement.length > 160 ? 10 : 5}
                   disabled={isSaving}
                   value={draft.statement}
                   onChange={(e) => onChangeDraft({ ...draft, statement: e.target.value })}

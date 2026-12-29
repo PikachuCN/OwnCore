@@ -41,6 +41,7 @@ internal static class MemoryProposalEndpoints
 
         endpoints.MapGet("/api/memory/items/{memoryId}", async (
             string memoryId,
+            bool? includePromotedFromRefs,
             HttpContext httpContext,
             MemoryItemDetailService detailService) =>
         {
@@ -51,7 +52,8 @@ internal static class MemoryProposalEndpoints
 
             try
             {
-                var detail = await detailService.GetItemDetailAsync(actor, memoryId, httpContext.RequestAborted).ConfigureAwait(false);
+                var detail = await detailService.GetItemDetailAsync(
+                    actor, memoryId, includePromotedFromRefs == true, httpContext.RequestAborted).ConfigureAwait(false);
                 return MemoryEndpointHelpers.JsonOk(detail);
             }
             catch (MemoryDomainException ex)

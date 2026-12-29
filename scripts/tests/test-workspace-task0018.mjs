@@ -521,7 +521,7 @@ async function main() {
 
     const seedRes = runCommand(
       process.execPath,
-      [seedScriptPath, '--base-url', devUrl, '--secret-file', devSecretFile, '--json'],
+      [seedScriptPath, '--base-url', devUrl, '--secret-file', devSecretFile, '--dataset', 'v2', '--json'],
       { cwd: repoRoot },
     );
     assert.equal(seedRes.status, 0, `Mock V2 种子初始化失败:\n${seedRes.stdout}\n${seedRes.stderr}`);

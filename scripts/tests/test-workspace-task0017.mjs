@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
  * OwnCore TASK-0017 Memory 第二批全链路真实浏览器回归套件
- * （正式持久化多级记忆文件夹、可信目录批量计数、三档搜索范围与默认 Mock V2 体验数据）
+ * （正式持久化多级记忆文件夹、可信目录批量计数、三档搜索范围与历史 Mock V2 体验数据）
  *
  * 验收覆盖：
  * 1. 串跑 TASK-0017 纯模型与 Mock V2 蓝图单元测试（5/5）；
- * 2. 默认 Mock V2 体验数据预填与根目录批量可信计数实测：
- *    - 默认不传 --dataset 即预填 Mock V2：系统内置公共空间（0 条，原位保留不删除不伪装）+ 6 个业务根空间
+ * 2. 历史 Mock V2 体验数据预填与根目录批量可信计数实测：
+ *    - 显式指定 --dataset v2 预填 Mock V2：系统内置公共空间（0 条，原位保留不删除不伪装）+ 6 个业务根空间
  *      （个人生活 24 / 家庭与成长 22 / 旅行与出行 22 / 工作与协作 20 / 项目档案 16 / 学习与创作 16）= 120 条（长短期各 60）+ 3 条待审；
  *    - 拦截 directory-tree 模拟暂不可用时诚实展示未知占位「—」（data-count-state="unknown"），绝不伪报 0；
  *    - 恢复后单次批量接口返回可信去重有效计数（根「我的记忆」120 条、内置空间 0 条、6 业务根精确对账），进入根目录 0 次 recall 扇出；
@@ -573,7 +573,7 @@ if (!browserBin) {
   try {
     await waitForHealth(baseUrl);
 
-    // 默认不传 --dataset：验证默认预填即为 Mock V2（6 业务根 24/22/22/20/16/16 = 120 条 + 内置公共空间 0 条 + 3 条待审）
+    // 显式指定历史 Mock V2 夹具（6 业务根 24/22/22/20/16/16 = 120 条 + 内置公共空间 0 条 + 3 条待审）
     const seedOut = runCommand(
       process.execPath,
       [
@@ -582,6 +582,8 @@ if (!browserBin) {
         baseUrl,
         '--secret-file',
         secretFile,
+        '--dataset',
+        'v2',
         '--json',
       ],
       { cwd: repoRoot },
@@ -636,7 +638,7 @@ if (!browserBin) {
 
     browser = await launchCdpBrowser(browserBin, chromeProfileDir);
 
-    await test('2. 默认 Mock V2 根目录批量可信计数、零 recall 扇出与未知「—」诚实降级核验', async () => {
+    await test('2. 历史 Mock V2 根目录批量可信计数、零 recall 扇出与未知「—」诚实降级核验', async () => {
       await browser.setViewport(1920, 1080, false);
       await browser.send('Page.navigate', { url: `${baseUrl}/` });
       await browser.waitFor(

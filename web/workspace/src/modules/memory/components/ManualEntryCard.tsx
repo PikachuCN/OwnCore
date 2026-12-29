@@ -747,7 +747,7 @@ export function ManualEntryCard({
                 excerptShareMode: sourceShare,
                 sourceKind: 'owner_manual_note',
                 locatorRedactedLabel: sourceLocator.trim() || 'Manual Note',
-                excerpt: sourceExcerpt.trim(),
+                excerpt: sourceExcerpt,
               },
             ]
           : [];
@@ -762,8 +762,8 @@ export function ManualEntryCard({
         factKey: factKey.trim() || null,
         factCardinality: cardinality,
         ...(titleValidation.normalized ? { displayTitle: titleValidation.normalized } : {}),
-        statement: statement.trim(),
-        details: details.trim() || null,
+        statement,
+        details: details.trim() ? details : null,
         validFrom: validFromDate ? { raw: validFromDate, precision: 'date' } : null,
         validTo: validToDate ? { raw: validToDate, precision: 'date' } : null,
         originKind: 'owner_statement',
@@ -827,7 +827,9 @@ export function ManualEntryCard({
         return;
       }
 
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = err instanceof OwnCoreApiError && err.status === 413
+        ? t('memory.requestTooLarge')
+        : err instanceof Error ? err.message : String(err);
       setLocalError(msg);
       onError(err);
     } finally {
@@ -880,7 +882,7 @@ export function ManualEntryCard({
                   name="statement"
                   className="oc-textarea oc-textarea-prose"
                   data-testid="manual-statement-input"
-                  rows={3}
+                  rows={statement.includes('\n') || statement.length > 160 ? 9 : 3}
                   disabled={busy}
                   value={statement}
                   onChange={(e) => {
@@ -895,8 +897,8 @@ export function ManualEntryCard({
                 />
                 <span className="text-[11px] text-oc-ink-muted">
                   {isZh
-                    ? '直接写清结论即可保存；若有限定条件或适用范围，请一并写进主句。'
-                    : 'One clear sentence is enough to save; include applicability limits in the statement.'}
+                    ? '可以只写一句，也可以粘贴 Markdown 全文。请写清适用范围和例外。'
+                    : 'Write a sentence or paste a Markdown document. Include its scope and exceptions.'}
                 </span>
               </div>
 

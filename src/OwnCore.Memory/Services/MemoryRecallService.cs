@@ -111,7 +111,7 @@ internal sealed class MemoryRecallService
             spaceScopeMode: decision.SpaceScopeMode,
             effectiveSpaceIds: decision.EffectiveSpaceIds,
             query: request.Query,
-            memoryIdFilter: null,
+            memoryIdFilter: request.MemoryId,
             folderIdFilter: validatedFolderId,
             folderScopeMode: validatedFolderScope,
             lifecycleFilter: request.Lifecycle,
@@ -179,11 +179,6 @@ internal sealed class MemoryRecallService
         if (!ownerActor.HasCapability(MemoryCapabilities.Review))
         {
             throw new MemoryDomainException(403, "FORBIDDEN_CAPABILITY", "Missing required capability: memory.review.", requiredCapability: MemoryCapabilities.Review);
-        }
-
-        if (request.MemoryId is not null && !MemoryId.TryParse(request.MemoryId, out _))
-        {
-            throw new MemoryDomainException(422, "INVALID_IDENTIFIER", "Invalid memoryId format.", invalidIdentifier: request.MemoryId);
         }
 
         var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();
@@ -318,6 +313,11 @@ internal sealed class MemoryRecallService
         DateTimeOffset nowUtc,
         CancellationToken ct)
     {
+        if (memoryIdFilter is not null && !MemoryId.TryParse(memoryIdFilter, out _))
+        {
+            throw new MemoryDomainException(422, "INVALID_IDENTIFIER", "Invalid memoryId format.", invalidIdentifier: memoryIdFilter);
+        }
+
         if (limit < 1 || limit > 200)
         {
             throw new MemoryDomainException(422, "INVALID_LIMIT", "limit must be between 1 and 200.");
@@ -393,7 +393,7 @@ internal sealed class MemoryRecallService
         }
 
         // 阶段一 Step 1a：优先尝试在可见空间 S_effective 内使用可切换派生 FTS5 trigram 索引裁剪候选集；
-        // 对双时间历史查询、显式 memoryId、空查询、短词(<3 Unicode 标量)、索引未就绪/代次过期/异常等一律确定性回退至权威兼容扫描。
+        // 当前单条精读按 ID 及同槽竞争项读取。双时间历史查询、空查询、短词(<3 Unicode 标量)、索引未就绪/代次过期/异常等一律确定性回退至权威兼容扫描。
         var (usedFtsCandidates, fallbackReason, ftsCandidateCount, slotPeerAddedCount, rawItems) =
             await LoadCandidateItemsWithSafeFallbackAsync(
                 visibleSpaceIds,
@@ -442,7 +442,8 @@ internal sealed class MemoryRecallService
             RecordCompatibilityTelemetry(
                 fallbackReason ?? "compatibility_full_scan",
                 rawItems.Count,
-                totalMaterializedRevisions);
+                totalMaterializedRevisions,
+                slotPeerAddedCount);
         }
 
         var linkMap = await _repo.ListSourceLinksForMemoriesReadOnlyAsync(memIds, ct).ConfigureAwait(false);
@@ -460,7 +461,8 @@ internal sealed class MemoryRecallService
                 continue;
             }
 
-            if (lifecycleFilter.HasValue && item.Lifecycle != lifecycleFilter.Value)
+            // 列表保留按生命周期浏览的原有语义。按 ID 精读只在同槽裁决后筛选生命周期。
+            if (memoryIdFilter is null && lifecycleFilter.HasValue && item.Lifecycle != lifecycleFilter.Value)
             {
                 continue;
             }
@@ -531,6 +533,15 @@ internal sealed class MemoryRecallService
         // 阶段一 Step 1c：按 (subjectKind, subjectKey, factKey) 裁决单值有效结论（先决出有效事实，再按目录收窄与检索匹配，杜绝被替代旧记录复活！）
         var effectiveList = MemoryRecallProjection.ResolveSingleValueSlots(visibleCandidates);
 
+        // 精读与预览均保留所有同槽候选直至裁决结束，避免按旧 ID 取回已被覆盖的结论。
+        if (memoryIdFilter is not null)
+        {
+            bool Exclude(MemoryItemRecord item) => item.MemoryId != memoryIdFilter
+                || (lifecycleFilter.HasValue && item.Lifecycle != lifecycleFilter.Value);
+            effectiveList.RemoveAll(pair => Exclude(pair.Candidate.Item));
+            uncertainCandidates.RemoveAll(candidate => Exclude(candidate.Item));
+        }
+
         if (directoryFilterPredicate is not null)
         {
             effectiveList = effectiveList
@@ -596,17 +607,25 @@ internal sealed class MemoryRecallService
     {
         string? fallbackReason = null;
 
-        if (!_searchOptions.EnableFtsCandidateIndex)
+        if (memoryIdFilter is not null && !isHistoricalQuery)
+        {
+            var requiredEpoch = _repo.CurrentAuthoritativeContentEpoch;
+            var (items, peers) = await LoadActiveWithSlotPeersAsync(
+                visibleSpaceIds, new[] { memoryIdFilter }, ct).ConfigureAwait(false);
+            if (_repo.CurrentAuthoritativeContentEpoch == requiredEpoch)
+            {
+                return (false, "explicit_memory_id_filter", 0, peers, items);
+            }
+
+            fallbackReason = "concurrent_epoch_advanced";
+        }
+        else if (!_searchOptions.EnableFtsCandidateIndex)
         {
             fallbackReason = "index_disabled";
         }
         else if (isHistoricalQuery)
         {
             fallbackReason = "historical_bitemporal_query";
-        }
-        else if (memoryIdFilter is not null)
-        {
-            fallbackReason = "explicit_memory_id_filter";
         }
         else if (!MemoryTextNormalizer.TryExtractTrigramFilterTokens(query, out var trigramTokens, out var bypassReason))
         {
@@ -634,61 +653,8 @@ internal sealed class MemoryRecallService
             }
             else
             {
-                var candidateItems = await _repo
-                    .ListActiveItemsByIdsInSpacesReadOnlyAsync(visibleSpaceIds, ftsResult.CandidateEntityIds, ct)
-                    .ConfigureAwait(false);
-
-                // 单值槽位闭包：对命中的单值槽位（FactCardinality=Single 且 FactKey 非空），将可见空间内同槽位的全部活跃条目并入候选集，
-                // 确保更高权威层级的胜出事实（如公共已核实结论或工作组例外）不会被 FTS 预过滤裁掉，100% 杜绝同键落选旧记录复活与冲突标志丢失。
-                var slotPeerAdded = 0;
-                IReadOnlyList<MemoryItemRecord> closedItems = candidateItems;
-
-                var candidateSingleSlots = new HashSet<string>(StringComparer.Ordinal);
-                var singleFactKeys = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var ci in candidateItems)
-                {
-                    if (ci.FactCardinality == FactCardinality.Single && !string.IsNullOrWhiteSpace(ci.FactKey))
-                    {
-                        candidateSingleSlots.Add(MemoryRecallProjection.BuildSlotKey(ci.SubjectKind, ci.SubjectKey, ci.FactKey!));
-                        singleFactKeys.Add(ci.FactKey!);
-                    }
-                }
-
-                if (candidateSingleSlots.Count > 0)
-                {
-                    var peerCandidates = await _repo
-                        .ListActiveSingleCardinalityItemsByFactKeysInSpacesReadOnlyAsync(visibleSpaceIds, singleFactKeys, ct)
-                        .ConfigureAwait(false);
-
-                    var seenIds = candidateItems.Select(x => x.MemoryId).ToHashSet(StringComparer.Ordinal);
-                    var merged = new List<MemoryItemRecord>(candidateItems.Count + peerCandidates.Count);
-                    merged.AddRange(candidateItems);
-
-                    foreach (var peer in peerCandidates)
-                    {
-                        if (string.IsNullOrWhiteSpace(peer.FactKey))
-                        {
-                            continue;
-                        }
-
-                        var peerSlot = MemoryRecallProjection.BuildSlotKey(peer.SubjectKind, peer.SubjectKey, peer.FactKey!);
-                        if (candidateSingleSlots.Contains(peerSlot) && seenIds.Add(peer.MemoryId))
-                        {
-                            merged.Add(peer);
-                            slotPeerAdded++;
-                        }
-                    }
-
-                    if (slotPeerAdded > 0)
-                    {
-                        merged.Sort(static (a, b) =>
-                        {
-                            var cmp = a.CreatedAtUtc.CompareTo(b.CreatedAtUtc);
-                            return cmp != 0 ? cmp : string.CompareOrdinal(a.MemoryId, b.MemoryId);
-                        });
-                        closedItems = merged;
-                    }
-                }
+                var (closedItems, slotPeerAdded) = await LoadActiveWithSlotPeersAsync(
+                    visibleSpaceIds, ftsResult.CandidateEntityIds, ct).ConfigureAwait(false);
 
                 if (_repo.CurrentAuthoritativeContentEpoch == requiredEpoch)
                 {
@@ -703,12 +669,68 @@ internal sealed class MemoryRecallService
         var fullItems = await _repo
             .ListItemsInSpacesReadOnlyAsync(visibleSpaceIds, includeNonActive: isHistoricalQuery, ct)
             .ConfigureAwait(false);
-        if (memoryIdFilter is not null)
+        return (false, fallbackReason, 0, 0, fullItems);
+    }
+
+    // Exact IDs and FTS candidates share the same slot closure. A filtered-out
+    // competitor can still suppress an older rule or affect the conflict flag.
+    private async Task<(IReadOnlyList<MemoryItemRecord> Items, int PeerCount)> LoadActiveWithSlotPeersAsync(
+        IReadOnlyCollection<string> visibleSpaceIds, IReadOnlyCollection<string> candidateIds, CancellationToken ct)
+    {
+        var candidateItems = await _repo
+            .ListActiveItemsByIdsInSpacesReadOnlyAsync(visibleSpaceIds, candidateIds, ct)
+            .ConfigureAwait(false);
+
+        var slotPeerAdded = 0;
+        IReadOnlyList<MemoryItemRecord> closedItems = candidateItems;
+
+        var candidateSingleSlots = new HashSet<string>(StringComparer.Ordinal);
+        var singleFactKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var ci in candidateItems)
         {
-            fullItems = fullItems.Where(i => string.Equals(i.MemoryId, memoryIdFilter, StringComparison.Ordinal)).ToArray();
+            if (ci.FactCardinality == FactCardinality.Single && !string.IsNullOrWhiteSpace(ci.FactKey))
+            {
+                candidateSingleSlots.Add(MemoryRecallProjection.BuildSlotKey(ci.SubjectKind, ci.SubjectKey, ci.FactKey!));
+                singleFactKeys.Add(ci.FactKey!);
+            }
         }
 
-        return (false, fallbackReason, 0, 0, fullItems);
+        if (candidateSingleSlots.Count > 0)
+        {
+            var peerCandidates = await _repo
+                .ListActiveSingleCardinalityItemsByFactKeysInSpacesReadOnlyAsync(visibleSpaceIds, singleFactKeys, ct)
+                .ConfigureAwait(false);
+
+            var seenIds = candidateItems.Select(x => x.MemoryId).ToHashSet(StringComparer.Ordinal);
+            var merged = new List<MemoryItemRecord>(candidateItems.Count + peerCandidates.Count);
+            merged.AddRange(candidateItems);
+
+            foreach (var peer in peerCandidates)
+            {
+                if (string.IsNullOrWhiteSpace(peer.FactKey))
+                {
+                    continue;
+                }
+
+                var peerSlot = MemoryRecallProjection.BuildSlotKey(peer.SubjectKind, peer.SubjectKey, peer.FactKey!);
+                if (candidateSingleSlots.Contains(peerSlot) && seenIds.Add(peer.MemoryId))
+                {
+                    merged.Add(peer);
+                    slotPeerAdded++;
+                }
+            }
+
+            if (slotPeerAdded > 0)
+            {
+                merged.Sort(static (a, b) =>
+                {
+                    var cmp = a.CreatedAtUtc.CompareTo(b.CreatedAtUtc);
+                    return cmp != 0 ? cmp : string.CompareOrdinal(a.MemoryId, b.MemoryId);
+                });
+                closedItems = merged;
+            }
+        }
+        return (closedItems, slotPeerAdded);
     }
 
     private void RecordFtsTelemetry(
@@ -737,7 +759,7 @@ internal sealed class MemoryRecallService
         }
     }
 
-    private void RecordCompatibilityTelemetry(string reason, int materializedItems, int materializedRevisions)
+    private void RecordCompatibilityTelemetry(string reason, int materializedItems, int materializedRevisions, int slotPeers = 0)
     {
         Interlocked.Increment(ref _totalRecallExecutions);
         Interlocked.Increment(ref _compatibilityFallbackUsedCount);
@@ -745,10 +767,10 @@ internal sealed class MemoryRecallService
 
         lock (_telemetryGate)
         {
-            _lastExecutionMode = "compatibility_baseline";
+            _lastExecutionMode = reason == "explicit_memory_id_filter" ? "direct_id" : "compatibility_baseline";
             _lastFallbackReason = reason;
             _lastFtsCandidateCount = 0;
-            _lastSingleSlotClosurePeerCount = 0;
+            _lastSingleSlotClosurePeerCount = slotPeers;
             _lastMaterializedItemCount = materializedItems;
             _lastMaterializedRevisionCount = materializedRevisions;
         }

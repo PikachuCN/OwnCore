@@ -42,10 +42,10 @@
 
 1. **规范化规则**：服务端使用确定性离线规范化器（Unicode `NFKC`、英文转小写、空白折叠为单空格、常见全角中文标点如 `，。！？：；（）【】「」` 折叠为对应 ASCII 标点），用户输入始终作为普通字面文本参数化处理，**绝不解释为 SQLite FTS 表达式操作符**（`AND`、`OR`、`NOT`、`NEAR`、`*`、`^`、引号与括号均按字面匹配）。
 2. **匹配范围与四层确定性排序**：
-   - 仅匹配当前有效结论的 `factKey`（事实键）、`statement`（结论主句）与 `details`（补充说明；参与匹配但不在标准召回列表展开返回）。
+   - 匹配当前可见版本的 `factKey`（事实键）、`displayTitle`（独立标题）、`statement`（完整正文）和 `details`（补充说明，参与匹配但不在标准召回列表展开返回）。
    - **来源原文不并入结论检索**：`source_refs` 中的原始摘录（`excerpt`）与来源标题（`locatorRedactedLabel`）绝不参与 `query` 关键词匹配，防止通过猜测私密原话词条探测受限记忆的存在或计数。
    - **确定性排序优先级**（无全局 BM25/IDF 跨空间词频统计，保证跨空间零统计侧信道泄露）：
-     1. `MatchTier`：`4`（精确命中 `factKey`）> `3`（`statement` 连续短语命中完整 `query`）> `2`（空格分词的所有词项均在 `statement` 命中）> `1`（空格分词的所有词项在 `factKey + statement + details` 联合命中）> `0`（`query` 为空或空白时全放行）；
+     1. `MatchTier`：`4`（精确命中 `factKey`）> `3`（标题或正文连续命中完整 `query`）> `2`（空格分词的所有词项均在标题与正文组合中命中）> `1`（所有词项在 `factKey + displayTitle + statement + details` 联合命中）> `0`（`query` 为空或空白时全放行）；
      2. `AuthorityTier`：`3`（全员公共空间 `owner_confirmed`）> `2`（其他空间 `owner_confirmed`）> `1`（`auto_accepted`）；
      3. `RecencyUtc`：生效起点 `effectiveFromUtc`（缺省取 `recordedAtUtc`）降序；
      4. `MemoryId`：字典序升序稳定兜底。
@@ -63,6 +63,12 @@
   - 含非法格式或重复 `SpaceId`：拒绝 `422 INVALID_IDENTIFIER` / `422 DUPLICATE_IDENTIFIER`。
 - **`lifecycle`**：可选 `"long_term"` 或 `"short_term"`；省略时同时返回当前未过期且未关闭的长短期有效结论。短期记忆到期（`expiresAtUtc <= now`）或关闭后自动退出常规召回，不执行物理删除。
 - **`workingGroup`**：可选 `{ "spaceId": "spc_...", "ownerPrincipalId": null, "workingGroupKey": "task-42" }`。带工作组键的短期记忆（如单次写作任务临时语言例外）仅在携带匹配三元组时参与召回并可临时覆盖同槽位公共默认；非 Owner 省略 `ownerPrincipalId` 时自动绑定当前调用主体，传他人主体返回 `403 FORBIDDEN`。
+
+**按目录和 ID 读回。** 用同一身份请求 `GET /api/memory/spaces` 和 `GET /api/memory/directory-tree`，按 `spaceId`、`parentFolderId` 还原获准路径。可用 `spaceIds: [spaceId]`、`folderId`、`folderScope: "direct"` 列出该目录直属记忆。改名不影响 ID，移动后需重新列目录。
+
+可选字段 [`memoryId`](contracts/memory-recall-by-id-request.v1.json) 只筛选一条记忆。省略或传 `null` 沿用普通召回。传入时与空间、目录、关键词、生命周期、工作组和时间条件取交集，同一单值槽位仍先确定有效版本和胜出记录。显式空间未授权时整次拒绝。合法 ID 在获准范围内没有有效命中时返回空结果，不能以此推断该 ID 的存在性。调用方应重新核对返回的空间、目录、ID 和修订号，遇到变动或权限错误就放弃旧候选。多次调用不能提供跨请求一致性快照。
+
+主题正文和临时安排可能分属不同目录。可再按相同主体的原获准范围查询未到期的短期例外。不要把历史依据当成当前事实。详见[主题记忆与无模型检索](memory-topics.md)。
 
 ### 3.3 来源摘录选项（`includeSourceRefs`）
 
@@ -100,11 +106,12 @@
 |---|---|---|
 | `401` | `UNAUTHENTICATED` | 缺少 Bearer Token、凭据已吊销/过期或所属 Agent 已停用（非网络故障，勿盲目高频重试） |
 | `403` | `FORBIDDEN_CAPABILITY` | 凭据缺少 `memory.read`（常规召回）或 `memory.history.read`（历史时间点追溯） |
-| `403` | `SPACE_ACCESS_DENIED` | 显式 `spaceIds` 或 `workingGroup.spaceId` 含未授权/不存在空间；应改用省略 `spaceIds` 的获准范围泛搜或请求主人授权 |
+| `403` | `SPACE_ACCESS_DENIED` | 显式 `spaceIds` 或 `workingGroup.spaceId` 含未授权/不存在空间。停止当前查询，核对原范围或请求主人授权，禁止省略原限制重试 |
 | `403` | `FORBIDDEN` | 非 Owner 尝试查询他人 `workingGroup` |
 | `404` | `NOT_FOUND` | `memory` 模块当前已在宿主配置中禁用 |
+| `413` | `REQUEST_BODY_TOO_LARGE` | 宿主拒绝过大的请求体。保留原稿并缩小请求，前置代理也可能直接拒绝 |
 | `422` | `EMPTY_SPACE_SELECTION` | 传入了空数组 `"spaceIds": []`（泛搜请省略 `spaceIds` 或传 `null`） |
-| `422` | `DUPLICATE_IDENTIFIER` / `INVALID_IDENTIFIER` | `spaceIds` 含重复项或 ID 格式不符合 `^spc_[0-9a-f]{32}$` |
+| `422` | `DUPLICATE_IDENTIFIER` / `INVALID_IDENTIFIER` | `spaceIds` 含重复项，或空间、记忆等 ID 的格式不正确 |
 | `422` | `WORKING_GROUP_OWNER_REQUIRED` | Owner 身份携带 `workingGroup` 时未显式指明 `ownerPrincipalId` |
 | `422` | `INVALID_LIMIT` / `INVALID_OFFSET` / `INVALID_JSON` | 分页参数越界、枚举值非合法 `snake_case` 或包含未知 JSON 字段 |
 | `503` | `RECALL_LOG_WRITE_FAILED` / `BACKUP_IN_PROGRESS` | 审计留痕写库受阻或系统正处于一致性备份停写窗口，可稍后退避重试 |

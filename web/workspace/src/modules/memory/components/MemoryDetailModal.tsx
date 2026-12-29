@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type {
   FuzzyTimeValueDto,
   HostIdentityItemDto,
@@ -12,13 +12,18 @@ import { memoryApi } from '../memoryApi';
 import {
   deriveMemoryConcisePresentation,
   formatLocalDateTimeWithZone,
+  selectMemoryDetailVersion,
+  type MemoryDetailView,
 } from '../memoryState';
+import { PromotedMemories } from './PromotedMemories';
+import { MemoryBody } from './MemoryBody';
 import { MemorySourceList } from './MemorySourceList';
 import { PrincipalPreviewSection } from './PrincipalPreviewSection';
 
 interface MemoryDetailModalProps {
   readonly open: boolean;
   readonly item: MemoryRecallItemDto | null;
+  readonly view: MemoryDetailView;
   readonly spaceLabel: string;
   readonly directoryPathLabel?: string;
   readonly canReview: boolean;
@@ -83,6 +88,7 @@ function formatFuzzyTime(
 export function MemoryDetailModal({
   open,
   item,
+  view,
   spaceLabel,
   directoryPathLabel,
   canReview,
@@ -107,73 +113,65 @@ export function MemoryDetailModal({
   const { locale, t } = useI18n();
   const isZh = locale === 'zh-CN';
 
-  const [fullDetail, setFullDetail] = useState<MemoryItemDetailResponse | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; detail: MemoryItemDetailResponse | null } | null>(null);
   const [confirmCloseItem, setConfirmCloseItem] = useState(false);
   const [confirmCloseWg, setConfirmCloseWg] = useState(false);
-  const detailReqGenRef = useRef(0);
+  const targetId = open ? item?.memoryId : null;
+  const requestKey = `${targetId}@${item?.revision}/${view}/${revocationEpoch}`;
 
   // 拉取服务端完整详情（details、修订历史、关闭时间、工作组状态），严格代次防串写
   useEffect(() => {
     setConfirmCloseItem(false);
     setConfirmCloseWg(false);
-    if (!open || !item) {
-      setFullDetail(null);
-      return;
-    }
-    const targetId = item.memoryId;
-    const gen = ++detailReqGenRef.current;
+    setLoaded(null);
+    if (!targetId) return;
     const controller = new AbortController();
     memoryApi
-      .getItemDetail(targetId, controller.signal)
-      .then((res) => {
-        if (gen !== detailReqGenRef.current || res.memoryId !== targetId) {
-          return;
-        }
-        setFullDetail(res);
+      .getItemDetail(targetId, controller.signal, true)
+      .then((detail) => {
+        if (!controller.signal.aborted) setLoaded({ key: requestKey, detail });
       })
       .catch(() => {
-        if (gen !== detailReqGenRef.current) {
-          return;
-        }
-        setFullDetail(null);
+        if (!controller.signal.aborted) setLoaded({ key: requestKey, detail: null });
       });
-
     return () => controller.abort();
-  }, [open, item?.memoryId, item?.revision, revocationEpoch]);
+  }, [targetId, requestKey]);
 
-  const alignedDetail = fullDetail && item && fullDetail.memoryId === item.memoryId ? fullDetail : null;
-
-  const effectiveDisplayTitle = alignedDetail ? (alignedDetail.displayTitle ?? null) : (item?.displayTitle ?? null);
-  const effectiveStatement = alignedDetail ? alignedDetail.statement : (item?.statement ?? '');
-  const effectiveDetails = alignedDetail ? alignedDetail.details : null;
-  const effectiveSources = alignedDetail ? alignedDetail.sources : (item?.sources ?? []);
-  const effectiveExpiresAtUtc = alignedDetail ? alignedDetail.expiresAtUtc : (item?.expiresAtUtc ?? null);
-  const effectiveClosedAtUtc = alignedDetail?.closedAtUtc ?? null;
-  const effectiveIsEnded = Boolean(alignedDetail?.isExpiredAtNow);
-
-  const presentation = useMemo(
-    () =>
-      item
-        ? deriveMemoryConcisePresentation({
-            ...item,
-            displayTitle: effectiveDisplayTitle,
-            statement: effectiveStatement,
-          })
-        : null,
-    [item, effectiveDisplayTitle, effectiveStatement],
-  );
-
-  if (!open || !item || !presentation) {
-    return null;
+  if (!open || !item) return null;
+  const pending = loaded?.key !== requestKey;
+  const alignedDetail = pending ? null : loaded.detail;
+  const version = alignedDetail && selectMemoryDetailVersion(item, alignedDetail, view);
+  if (!alignedDetail || !version?.statement) {
+    return (
+      <WorkspaceModal
+        open testId="memory-detail-status" size="inspector" mobileFullscreen
+        title={isZh ? '记忆详情' : 'Memory details'} isDirty={false} onClose={onClose}
+        labels={{ closeAriaLabel: isZh ? '关闭' : 'Close' }}
+      >
+        <p role={pending ? 'status' : 'alert'}>
+          {pending
+            ? (isZh ? '正在读取详情…' : 'Loading details…')
+            : (isZh ? '无法读取所选版本，请关闭并刷新列表。' : 'This revision is unavailable. Close and refresh the list.')}
+        </p>
+      </WorkspaceModal>
+    );
   }
+  const effectiveDisplayTitle = version.displayTitle ?? null;
+  const effectiveStatement = version.statement;
+  const effectiveDetails = version.details;
+  const effectiveSources = alignedDetail.sources;
+  const effectiveExpiresAtUtc = alignedDetail.expiresAtUtc;
+  const effectiveClosedAtUtc = alignedDetail.closedAtUtc;
+  const effectiveIsEnded = alignedDetail.isExpiredAtNow;
+  const presentation = deriveMemoryConcisePresentation({
+    ...item,
+    displayTitle: effectiveDisplayTitle,
+    statement: effectiveStatement,
+  });
 
-  const headerTitle = presentation.hasExplicitTitle
-    ? presentation.displayTitle
-    : presentation.isShortSingleSentence
-      ? isZh
-        ? '记忆详情'
-        : 'Memory Details'
-      : presentation.displayTitle;
+  const headerTitle = presentation.hasExplicitTitle || presentation.isShortSingleSentence
+    ? (isZh ? '记忆详情' : 'Memory details')
+    : presentation.displayTitle;
 
   const effectivePathLabel = directoryPathLabel || spaceLabel;
   const hasExplicitExpiry = Boolean(item.validTo || effectiveExpiresAtUtc || effectiveClosedAtUtc);
@@ -216,9 +214,8 @@ export function MemoryDetailModal({
       size="inspector"
       mobileFullscreen
       autoFocusPrimaryField={false}
-      breadcrumb={`${t('memory.title')} / ${effectivePathLabel}`}
       title={headerTitle}
-      subtitle={`${t(`memory.kind.${item.memoryKind}`)} · ${t(`memory.lifecycle.${item.lifecycle}`)} · ${provenanceLabel} · ${formatCompactDate(item.recordedAtUtc, locale)}`}
+      subtitle={`${t(`memory.kind.${item.memoryKind}`)} · ${t(`memory.lifecycle.${item.lifecycle}`)} · ${formatCompactDate(item.recordedAtUtc, locale)}`}
       isDirty={false}
       isSaving={busyAction !== null}
       shouldRestoreFocusOnClose={shouldRestoreFocusOnClose}
@@ -236,7 +233,8 @@ export function MemoryDetailModal({
               data-testid="goto-space-grants-btn"
               onClick={() => onOpenSpaceGrants(item.spaceId)}
             >
-              {t('memory.current.manageSpaceBtn')}
+              <span className="hidden tablet:inline">{t('memory.current.manageSpaceBtn')}</span>
+              <span className="tablet:hidden">{isZh ? '权限' : 'Access'}</span>
             </button>
           )}
           {canManageSpaces && canMoveItem && onRequestMoveItem && !effectiveIsEnded && (
@@ -247,7 +245,8 @@ export function MemoryDetailModal({
               disabled={busyAction !== null}
               onClick={() => onRequestMoveItem(item)}
             >
-              {isZh ? '移动到其他目录' : 'Move to Folder'}
+              <span className="hidden tablet:inline">{isZh ? '移动到其他目录' : 'Move to Folder'}</span>
+              <span className="tablet:hidden">{isZh ? '移动' : 'Move'}</span>
             </button>
           )}
           {canCloseActiveShortTerm && onCloseShortTermItem && (
@@ -332,7 +331,8 @@ export function MemoryDetailModal({
                 )
               }
             >
-              {t('memory.current.editToggleBtn')}
+              <span className="hidden tablet:inline">{t('memory.current.editToggleBtn')}</span>
+              <span className="tablet:hidden">{isZh ? '修订' : 'Revise'}</span>
             </button>
           )}
           <button
@@ -355,24 +355,22 @@ export function MemoryDetailModal({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold text-oc-ink-secondary">
-                {t('memory.detail.whatRemembered')}
-              </span>
               <span
                 data-testid="memory-detail-space"
                 className="rounded-full border border-oc-border bg-oc-surface-warm px-2.5 py-0.5 text-xs text-oc-ink-secondary"
               >
                 {effectivePathLabel}
               </span>
-              <span
-                data-testid="memory-detail-provenance-badge"
-                className="oc-pill oc-pill-neutral"
-              >
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span data-testid="memory-detail-provenance-badge" className="oc-pill oc-pill-neutral">
                 {provenanceLabel}
               </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
+              {view !== 'current' && (
+                <span className="oc-pill oc-pill-info" data-testid="memory-detail-history-version">
+                  {isZh ? '历史查看' : 'History'} · v{version.revision}
+                </span>
+              )}
               {effectiveIsEnded && (
                 <span
                   className="oc-pill oc-pill-danger"
@@ -406,16 +404,6 @@ export function MemoryDetailModal({
               )}
             </div>
           </div>
-
-          {effectiveDisplayTitle && (
-            <div
-              data-testid="memory-detail-explicit-title"
-              className="mt-2.5 flex items-center gap-2 text-sm font-semibold text-oc-ink-strong"
-            >
-              <span className="oc-pill oc-pill-info">{isZh ? '标题' : 'Title'}</span>
-              <span>{effectiveDisplayTitle}</span>
-            </div>
-          )}
 
           {/* 必要风险、有效性边界、时区与撤回提示：始终首屏可见 */}
           {(presentation.hasProminentRiskOrConflict || hasExplicitExpiry || effectiveIsEnded) && (
@@ -479,12 +467,7 @@ export function MemoryDetailModal({
             </div>
           )}
 
-          <div
-            className="oc-statement-box oc-mt-3 whitespace-pre-wrap break-words text-[15px] leading-relaxed"
-            data-testid="memory-detail-statement"
-          >
-            {effectiveStatement}
-          </div>
+          <MemoryBody key={`${item.memoryId}@${version.revision}`} title={effectiveDisplayTitle} text={effectiveStatement} />
 
           {/* 补充说明（明确标注为背景参考，不保证随标准召回返回） */}
           {effectiveDetails && (
@@ -510,6 +493,9 @@ export function MemoryDetailModal({
 
           <div className="oc-divider" />
 
+          {alignedDetail.canReadHistory && alignedDetail.promotedFromRefs && (
+            <PromotedMemories spaceId={alignedDetail.spaceId} references={alignedDetail.promotedFromRefs} />
+          )}
           {/* 首屏可读来源：仅有摘录标“原文摘录”，无全文绝不冒充原文 */}
           <div data-testid="memory-sources-section">
             <h4 className="oc-subsection-title">
@@ -541,7 +527,7 @@ export function MemoryDetailModal({
             data-testid="memory-detail-history-summary-toggle"
             className="cursor-pointer select-none text-xs font-semibold text-oc-ink-secondary hover:text-oc-ink-strong"
           >
-            {t('memory.detail.foldHistorySummary')}（v{item.revision}
+            {t('memory.detail.foldHistorySummary')}（v{version.revision}
             {alignedDetail?.revisions.length
               ? isZh
                 ? ` · 共 ${alignedDetail.revisions.length} 个版本`
@@ -554,7 +540,7 @@ export function MemoryDetailModal({
             <div className="oc-kv-grid">
               <div className="oc-kv-item">
                 <div className="oc-status-label">{t('memory.current.metaRevision')}</div>
-                <div data-testid="memory-detail-revision">v{item.revision}</div>
+                <div data-testid="memory-detail-revision">v{version.revision}</div>
               </div>
               <div className="oc-kv-item">
                 <div className="oc-status-label">{t('memory.current.metaOrigin')}</div>
@@ -585,8 +571,8 @@ export function MemoryDetailModal({
             <div data-testid="memory-history-summary" className="text-xs text-oc-ink-secondary">
               <p className="m-0 leading-relaxed">
                 {isZh
-                  ? `当前生效版本为 v${item.revision}（记录于 ${recordedFmt.localText} / ${recordedFmt.utcText}；实例日历时区：${alignedDetail?.calendarTimezone ?? 'UTC'}）。`
-                  : `Active revision v${item.revision} (recorded ${recordedFmt.utcText}; calendar timezone: ${alignedDetail?.calendarTimezone ?? 'UTC'}).`}
+                  ? `正在查看 v${version.revision}（记录于 ${recordedFmt.localText} / ${recordedFmt.utcText}；实例日历时区：${alignedDetail?.calendarTimezone ?? 'UTC'}）。`
+                  : `Viewing revision v${version.revision} (recorded ${recordedFmt.utcText}; calendar timezone: ${alignedDetail?.calendarTimezone ?? 'UTC'}).`}
               </p>
             </div>
 
@@ -638,8 +624,14 @@ export function MemoryDetailModal({
                         </div>
                       )}
                       {rev.statement && (
-                        <div className="mt-1 whitespace-pre-wrap break-words text-oc-ink-secondary">
+                        <div className="mt-1 whitespace-pre-wrap break-words text-oc-ink-secondary" data-testid={`memory-revision-body-${rev.revision}`}>
                           {rev.statement}
+                        </div>
+                      )}
+                      {rev.details && (
+                        <div className="mt-1 whitespace-pre-wrap break-words text-oc-ink-muted">
+                          <strong>{isZh ? '补充说明' : 'Background'}</strong>
+                          <div data-testid={`memory-revision-details-${rev.revision}`}>{rev.details}</div>
                         </div>
                       )}
                       {rev.reason && (

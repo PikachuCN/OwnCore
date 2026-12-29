@@ -228,14 +228,14 @@ internal static class MemoryReviewSnapshotBuilder
             hasEditedDisplayTitle,
             editedDisplayTitle,
             clearDisplayTitle);
-        var stmt = editedStatement is not null ? editedStatement.Trim() : proposal.Statement;
+        var stmt = editedStatement ?? proposal.Statement;
         if (string.IsNullOrWhiteSpace(stmt))
         {
             throw new MemoryDomainException(422, "INVALID_STATEMENT", "Effective statement cannot be empty.", proposalId: proposal.ProposalId);
         }
 
         var det = editedDetails is not null
-            ? (string.IsNullOrWhiteSpace(editedDetails) ? null : editedDetails.Trim())
+            ? (string.IsNullOrWhiteSpace(editedDetails) ? null : editedDetails)
             : proposal.Details;
         var vf = submittedValidFrom ?? new FuzzyTimeValueDto { Raw = proposal.ProposedValidFromRaw, Precision = proposal.ProposedValidFromPrecision };
         var vt = submittedValidTo ?? (proposal.ProposedValidToPrecision.HasValue

@@ -48,6 +48,7 @@ import {
   createInitialMemoryDetailModalState,
   createModalEditSession,
   deriveMemoryConcisePresentation,
+  describeMemorySpaceAudienceNotice,
   evaluateModalEditSwitchAttempt,
   isAccessRevocationStatus,
   isModalEditDraftDirty,
@@ -224,7 +225,10 @@ export function CurrentMemoriesTab({
   const [showManualModal, setShowManualModal] = useState(false);
   const [movingMemoryItem, setMovingMemoryItem] = useState<MemoryRecallItemDto | null>(null);
   const [historyViewOpen, setHistoryViewOpen] = useState(false);
-  const [externalDetailItem, setExternalDetailItem] = useState<MemoryRecallItemDto | null>(null);
+  const [externalDetailItem, setExternalDetailItem] = useState<{
+    item: MemoryRecallItemDto;
+    view: 'history' | 'as-of';
+  } | null>(null);
 
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -427,6 +431,7 @@ export function CurrentMemoriesTab({
       setExpandedSourceIds([]);
       setPendingSwitchTarget(null);
       setDetailModalState(closeMemoryDetailModalState());
+      setExternalDetailItem(null);
       if (clearList) {
         setItems([]);
         setTotalCount(0);
@@ -789,10 +794,8 @@ export function CurrentMemoriesTab({
     if (!detailModalState.open || !detailModalState.memoryId) {
       return null;
     }
-    return (
-      items.find((i) => i.memoryId === detailModalState.memoryId) ??
-      (externalDetailItem?.memoryId === detailModalState.memoryId ? externalDetailItem : null)
-    );
+    if (externalDetailItem?.item.memoryId === detailModalState.memoryId) return externalDetailItem.item;
+    return items.find((i) => i.memoryId === detailModalState.memoryId) ?? null;
   }, [detailModalState, items, externalDetailItem]);
 
   const activeFilteredSpace = useMemo(
@@ -808,6 +811,7 @@ export function CurrentMemoriesTab({
       return;
     }
     suppressDetailCloseFocusRef.current = false;
+    setExternalDetailItem(null);
     onQueryStateChange({ selectedMemoryId: item.memoryId });
     setExpandedSourceIds([]);
     setStatusBanner(null);
@@ -894,7 +898,7 @@ export function CurrentMemoriesTab({
       void memoryApi
         .getItemDetail(targetId)
         .then((det) => {
-          if (det.memoryId !== targetId) {
+          if (det.memoryId !== targetId || det.spaceId !== item.spaceId || det.currentRevision !== item.revision) {
             return;
           }
           setModalSession((prev) => {
@@ -1035,8 +1039,10 @@ export function CurrentMemoriesTab({
         expectedLatestRevision: draftToSubmit.baseRevision,
         changeKind: draftToSubmit.changeKind,
         ...titlePatch,
-        statement: draftToSubmit.statement.trim(),
-        details: draftToSubmit.details.trim() ? draftToSubmit.details.trim() : null,
+        statement: draftToSubmit.statement,
+        // Null preserves the server version, including when the background read failed.
+        // An explicit empty string clears text the editor actually loaded.
+        details: draftToSubmit.details === (curSess.initialDetails ?? '') ? null : draftToSubmit.details,
         reason: draftToSubmit.reason.trim()
           ? draftToSubmit.reason.trim()
           : draftToSubmit.changeKind === 'wording_fix'
@@ -1099,7 +1105,9 @@ export function CurrentMemoriesTab({
         wipeSensitiveDetails(true);
         setErrorBanner(t('memory.accessClearedNotice'));
       } else {
-        const failMsg = t('memory.actionFailed', { detail: formatError(err) });
+        const failMsg = err instanceof OwnCoreApiError && err.status === 413
+          ? t('memory.requestTooLarge')
+          : t('memory.actionFailed', { detail: formatError(err) });
         setModalSession(
           (prev) =>
             settleModalEditSaveFailure(prev, capturedEpoch, targetId, reqId, failMsg).nextSession,
@@ -1226,7 +1234,7 @@ export function CurrentMemoriesTab({
           return (
             <div className="flex items-start gap-3">
               <div onClick={(e) => e.stopPropagation()}>
-                <ThumbnailCell rowKey={item.memoryId} src={null} alt={item.statement} />
+                <ThumbnailCell rowKey={item.memoryId} src={null} alt={concise.displayTitle} />
               </div>
               <div className="min-w-0 flex-1">
                 <button
@@ -1253,9 +1261,11 @@ export function CurrentMemoriesTab({
                       >
                         {concise.displayTitle}
                       </span>
-                      <span className="mt-0.5 block text-xs font-normal text-oc-ink-secondary">
-                        {item.statement}
-                      </span>
+                      {concise.remainderPreview && (
+                        <span className="mt-0.5 line-clamp-2 text-xs font-normal leading-relaxed text-oc-ink-secondary">
+                          {concise.remainderPreview}
+                        </span>
+                      )}
                     </>
                   )}
                 </button>
@@ -1434,7 +1444,7 @@ export function CurrentMemoriesTab({
     ? formatSpaceReference(modalTargetItem.spaceId, spaceDisplayMap, locale)
     : '';
   const modalAudienceHint = modalSpaceObj
-    ? `${isZh ? '空间范围' : 'Space Scope'}：${modalSpaceLabel} · ${t(`memory.audience.${modalSpaceObj.sharedAudienceMode}`)}`
+    ? `${isZh ? '空间范围' : 'Space Scope'}：${modalSpaceLabel} · ${describeMemorySpaceAudienceNotice(modalSpaceObj, locale)}`
     : '';
 
   return (
@@ -1983,9 +1993,9 @@ export function CurrentMemoriesTab({
               : null
           }
           formatItemDirectoryPath={formatItemDirectoryPath}
-          onInspectHistoryItem={(histItem) => {
+          onInspectHistoryItem={(histItem, view) => {
             suppressDetailCloseFocusRef.current = false;
-            setExternalDetailItem(histItem);
+            setExternalDetailItem({ item: histItem, view });
             setExpandedSourceIds([]);
             setDetailModalState(openMemoryDetailModalState(histItem.memoryId, 'row-statement'));
           }}
@@ -2057,9 +2067,9 @@ export function CurrentMemoriesTab({
                       <div className="line-clamp-2 break-words text-sm font-semibold text-oc-ink-strong">
                         {concise.isShortSingleSentence ? item.statement : concise.displayTitle}
                       </div>
-                      {!concise.isShortSingleSentence && (
+                      {concise.remainderPreview && (
                         <div className="mt-1 line-clamp-3 break-words text-xs text-oc-ink-secondary">
-                          {item.statement}
+                          {concise.remainderPreview}
                         </div>
                       )}
                     </button>
@@ -2274,6 +2284,7 @@ export function CurrentMemoriesTab({
       <MemoryDetailModal
         open={detailModalState.open && detailItem !== null}
         item={detailItem}
+        view={externalDetailItem?.view ?? 'current'}
         spaceLabel={
           detailItem
             ? formatSpaceReference(detailItem.spaceId, spaceDisplayMap, locale)
@@ -2282,8 +2293,8 @@ export function CurrentMemoriesTab({
         directoryPathLabel={
           detailItem ? formatItemDirectoryPath(detailItem.spaceId, detailItem.folderId) : undefined
         }
-        canReview={canReview}
-        canManageSpaces={canManageSpaces}
+        canReview={canReview && !externalDetailItem}
+        canManageSpaces={canManageSpaces && !externalDetailItem}
         canMoveItem={
           Boolean(detailItem) &&
           canManageSpaces &&

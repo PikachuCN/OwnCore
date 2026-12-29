@@ -237,8 +237,8 @@ internal sealed class MemoryProposalService
             // 8. 目标记忆、权威单值基数、同空间冲突、跨层公共事实冲突与防复活校验
             var cleanFactKey = MemoryWriteValidationHelpers.NormalizeOptionalKey(request.FactKey);
             var cleanSubjectKey = MemoryWriteValidationHelpers.NormalizeOptionalKey(request.SubjectKey);
-            var cleanStmt = request.Statement.Trim();
-            var cleanDetails = string.IsNullOrWhiteSpace(request.Details) ? null : request.Details.Trim();
+            var statement = request.Statement;
+            var cleanDetails = string.IsNullOrWhiteSpace(request.Details) ? null : request.Details;
 
             MemoryItemRecord? targetMem = null;
             var targetHasOwnerConfirmed = false;
@@ -347,7 +347,7 @@ internal sealed class MemoryProposalService
             }
 
             // 检查 suppressed_claims 防复活
-            var claimKey = MemoryTextNormalizer.BuildNormalizedClaimKey(request.SubjectKind, cleanSubjectKey, cleanFactKey, cleanStmt);
+            var claimKey = MemoryTextNormalizer.BuildNormalizedClaimKey(request.SubjectKind, cleanSubjectKey, cleanFactKey, statement);
             if (await tx.HasSuppressedClaimAsync(spaceId.Value, claimKey, token).ConfigureAwait(false))
             {
                 riskLevel = ProposalRiskLevel.HighConflict;
@@ -400,7 +400,7 @@ internal sealed class MemoryProposalService
                 ExpiresAtUtc: request.ExpiresAtUtc?.ToUniversalTime(),
                 FactKey: cleanFactKey,
                 FactCardinality: effectiveCardinality,
-                Statement: cleanStmt,
+                Statement: statement,
                 Details: cleanDetails,
                 OriginKind: request.OriginKind,
                 ToolEvidenceRef: request.ToolEvidenceRef,
@@ -422,7 +422,7 @@ internal sealed class MemoryProposalService
                 DisplayTitle: cleanDisplayTitle);
 
             var expandedEval = MemoryReviewPolicy.EvaluateExpandedReview(
-                space, tempProposal, cleanStmt, cleanDetails, vfDto, vtDto, vf.BoundUtc,
+                space, tempProposal, statement, cleanDetails, vfDto, vtDto, vf.BoundUtc,
                 ExcerptShareMode.OwnerOnly, modifiesConfirmedSlot, hasCompetingPending, overridesPublicSlot, nowUtc);
 
             string? resultingMemoryId = null;
@@ -434,7 +434,7 @@ internal sealed class MemoryProposalService
                 (resultingMemoryId, resultingRevision) = await MemoryWriteValidationHelpers
                     .PersistAutoAcceptedMemoryInTxAsync(
                         tx, actor, spaceId, request, cleanSubjectKey, resolvedWg, cleanFactKey,
-                        effectiveCardinality, cleanDisplayTitle, cleanStmt, cleanDetails, vf, vt, nowUtc, token)
+                        effectiveCardinality, cleanDisplayTitle, statement, cleanDetails, vf, vt, nowUtc, token)
                     .ConfigureAwait(false);
                 verificationState = VerificationState.AutoAccepted;
             }

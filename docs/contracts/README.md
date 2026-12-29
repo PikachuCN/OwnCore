@@ -47,6 +47,7 @@
 | [memory-proposal-approve-request.valid.json](memory-proposal-approve-request.valid.json) | Owner 审核确认提议请求（分离审核人编辑、结论独立性 `owner_standalone_conclusion` 与原文策略 `owner_only`） |
 | [memory-proposal-approve-response.valid.json](memory-proposal-approve-response.valid.json) | Owner 审核确认成功响应（签发权威 `mem_`、`revision: 1`、`verificationState: "owner_confirmed"`） |
 | [memory-recall-request.valid.json](memory-recall-request.valid.json) | 受限 Agent 显式空间范围召回请求（含来源引用开关与时间参数字段） |
+| [memory-recall-by-id-request.v1.json](memory-recall-by-id-request.v1.json) | 按稳定 `memoryId` 取一条当前记忆。先判授权、时效及同键临时覆盖，再按 ID 收窄；不默认返回来源。 |
 | [memory-recall-response.restricted-source.valid.json](memory-recall-response.restricted-source.valid.json) | 受限召回成功响应（展示已确认结论、`hasScheduledUpdate: true`，且 `owner_only` 来源返 `restricted` 与 `null` 摘录/定位） |
 | [memory-rollback-preview-response.valid.json](memory-rollback-preview-response.valid.json) | 未来计划未生效时回滚 V1 预览响应（`willCreateRevision: 3`、`pendingScheduledRevisionsToCancel: [2]`、`permissionsRestored: false`） |
 | [memory-item-canonical.v1.json](memory-item-canonical.v1.json) | 引擎无关 Canonical JSON v1 规范导出样例（`schemaVersion: 1`、`serverProvenance` 与 `clientOrigin` 分离、含 V1→V2 事实变化→V3 纠错继承截断的只追加修订链） |

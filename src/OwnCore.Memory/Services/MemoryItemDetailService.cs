@@ -33,6 +33,7 @@ internal sealed class MemoryItemDetailService
     public async Task<MemoryItemDetailResponse> GetItemDetailAsync(
         AccessContext actor,
         string rawMemoryId,
+        bool includePromotedFromRefs,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(actor);
@@ -86,6 +87,18 @@ internal sealed class MemoryItemDetailService
 
         var historyCheck = MemorySpaceAuthorizationPolicy.EvaluateSpaceRequest(actor, MemoryAccessOperation.ReadHistory, singleSpaceScope!, authScope);
         var canReadHistory = historyCheck.IsAuthorized;
+
+        // These are owner inspection links on the memory, not a chain to expand in
+        // recall. Reading a linked version still requires its own detail authorization.
+        MemoryRevisionRefDto[]? promotedFromRefs = null;
+        if (includePromotedFromRefs && actor.Principal.Kind == PrincipalKind.Owner && canReadHistory)
+        {
+            var promotions = await _repo.ListPromotionLinksReadOnlyAsync(item.MemoryId, item.SpaceId, ct).ConfigureAwait(false);
+            promotedFromRefs = promotions.Select(p => new MemoryRevisionRefDto
+            {
+                MemoryId = p.SourceMemoryId, Revision = p.SourceRevision
+            }).ToArray();
+        }
 
         var fullProjection = MemoryTimelineEngine.ProjectAt(revisions, DateTimeOffset.MaxValue);
         var currentRev = liveAtNow?.Span.Revision
@@ -177,7 +190,8 @@ internal sealed class MemoryItemDetailService
                 : null,
             RecordedAtUtc: currentRev.RecordedAtUtc,
             Sources: sourceViews,
-            Revisions: revisionDtos);
+            Revisions: revisionDtos,
+            PromotedFromRefs: promotedFromRefs);
     }
 
     public async Task<MemoryHistoryQueryResponse> QueryHistoryAsync(

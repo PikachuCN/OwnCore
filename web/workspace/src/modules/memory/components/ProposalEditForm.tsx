@@ -108,7 +108,7 @@ export function ProposalEditForm({
         <textarea
           className="oc-textarea oc-textarea-prose"
           data-testid="proposal-edit-statement"
-          rows={3}
+          rows={draft.editedStatement.includes('\n') || draft.editedStatement.length > 160 ? 8 : 3}
           disabled={fieldsLocked}
           value={draft.editedStatement}
           onChange={(e) => onDraftChange({ editedStatement: e.target.value })}

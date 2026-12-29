@@ -103,6 +103,11 @@ public static class ContractsAndSecuritySuite
             && recallReq.WorkingGroup is null,
             "合成样例：显式召回请求 spaceIds 含合法 spc_<32hex> 且支持可选 lifecycle/workingGroup");
 
+        var byId = Deserialize<MemoryRecallRequest>(contractsDir, "memory-recall-by-id-request.v1.json", jsonOpts);
+        ctx.AssertTrue(MemoryId.TryParse(byId.MemoryId, out _) && byId.Limit == 1 && !byId.IncludeSourceRefs
+            && recallReq.MemoryId is null && !JsonSerializer.SerializeToElement(recallReq, jsonOpts).TryGetProperty("memoryId", out _),
+            "按 ID 召回契约可选，旧请求序列化不新增空筛选字段");
+
         var recallRes = Deserialize<MemoryRecallResponse>(contractsDir, "memory-recall-response.restricted-source.valid.json", jsonOpts);
         ctx.AssertEqual(1, recallRes.TotalCount, "合成样例：受限召回返回 1 条有效结论");
         ctx.AssertEqual(RecallRecordKind.ActualRecallDelivery, recallRes.RecordKind, "合成样例：受限召回 recordKind 标明 actual_recall_delivery");

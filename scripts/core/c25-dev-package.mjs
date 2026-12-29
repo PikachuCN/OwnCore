@@ -11,6 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   EXIT_CODES,
+  createMarkedTempDir,
+  safeRemoveMarkedTempDir,
   findRepoRoot,
   runCommand,
   runGit,
@@ -46,6 +48,7 @@ function scanForForbiddenArtifacts(rootDir) {
         const lower = entry.name.toLowerCase();
         if (
           lower.includes('demolauncher') ||
+          lower.endsWith('.pdb') ||
           lower.endsWith('.db') ||
           lower.endsWith('.db-wal') ||
           lower.endsWith('.db-shm') ||
@@ -105,12 +108,9 @@ export async function packageC25DevExperience({
 
   if (!skipBuild) {
     log('=== 1. 构建前端 OwnCore.Workspace（冻结依赖 + 严格类型检查 + 生产打包）===');
-    runCommand('pnpm', ['--dir', 'web/workspace', 'install', '--frozen-lockfile'], { cwd: repoRoot });
-    runCommand('pnpm', ['--dir', 'web/workspace', 'run', 'typecheck'], { cwd: repoRoot });
-    runCommand('pnpm', ['--dir', 'web/workspace', 'run', 'build'], { cwd: repoRoot });
-
-    log('=== 2. 锁定还原后端 OwnCore.Host ===');
-    runCommand('dotnet', ['restore', 'src/OwnCore.Host/OwnCore.Host.csproj', '--locked-mode'], { cwd: repoRoot });
+    runCommand('pnpm', ['--dir', 'web/workspace', 'install', '--frozen-lockfile'], { cwd: repoRoot, useWindowsShellForBatch: true });
+    runCommand('pnpm', ['--dir', 'web/workspace', 'run', 'typecheck'], { cwd: repoRoot, useWindowsShellForBatch: true });
+    runCommand('pnpm', ['--dir', 'web/workspace', 'run', 'build'], { cwd: repoRoot, useWindowsShellForBatch: true });
   }
 
   const webDistDir = path.join(repoRoot, 'web', 'workspace', 'dist');
@@ -118,7 +118,7 @@ export async function packageC25DevExperience({
     throw new Error(`未找到前端构建产物：${path.join(webDistDir, 'index.html')}`);
   }
 
-  const stagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'owncore-c25-pkg-'));
+  const stagingRoot = createMarkedTempDir(os.tmpdir(), 'owncore-c25-pkg');
   const packageName = `owncore-c25-win-dev-${shortSha}`;
   const stagingDir = path.join(stagingRoot, packageName);
   const hostPublishDir = path.join(stagingDir, 'host');
@@ -129,7 +129,14 @@ export async function packageC25DevExperience({
     fs.mkdirSync(hostPublishDir, { recursive: true });
     fs.mkdirSync(scriptsCoreOutDir, { recursive: true });
 
-    log('=== 3. 发布框架依赖型 OwnCore.Host（Release，零模拟旁路，非 C4 自包含包）===');
+    // Isolate intermediates too. An incremental publish can otherwise reuse
+    // developer assemblies that embed absolute paths to their PDB files.
+    const buildDir = path.join(stagingRoot, 'build');
+    const isolated = ['--artifacts-path', buildDir];
+    log('=== 2. 在临时构建目录锁定还原 OwnCore.Host ===');
+    runCommand('dotnet', ['restore', 'src/OwnCore.Host/OwnCore.Host.csproj', '--locked-mode', ...isolated],
+      { cwd: repoRoot });
+    log('=== 3. 构建框架依赖型 OwnCore.Host（Release）===');
     runCommand(
       'dotnet',
       [
@@ -138,6 +145,9 @@ export async function packageC25DevExperience({
         '-c',
         'Release',
         '--no-restore',
+        ...isolated,
+        '-p:DebugType=None',
+        '-p:DebugSymbols=false',
         '-o',
         hostPublishDir,
       ],
@@ -177,6 +187,11 @@ export async function packageC25DevExperience({
       path.join(repoRoot, 'scripts', 'core', 'workspace-synthetic-demo-seed.mjs'),
       path.join(scriptsCoreOutDir, 'workspace-synthetic-demo-seed.mjs'),
     );
+    const demoDir = path.join(scriptsCoreOutDir, 'demo');
+    fs.mkdirSync(demoDir);
+    for (const file of ['portrait.mjs', 'seed-v3.mjs']) {
+      fs.copyFileSync(path.join(repoRoot, 'scripts', 'core', 'demo', file), path.join(demoDir, file));
+    }
     fs.copyFileSync(
       path.join(repoRoot, 'docs', 'c25-dev-experience.md'),
       path.join(stagingDir, 'README-C2.5开发体验指南.md'),
@@ -201,6 +216,7 @@ export async function packageC25DevExperience({
       packageKind: 'windows-dev-experience-framework-dependent',
       isC4SelfContainedDemoLauncher: false,
       stage: 'C2.5',
+      initialDataset: 'v3',
       commitSha,
       shortSha,
       sourceClean,
@@ -208,7 +224,7 @@ export async function packageC25DevExperience({
       prerequisites: {
         os: 'Windows 10/11 (PowerShell 5.1)',
         dotnetRuntime: '.NET 10 ASP.NET Core & .NET Runtime (e.g. SDK 11.0.101 / Runtime 10.0.16)',
-        nodejs: 'Node.js 24+ (for scripts/core/c25-agent-walkthrough.mjs)',
+        nodejs: 'Node.js 24+ (for initial sample data and the optional walkthrough)',
       },
       archiveFile: zipFileName,
       archiveSizeBytes: zipSizeBytes,
@@ -245,7 +261,7 @@ export async function packageC25DevExperience({
       manifest,
     };
   } finally {
-    fs.rmSync(stagingRoot, { recursive: true, force: true });
+    safeRemoveMarkedTempDir(os.tmpdir(), stagingRoot);
   }
 }
 

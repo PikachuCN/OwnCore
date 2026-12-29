@@ -768,7 +768,7 @@ if (!browserBin) {
         // 执行续传恢复！必须精确补齐到 120 条记忆、14 个空间、4 位助理、3 条待审、0 枚活跃外部凭据
         const resumeRes = runCommand(
           process.execPath,
-          [seedScriptPath, '--base-url', devUrl1, '--secret-file', devSecret, '--json'],
+          [seedScriptPath, '--base-url', devUrl1, '--secret-file', devSecret, '--dataset', 'legacy-14spaces', '--json'],
           { cwd: repoRoot },
         );
         assert.equal(resumeRes.status, 0);
@@ -833,7 +833,7 @@ if (!browserBin) {
         await waitForHealth(devUrl2);
         const secondBootSeed = runCommand(
           process.execPath,
-          [seedScriptPath, '--base-url', devUrl2, '--secret-file', devSecret, '--json'],
+          [seedScriptPath, '--base-url', devUrl2, '--secret-file', devSecret, '--dataset', 'legacy-14spaces', '--json'],
           { cwd: repoRoot },
         );
         assert.equal(secondBootSeed.status, 0);
@@ -878,6 +878,7 @@ if (!browserBin) {
           path.join(tempPkg, 'scripts', 'core', 'workspace-synthetic-demo-seed.mjs'),
         );
 
+        fs.cpSync(path.join(repoRoot, 'scripts/core/demo'), path.join(tempPkg, 'scripts/core/demo'), { recursive: true });
         const defaultCmd = path.join(tempPkg, '启动-C2.5开发体验.cmd');
         const checkCmd = spawnSync('cmd.exe', ['/c', defaultCmd, '-CheckOnly'], {
           cwd: tempPkg,
@@ -900,6 +901,11 @@ if (!browserBin) {
         assert.equal(bootCmd.status, 0, `默认入口首次初始化应成功预填数据: ${bootCmd.stderr}\n${bootCmd.stdout}`);
 
         const pkgDemoDir = path.join(tempPkg, 'instances', 'dev-workspace-demo');
+        const state = JSON.parse(fs.readFileSync(path.join(pkgDemoDir, 'state/demo-seed-state.json'), 'utf8'));
+        assert.equal(state.datasetVersion, 'v3');
+        assert.equal(state.summary.currentMemories, 100);
+        assert.equal(state.summary.pendingProposalsCount, 10);
+        assert.equal(state.summary.endedMemories, 10);
         const snapSeeded = snapshotDirectoryHashes(pkgDemoDir);
 
         // 重置但输入错误确认词 -> 必须拒绝且目录分毫不变

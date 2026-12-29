@@ -439,6 +439,22 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
         return rows.Count > 0 ? rows[0] : null;
     }
 
+    public Task<IReadOnlyList<MemoryPromotionLinkRecord>> ListPromotionLinksReadOnlyAsync(
+        string memoryId, string spaceId, CancellationToken ct = default) =>
+        _sql.QueryAsync(
+            """
+            SELECT p.promotion_link_id, p.source_memory_id, p.source_revision, p.target_memory_id,
+                   p.target_proposal_id, p.created_at_utc
+            FROM memory_promotion_links p
+            INNER JOIN memory_items i ON i.memory_id = p.source_memory_id
+            INNER JOIN memory_revisions r ON r.memory_id = i.memory_id AND r.revision = p.source_revision
+            WHERE p.target_memory_id = @mid AND i.space_id = @sid AND i.lifecycle_status != 'purged'
+            ORDER BY p.source_memory_id, p.source_revision;
+            """,
+            new[] { new SqlParam("@mid", memoryId), new SqlParam("@sid", spaceId) },
+            SqliteMemoryRecordMappers.MapPromotionLink,
+            ct);
+
     public Task<IReadOnlyList<MemoryRevisionRecord>> ListRevisionsForMemoryReadOnlyAsync(string memoryId, CancellationToken ct = default) =>
         _sql.QueryAsync(
             SqliteMemoryRecordMappers.SelectRevisionColumns + " FROM memory_revisions WHERE memory_id = @mid ORDER BY revision ASC;",

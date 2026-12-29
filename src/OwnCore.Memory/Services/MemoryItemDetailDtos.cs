@@ -71,7 +71,9 @@ public sealed record MemoryItemDetailResponse(
     [property: JsonPropertyName("validTo")] FuzzyTimeValueDto? ValidTo,
     [property: JsonPropertyName("recordedAtUtc")] DateTimeOffset RecordedAtUtc,
     [property: JsonPropertyName("sources")] IReadOnlyList<MemorySourceViewDto> Sources,
-    [property: JsonPropertyName("revisions")] IReadOnlyList<MemoryRevisionDetailDto> Revisions);
+    [property: JsonPropertyName("revisions")] IReadOnlyList<MemoryRevisionDetailDto> Revisions,
+    [property: JsonPropertyName("promotedFromRefs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<MemoryRevisionRefDto>? PromotedFromRefs = null);
 
 public sealed record MemoryHistoryQueryRequest
 {

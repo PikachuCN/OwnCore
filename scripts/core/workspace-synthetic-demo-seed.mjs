@@ -11,7 +11,8 @@
  *    - state/demo-seed-state.json 标记 status="completed" 后，后续重启绝不重复灌入，即使主人编辑或主动清空了记录也绝不自动补回，更不擅自重分区旧实例；
  *    - 若首次初始化中途被中断（status="in_progress" 或未落盘完成标记），重启后按确定性业务键逐项比对已存在的助理、空间、多级文件夹、记忆与提议，
  *      仅补齐缺失项（零重复创建），并在 finally 中吊销全部临时签发的 seed-ephemeral-* 钥匙（activeExternalTokens = 0）；
- * 4. 默认采用体验数据 V2（--dataset v2）：
+ * 4. 新隔离实例由启动器签发新建标记，默认写入 V3（五个档案空间，100 条当前、10 条已结束、10 条待审）。
+ *    以下是历史回归显式指定 V2（--dataset v2）时的规格：
  *    - 保留系统内置全员公共空间 0 条不硬塞；
  *    - 新建 6 个业务根分类空间（个人生活 24、家庭与成长 22、旅行与出行 22、工作与协作 20、项目档案 16 含二级子目录、学习与创作 16）与 20 个真实数据库文件夹；
  *    - 初始总计 120 条有效记忆（长期 60 条 + 短期 60 条），临时日期锚定种子生成基准日并配置短期到期时间；
@@ -50,7 +51,7 @@ function shiftUtcDays(anchorIsoString, deltaDays) {
 }
 
 // ============================================================================
-// 默认体验数据集 V2（Mock V2：6 业务根空间 + 内置公共空间 0 条 + 多级文件夹 = 120 条）
+// 历史体验数据集 V2（Mock V2：6 业务根空间 + 内置公共空间 0 条 + 多级文件夹 = 120 条）
 // ============================================================================
 
 export const MOCK_V2_AGENT_DEFINITIONS = [
@@ -719,7 +720,9 @@ export function getLegacy14SpacesDatasetBlueprint() {
   };
 }
 
-export function getDemoDatasetBlueprint() {
+// Keep the original import available for earlier test clients.
+export { getMockV2DatasetBlueprint as getDemoDatasetBlueprint };
+export function getMockV2DatasetBlueprint() {
   let totalMemories = 0;
   let longTermCount = 0;
   let shortTermCount = 0;
@@ -776,10 +779,9 @@ export function getDemoDatasetBlueprint() {
 function parseArgs(argv) {
   let baseUrl = '';
   let secretFile = '';
-  let dataset = 'v2';
+  let dataset = 'v3';
   let explicitDataset = false;
   let verifyOnly = false;
-  let forceResume = false;
   let jsonOutput = false;
 
   for (let i = 0; i < argv.length; i++) {
@@ -794,12 +796,12 @@ function parseArgs(argv) {
     } else if (arg === '--verify-only') {
       verifyOnly = true;
     } else if (arg === '--force-resume') {
-      forceResume = true;
+      // Kept for CLI compatibility. Only a recognized unfinished ledger can resume.
     } else if (arg === '--json') {
       jsonOutput = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        '用法: node scripts/core/workspace-synthetic-demo-seed.mjs --base-url http://127.0.0.1:5090 --secret-file <path> [--dataset v2|legacy-14spaces] [--verify-only] [--json]',
+        '用法: node scripts/core/workspace-synthetic-demo-seed.mjs --base-url http://127.0.0.1:5090 --secret-file <path> [--dataset v3|v2|legacy-14spaces] [--verify-only] [--json]',
       );
       process.exit(0);
     } else {
@@ -807,8 +809,8 @@ function parseArgs(argv) {
     }
   }
 
-  if (dataset !== 'v2' && dataset !== 'legacy-14spaces') {
-    throw new Error(`不支持的 --dataset 值：${dataset}（仅支持 v2 或 legacy-14spaces）`);
+  if (dataset !== 'v3' && dataset !== 'v2' && dataset !== 'legacy-14spaces') {
+    throw new Error(`不支持的 --dataset 值：${dataset}（仅支持 v3、v2 或 legacy-14spaces）`);
   }
 
   if (!baseUrl || !secretFile) {
@@ -817,7 +819,8 @@ function parseArgs(argv) {
 
   const parsedUrl = new URL(baseUrl);
   if (
-    parsedUrl.protocol !== 'http:' ||
+    parsedUrl.protocol !== 'http:' || parsedUrl.username || parsedUrl.password ||
+    parsedUrl.pathname !== '/' || parsedUrl.search || parsedUrl.hash ||
     (parsedUrl.hostname !== '127.0.0.1' && parsedUrl.hostname !== 'localhost')
   ) {
     throw new Error(
@@ -851,12 +854,11 @@ function parseArgs(argv) {
     dataset,
     explicitDataset,
     verifyOnly,
-    forceResume,
     jsonOutput,
   };
 }
 
-function createOwnerClient(baseUrl) {
+export function createOwnerClient(baseUrl) {
   const cookies = new Map();
   let csrfHeader = 'X-CSRF-TOKEN';
   let csrfToken = null;
@@ -919,7 +921,7 @@ function createOwnerClient(baseUrl) {
   async function unlock(credential) {
     await refreshCsrf();
     const r = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
-    assert.equal(r.status, 200, `Owner 解锁失败: ${r.status} ${r.text}`);
+    assert.equal(r.status, 200, `Owner 解锁失败: ${r.status}`);
     csrfToken = null;
     await refreshCsrf();
   }
@@ -940,7 +942,9 @@ function readSeedLedger(stateFilePath) {
 
 function writeSeedLedger(stateFilePath, payload) {
   fs.mkdirSync(path.dirname(stateFilePath), { recursive: true });
-  fs.writeFileSync(stateFilePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  const pending = stateFilePath + '.tmp';
+  fs.writeFileSync(pending, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  fs.renameSync(pending, stateFilePath);
 }
 
 async function revokeAllEphemeralSeedCredentials(owner) {
@@ -1758,32 +1762,8 @@ async function main() {
   const diag = await owner.request('GET', '/api/system/diagnostics');
   assert.equal(diag.status, 200, `诊断接口校验失败: ${diag.status}`);
   const instName = String(diag.json?.instanceName ?? '');
-  if (
-    instName !== 'dev-workspace-demo' &&
-    !instName.startsWith('task0013-') &&
-    !instName.startsWith('task0014-') &&
-    !instName.startsWith('task0015-') &&
-    !instName.startsWith('task0017-') &&
-    !instName.startsWith('task0018-')
-  ) {
-    throw new Error(
-      `安全拒绝：目标服务 InstanceName="${instName}" 不是受保护的独立开发示例实例（要求 dev-workspace-demo），拒绝写入样本数据。`,
-    );
-  }
-
-  if (opts.verifyOnly) {
-    const summary =
-      opts.dataset === 'legacy-14spaces'
-        ? await verifyLegacy14SpacesBaseline(owner, opts.baseUrl)
-        : await verifyMockV2Baseline(owner, opts.baseUrl);
-    if (opts.jsonOutput) {
-      console.log(JSON.stringify(summary, null, 2));
-    } else {
-      console.log(
-        `[PASS] 独立开发示例基线对账通过 (${summary.datasetVersion})：共 ${summary.totalMemories} 条记忆、${summary.totalSpaces} 个空间，长短期各 60，搜“直飞”10 / 叠加短期 0。`,
-      );
-    }
-    return;
+  if (instName !== 'dev-workspace-demo' || diag.json.developerMode !== true) {
+    throw new Error('安全拒绝：仅允许启用开发者模式的 dev-workspace-demo 独立开发示例实例。');
   }
 
   const stateDir = path.join(opts.instanceDir, 'state');
@@ -1793,10 +1773,9 @@ async function main() {
 
   // 若首次初始化已完成，绝不重复补写，亦绝不擅自重分区已有旧实例！
   if (
-    !opts.forceResume &&
+    !opts.verifyOnly &&
     ((existingLedger && existingLedger.status === 'completed') || fs.existsSync(legacyMarkerFile))
   ) {
-    await revokeAllEphemeralSeedCredentials(owner);
     const curRecall = await owner.request('POST', '/api/memory/recall', { limit: 1, offset: 0 });
     const curSpaces = await owner.request('GET', '/api/memory/spaces');
     const quickSummary = {
@@ -1816,46 +1795,44 @@ async function main() {
     return;
   }
 
-  let activeDataset = existingLedger?.datasetVersion ?? opts.dataset;
-  if (!existingLedger?.datasetVersion && !opts.explicitDataset) {
-    const curSpaces = await owner.request('GET', '/api/memory/spaces');
-    const nonBuiltinSpaces = (curSpaces.json?.spaces ?? []).filter(
-      (s) => s.sharedAudienceMode !== 'all_enabled_members',
-    );
-    if (nonBuiltinSpaces.length > 0) {
-      const legacyNames = new Set(
-        [
-          ...NON_EMPTY_SPACE_TEMPLATES,
-          ...EARLY_PAGE2_EMPTY_SPACE_TEMPLATES,
-          ...PAGE1_EMPTY_SPACE_TEMPLATES,
-        ].map((s) => s.displayName),
-      );
-      const v2Names = new Set(MOCK_V2_SPACE_DEFINITIONS.map((s) => s.displayName));
-      if (nonBuiltinSpaces.every((s) => legacyNames.has(s.displayName))) {
-        activeDataset = 'legacy-14spaces';
-      } else if (nonBuiltinSpaces.every((s) => v2Names.has(s.displayName))) {
-        activeDataset = 'v2';
-      } else if (!opts.forceResume) {
-        await revokeAllEphemeralSeedCredentials(owner);
-        const curRecall = await owner.request('POST', '/api/memory/recall', { limit: 1, offset: 0 });
-        const quickSummary = {
-          alreadyCompleted: true,
-          datasetVersion: 'preserved-existing',
-          baseUrl: opts.baseUrl,
-          currentMemories: curRecall.json?.totalCount ?? 0,
-          currentSpaces: curSpaces.json?.spaces?.length ?? 0,
-        };
-        if (opts.jsonOutput) {
-          console.log(JSON.stringify(quickSummary, null, 2));
-        } else {
-          console.log(
-            `[OK] 检测到已有非标准自定义空间数据（${quickSummary.currentMemories} 条记忆 / ${quickSummary.currentSpaces} 个空间），遵循旧实例不重分、不覆盖原则原样保留。`,
-          );
-        }
-        return;
-      }
-    }
+  // The first 14-space ledger predates the datasetVersion field.
+  const datasetVersion = existingLedger?.datasetVersion ??
+    (existingLedger?.schemaVersion === 2 ? 'legacy-14spaces' : null);
+  if (fs.existsSync(seedStateFile) && (!existingLedger ||
+      !['completed', 'in_progress'].includes(existingLedger.status) ||
+      !['v3', 'v2', 'legacy-14spaces'].includes(datasetVersion) ||
+      (datasetVersion === 'v3' && existingLedger.schemaVersion !== 4) ||
+      !Number.isFinite(Date.parse(existingLedger.startedAtUtc)))) {
+    throw new Error('种子状态不可识别，保留实例。');
   }
+  const activeDataset = datasetVersion ?? opts.dataset;
+  if (existingLedger && opts.explicitDataset && opts.dataset !== activeDataset) {
+    throw new Error('不能在已有实例上切换样本版本。');
+  }
+  if (activeDataset === 'v3') {
+    const { seedPortrait } = await import('./demo/seed-v3.mjs');
+    const summary = await seedPortrait(owner, opts, existingLedger, (state) => writeSeedLedger(seedStateFile, state));
+    if (!opts.verifyOnly) fs.writeFileSync(legacyMarkerFile, 'seeded\r\n', 'utf8');
+    console.log(opts.jsonOutput ? JSON.stringify(summary, null, 2) :
+      `[PASS] Mock V3 · ${summary.totalSamples} 个样例，当前 ${summary.currentMemories}，已结束 ${summary.endedMemories}，待审 ${summary.pendingProposalsCount}，活跃临时凭据 ${summary.activeAgentCredentialsRemaining}。`);
+    return;
+  }
+
+  if (opts.verifyOnly) {
+    const summary =
+      activeDataset === 'legacy-14spaces'
+        ? await verifyLegacy14SpacesBaseline(owner, opts.baseUrl)
+        : await verifyMockV2Baseline(owner, opts.baseUrl);
+    if (opts.jsonOutput) {
+      console.log(JSON.stringify(summary, null, 2));
+    } else {
+      console.log(
+        `[PASS] 独立开发示例基线对账通过 (${summary.datasetVersion})：共 ${summary.totalMemories} 条记忆、${summary.totalSpaces} 个空间，长短期各 60，搜“直飞”10 / 叠加短期 0。`,
+      );
+    }
+    return;
+  }
+
   const anchorStartedAtUtc = existingLedger?.startedAtUtc ?? new Date().toISOString();
 
   writeSeedLedger(seedStateFile, {

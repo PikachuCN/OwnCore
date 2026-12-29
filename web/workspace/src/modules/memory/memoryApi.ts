@@ -277,9 +277,12 @@ export const memoryApi = {
     );
   },
 
-  async getItemDetail(memoryId: string, signal?: AbortSignal): Promise<MemoryItemDetailResponse> {
+  async getItemDetail(
+    memoryId: string, signal?: AbortSignal, includePromotedFromRefs = false,
+  ): Promise<MemoryItemDetailResponse> {
+    const query = includePromotedFromRefs ? '?includePromotedFromRefs=true' : '';
     return apiClient.requestJson<MemoryItemDetailResponse>(
-      `/api/memory/items/${encodeURIComponent(memoryId)}`,
+      `/api/memory/items/${encodeURIComponent(memoryId)}${query}`,
       { method: 'GET', signal },
     );
   },

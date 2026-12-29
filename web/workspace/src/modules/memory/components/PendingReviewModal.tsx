@@ -38,6 +38,7 @@ import {
   type ProposalReviewDraft,
 } from '../memoryState';
 import { MemorySourceList } from './MemorySourceList';
+import { PromotedMemories } from './PromotedMemories';
 import { ProposalEditForm } from './ProposalEditForm';
 
 export interface PendingReviewModalProps {
@@ -470,7 +471,7 @@ export function PendingReviewModal({
       if (!d) {
         continue;
       }
-      if (d.editedStatement.trim() !== prop.statement.trim() || d.reviewNote.trim().length > 0) {
+      if (d.editedStatement !== prop.statement || d.reviewNote.trim().length > 0) {
         return true;
       }
     }
@@ -612,7 +613,9 @@ export function PendingReviewModal({
         wipeSensitiveReviewState(true);
         setErrorBanner(tRef.current('memory.accessClearedNotice'));
       } else {
-        setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
+        setErrorBanner(err instanceof OwnCoreApiError && err.status === 413
+          ? tRef.current('memory.requestTooLarge')
+          : tRef.current('memory.actionFailed', { detail: formatError(err) }));
       }
     } finally {
       if (gen === actionReqGenRef.current) {
@@ -756,7 +759,9 @@ export function PendingReviewModal({
         wipeSensitiveReviewState(true);
         setErrorBanner(tRef.current('memory.accessClearedNotice'));
       } else {
-        setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
+        setErrorBanner(err instanceof OwnCoreApiError && err.status === 413
+          ? tRef.current('memory.requestTooLarge')
+          : tRef.current('memory.actionFailed', { detail: formatError(err) }));
       }
     } finally {
       if (gen === actionReqGenRef.current) {
@@ -827,7 +832,9 @@ export function PendingReviewModal({
         wipeSensitiveReviewState(true);
         setErrorBanner(tRef.current('memory.accessClearedNotice'));
       } else {
-        setErrorBanner(tRef.current('memory.actionFailed', { detail: formatError(err) }));
+        setErrorBanner(err instanceof OwnCoreApiError && err.status === 413
+          ? tRef.current('memory.requestTooLarge')
+          : tRef.current('memory.actionFailed', { detail: formatError(err) }));
       }
     } finally {
       if (gen === actionReqGenRef.current) {
@@ -900,9 +907,9 @@ export function PendingReviewModal({
                     : t(`memory.risk.${p.riskLevel}`)}
                 </span>
               </div>
-              {!concise.isShortSingleSentence && (
+              {concise.remainderPreview && (
                 <div className="line-clamp-2 break-words text-xs text-oc-ink-secondary">
-                  {p.statement}
+                  {concise.remainderPreview}
                 </div>
               )}
             </div>
@@ -1256,7 +1263,7 @@ export function PendingReviewModal({
                         {alignedFullReview?.effectiveDisplayTitle ?? selectedProposal.displayTitle}
                       </div>
                     )}
-                    <h3 className="oc-section-title" data-testid="proposal-detail-statement">
+                    <h3 className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed font-medium" data-testid="proposal-detail-statement">
                       {selectedProposal.statement}
                     </h3>
                   </div>
@@ -1416,13 +1423,13 @@ export function PendingReviewModal({
                                 rev: alignedFullReview.targetLatestRevision ?? 0,
                               })}
                             </span>
-                            <div>{alignedFullReview.targetCurrentStatement ?? '-'}</div>
+                            <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{alignedFullReview.targetCurrentStatement ?? '-'}</div>
                           </div>
                           <div className="oc-compare-pane">
                             <span className="oc-field-label">
                               {t('memory.pending.proposedContentLabel')}
                             </span>
-                            <div>{selectedProposal.statement}</div>
+                            <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{selectedProposal.statement}</div>
                           </div>
                         </div>
                       </div>
@@ -1459,6 +1466,14 @@ export function PendingReviewModal({
                       </div>
 
                       <div data-testid="proposal-sources-section">
+                        <PromotedMemories
+                          key={`${alignedFullReview.proposalId}/${revocationEpoch}`}
+                          spaceId={alignedFullReview.spaceId}
+                          references={alignedFullReview.promotions.map((p) => ({
+                            memoryId: p.sourceMemoryId,
+                            revision: p.sourceRevision,
+                          }))}
+                        />
                         <h4 className="oc-subsection-title">
                           {t('memory.pending.sourcesHeading', {
                             count: alignedFullReview.sources.length,

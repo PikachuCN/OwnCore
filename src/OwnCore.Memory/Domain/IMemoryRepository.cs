@@ -112,6 +112,7 @@ internal interface IMemoryRepository
     Task<IReadOnlyDictionary<string, int>> CountActiveGrantsByPrincipalReadOnlyAsync(IReadOnlyCollection<string> principalIds, CancellationToken ct = default);
     Task<IReadOnlyList<MemoryItemRecord>> ListItemsInSpacesReadOnlyAsync(IReadOnlyCollection<string>? spaceIds, bool includeNonActive, CancellationToken ct = default);
     Task<MemoryItemRecord?> GetMemoryItemReadOnlyAsync(string memoryId, CancellationToken ct = default);
+    Task<IReadOnlyList<MemoryPromotionLinkRecord>> ListPromotionLinksReadOnlyAsync(string memoryId, string spaceId, CancellationToken ct = default);
     Task<IReadOnlyList<MemoryRevisionRecord>> ListRevisionsForMemoryReadOnlyAsync(string memoryId, CancellationToken ct = default);
     Task<IReadOnlyDictionary<string, IReadOnlyList<MemoryRevisionRecord>>> ListRevisionsForMemoriesReadOnlyAsync(IReadOnlyCollection<string> memoryIds, CancellationToken ct = default);
     Task<IReadOnlyDictionary<string, IReadOnlyList<MemorySourceLinkRecord>>> ListSourceLinksForMemoriesReadOnlyAsync(IReadOnlyCollection<string> memoryIds, CancellationToken ct = default);

@@ -191,6 +191,7 @@ export interface BatchApproveProposalsResponse {
 }
 
 export interface MemoryRecallRequest {
+  readonly memoryId?: string | null;
   readonly query?: string | null;
   readonly spaceIds?: readonly string[] | null;
   readonly folderId?: string | null;
@@ -864,6 +865,7 @@ export interface MemoryItemDetailResponse {
   readonly recordedAtUtc: string;
   readonly sources: readonly MemorySourceViewDto[];
   readonly revisions: readonly MemoryRevisionDetailDto[];
+  readonly promotedFromRefs?: readonly MemoryRevisionRefDto[];
 }
 
 export interface MemoryHistoryQueryRequest {

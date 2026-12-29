@@ -6,6 +6,7 @@ import type {
   LocaleCode,
   MemoryFolderScopeMode,
   MemoryFolderViewDto,
+  MemoryItemDetailResponse,
   MemoryRecallItemDto,
   MemoryRecallLogItemDto,
   MemorySourceViewDto,
@@ -255,10 +256,10 @@ export function isReviewDraftDirtyAgainstPreview(
   ) {
     return true;
   }
-  if (draft.editedStatement.trim() !== fullReview.effectiveStatement.trim()) {
+  if (draft.editedStatement !== fullReview.effectiveStatement) {
     return true;
   }
-  if (normalizeOptionalTrim(draft.editedDetails) !== (fullReview.effectiveDetails?.trim() || null)) {
+  if ((draft.editedDetails.trim() ? draft.editedDetails : null) !== (fullReview.effectiveDetails ?? null)) {
     return true;
   }
   if (draft.validFromPrecision !== fullReview.effectiveValidFrom.precision) {
@@ -915,6 +916,49 @@ export function resolveSourcePresentation(source: MemorySourceViewDto): SourcePr
   };
 }
 
+export type MemoryDetailView = 'current' | 'history' | 'as-of';
+
+// 历史列表的 latestRevision 可能含尚未生效的计划修订。按时间点打开的则必须固定到选中的版本。
+export function selectMemoryDetailVersion(
+  selected: MemoryRecallItemDto,
+  detail: MemoryItemDetailResponse,
+  view: MemoryDetailView,
+) {
+  if (
+    detail.memoryId !== selected.memoryId ||
+    detail.spaceId !== selected.spaceId ||
+    detail.folderId !== (selected.folderId ?? null) ||
+    (view !== 'current' && !detail.canReadHistory)
+  ) return null;
+  if (view === 'as-of') {
+    const version = detail.revisions.find((r) => r.revision === selected.revision);
+    return version?.statement === selected.statement ? version : null;
+  }
+  if (view === 'current' && (detail.isExpiredAtNow || detail.currentRevision !== selected.revision)) return null;
+  if (detail.statement !== selected.statement || detail.recordedAtUtc !== selected.recordedAtUtc) return null;
+  return {
+    revision: detail.currentRevision,
+    statement: detail.statement,
+    displayTitle: detail.displayTitle,
+    details: detail.details,
+  };
+}
+
+// 摘要只用于浏览。截取 Unicode 码点，不回写正文，也不充当可单独使用的事实。
+function memoryListPreview(text: string): string | null {
+  const flattened = text
+    .replace(/^[ \t]{0,3}(?:#{1,6}|[-*+]|\d+[.)])[ \t]+/gm, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (!flattened) return null;
+  const chars: string[] = [];
+  for (const ch of flattened) {
+    if (chars.length === 96) return chars.slice(0, 95).join('') + '…';
+    chars.push(ch);
+  }
+  return flattened;
+}
+
 export interface MemoryConcisePresentation {
   readonly displayTitle: string;
   readonly hasExplicitTitle: boolean;
@@ -960,12 +1004,15 @@ export function deriveMemoryConcisePresentation(
       item.isApproximateBound,
   );
 
+  const firstLine = raw.split(/\r\n?|\n/, 1)[0] ?? '';
+  const lineTitle = firstLine.replace(/^#{1,6}[ \t]+/, '').trim();
+  const rest = raw.slice(firstLine.length).trim();
   if (hasExplicitTitle) {
     return {
       displayTitle: explicitTitle,
       hasExplicitTitle: true,
       isShortSingleSentence: false,
-      remainderPreview: raw.length > 0 ? raw : null,
+      remainderPreview: memoryListPreview(lineTitle === explicitTitle ? rest : raw),
       hasProminentRiskOrConflict,
       defaultFoldHistory: true,
       defaultFoldSimulation: true,
@@ -973,12 +1020,10 @@ export function deriveMemoryConcisePresentation(
     };
   }
 
-  const firstLine = (raw.split(/\r?\n/)[0] ?? '').trim();
-  const sentenceMatch = firstLine.match(/^(.+?[。！？!?；;])(?:\s*|$)(.*)$/);
-
-  let firstClause = sentenceMatch ? (sentenceMatch[1] ?? firstLine).trim() : firstLine;
+  const sentenceMatch = lineTitle.match(/^(.+?[。！？!?；;])\s*(.*)$/u);
+  let firstClause = sentenceMatch ? (sentenceMatch[1] ?? lineTitle).trim() : lineTitle;
   const afterFirst = sentenceMatch ? (sentenceMatch[2] ?? '').trim() : '';
-  const hasMoreLines = raw.includes('\n');
+  const hasMoreLines = rest.length > 0;
 
   firstClause = firstClause.replace(/[。；;]+$/u, '').trim();
   if (!firstClause) {
@@ -987,8 +1032,14 @@ export function deriveMemoryConcisePresentation(
 
   let displayTitle = firstClause;
   let wasTruncated = false;
-  if (Array.from(displayTitle).length > 46) {
-    displayTitle = `${Array.from(displayTitle).slice(0, 44).join('')}…`;
+  // 至多取 47 个码点，长单行正文不展开为等长数组。
+  const prefix: string[] = [];
+  for (const ch of displayTitle) {
+    prefix.push(ch);
+    if (prefix.length > 46) break;
+  }
+  if (prefix.length > 46) {
+    displayTitle = `${prefix.slice(0, 44).join('')}…`;
     wasTruncated = true;
   }
 
@@ -997,18 +1048,15 @@ export function deriveMemoryConcisePresentation(
     !wasTruncated &&
     !hasMoreLines &&
     afterFirst.length === 0 &&
-    normalizedRawWithoutEndPeriod === displayTitle &&
-    Array.from(normalizedRawWithoutEndPeriod).length <= 56;
+    normalizedRawWithoutEndPeriod === displayTitle;
 
-  const remainderRaw = hasMoreLines
-    ? raw.slice(firstLine.length).trim()
-    : afterFirst;
+  const remainderRaw = wasTruncated ? raw : [afterFirst, rest].filter(Boolean).join('\n');
 
   return {
     displayTitle,
     hasExplicitTitle: false,
     isShortSingleSentence,
-    remainderPreview: !isShortSingleSentence && remainderRaw.length > 0 ? remainderRaw : null,
+    remainderPreview: isShortSingleSentence ? null : memoryListPreview(remainderRaw),
     hasProminentRiskOrConflict,
     defaultFoldHistory: true,
     defaultFoldSimulation: true,
@@ -1369,10 +1417,10 @@ export function isModalEditDraftDirty(
   if ((draft.displayTitle.trim() || null) !== (draft.initialDisplayTitle?.trim() || null)) {
     return true;
   }
-  if (draft.statement.trim() !== targetItem.statement.trim()) {
+  if (draft.statement !== targetItem.statement) {
     return true;
   }
-  if (draft.details.trim() !== (initialDetails?.trim() ?? '')) {
+  if (draft.details !== (initialDetails ?? '')) {
     return true;
   }
   if (draft.reason.trim().length > 0) {

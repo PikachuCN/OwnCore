@@ -3,7 +3,7 @@
 # 1. 严格回环 127.0.0.1（默认端口 5090，与常规 dev-c25 的 5080 分离，绝不默认污染正常实例）；
 # 2. 独立目录 instances/dev-workspace-demo/，携带专用安全标记 .owncore-dev-workspace-demo-marker；
 # 3. R13-03 目录归属与活动实例门禁：仅允许在不存在或确认全空的目录初始化；已存在的非空目录在启动与重置任何写入/删除前均强制核验路径边界、非重解析点、精确归属标记内容、活动文件锁与配置端口健康在线状态，所有拒绝出口均位于探测 try/catch 之外（Fail-Closed）；
-# 4. 首次启动或 -Reset 后通过真实 HTTP API 初始化 120 条核对记忆，并立即吊销全部临时 Agent 钥匙，零外部助理可读。
+# 4. 首次启动或 -Reset 后通过真实 HTTP API 初始化 120 个样例（100 条当前、10 条失效、10 条待审），并立即吊销全部临时 Agent 钥匙，零外部助理可读。
 param(
     [int]$Port = 5090,
     [switch]$Reset,
@@ -30,9 +30,9 @@ if ($Help) {
     Write-Host ""
     Write-Host "说明:"
     Write-Host "  -Port <端口>         指定本地回环端口（默认 5090，仅监听 127.0.0.1）"
-    Write-Host "  -Reset               核验目录归属标记与非活动状态后清空 instances/dev-workspace-demo/ 并重建 120 条初始演示库"
+    Write-Host "  -Reset               核验目录归属标记与非活动状态后清空 instances/dev-workspace-demo/ 并重建 120 个初始样例"
     Write-Host "  -ResetOnly           核验目录归属标记与非活动状态后仅清空隔离演示目录并退出"
-    Write-Host "  -SeedAndVerifyExit   启动隔离实例完成 120 条真实读写初始化与对账后自动优雅停机退出（供自动化验收使用）"
+    Write-Host "  -SeedAndVerifyExit   启动隔离实例完成 120 个样例初始化与对账后自动优雅停机退出（供自动化验收使用）"
     Write-Host "  -Build               在源码仓库中先构建前端与 Release 后端再启动"
     Write-Host "  -NoBrowser           启动后不自动打开系统浏览器"
     Write-Host "  -CheckOnly           仅检查 .NET 10 / Node.js 前置条件与目录布局"
@@ -90,6 +90,9 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 $nodeVer = & node -v
 if ($LASTEXITCODE -ne 0) {
     Fail-DemoGate "[BLOCKED] 执行 node -v 失败（退出码 $LASTEXITCODE）。" $LASTEXITCODE
+}
+if (($nodeVer -notmatch '^v([0-9]+)\.') -or ([int]$Matches[1] -lt 24)) {
+    Fail-DemoGate "[BLOCKED] 合成演示种子需要 Node.js 24+，当前版本为 $nodeVer。"
 }
 Write-Host "[OK] 已检测到 .NET 10 运行时与 Node.js ($nodeVer)。"
 
@@ -383,7 +386,7 @@ if ($Reset -or $ResetOnly) {
     }
 
     if ($ResetOnly) {
-        Write-Host "[PASS] 已安全清空 instances/dev-workspace-demo/（下次启动将重新初始化 120 条标准演示基线）。"
+        Write-Host "[PASS] 已安全清空 instances/dev-workspace-demo/（下次启动将重新初始化 120 个标准样例）。"
         exit 0
     }
 }
@@ -402,6 +405,9 @@ $tmpDir = Join-Path $instanceRoot "tmp"
 $secretsDir = Join-Path $instanceRoot "secrets"
 $seededMarker = Join-Path $stateDir "demo-seeded.marker"
 $activeLockPath = Join-Path $stateDir "demo-host.lock"
+# 只有通过前置核验的空目录没有归属标记。旧实例即使清空了记忆也不重新领用。
+$newDemo = -not (Test-Path -LiteralPath $markerPath)
+$receipt = Join-Path $stateDir "demo-v3-new"
 
 if (-not (Test-Path -LiteralPath $instanceRoot)) {
     New-Item -ItemType Directory -Path $instanceRoot -Force | Out-Null
@@ -414,6 +420,10 @@ foreach ($d in @($dataDir, $stateDir, $attachmentsDir, $backupsDir, $logsDir, $t
     if (-not (Test-Path -LiteralPath $d)) {
         New-Item -ItemType Directory -Path $d -Force | Out-Null
     }
+}
+
+if ($newDemo) {
+    [System.IO.File]::WriteAllText($receipt, "new-isolated-instance-v3", $utf8NoBom)
 }
 
 $secretFile = Join-Path $secretsDir "owner-credential.secret"
@@ -516,6 +526,9 @@ try {
         }
     }
 
+    if ((-not (Test-Path -LiteralPath $receipt)) -and (-not (Test-Path -LiteralPath $seedStateFile))) {
+        $seedCompleted = $true
+    }
     $baseUrl = "http://127.0.0.1:$Port"
     Write-Host ""
     Write-Host "========================================================================"
@@ -523,8 +536,14 @@ try {
     Write-Host "========================================================================"
     Write-Host " 访问地址（仅本机回环） : $baseUrl/"
     Write-Host " 独立隔离目录           : $instanceRoot"
-    Write-Host " 本实例随机 Owner 口令  : $ownerCredential"
-    Write-Host " 开箱样本基线           : Mock V2：120 条记忆 | 6 业务分类 + 公共空间 0 条 + 多级子目录 | 搜直飞 10 / 短期 0"
+    if ((-not $SeedAndVerifyExit) -and (-not [Console]::IsOutputRedirected)) {
+        Write-Host " 本实例随机 Owner 口令  : $ownerCredential"
+    }
+    if ($seedCompleted) {
+        Write-Host " 已有实例原样保留，不再填入样本。"
+    } else {
+        Write-Host " 新实例使用 Mock V3，初始 100 条当前记忆、10 条历史、10 条待审。中断续传沿用原版本。"
+    }
     Write-Host " 显式确认重置命令       : powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev-workspace-demo.ps1 -Reset"
     Write-Host "========================================================================"
     Write-Host ""
@@ -558,11 +577,13 @@ try {
                 throw "等待 OwnCore.Host 健康检查超时：$baseUrl"
             }
 
-            & node $seedScript --base-url $baseUrl --secret-file $secretFile
-            if ($LASTEXITCODE -ne 0) {
-                exit $LASTEXITCODE
+            if (-not $seedCompleted) {
+                & node $seedScript --base-url $baseUrl --secret-file $secretFile
+                if ($LASTEXITCODE -ne 0) {
+                    exit $LASTEXITCODE
+                }
             }
-            Write-Host "[PASS] 独立开发实例样本检查与初始化校验通过。"
+            Write-Host "[PASS] 独立开发实例启动检查通过。"
             exit 0
         } finally {
             if (-not $hostProc.HasExited) {
