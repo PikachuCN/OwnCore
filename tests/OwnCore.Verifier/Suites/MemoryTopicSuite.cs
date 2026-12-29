@@ -133,11 +133,15 @@ internal static class MemoryTopicSuite
                 ctx.AssertEqual(HttpStatusCode.UnprocessableEntity, rejection.StatusCode, "空白正文或超长标题明确拒绝");
             }
 
-            // Real HTTP with a known Content-Length above the host transport limit.
-            using (var large = new StringContent(JsonSerializer.Serialize(create with { statement = new string('x', 30_000_001) }),
-                System.Text.Encoding.UTF8, "application/json"))
-            using (var tooLarge = await owner.PostAsync(Items, large))
+            // Let the host reject the known Content-Length before the client starts streaming the body.
+            using (var oversizedRequest = new HttpRequestMessage(HttpMethod.Post, Items)
             {
+                Content = new StringContent(JsonSerializer.Serialize(create with { statement = new string('x', 30_000_001) }),
+                    System.Text.Encoding.UTF8, "application/json")
+            })
+            {
+                oversizedRequest.Headers.ExpectContinue = true;
+                using var tooLarge = await owner.SendAsync(oversizedRequest);
                 ctx.AssertEqual(HttpStatusCode.RequestEntityTooLarge, tooLarge.StatusCode, "超出 HTTP 请求体限制明确拒绝");
                 if (tooLarge.StatusCode == HttpStatusCode.RequestEntityTooLarge)
                 {
