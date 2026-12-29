@@ -116,7 +116,8 @@ internal sealed record MemorySpaceRecord(
     string SensitivityLevel,
     bool IsArchived,
     DateTimeOffset CreatedAtUtc,
-    DateTimeOffset UpdatedAtUtc);
+    DateTimeOffset UpdatedAtUtc,
+    string? IconKey = null);
 
 internal sealed record SpaceGrantRecord(
     string GrantId,
@@ -151,7 +152,8 @@ internal sealed record MemoryFolderRecord(
     long Revision,
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset UpdatedAtUtc,
-    string CreatedByPrincipalId);
+    string CreatedByPrincipalId,
+    string? IconKey = null);
 
 internal sealed record MemoryFolderAuditLogRecord(
     string AuditId,

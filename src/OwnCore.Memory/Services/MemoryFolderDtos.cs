@@ -13,11 +13,15 @@ public sealed record CreateMemoryFolderRequest
 
     [JsonPropertyName("sortOrder")]
     public int SortOrder { get; init; } = 0;
+
+    [JsonPropertyName("iconKey")]
+    public string? IconKey { get; init; }
 }
 
 public sealed record UpdateMemoryFolderRequest
 {
     private string? _parentFolderId;
+    private string? _iconKey;
 
     [JsonRequired]
     [JsonPropertyName("expectedRevision")]
@@ -45,6 +49,20 @@ public sealed record UpdateMemoryFolderRequest
 
     [JsonPropertyName("sortOrder")]
     public int? SortOrder { get; init; }
+
+    [JsonPropertyName("iconKey")]
+    public string? IconKey
+    {
+        get => _iconKey;
+        init
+        {
+            _iconKey = value;
+            HasIconKey = true;
+        }
+    }
+
+    [JsonIgnore]
+    public bool HasIconKey { get; private set; }
 }
 
 public sealed record MoveMemoryItemRequest
@@ -103,13 +121,15 @@ public sealed record MemoryFolderViewDto(
     [property: JsonPropertyName("childFolderCount")] int ChildFolderCount,
     [property: JsonPropertyName("associatedRecordCount")] int AssociatedRecordCount,
     [property: JsonPropertyName("createdAtUtc")] DateTimeOffset CreatedAtUtc,
-    [property: JsonPropertyName("updatedAtUtc")] DateTimeOffset UpdatedAtUtc);
+    [property: JsonPropertyName("updatedAtUtc")] DateTimeOffset UpdatedAtUtc,
+    [property: JsonPropertyName("iconKey")] string? IconKey = null);
 
 public sealed record MemorySpaceDirectorySummaryDto(
     [property: JsonPropertyName("spaceId")] string SpaceId,
     [property: JsonPropertyName("directMemoryCount")] int DirectMemoryCount,
     [property: JsonPropertyName("subtreeMemoryCount")] int SubtreeMemoryCount,
-    [property: JsonPropertyName("childFolderCount")] int ChildFolderCount);
+    [property: JsonPropertyName("childFolderCount")] int ChildFolderCount,
+    [property: JsonPropertyName("iconKey")] string? IconKey = null);
 
 public sealed record MemoryDirectoryTreeResponse(
     [property: JsonPropertyName("rootEffectiveCount")] int RootEffectiveCount,

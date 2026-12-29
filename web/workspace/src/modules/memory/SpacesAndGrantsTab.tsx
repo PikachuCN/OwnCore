@@ -21,13 +21,16 @@ import {
   ExplorerFolderGridTile,
   type FolderTileRenderContext,
 } from '../../shell/ui/ResourceExplorer';
-import type {
-  ExplorerNodeDescriptor,
-  ExplorerNodeIconKind,
-  ExplorerViewMode,
+import {
+  resolveExplorerNodeIconKind,
+  type ExplorerNodeDescriptor,
+  type ExplorerNodeIconKind,
+  type ExplorerViewMode,
 } from '../../shell/ui/resourceExplorerModel';
+import { WorkspaceCheckbox } from '../../shell/ui/WorkspaceCheckbox';
 import { WorkspaceDataList, type WorkspaceListColumn } from '../../shell/ui/WorkspaceDataList';
 import { WorkspaceModal } from '../../shell/ui/WorkspaceModal';
+import { ExplorerFolderGlyph } from '../../shell/ui/WorkspaceTreeView';
 import { CreateSpaceCard } from './components/CreateSpaceCard';
 import { SpaceBasicEditModal } from './components/SpaceBasicEditModal';
 import { memoryApi } from './memoryApi';
@@ -63,6 +66,7 @@ interface SpacesAndGrantsTabProps {
   readonly selectedFolderKey?: string | null;
   readonly createFolderHandlers?: (spaceId: string) => FolderTileRenderContext;
   readonly editBasicSpaceRequestNonce?: { readonly spaceId: string; readonly nonce: number } | null;
+  readonly onConsumeEditBasicSpaceRequest?: () => void;
   readonly queryState: ControlledSpaceListQueryState;
   readonly onQueryStateChange: (patch: Partial<ControlledSpaceListQueryState>) => void;
   readonly verifiedMemoryCounts: ReadonlyMap<string, number>;
@@ -70,6 +74,7 @@ interface SpacesAndGrantsTabProps {
   readonly onConsumeReturnPosition: () => void;
   readonly sharedRefreshEpoch?: number;
   readonly createSpaceModalNonce?: number;
+  readonly onConsumeCreateSpaceModal?: () => void;
   readonly pendingSpaceFocus: SpaceFocusRequest | null;
   readonly onConsumeSpaceFocus: (nonce: number) => void;
   readonly onOpenSpaceMemories?: (spaceId: string, scrollY: number) => void;
@@ -151,6 +156,7 @@ export function SpacesAndGrantsTab({
   selectedFolderKey = null,
   createFolderHandlers,
   editBasicSpaceRequestNonce = null,
+  onConsumeEditBasicSpaceRequest,
   queryState,
   onQueryStateChange,
   verifiedMemoryCounts,
@@ -158,6 +164,7 @@ export function SpacesAndGrantsTab({
   onConsumeReturnPosition,
   sharedRefreshEpoch = 0,
   createSpaceModalNonce = 0,
+  onConsumeCreateSpaceModal,
   pendingSpaceFocus,
   onConsumeSpaceFocus,
   onOpenSpaceMemories,
@@ -181,8 +188,9 @@ export function SpacesAndGrantsTab({
     if (createSpaceModalNonce > 0 && createSpaceModalNonce !== handledCreateNonceRef.current) {
       handledCreateNonceRef.current = createSpaceModalNonce;
       setShowCreateSpaceModal(true);
+      onConsumeCreateSpaceModal?.();
     }
-  }, [createSpaceModalNonce]);
+  }, [createSpaceModalNonce, onConsumeCreateSpaceModal]);
 
   // 按需编辑空间基本信息弹窗状态
   const [editingBasicSpaceId, setEditingBasicSpaceId] = useState<string | null>(null);
@@ -199,8 +207,9 @@ export function SpacesAndGrantsTab({
       setBasicEditError(null);
       setBasicEditConflictCode(null);
       setEditingBasicSpaceId(editBasicSpaceRequestNonce.spaceId);
+      onConsumeEditBasicSpaceRequest?.();
     }
-  }, [editBasicSpaceRequestNonce]);
+  }, [editBasicSpaceRequestNonce, onConsumeEditBasicSpaceRequest]);
 
   // 独立打开的「成员与权限」弹窗状态（不再在列表右侧常驻三栏）
   const [grantsModalOpen, setGrantsModalOpen] = useState(false);
@@ -943,49 +952,63 @@ export function SpacesAndGrantsTab({
         renderCell: (s) => {
           const spaceDisp = spaceDisplayMap.get(s.spaceId);
           const purpose = deriveSpacePurposeMode(s);
+          const defaultPurposeIcon: ExplorerNodeIconKind =
+            purpose === 'for_myself'
+              ? 'folder-private'
+              : purpose === 'for_one_assistant'
+                ? 'folder-assistant'
+                : purpose === 'for_all_enabled_assistants'
+                  ? 'folder-public'
+                  : 'folder-shared';
+          const resolvedIconKind = resolveExplorerNodeIconKind(s.iconKey, defaultPurposeIcon);
           return (
-            <div className="flex flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-2">
-                {onOpenSpaceMemories ? (
-                  <button
-                    type="button"
-                    data-testid={`space-open-memories-${s.spaceId}`}
-                    title={spaceDisp?.fullTitle ?? s.displayName}
-                    className="m-0 inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-left font-semibold break-words text-oc-ink-strong hover:text-oc-accent hover:underline focus-visible:rounded-oc-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenSpaceMemories(s.spaceId, window.scrollY);
-                    }}
-                  >
-                    <span className="oc-identity-name">{spaceDisp?.label ?? s.displayName}</span>
-                    <span aria-hidden="true" className="text-xs text-oc-accent">
-                      →
-                    </span>
-                  </button>
-                ) : (
-                  <span className="oc-identity-name font-semibold break-words text-oc-ink-strong">
-                    {spaceDisp?.label ?? s.displayName}
-                  </span>
-                )}
-                <span
-                  className={
-                    purpose === 'for_all_enabled_assistants'
-                      ? 'oc-pill oc-pill-info'
-                      : purpose === 'for_myself'
-                        ? 'oc-pill oc-pill-neutral'
-                        : 'oc-pill oc-pill-success'
-                  }
-                >
-                  {formatPurposeLabel(purpose, isZh)}
-                </span>
-                {s.sensitivityLevel === 'sensitive' && (
-                  <span className="oc-pill oc-pill-warn">
-                    {t('memory.sensitivity.sensitive')}
-                  </span>
-                )}
+            <div className="flex items-start gap-2.5">
+              <div className="mt-0.5 shrink-0">
+                <ExplorerFolderGlyph iconKind={resolvedIconKind} size={20} />
               </div>
-              <div className="text-xs text-oc-ink-muted">
-                {t(`memory.writePolicy.${s.writePolicy}`)}
+              <div className="flex min-w-0 flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  {onOpenSpaceMemories ? (
+                    <button
+                      type="button"
+                      data-testid={`space-open-memories-${s.spaceId}`}
+                      title={spaceDisp?.fullTitle ?? s.displayName}
+                      className="m-0 inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-left font-semibold break-words text-oc-ink-strong hover:text-oc-accent hover:underline focus-visible:rounded-oc-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenSpaceMemories(s.spaceId, window.scrollY);
+                      }}
+                    >
+                      <span className="oc-identity-name">{spaceDisp?.label ?? s.displayName}</span>
+                      <span aria-hidden="true" className="text-xs text-oc-accent">
+                        →
+                      </span>
+                    </button>
+                  ) : (
+                    <span className="oc-identity-name font-semibold break-words text-oc-ink-strong">
+                      {spaceDisp?.label ?? s.displayName}
+                    </span>
+                  )}
+                  <span
+                    className={
+                      purpose === 'for_all_enabled_assistants'
+                        ? 'oc-pill oc-pill-info'
+                        : purpose === 'for_myself'
+                          ? 'oc-pill oc-pill-neutral'
+                          : 'oc-pill oc-pill-success'
+                    }
+                  >
+                    {formatPurposeLabel(purpose, isZh)}
+                  </span>
+                  {s.sensitivityLevel === 'sensitive' && (
+                    <span className="oc-pill oc-pill-warn">
+                      {t('memory.sensitivity.sensitive')}
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-oc-ink-muted">
+                  {t(`memory.writePolicy.${s.writePolicy}`)}
+                </div>
               </div>
             </div>
           );
@@ -1312,7 +1335,7 @@ export function SpacesAndGrantsTab({
                       : purpose === 'for_myself'
                         ? 'neutral'
                         : 'success',
-                  iconKind: resolveFolderIconKind(purpose),
+                  iconKind: resolveExplorerNodeIconKind(s.iconKey, resolveFolderIconKind(purpose)),
                   hasChildren: false,
                   itemCount: trusted,
                 };
@@ -1560,12 +1583,6 @@ export function SpacesAndGrantsTab({
                   : `Go to space page ${page}`,
             prevPageLabel: isZh ? '上一页' : 'Prev',
             nextPageLabel: isZh ? '下一页' : 'Next',
-            inlineSaveLabel: isZh ? '保存' : 'Save',
-            inlineSavingLabel: isZh ? '保存中…' : 'Saving…',
-            inlineCancelLabel: isZh ? '取消' : 'Cancel',
-            inlineDiscardPrompt: '',
-            inlineKeepEditingLabel: '',
-            inlineConfirmDiscardLabel: '',
             cellErrorLabel: isZh ? '单元格加载异常' : 'Cell error',
             cellRetryLabel: isZh ? '重试' : 'Retry',
           }}
@@ -1614,7 +1631,7 @@ export function SpacesAndGrantsTab({
       <WorkspaceModal
         open={grantsModalOpen && selectedSpace !== null}
         testId="space-grants-modal"
-        maxWidthClassName="max-w-5xl"
+        size="wide-form"
         mobileFullscreen
         breadcrumb={`${t('memory.title')} · ${t('memory.tabSpaces')}`}
         title={
@@ -2044,72 +2061,51 @@ export function SpacesAndGrantsTab({
                     <p className="oc-muted">{t('memory.spaces.denyHint')}</p>
                   ) : (
                     <div className="oc-checkbox-group">
-                      <label className="oc-checkbox-item">
-                        <input
-                          type="checkbox"
-                          data-testid="grant-perm-read"
-                          disabled={busyAction !== null}
-                          checked={grantForm.canRead}
-                          onChange={(e) =>
-                            setGrantForm((prev) => ({ ...prev, canRead: e.target.checked }))
-                          }
-                        />
-                        <span>{t('memory.spaces.permRead')}</span>
-                      </label>
-                      <label className="oc-checkbox-item">
-                        <input
-                          type="checkbox"
-                          data-testid="grant-perm-propose"
-                          disabled={busyAction !== null}
-                          checked={grantForm.canPropose}
-                          onChange={(e) =>
-                            setGrantForm((prev) => ({ ...prev, canPropose: e.target.checked }))
-                          }
-                        />
-                        <span>{t('memory.spaces.permPropose')}</span>
-                      </label>
-                      <label className="oc-checkbox-item">
-                        <input
-                          type="checkbox"
-                          data-testid="grant-perm-history"
-                          disabled={busyAction !== null}
-                          checked={grantForm.canReadHistory}
-                          onChange={(e) =>
-                            setGrantForm((prev) => ({
-                              ...prev,
-                              canReadHistory: e.target.checked,
-                            }))
-                          }
-                        />
-                        <span>{t('memory.spaces.permHistory')}</span>
-                      </label>
-                      <label className="oc-checkbox-item">
-                        <input
-                          type="checkbox"
-                          data-testid="grant-perm-source"
-                          disabled={busyAction !== null}
-                          checked={grantForm.canReadSource}
-                          onChange={(e) =>
-                            setGrantForm((prev) => ({
-                              ...prev,
-                              canReadSource: e.target.checked,
-                            }))
-                          }
-                        />
-                        <span>{t('memory.spaces.permSource')}</span>
-                      </label>
-                      <label className="oc-checkbox-item">
-                        <input
-                          type="checkbox"
-                          data-testid="grant-perm-export"
-                          disabled={busyAction !== null}
-                          checked={grantForm.canExport}
-                          onChange={(e) =>
-                            setGrantForm((prev) => ({ ...prev, canExport: e.target.checked }))
-                          }
-                        />
-                        <span>{t('memory.spaces.permExport')}</span>
-                      </label>
+                      <WorkspaceCheckbox
+                        testId="grant-perm-read"
+                        disabled={busyAction !== null}
+                        checked={grantForm.canRead}
+                        label={t('memory.spaces.permRead')}
+                        onChange={(checked) =>
+                          setGrantForm((prev) => ({ ...prev, canRead: checked }))
+                        }
+                      />
+                      <WorkspaceCheckbox
+                        testId="grant-perm-propose"
+                        disabled={busyAction !== null}
+                        checked={grantForm.canPropose}
+                        label={t('memory.spaces.permPropose')}
+                        onChange={(checked) =>
+                          setGrantForm((prev) => ({ ...prev, canPropose: checked }))
+                        }
+                      />
+                      <WorkspaceCheckbox
+                        testId="grant-perm-history"
+                        disabled={busyAction !== null}
+                        checked={grantForm.canReadHistory}
+                        label={t('memory.spaces.permHistory')}
+                        onChange={(checked) =>
+                          setGrantForm((prev) => ({ ...prev, canReadHistory: checked }))
+                        }
+                      />
+                      <WorkspaceCheckbox
+                        testId="grant-perm-source"
+                        disabled={busyAction !== null}
+                        checked={grantForm.canReadSource}
+                        label={t('memory.spaces.permSource')}
+                        onChange={(checked) =>
+                          setGrantForm((prev) => ({ ...prev, canReadSource: checked }))
+                        }
+                      />
+                      <WorkspaceCheckbox
+                        testId="grant-perm-export"
+                        disabled={busyAction !== null}
+                        checked={grantForm.canExport}
+                        label={t('memory.spaces.permExport')}
+                        onChange={(checked) =>
+                          setGrantForm((prev) => ({ ...prev, canExport: checked }))
+                        }
+                      />
                     </div>
                   )}
 

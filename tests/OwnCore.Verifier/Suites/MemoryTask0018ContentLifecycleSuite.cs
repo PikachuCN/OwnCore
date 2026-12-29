@@ -1962,8 +1962,9 @@ public static class MemoryTask0018ContentLifecycleSuite
                 await upgradedApp.StartAsync().ConfigureAwait(false);
                 try
                 {
-                    ctx.AssertEqual(3, await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(memoryDbPath).ConfigureAwait(false),
-                        "T18-U4: 真实 V2 memory.db 平滑升级至 V3 (__owncore_migrations=3)");
+                    ctx.AssertTrue(
+                        await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(memoryDbPath).ConfigureAwait(false) >= 3,
+                        "T18-U4: 真实 V2 memory.db 平滑升级至 >=V3 (__owncore_migrations>=3)");
 
                     var preUpgradePkgs = Directory.GetDirectories(preUpgradePath);
                     ctx.AssertEqual(1, preUpgradePkgs.Length, "T18-U5: 升级前自动在 backups/pre-upgrade/ 生成 1 份一致性 V2 备份包");
@@ -2100,10 +2101,10 @@ public static class MemoryTask0018ContentLifecycleSuite
                 var closedExportItem = exportedItems.Single(i => i.GetProperty("memoryId").GetString() == v3ClosedShortMemId);
                 var titledExportRev = exportedRevisions.Single(r => r.GetProperty("memoryId").GetString() == v3NewTitledMemId);
                 ctx.AssertTrue(
-                    v3ExportDoc.RootElement.GetProperty("schemaVersion").GetInt32() == 3
+                    v3ExportDoc.RootElement.GetProperty("schemaVersion").GetInt32() >= 3
                     && titledExportRev.GetProperty("displayTitle").GetString() == "V3新增独立标题规范"
                     && closedExportItem.TryGetProperty("closedAtUtc", out var expClosed) && expClosed.ValueKind == JsonValueKind.String,
-                    "T18-U14: V3 冷备 memory.export.json 严格为 schemaVersion=3，完整导出 displayTitle 与 closedAtUtc");
+                    "T18-U14: 升级后冷备 memory.export.json 为 schemaVersion>=3，完整导出 displayTitle 与 closedAtUtc");
             }
 
             var v3SnapRestoreDir = Path.Combine(tempRoot, "v3-restore-pathA");

@@ -11,6 +11,12 @@ import {
   normalizeVisualCollisionKey,
 } from '../../../shell/displayLabels';
 import { useI18n } from '../../../shell/i18n';
+import { ExplorerFolderIconPicker } from '../../../shell/ui/ExplorerFolderIconPicker';
+import type {
+  ExplorerCustomFolderIconKey,
+  ExplorerNodeIconKind,
+} from '../../../shell/ui/resourceExplorerModel';
+import { WorkspaceCheckbox } from '../../../shell/ui/WorkspaceCheckbox';
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
 import { memoryApi } from '../memoryApi';
 import {
@@ -63,6 +69,7 @@ export function CreateSpaceCard({
   const [sharedAgentIds, setSharedAgentIds] = useState<readonly string[]>([]);
   const [writePolicy, setWritePolicy] = useState<SpaceWritePolicy>('manual_review');
   const [sensitivity, setSensitivity] = useState<'standard' | 'sensitive'>('standard');
+  const [iconKey, setIconKey] = useState<ExplorerCustomFolderIconKey | null>(null);
   const [partialSnapshot, setPartialSnapshot] = useState<PartialCreationSnapshot | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -106,6 +113,7 @@ export function CreateSpaceCard({
         sharedAgentIds,
         writePolicy,
         sensitivityLevel: sensitivity,
+        iconKey,
         hasSingleAgentLabelCollision:
           purpose === 'for_one_assistant' ? hasAgentCollision(singleAgentId) : false,
         hasSharedAgentLabelCollision:
@@ -114,17 +122,30 @@ export function CreateSpaceCard({
             : false,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [purpose, name, singleAgentId, sharedAgentIds, writePolicy, sensitivity, principalDisplayMap],
+    [purpose, name, singleAgentId, sharedAgentIds, writePolicy, sensitivity, iconKey, principalDisplayMap],
   );
 
   const isLockedToPartialSpace = partialSnapshot !== null;
   const isDirty = Boolean(
-    name.trim().length > 0 || sharedAgentIds.length > 0 || partialSnapshot !== null,
+    name.trim().length > 0 ||
+      sharedAgentIds.length > 0 ||
+      iconKey !== null ||
+      partialSnapshot !== null,
   );
+
+  const defaultPurposeIconKind: ExplorerNodeIconKind =
+    purpose === 'for_myself'
+      ? 'folder-private'
+      : purpose === 'for_one_assistant'
+        ? 'folder-assistant'
+        : purpose === 'for_all_enabled_assistants'
+          ? 'folder-public'
+          : 'folder-shared';
 
   function resetDraft(): void {
     setName('');
     setSharedAgentIds([]);
+    setIconKey(null);
     setPartialSnapshot(null);
     setLocalError(null);
   }
@@ -392,6 +413,15 @@ export function CreateSpaceCard({
           />
         </label>
 
+        <ExplorerFolderIconPicker
+          value={iconKey}
+          defaultPreviewIconKind={defaultPurposeIconKind}
+          disabled={busy || isLockedToPartialSpace}
+          locale={locale}
+          testIdPrefix={`create-space-icon-picker${testIdSuffix}`}
+          onChange={setIconKey}
+        />
+
         {/* 四用途卡片选择 */}
         <div className="flex flex-col gap-2">
           <span className="oc-field-label">
@@ -477,16 +507,14 @@ export function CreateSpaceCard({
               {agentIdentities.map((a) => {
                 const checked = sharedAgentIds.includes(a.principalId);
                 return (
-                  <label key={a.principalId} className="oc-checkbox-item">
-                    <input
-                      type="checkbox"
-                      data-testid={`create-space-shared-agent-${a.principalId}${testIdSuffix}`}
-                      disabled={busy || isLockedToPartialSpace}
-                      checked={checked}
-                      onChange={() => toggleSharedAgent(a.principalId)}
-                    />
-                    <span className="text-sm">{formatAgentName(a.principalId)}</span>
-                  </label>
+                  <WorkspaceCheckbox
+                    key={a.principalId}
+                    testId={`create-space-shared-agent-${a.principalId}${testIdSuffix}`}
+                    disabled={busy || isLockedToPartialSpace}
+                    checked={checked}
+                    label={formatAgentName(a.principalId)}
+                    onChange={() => toggleSharedAgent(a.principalId)}
+                  />
                 );
               })}
             </div>
@@ -617,7 +645,7 @@ export function CreateSpaceCard({
       <WorkspaceModal
         open={Boolean(modalOpen)}
         testId="create-space-modal"
-        maxWidthClassName="max-w-xl"
+        size="inspector"
         breadcrumb={t('memory.title')}
         title={t('memory.spaces.createHeading')}
         isDirty={isDirty}

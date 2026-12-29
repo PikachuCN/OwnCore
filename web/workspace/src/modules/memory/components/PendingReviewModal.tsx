@@ -1190,12 +1190,6 @@ export function PendingReviewModal({
                   pageSizeLabel: (sz) => (isZh ? `每页 ${sz} 条` : `${sz} / page`),
                   prevPageLabel: isZh ? '上一页' : 'Prev',
                   nextPageLabel: isZh ? '下一页' : 'Next',
-                  inlineSaveLabel: '',
-                  inlineSavingLabel: '',
-                  inlineCancelLabel: '',
-                  inlineDiscardPrompt: '',
-                  inlineKeepEditingLabel: '',
-                  inlineConfirmDiscardLabel: '',
                   cellErrorLabel: isZh ? '渲染异常' : 'Cell error',
                   cellRetryLabel: isZh ? '重试' : 'Retry',
                 }}

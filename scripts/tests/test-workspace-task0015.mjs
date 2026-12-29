@@ -972,34 +972,45 @@ if (!browserBin) {
       await browser.setViewport(1920, 1080, false);
     });
 
-    await test('3. 待我确认浮窗 3 条逐项处理至 0（真实写入读回 120->122）、旧深链兼容与行内快改防丢保护', async () => {
-      // 1) 行内快改防丢保护：在第 4 页开启快改输入草稿后，尝试点击左树切换目录 -> 必须拦截提示，点继续编辑保留草稿！
-      const quickEditRowId = await browser.evaluate(`(() => {
-        const btn = document.querySelector('[data-testid^="memory-quick-edit-"]:not([disabled])');
-        return btn ? btn.getAttribute('data-testid').replace('memory-quick-edit-', '') : null;
-      })()`);
-      assert.ok(quickEditRowId);
-      await browser.clickTestId(`memory-quick-edit-${quickEditRowId}`);
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${quickEditRowId}"]'))`,
-        'inline quick edit active',
-      );
-      await browser.setInputValue(`memory-list-inline-input-${quickEditRowId}`, '未保存快改防树切换丢失草稿');
-
-      await browser.clickTestId(`memory-tree-node-${travelSpace.spaceId}`);
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
-        'tree jump guarded by dirty inline draft',
-      );
-      await browser.clickTestId('memory-list-inline-keep-btn');
+    await test('3. 待我确认浮窗 3 条逐项处理至 0（真实写入读回 120->122）、旧深链兼容与统一编辑弹窗防丢保护', async () => {
+      // 1) TASK-0019 WS-13 #1 统一编辑防丢保护：零快改入口；在第 4 页开启完整编辑弹窗输入草稿后，尝试路由跳回空间根目录或点击遮罩 -> 必须拦截提示，点继续编辑保留草稿！
       assert.equal(
-        await browser.evaluate(
-          `document.querySelector('[data-testid="memory-list-inline-input-${quickEditRowId}"]')?.value || ''`,
-        ),
-        '未保存快改防树切换丢失草稿',
+        await browser.evaluate(`document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length`),
+        0,
+        '记忆列表不得渲染快改按钮',
       );
-      await browser.clickTestId(`memory-list-inline-cancel-${quickEditRowId}`);
-      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
+      const modalEditRowId = await browser.evaluate(`(() => {
+        const btn = document.querySelector('[data-testid^="memory-modal-edit-"]:not([disabled])');
+        return btn ? btn.getAttribute('data-testid').replace('memory-modal-edit-', '') : null;
+      })()`);
+      assert.ok(modalEditRowId);
+      await browser.clickTestId(`memory-modal-edit-${modalEditRowId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`,
+        'unified edit modal active',
+      );
+      await browser.setInputValue('item-edit-statement', '未保存弹窗编辑防切页丢失草稿');
+
+      await browser.clickTestId('nav-home');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`,
+        'route jump guarded by dirty edit modal draft',
+      );
+      await browser.clickTestId('memory-edit-modal-keep-editing-btn');
+      assert.equal(
+        await browser.evaluate(`document.querySelector('[data-testid="item-edit-statement"]')?.value || ''`),
+        '未保存弹窗编辑防切页丢失草稿',
+      );
+      await browser.clickTestId('memory-edit-cancel-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`,
+        'cancel guarded by dirty edit modal draft',
+      );
+      await browser.clickTestId('memory-edit-modal-confirm-discard-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-edit-modal"]')`,
+        'unified edit modal closed cleanly',
+      );
 
       // 2) 旧深链兼容核验：#/memory/spaces -> 根目录 14 空间；#/memory/current -> 全局范围；#/memory/pending -> 自动打开待我确认列表浮窗！
       await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/spaces` });
@@ -1937,24 +1948,29 @@ if (!browserBin) {
         `((tid) => document.querySelector('[data-testid="' + tid + '"]')?.focus({ preventScroll: true }))(${JSON.stringify(scopedFocusTestId)})`,
       );
 
-      // 开启一条行内快改并产生脏草稿 -> 点击左树同背景目录「写作素材」：必须先弹出脏草稿保护而不丢状态！
-      const editableQuickId = await browser.evaluate(
-        `document.querySelector('[data-testid^="memory-quick-edit-"]:not([disabled])')?.getAttribute('data-testid')?.replace('memory-quick-edit-', '') || ''`,
+      // TASK-0019 WS-13 #1 统一编辑迁移：零快改入口；在全局搜索第 2 页开启完整编辑弹窗并产生脏草稿 -> 点击遮罩或路由切换必弹出放弃保护且保持全局搜索视图与滚动位置！
+      assert.equal(
+        await browser.evaluate(`document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length`),
+        0,
+        '全局搜索结果严禁出现快改按钮',
       );
-      assert.ok(editableQuickId);
-      await browser.clickTestId(`memory-quick-edit-${editableQuickId}`);
+      const editableModalId = await browser.evaluate(
+        `document.querySelector('[data-testid^="memory-modal-edit-"]:not([disabled])')?.getAttribute('data-testid')?.replace('memory-modal-edit-', '') || ''`,
+      );
+      assert.ok(editableModalId);
+      await browser.clickTestId(`memory-modal-edit-${editableModalId}`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${editableQuickId}"]'))`,
-        'inline quick edit started inside global search',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`,
+        'unified edit modal started inside global search',
       );
       await browser.setInputValue(
-        `memory-list-inline-input-${editableQuickId}`,
-        '全局搜索中未保存快改防切换丢失校验',
+        'item-edit-statement',
+        '全局搜索中未保存编辑弹窗防切换丢失校验',
       );
-      await browser.clickTestId(`memory-tree-node-${writingSpace.spaceId}`);
+      await browser.evaluate(`(() => document.querySelector('[data-testid="memory-edit-modal-backdrop"]')?.click())()`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
-        'dirty inline draft guarded left-tree exit from global search',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`,
+        'dirty edit modal draft guarded exit from global search',
       );
       assert.equal(
         await browser.evaluate(
@@ -1963,12 +1979,16 @@ if (!browserBin) {
         'all_spaces',
         '未确认放弃草稿前必须保持在全局搜索视图',
       );
-      await browser.clickTestId('memory-list-inline-keep-btn');
-      await browser.clickTestId(`memory-list-inline-cancel-${editableQuickId}`);
-      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
+      await browser.clickTestId('memory-edit-modal-keep-editing-btn');
+      await browser.clickTestId('memory-edit-cancel-btn');
       await browser.waitFor(
-        `() => !document.querySelector('[data-testid="memory-list-inline-input-${editableQuickId}"]')`,
-        'inline quick edit canceled cleanly',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`,
+        'cancel inside global search triggered discard bar',
+      );
+      await browser.clickTestId('memory-edit-modal-confirm-discard-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-edit-modal"]')`,
+        'unified edit modal canceled cleanly with scroll restored',
       );
 
       // 重新聚焦目标行后点击左树同背景目录「写作素材」：切回写作素材目录（20 条）

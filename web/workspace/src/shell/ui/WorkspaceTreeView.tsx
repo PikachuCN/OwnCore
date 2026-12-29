@@ -49,9 +49,25 @@ export function ExplorerFolderGlyph({
           ? { tab: '#436e58', body: '#bfd8c8', stroke: '#29503d' }
           : iconKind === 'department' || iconKind === 'team'
             ? { tab: '#55707d', body: '#cddbe2', stroke: '#39525e' }
-            : iconKind === 'library'
-              ? { tab: '#7c6848', body: '#e2d5be', stroke: '#5d4c32' }
-              : { tab: '#4b7461', body: isOpen ? '#cde0d4' : '#dce6da', stroke: '#32604e' };
+            : iconKind === 'library' || iconKind === 'folder-study'
+              ? { tab: '#7c6848', body: '#e5d9c3', stroke: '#5d4c32' }
+              : iconKind === 'folder-travel'
+                ? { tab: '#3d6f7c', body: '#cfe2e7', stroke: '#2b5460' }
+                : iconKind === 'folder-family' || iconKind === 'folder-life'
+                  ? { tab: '#8c6652', body: '#e7d5ca', stroke: '#6d4b3a' }
+                  : iconKind === 'folder-work' || iconKind === 'folder-project'
+                    ? { tab: '#4a687a', body: '#d3dfe7', stroke: '#324d5c' }
+                    : iconKind === 'folder-health'
+                      ? { tab: '#487662', body: '#cce2d7', stroke: '#2e5846' }
+                      : iconKind === 'folder-finance'
+                        ? { tab: '#856c3f', body: '#e6dcc5', stroke: '#65502b' }
+                        : iconKind === 'folder-media'
+                          ? { tab: '#6a5d7c', body: '#dcd6e6', stroke: '#4d415d' }
+                          : {
+                              tab: '#4b7461',
+                              body: isOpen ? '#cde0d4' : '#dce6da',
+                              stroke: '#32604e',
+                            };
 
   if (iconKind === 'department' || iconKind === 'team') {
     return (
@@ -61,6 +77,7 @@ export function ExplorerFolderGlyph({
         viewBox="0 0 24 24"
         fill="none"
         aria-hidden="true"
+        data-icon-kind={iconKind}
         className="shrink-0"
       >
         <rect x="3" y="4" width="18" height="16" rx="3.5" fill={tone.body} stroke={tone.stroke} strokeWidth="1.5" />
@@ -71,6 +88,92 @@ export function ExplorerFolderGlyph({
     );
   }
 
+  function renderCustomMotif(): React.JSX.Element | null {
+    switch (iconKind) {
+      case 'folder-life':
+        return (
+          <>
+            <circle cx="12" cy="14.5" r="2.1" stroke={tone.stroke} strokeWidth="1.35" />
+            <path
+              d="M12 10.9v1M12 17.1v1M8.4 14.5h1M14.6 14.5h1"
+              stroke={tone.stroke}
+              strokeWidth="1.3"
+              strokeLinecap="round"
+            />
+          </>
+        );
+      case 'folder-family':
+        return (
+          <path
+            d="M12 17.7s-3.3-1.95-3.3-4.05c0-1.05.82-1.85 1.82-1.85.65 0 1.18.34 1.48.86.3-.52.83-.86 1.48-.86 1 0 1.82.8 1.82 1.85 0 2.1-3.3 4.05-3.3 4.05Z"
+            fill={tone.stroke}
+            opacity="0.88"
+          />
+        );
+      case 'folder-travel':
+        return (
+          <path
+            d="M8.4 15.2 15.7 11.7l-2.2 6.1-1.45-2.15-3.65-.45Z"
+            stroke={tone.stroke}
+            strokeWidth="1.35"
+            strokeLinejoin="round"
+          />
+        );
+      case 'folder-work':
+        return (
+          <>
+            <rect x="8.6" y="12.6" width="6.8" height="4.8" rx="1" stroke={tone.stroke} strokeWidth="1.35" />
+            <path d="M10.5 12.6v-1.1h3v1.1" stroke={tone.stroke} strokeWidth="1.3" strokeLinecap="round" />
+          </>
+        );
+      case 'folder-project':
+        return (
+          <path
+            d="M10.3 12.5 8.5 14.6l1.8 2.1M13.7 12.5l1.8 2.1-1.8 2.1"
+            stroke={tone.stroke}
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        );
+      case 'folder-study':
+        return (
+          <path
+            d="M8.3 12.3h2.9c.5 0 .8.3.8.8v4.2c0-.4-.3-.7-.8-.7H8.3v-4.3Zm7.4 0h-2.9c-.5 0-.8.3-.8.8v4.2c0-.4.3-.7.8-.7h2.9v-4.3Z"
+            stroke={tone.stroke}
+            strokeWidth="1.25"
+            strokeLinejoin="round"
+          />
+        );
+      case 'folder-health':
+        return (
+          <path
+            d="M12 11.8v5.4M9.3 14.5h5.4"
+            stroke={tone.stroke}
+            strokeWidth="1.65"
+            strokeLinecap="round"
+          />
+        );
+      case 'folder-finance':
+        return (
+          <>
+            <circle cx="12" cy="14.6" r="2.8" stroke={tone.stroke} strokeWidth="1.35" />
+            <path d="M12 13v3.2" stroke={tone.stroke} strokeWidth="1.3" strokeLinecap="round" />
+          </>
+        );
+      case 'folder-media':
+        return (
+          <path
+            d="M10.3 12.1 15 14.6l-4.7 2.5v-5Z"
+            fill={tone.stroke}
+            opacity="0.86"
+          />
+        );
+      default:
+        return null;
+    }
+  }
+
   return (
     <svg
       width={size}
@@ -78,6 +181,7 @@ export function ExplorerFolderGlyph({
       viewBox="0 0 24 24"
       fill="none"
       aria-hidden="true"
+      data-icon-kind={iconKind}
       className="shrink-0"
     >
       <path
@@ -93,6 +197,7 @@ export function ExplorerFolderGlyph({
         strokeLinecap="round"
         opacity="0.78"
       />
+      {renderCustomMotif()}
     </svg>
   );
 }

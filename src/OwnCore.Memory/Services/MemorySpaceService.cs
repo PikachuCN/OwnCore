@@ -119,6 +119,8 @@ internal sealed class MemorySpaceService
                 "Sensitive spaces (e.g. family/health/finance) cannot default to all_enabled_members public audience.");
         }
 
+        var validatedIconKey = MemoryFolderIconCatalog.ValidateWriteIconKeyOrThrow(request.IconKey);
+
         var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();
         var spaceId = SpaceId.NewId();
         var record = new MemorySpaceRecord(
@@ -131,7 +133,8 @@ internal sealed class MemorySpaceService
             SensitivityLevel: sensitivity,
             IsArchived: false,
             CreatedAtUtc: nowUtc,
-            UpdatedAtUtc: nowUtc);
+            UpdatedAtUtc: nowUtc,
+            IconKey: validatedIconKey);
 
         await _repo.ExecuteAtomicAsync(async (tx, token) =>
         {
@@ -171,6 +174,9 @@ internal sealed class MemorySpaceService
         ArgumentNullException.ThrowIfNull(request);
 
         var spaceId = EnsureOwnerSpaceManageOnSpace(actor, rawSpaceId);
+        var validatedIconKey = request.HasIconKey
+            ? MemoryFolderIconCatalog.ValidateWriteIconKeyOrThrow(request.IconKey, spaceId: spaceId.Value)
+            : null;
         var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();
 
         var updated = await _repo.ExecuteAtomicAsync(async (tx, token) =>
@@ -227,6 +233,7 @@ internal sealed class MemorySpaceService
                 WritePolicy = nextWritePolicy,
                 SensitivityLevel = nextSensitivity,
                 IsArchived = request.IsArchived ?? existing.IsArchived,
+                IconKey = request.HasIconKey ? validatedIconKey : existing.IconKey,
                 UpdatedAtUtc = nowUtc
             };
 
@@ -427,7 +434,7 @@ internal sealed class MemorySpaceService
 
     internal static MemorySpaceViewDto ToView(MemorySpaceRecord s) => new(
         s.SpaceId, s.SpaceKind, s.SharedAudienceMode, s.OwnerPrincipalId, s.DisplayName,
-        s.WritePolicy, s.SensitivityLevel, s.IsArchived, s.CreatedAtUtc, s.UpdatedAtUtc);
+        s.WritePolicy, s.SensitivityLevel, s.IsArchived, s.CreatedAtUtc, s.UpdatedAtUtc, s.IconKey);
 
     internal static SpaceGrantViewDto ToGrantView(SpaceGrantRecord g) => new(
         g.GrantId, g.SpaceId, g.PrincipalId, g.AccessEffect, g.CanRead, g.CanPropose,

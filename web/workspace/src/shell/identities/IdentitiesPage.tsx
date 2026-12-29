@@ -10,6 +10,7 @@ import type {
 import { buildPrincipalDisplayMap, describeCapability } from '../displayLabels';
 import { useI18n } from '../i18n';
 import { TechnicalDetails, type TechnicalDetailItem } from '../TechnicalDetails';
+import { WorkspaceCheckbox } from '../ui/WorkspaceCheckbox';
 import {
   applyDraftChange,
   buildMinimalUpdatePayload,
@@ -211,16 +212,6 @@ export default function IdentitiesPage(): React.JSX.Element {
     }
     return data.identities.find((i) => i.principalId === selectedPrincipalId) ?? null;
   }, [data, selectedPrincipalId]);
-
-  function renderCapabilityChoiceContent(cap: string): React.JSX.Element {
-    const info = describeCapability(cap, locale);
-    return (
-      <span className="oc-cap-option-stack">
-        <span className="oc-cap-option-title">{info.title}</span>
-        <span className="oc-cap-option-sub">{info.secondaryLabel}</span>
-      </span>
-    );
-  }
 
   function formatReadableCapList(caps: readonly string[]): string {
     if (caps.length === 0) {
@@ -852,16 +843,19 @@ export default function IdentitiesPage(): React.JSX.Element {
               <div className="oc-field">
                 <span className="oc-field-label">{t('identities.allowedCapabilities')}</span>
                 <div className="oc-checkbox-group">
-                  {availableCaps.map((cap) => (
-                    <label key={cap} className="oc-checkbox-item">
-                      <input
-                        type="checkbox"
+                  {availableCaps.map((cap) => {
+                    const info = describeCapability(cap, locale);
+                    return (
+                      <WorkspaceCheckbox
+                        key={cap}
                         checked={newCapabilities.includes(cap)}
+                        label={info.title}
+                        labelClassName="font-semibold text-oc-ink-strong"
+                        description={info.secondaryLabel}
                         onChange={() => setNewCapabilities((prev) => toggleSelection(prev, cap))}
                       />
-                      {renderCapabilityChoiceContent(cap)}
-                    </label>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1127,22 +1121,28 @@ export default function IdentitiesPage(): React.JSX.Element {
                       <div className="oc-field">
                         <span className="oc-field-label">{t('identities.allowedCapabilities')}</span>
                         <div className="oc-checkbox-group">
-                          {availableCaps.map((cap) => (
-                            <label key={cap} className="oc-checkbox-item">
-                              <input
-                                type="checkbox"
-                                data-testid={`edit-cap-${cap}`}
+                          {availableCaps.map((cap) => {
+                            const info = describeCapability(cap, locale);
+                            return (
+                              <WorkspaceCheckbox
+                                key={cap}
+                                testId={`edit-cap-${cap}`}
                                 checked={editDraft.allowedCapabilities.includes(cap)}
                                 disabled={profileEditLocked}
+                                label={info.title}
+                                labelClassName="font-semibold text-oc-ink-strong"
+                                description={info.secondaryLabel}
                                 onChange={() =>
                                   updateEditDraft({
-                                    allowedCapabilities: toggleSelection(editDraft.allowedCapabilities, cap),
+                                    allowedCapabilities: toggleSelection(
+                                      editDraft.allowedCapabilities,
+                                      cap,
+                                    ),
                                   })
                                 }
                               />
-                              {renderCapabilityChoiceContent(cap)}
-                            </label>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
 
@@ -1280,16 +1280,19 @@ export default function IdentitiesPage(): React.JSX.Element {
                         <div className="oc-field">
                           <span className="oc-field-label">{t('identities.credCapCeiling')}</span>
                           <div className="oc-checkbox-group">
-                            {availableCaps.map((cap) => (
-                              <label key={cap} className="oc-checkbox-item">
-                                <input
-                                  type="checkbox"
+                            {availableCaps.map((cap) => {
+                              const info = describeCapability(cap, locale);
+                              return (
+                                <WorkspaceCheckbox
+                                  key={cap}
                                   checked={credCaps.includes(cap)}
+                                  label={info.title}
+                                  labelClassName="font-semibold text-oc-ink-strong"
+                                  description={info.secondaryLabel}
                                   onChange={() => setCredCaps((prev) => toggleSelection(prev, cap))}
                                 />
-                                {renderCapabilityChoiceContent(cap)}
-                              </label>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
 

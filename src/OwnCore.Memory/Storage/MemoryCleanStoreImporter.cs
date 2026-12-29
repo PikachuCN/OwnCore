@@ -51,15 +51,16 @@ internal static class MemoryCleanStoreImporter
         foreach (var s in doc.Spaces)
         {
             await session.ExecuteNonQueryAsync("""
-                INSERT INTO memory_spaces (space_id, space_kind, shared_audience_mode, owner_principal_id, display_name, write_policy, sensitivity_level, is_archived, created_at_utc, updated_at_utc)
-                VALUES (@id, @kind, @aud, @owner, @name, @wp, @sens, @arch, @cat, @uat);
+                INSERT INTO memory_spaces (space_id, space_kind, shared_audience_mode, owner_principal_id, display_name, write_policy, sensitivity_level, is_archived, created_at_utc, updated_at_utc, icon_key)
+                VALUES (@id, @kind, @aud, @owner, @name, @wp, @sens, @arch, @cat, @uat, @icon);
                 """,
                 new[]
                 {
                     new SqlParam("@id", s.SpaceId), new SqlParam("@kind", s.SpaceKind), new SqlParam("@aud", s.SharedAudienceMode),
                     new SqlParam("@owner", s.OwnerPrincipalId), new SqlParam("@name", s.DisplayName), new SqlParam("@wp", s.WritePolicy),
                     new SqlParam("@sens", s.SensitivityLevel), new SqlParam("@arch", s.IsArchived ? 1 : 0),
-                    new SqlParam("@cat", s.CreatedAtUtc), new SqlParam("@uat", s.UpdatedAtUtc)
+                    new SqlParam("@cat", s.CreatedAtUtc), new SqlParam("@uat", s.UpdatedAtUtc),
+                    new SqlParam("@icon", s.IconKey)
                 }, token).ConfigureAwait(false);
         }
 
@@ -98,8 +99,8 @@ internal static class MemoryCleanStoreImporter
             foreach (var f in orderedFolders)
             {
                 await session.ExecuteNonQueryAsync("""
-                    INSERT INTO memory_folders (folder_id, space_id, parent_folder_id, display_name, normalized_name, sort_order, revision, created_at_utc, updated_at_utc, created_by_principal_id)
-                    VALUES (@fid, @sid, @pid, @name, @norm, @ord, @rev, @cat, @uat, @cby);
+                    INSERT INTO memory_folders (folder_id, space_id, parent_folder_id, display_name, normalized_name, sort_order, revision, created_at_utc, updated_at_utc, created_by_principal_id, icon_key)
+                    VALUES (@fid, @sid, @pid, @name, @norm, @ord, @rev, @cat, @uat, @cby, @icon);
                     """,
                     new[]
                     {
@@ -112,7 +113,8 @@ internal static class MemoryCleanStoreImporter
                         new SqlParam("@rev", f.Revision),
                         new SqlParam("@cat", f.CreatedAtUtc),
                         new SqlParam("@uat", f.UpdatedAtUtc),
-                        new SqlParam("@cby", f.CreatedByPrincipalId)
+                        new SqlParam("@cby", f.CreatedByPrincipalId),
+                        new SqlParam("@icon", f.IconKey)
                     }, token).ConfigureAwait(false);
             }
         }

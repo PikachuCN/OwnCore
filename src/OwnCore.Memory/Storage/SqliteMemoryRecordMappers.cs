@@ -21,8 +21,17 @@ internal static class SqliteMemoryRecordMappers
     public const string SelectItemColumns =
         SelectItemColumnsV2 + ", closed_at_utc";
 
-    public const string SelectFolderColumns =
+    public const string SelectSpaceColumnsV3 =
+        "SELECT space_id, space_kind, shared_audience_mode, owner_principal_id, display_name, write_policy, sensitivity_level, is_archived, created_at_utc, updated_at_utc";
+
+    public const string SelectSpaceColumns =
+        SelectSpaceColumnsV3 + ", icon_key";
+
+    public const string SelectFolderColumnsV3 =
         "SELECT folder_id, space_id, parent_folder_id, display_name, normalized_name, sort_order, revision, created_at_utc, updated_at_utc, created_by_principal_id";
+
+    public const string SelectFolderColumns =
+        SelectFolderColumnsV3 + ", icon_key";
 
     public const string SelectFolderAuditLogColumns =
         "SELECT audit_id, correlation_id, occurred_at_utc, actor_principal_id, space_id, action_kind, target_id, from_folder_id, to_folder_id, target_revision";
@@ -125,7 +134,10 @@ internal static class SqliteMemoryRecordMappers
         SensitivityLevel: r.GetString(6),
         IsArchived: r.GetInt64(7) != 0,
         CreatedAtUtc: MemoryWireHelpers.ParseUtc(r.GetString(8)),
-        UpdatedAtUtc: MemoryWireHelpers.ParseUtc(r.GetString(9)));
+        UpdatedAtUtc: MemoryWireHelpers.ParseUtc(r.GetString(9)),
+        IconKey: r.FieldCount > 10 && !r.IsDBNull(10)
+            ? MemoryFolderIconCatalog.NormalizeReadIconKeyOrNull(r.GetString(10))
+            : null);
 
     public static SpaceGrantRecord MapGrant(IDataRecord r) => new(
         GrantId: r.GetString(0),
@@ -181,7 +193,10 @@ internal static class SqliteMemoryRecordMappers
         Revision: r.GetInt64(6),
         CreatedAtUtc: MemoryWireHelpers.ParseUtc(r.GetString(7)),
         UpdatedAtUtc: MemoryWireHelpers.ParseUtc(r.GetString(8)),
-        CreatedByPrincipalId: r.GetString(9));
+        CreatedByPrincipalId: r.GetString(9),
+        IconKey: r.FieldCount > 10 && !r.IsDBNull(10)
+            ? MemoryFolderIconCatalog.NormalizeReadIconKeyOrNull(r.GetString(10))
+            : null);
 
     public static MemoryFolderAuditLogRecord MapFolderAuditLog(IDataRecord r) => new(
         AuditId: r.GetString(0),

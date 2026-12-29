@@ -15,7 +15,8 @@ internal static class MemoryExportSchema
 {
     public const int LegacyV1ExportSchemaVersion = 1;
     public const int LegacyV2ExportSchemaVersion = 2;
-    public const int CurrentExportSchemaVersion = 3;
+    public const int LegacyV3ExportSchemaVersion = 3;
+    public const int CurrentExportSchemaVersion = 4;
 
     private static readonly FrozenSet<string> ExpectedV1MemoryItemColumns = new[]
     {
@@ -114,11 +115,18 @@ internal static class MemoryExportSchema
             ct).ConfigureAwait(false);
 
         var maxVersion = maxVersionRows.Count == 1 ? maxVersionRows[0] : 0;
-        if (maxVersion is not (1 or 2 or 3))
+        if (maxVersion is not (1 or 2 or 3 or 4))
         {
             throw new InvalidOperationException(
-                $"Unsupported or unknown OwnCore.Memory migration version '{maxVersion}' in '__owncore_migrations' (expected 1, 2, or 3).");
+                $"Unsupported or unknown OwnCore.Memory migration version '{maxVersion}' in '__owncore_migrations' (expected 1, 2, 3, or 4).");
         }
+
+        var spaceColumns = await reader.QueryAsync(
+            "PRAGMA table_info(memory_spaces);",
+            Array.Empty<SqlParam>(),
+            r => r.GetString(1),
+            ct).ConfigureAwait(false);
+        var spaceColSet = spaceColumns.ToHashSet(StringComparer.Ordinal);
 
         var itemColumns = await reader.QueryAsync(
             "PRAGMA table_info(memory_items);",
@@ -152,6 +160,7 @@ internal static class MemoryExportSchema
         {
             if (itemColumns.Count != ExpectedV1MemoryItemColumns.Count
                 || !itemColSet.SetEquals(ExpectedV1MemoryItemColumns)
+                || spaceColSet.Contains("icon_key")
                 || revColSet.Contains("display_title")
                 || propColSet.Contains("display_title")
                 || folderTableSet.Count > 0)
@@ -163,10 +172,21 @@ internal static class MemoryExportSchema
             return 1;
         }
 
+        var folderColumns = folderTableSet.Contains("memory_folders")
+            ? await reader.QueryAsync(
+                "PRAGMA table_info(memory_folders);",
+                Array.Empty<SqlParam>(),
+                r => r.GetString(1),
+                ct).ConfigureAwait(false)
+            : Array.Empty<string>();
+        var folderColSet = folderColumns.ToHashSet(StringComparer.Ordinal);
+
         if (maxVersion == 2)
         {
             if (itemColumns.Count != ExpectedV2MemoryItemColumns.Count
                 || !itemColSet.SetEquals(ExpectedV2MemoryItemColumns)
+                || spaceColSet.Contains("icon_key")
+                || folderColSet.Contains("icon_key")
                 || revColSet.Contains("display_title")
                 || propColSet.Contains("display_title")
                 || !folderTableSet.Contains("memory_folders")
@@ -179,18 +199,38 @@ internal static class MemoryExportSchema
             return 2;
         }
 
+        if (maxVersion == 3)
+        {
+            if (itemColumns.Count != ExpectedV3MemoryItemColumns.Count
+                || !itemColSet.SetEquals(ExpectedV3MemoryItemColumns)
+                || spaceColSet.Contains("icon_key")
+                || folderColSet.Contains("icon_key")
+                || !revColSet.Contains("display_title")
+                || !propColSet.Contains("display_title")
+                || !folderTableSet.Contains("memory_folders")
+                || !folderTableSet.Contains("memory_folder_audit_logs"))
+            {
+                throw new InvalidOperationException(
+                    "Contradictory OwnCore.Memory V3 schema: __owncore_migrations reports version 3, but columns/tables do not match V3 layout.");
+            }
+
+            return 3;
+        }
+
         if (itemColumns.Count != ExpectedV3MemoryItemColumns.Count
             || !itemColSet.SetEquals(ExpectedV3MemoryItemColumns)
+            || !spaceColSet.Contains("icon_key")
+            || !folderColSet.Contains("icon_key")
             || !revColSet.Contains("display_title")
             || !propColSet.Contains("display_title")
             || !folderTableSet.Contains("memory_folders")
             || !folderTableSet.Contains("memory_folder_audit_logs"))
         {
             throw new InvalidOperationException(
-                $"Contradictory OwnCore.Memory V3 schema: __owncore_migrations reports version 3, but columns/tables do not match V3 layout.");
+                "Contradictory OwnCore.Memory V4 schema: __owncore_migrations reports version 4, but columns/tables do not match V4 layout.");
         }
 
-        return 3;
+        return 4;
     }
 
     public static IReadOnlyList<ExportMemoryFolderDto> OrderFoldersTopologically(IReadOnlyList<ExportMemoryFolderDto> folders)
@@ -252,7 +292,7 @@ internal static class MemoryExportSchema
             throw new InvalidOperationException($"Expected module '{MemoryCapabilities.ModuleId}', got '{doc.Module}'.");
         }
 
-        if (doc.SchemaVersion is not (LegacyV1ExportSchemaVersion or LegacyV2ExportSchemaVersion or CurrentExportSchemaVersion))
+        if (doc.SchemaVersion is not (LegacyV1ExportSchemaVersion or LegacyV2ExportSchemaVersion or LegacyV3ExportSchemaVersion or CurrentExportSchemaVersion))
         {
             throw new InvalidOperationException($"Unsupported OwnCore.Memory export schemaVersion '{doc.SchemaVersion}'.");
         }
@@ -263,6 +303,19 @@ internal static class MemoryExportSchema
             if (!SpaceId.TryParse(s.SpaceId, out _) || !spaceIds.Add(s.SpaceId))
             {
                 throw new InvalidOperationException($"Invalid or duplicate spaceId '{s.SpaceId}' in memory export.");
+            }
+
+            if (s.IconKey is not null)
+            {
+                if (doc.SchemaVersion < CurrentExportSchemaVersion)
+                {
+                    throw new InvalidOperationException($"Contradictory V{doc.SchemaVersion} memory export: space '{s.SpaceId}' cannot specify iconKey.");
+                }
+
+                if (!MemoryFolderIconCatalog.IsValidCustomIconKey(s.IconKey))
+                {
+                    throw new InvalidOperationException($"Space '{s.SpaceId}' has invalid iconKey '{s.IconKey}' in memory export.");
+                }
             }
 
             _ = MemoryWireHelpers.ParseWire<MemorySpaceKind>(s.SpaceKind);
@@ -323,6 +376,19 @@ internal static class MemoryExportSchema
                 if (f.Revision < 1)
                 {
                     throw new InvalidOperationException($"Folder '{f.FolderId}' has invalid revision '{f.Revision}'.");
+                }
+
+                if (f.IconKey is not null)
+                {
+                    if (doc.SchemaVersion < CurrentExportSchemaVersion)
+                    {
+                        throw new InvalidOperationException($"Contradictory V{doc.SchemaVersion} memory export: folder '{f.FolderId}' cannot specify iconKey.");
+                    }
+
+                    if (!MemoryFolderIconCatalog.IsValidCustomIconKey(f.IconKey))
+                    {
+                        throw new InvalidOperationException($"Folder '{f.FolderId}' has invalid iconKey '{f.IconKey}' in memory export.");
+                    }
                 }
 
                 var expectedNormalized = NormalizeFolderDisplayName(f.DisplayName);
@@ -409,7 +475,7 @@ internal static class MemoryExportSchema
 
             if (m.ClosedAtUtc is not null)
             {
-                if (doc.SchemaVersion < CurrentExportSchemaVersion)
+                if (doc.SchemaVersion < LegacyV3ExportSchemaVersion)
                 {
                     throw new InvalidOperationException($"Contradictory V{doc.SchemaVersion} memory export: item '{m.MemoryId}' cannot specify closedAtUtc.");
                 }
@@ -447,7 +513,7 @@ internal static class MemoryExportSchema
 
             if (r.DisplayTitle is not null)
             {
-                if (doc.SchemaVersion < CurrentExportSchemaVersion)
+                if (doc.SchemaVersion < LegacyV3ExportSchemaVersion)
                 {
                     throw new InvalidOperationException($"Contradictory V{doc.SchemaVersion} memory export: revision '{r.MemoryId}@{r.Revision}' cannot specify displayTitle.");
                 }
@@ -466,7 +532,7 @@ internal static class MemoryExportSchema
         {
             if (pr.DisplayTitle is not null)
             {
-                if (doc.SchemaVersion < CurrentExportSchemaVersion)
+                if (doc.SchemaVersion < LegacyV3ExportSchemaVersion)
                 {
                     throw new InvalidOperationException($"Contradictory V{doc.SchemaVersion} memory export: proposal '{pr.ProposalId}' cannot specify displayTitle.");
                 }
@@ -527,10 +593,32 @@ internal sealed record CanonicalMemoryExportDocument(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ExportMemoryFolderDto>? Folders = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ExportMemoryFolderAuditLogDto>? FolderAuditLogs = null);
 
-internal sealed record ExportSpaceDto(string SpaceId, string SpaceKind, string SharedAudienceMode, string? OwnerPrincipalId, string DisplayName, string WritePolicy, string SensitivityLevel, bool IsArchived, string CreatedAtUtc, string UpdatedAtUtc);
+internal sealed record ExportSpaceDto(
+    string SpaceId,
+    string SpaceKind,
+    string SharedAudienceMode,
+    string? OwnerPrincipalId,
+    string DisplayName,
+    string WritePolicy,
+    string SensitivityLevel,
+    bool IsArchived,
+    string CreatedAtUtc,
+    string UpdatedAtUtc,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null);
 internal sealed record ExportSpaceGrantDto(string GrantId, string SpaceId, string PrincipalId, string AccessEffect, bool CanRead, bool CanPropose, bool CanReadHistory, bool CanReadSource, bool CanExport, string GrantedByPrincipalId, string GrantedAtUtc, string? RevokedAtUtc);
 internal sealed record ExportFactKeyPolicyDto(string SpaceId, string SubjectKind, string SubjectKey, string FactKey, string AuthoritativeCardinality, bool LockedByOwner, string UpdatedAtUtc);
-internal sealed record ExportMemoryFolderDto(string FolderId, string SpaceId, string? ParentFolderId, string DisplayName, string NormalizedName, int SortOrder, long Revision, string CreatedAtUtc, string UpdatedAtUtc, string CreatedByPrincipalId);
+internal sealed record ExportMemoryFolderDto(
+    string FolderId,
+    string SpaceId,
+    string? ParentFolderId,
+    string DisplayName,
+    string NormalizedName,
+    int SortOrder,
+    long Revision,
+    string CreatedAtUtc,
+    string UpdatedAtUtc,
+    string CreatedByPrincipalId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null);
 internal sealed record ExportMemoryFolderAuditLogDto(string AuditId, string CorrelationId, string OccurredAtUtc, string ActorPrincipalId, string SpaceId, string ActionKind, string TargetId, string? FromFolderId, string? ToFolderId, long? TargetRevision);
 internal sealed record ExportMemoryItemDto(
     string MemoryId,

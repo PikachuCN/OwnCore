@@ -7,10 +7,14 @@ import type {
 } from '../../../shell/contracts';
 import { useI18n } from '../../../shell/i18n';
 import { TechnicalDetails } from '../../../shell/TechnicalDetails';
+import { ExplorerFolderIconPicker } from '../../../shell/ui/ExplorerFolderIconPicker';
+import type { ExplorerNodeIconKind } from '../../../shell/ui/resourceExplorerModel';
+import { WorkspaceCheckbox } from '../../../shell/ui/WorkspaceCheckbox';
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
 import {
   buildSpaceBasicUpdatePlan,
   createSpaceBasicEditDraft,
+  deriveSpacePurposeMode,
   rebaseSpaceBasicEditDraft,
   type SpaceBasicEditDraft,
 } from '../spaceListModel';
@@ -84,13 +88,27 @@ export function SpaceBasicEditModal({
   const effectiveWritePolicy = plan.effectiveWritePolicy;
   const effectiveSensitivity = plan.effectiveSensitivity;
 
+  const spacePurpose = deriveSpacePurposeMode({
+    spaceKind: space.spaceKind,
+    sharedAudienceMode: effectiveAudience,
+  });
+  const defaultPurposeIconKind: ExplorerNodeIconKind =
+    spacePurpose === 'for_myself'
+      ? 'folder-private'
+      : spacePurpose === 'for_one_assistant'
+        ? 'folder-assistant'
+        : spacePurpose === 'for_all_enabled_assistants'
+          ? 'folder-public'
+          : 'folder-shared';
+
   const hasConcurrentServerChange =
     space.spaceId === baselineSpace.spaceId &&
     (space.updatedAtUtc !== baselineSpace.updatedAtUtc ||
       space.displayName !== baselineSpace.displayName ||
       space.sharedAudienceMode !== baselineSpace.sharedAudienceMode ||
       space.writePolicy !== baselineSpace.writePolicy ||
-      space.sensitivityLevel !== baselineSpace.sensitivityLevel);
+      space.sensitivityLevel !== baselineSpace.sensitivityLevel ||
+      (space.iconKey ?? null) !== (baselineSpace.iconKey ?? null));
 
   const showConflictPanel = Boolean(conflictCode) || (Boolean(errorMessage) && hasConcurrentServerChange);
 
@@ -107,7 +125,7 @@ export function SpaceBasicEditModal({
     <WorkspaceModal
       open={open}
       testId="space-basic-edit-modal"
-      maxWidthClassName="max-w-lg"
+      size="form"
       breadcrumb={`${t('memory.title')} · ${t('memory.tabSpaces')}`}
       title={isZh ? '编辑空间基本信息' : 'Edit Space Settings'}
       subtitle={spaceDisambiguatedLabel}
@@ -176,6 +194,17 @@ export function SpaceBasicEditModal({
             }
           />
         </label>
+
+        <ExplorerFolderIconPicker
+          value={draft.iconKey}
+          defaultPreviewIconKind={defaultPurposeIconKind}
+          disabled={isSaving}
+          locale={locale}
+          testIdPrefix="space-basic-icon-picker"
+          onChange={(nextIcon) =>
+            setDraft((prev) => (prev ? { ...prev, iconKey: nextIcon } : prev))
+          }
+        />
 
         {plan.canEditSharedAudienceMode && (
           <label className="oc-field">
@@ -293,24 +322,24 @@ export function SpaceBasicEditModal({
                 </li>
               ))}
             </ul>
-            <label className="oc-checkbox-item mt-1.5">
-              <input
-                type="checkbox"
-                data-testid="space-basic-edit-linked-confirm-checkbox"
-                disabled={isSaving}
-                checked={draft.confirmLinkedAdjustments}
-                onChange={(e) =>
-                  setDraft((prev) =>
-                    prev ? { ...prev, confirmLinkedAdjustments: e.target.checked } : prev,
-                  )
-                }
-              />
-              <span className="font-medium">
-                {isZh
+            <WorkspaceCheckbox
+              variant="warning"
+              className="mt-1.5"
+              testId="space-basic-edit-linked-confirm-checkbox"
+              disabled={isSaving}
+              checked={draft.confirmLinkedAdjustments}
+              labelClassName="font-medium"
+              label={
+                isZh
                   ? '我已知晓并确认同步应用上述联动策略变更'
-                  : 'I understand and confirm applying the linked policy adjustments above'}
-              </span>
-            </label>
+                  : 'I understand and confirm applying the linked policy adjustments above'
+              }
+              onChange={(checked) =>
+                setDraft((prev) =>
+                  prev ? { ...prev, confirmLinkedAdjustments: checked } : prev,
+                )
+              }
+            />
           </div>
         )}
 

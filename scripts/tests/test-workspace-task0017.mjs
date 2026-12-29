@@ -1074,27 +1074,36 @@ if (!browserBin) {
         '文件夹重命名后稳定 fld_ ID 必须保持不变',
       );
 
-      // 5) 行内快改未保存脏草稿保护：覆盖「移动目录」按钮与左树切目录！
-      await browser.clickTestId(`memory-quick-edit-${createdMemId}`);
+      // 5) TASK-0019 WS-13 #1 统一编辑弹窗未保存脏草稿保护：零快改入口；编辑草稿未保存时遮罩阻隔底层「移动目录」与切目录并弹出放弃确认！
+      assert.equal(
+        await browser.evaluate(`document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length`),
+        0,
+        '子目录记忆列表严禁渲染快改按钮',
+      );
+      await browser.clickTestId(`memory-modal-edit-${createdMemId}`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${createdMemId}"]'))`,
-        'inline quick edit started',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`,
+        'unified edit modal started',
       );
       await browser.setInputValue(
-        `memory-list-inline-input-${createdMemId}`,
-        '未保存快改草稿验证目录移动与切目录防丢拦截',
+        'item-edit-statement',
+        '未保存编辑草稿验证目录移动与切目录防丢拦截',
       );
-      await browser.clickTestId('folder-header-move-btn');
+      await browser.evaluate(`(() => document.querySelector('[data-testid="memory-edit-modal-backdrop"]')?.click())()`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]')) && !document.querySelector('[data-testid="move-memory-folder-modal"]')`,
-        'clicking Move Folder while inline draft is dirty triggered discard guard without opening folder move modal',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]')) && !document.querySelector('[data-testid="move-memory-folder-modal"]')`,
+        'clicking outside edit modal while draft is dirty triggered discard guard without opening folder move modal',
       );
-      await browser.clickTestId('memory-list-inline-keep-btn');
-      await browser.clickTestId(`memory-list-inline-cancel-${createdMemId}`);
-      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
+      await browser.clickTestId('memory-edit-modal-keep-editing-btn');
+      await browser.clickTestId('memory-edit-cancel-btn');
       await browser.waitFor(
-        `() => !document.querySelector('[data-testid="memory-list-inline-input-${createdMemId}"]')`,
-        'cancelled inline quick edit cleanly',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`,
+        'cancel triggered discard guard',
+      );
+      await browser.clickTestId('memory-edit-modal-confirm-discard-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-edit-modal"]')`,
+        'cancelled unified edit modal cleanly',
       );
 
       // 6) 同空间移动记忆：将记忆从「高铁候补预案」移动到「交通偏好」（10 -> 11），核验正文与版本号 v1 不变、双方祖先链计数即时刷新！
@@ -1115,39 +1124,48 @@ if (!browserBin) {
         'both old and new folder ancestor chains refreshed counts (0 / 0 / 11 / 23)',
       );
 
-      // 附加核验多条目目录内的跨行「移动记忆」脏草稿保护：进入「交通偏好」（11 条），快改第 1 条未保存时点第 2 条的「移动」按钮必触发草稿保护！
+      // 附加核验多条目目录内的跨记录编辑切换脏草稿保护（TASK-0019 迁移）：进入「交通偏好」（11 条），编辑第 1 条未保存时触发第 2 条编辑必弹出跨记录放弃确认！
       await browser.clickTestId(`memory-tree-node-${flightsFolder.folderId}`);
       await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === ${JSON.stringify(flightsFolder.folderId)} && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false'`,
         'entered 交通偏好 with 11 items',
       );
+      assert.equal(
+        await browser.evaluate(`document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length`),
+        0,
+        '交通偏好目录不得存在快改按钮',
+      );
       const [firstFlightRowId, secondFlightRowId] = await browser.evaluate(`(() => {
-        const ids = Array.from(document.querySelectorAll('[data-testid^="memory-quick-edit-"]:not([disabled])')).map(
-          (b) => b.getAttribute('data-testid').replace('memory-quick-edit-', '')
+        const ids = Array.from(document.querySelectorAll('[data-testid^="memory-modal-edit-"]:not([disabled])')).map(
+          (b) => b.getAttribute('data-testid').replace('memory-modal-edit-', '')
         );
         return [ids[0] || '', ids[1] || ''];
       })()`);
       assert.ok(firstFlightRowId && secondFlightRowId);
-      await browser.clickTestId(`memory-quick-edit-${firstFlightRowId}`);
+      await browser.clickTestId(`memory-modal-edit-${firstFlightRowId}`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${firstFlightRowId}"]'))`,
-        'inline quick edit started on first row in 交通偏好',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`,
+        'unified edit modal started on first row in 交通偏好',
       );
       await browser.setInputValue(
-        `memory-list-inline-input-${firstFlightRowId}`,
-        '未保存草稿验证点击其他行移动记忆防丢拦截',
+        'item-edit-statement',
+        '未保存草稿验证跨记录切换防丢拦截',
       );
-      await browser.clickTestId(`memory-move-btn-${secondFlightRowId}`);
+      await browser.clickTestId(`memory-modal-edit-${secondFlightRowId}`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]')) && !document.querySelector('[data-testid="move-memory-item-modal"]')`,
-        'clicking another row Move Memory while inline draft is dirty triggered discard guard',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-switch-discard-bar"]')) && !document.querySelector('[data-testid="move-memory-item-modal"]')`,
+        'triggering another row edit while modal draft is dirty triggered switch discard guard',
       );
-      await browser.clickTestId('memory-list-inline-keep-btn');
-      await browser.clickTestId(`memory-list-inline-cancel-${firstFlightRowId}`);
-      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
+      await browser.clickTestId('memory-edit-switch-keep-btn');
+      await browser.clickTestId('memory-edit-cancel-btn');
       await browser.waitFor(
-        `() => !document.querySelector('[data-testid="memory-list-inline-input-${firstFlightRowId}"]')`,
-        'cancelled inline quick edit in 交通偏好',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`,
+        'cancel triggered modal discard bar in 交通偏好',
+      );
+      await browser.clickTestId('memory-edit-modal-confirm-discard-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-edit-modal"]')`,
+        'cancelled unified edit modal in 交通偏好',
       );
       await browser.clickTestId(`memory-tree-node-${standbyFolderId}`);
       await browser.waitFor(

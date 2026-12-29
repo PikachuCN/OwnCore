@@ -1120,56 +1120,59 @@ if (!browserBin) {
 
       await browser.setViewport(1920, 1080, false);
 
-      // 5) 点击「快改」绝不误触详情浮窗；有未存输入时点击数字页码 12，取消保留第 4 页与原稿，确认放弃才加载第 12 页末页！
-      const quickTargetId = await browser.evaluate(`(() => {
-        const btn = document.querySelector('[data-testid^="memory-quick-edit-"]:not([disabled])');
-        return btn ? btn.getAttribute('data-testid').replace('memory-quick-edit-', '') : null;
+      // 5) TASK-0019 WS-13 #1 统一编辑迁移：零快改按钮；点击行「编辑」绝不误触详情浮窗；有未存草稿时触发遮罩离开拦截保留第 4 页与原稿，确认放弃后点击数字页码 12 加载末页！
+      assert.equal(
+        await browser.evaluate(`document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length`),
+        0,
+        '第 4 页不得存在任何快改按钮',
+      );
+      const editTargetId = await browser.evaluate(`(() => {
+        const btn = document.querySelector('[data-testid^="memory-modal-edit-"]:not([disabled])');
+        return btn ? btn.getAttribute('data-testid').replace('memory-modal-edit-', '') : null;
       })()`);
-      assert.ok(quickTargetId, '第 4 页应存在可快改记录');
-      await browser.clickTestId(`memory-quick-edit-${quickTargetId}`);
+      assert.ok(editTargetId, '第 4 页应存在可编辑记录');
+      await browser.clickTestId(`memory-modal-edit-${editTargetId}`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${quickTargetId}"]'))`,
-        'inline quick edit opened on page 4',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`,
+        'unified edit modal opened on page 4',
       );
       assert.equal(
         await browser.evaluate(`(() => Boolean(document.querySelector('[data-testid="memory-detail-modal"]')))()`),
         false,
-        '点击快改严禁同时误触打开详情浮窗',
+        '点击行编辑严禁同时误触打开详情浮窗',
       );
 
-      const unsavedPage4Draft = '第 4 页未保存的快改草稿（点第 12 页保护核验）';
-      await browser.setInputValue(`memory-list-inline-input-${quickTargetId}`, unsavedPage4Draft);
+      const unsavedPage4Draft = '第 4 页未保存的编辑弹窗草稿（离开与翻第 12 页保护核验）';
+      await browser.setInputValue('item-edit-statement', unsavedPage4Draft);
 
-      // 点击数字页码 12 -> 弹出未保存放弃提示，且当前高亮页必须仍为第 4 页（绝不能只改高亮或提前翻页）！
-      await browser.clickTestId('memory-list-page-btn-12');
+      // 点击弹窗外部遮罩尝试离开 -> 弹出未保存放弃提示，且底层当前高亮页必须仍为第 4 页！
+      await browser.evaluate(`(() => document.querySelector('[data-testid="memory-edit-modal-backdrop"]')?.click())()`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
-        'clicking page 12 with dirty inline draft triggered discard guard',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`,
+        'clicking backdrop with dirty modal draft triggered discard guard',
       );
-      const duringGuardSnap = await browser.evaluate(`((id) => ({
+      const duringGuardSnap = await browser.evaluate(`(() => ({
         p4Current: document.querySelector('[data-testid="memory-list-page-btn-4"]')?.getAttribute('aria-current'),
         p12Current: document.querySelector('[data-testid="memory-list-page-btn-12"]')?.getAttribute('aria-current'),
-        draftVal: document.querySelector('[data-testid="memory-list-inline-input-' + id + '"]')?.value || '',
-      }))(${JSON.stringify(quickTargetId)})`);
+        draftVal: document.querySelector('[data-testid="item-edit-statement"]')?.value || '',
+      }))()`);
       assert.equal(duringGuardSnap.p4Current, 'page', '未确认放弃前当前页高亮必须留在第 4 页');
       assert.equal(duringGuardSnap.p12Current, null, '未确认放弃前第 12 页不得提前高亮');
       assert.equal(duringGuardSnap.draftVal, unsavedPage4Draft);
 
-      // 点「继续修改」：留守第 4 页，原稿完好
-      await browser.clickTestId('memory-list-inline-keep-btn');
+      // 点「继续编辑」：留守第 4 页，原稿完好
+      await browser.clickTestId('memory-edit-modal-keep-editing-btn');
       await browser.waitFor(
-        `() => !document.querySelector('[data-testid="memory-list-inline-discard-bar"]')`,
+        `() => !document.querySelector('[data-testid="memory-edit-modal-discard-bar"]')`,
         'keep editing closed discard bar',
       );
       assert.equal(
-        await browser.evaluate(
-          `((id) => document.querySelector('[data-testid="memory-list-inline-input-' + id + '"]')?.value)(${JSON.stringify(quickTargetId)})`,
-        ),
+        await browser.evaluate(`document.querySelector('[data-testid="item-edit-statement"]')?.value`),
         unsavedPage4Draft,
-        '取消翻页（继续修改）后原稿必须分毫未损',
+        '继续编辑后原稿必须分毫未损',
       );
 
-      // 再次点击数字页码 12 并点「放弃修改」 -> 正式加载第 12 页末页数据！
+      // 显式取消并确认「放弃修改并关闭」，随后点击数字页码 12 -> 正式加载第 12 页末页数据！
       const expectedPage12Api = await ownerApi.request('POST', '/api/memory/recall', {
         includeSourceRefs: true,
         limit: 10,
@@ -1177,15 +1180,20 @@ if (!browserBin) {
       });
       const expectedPage12Ids = expectedPage12Api.json.items.map((x) => x.memoryId);
 
+      await browser.clickTestId('memory-edit-cancel-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`,
+        'discard bar reopened on cancel',
+      );
+      await browser.clickTestId('memory-edit-modal-confirm-discard-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-edit-modal"]')`,
+        'edit modal closed after confirming discard',
+      );
       await browser.clickTestId('memory-list-page-btn-12');
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
-        'discard bar reopened for page 12',
-      );
-      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
-      await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-page-btn-12"]')?.getAttribute('aria-current') === 'page'`,
-        'confirmed discard and loaded page 12',
+        'loaded page 12 after discard',
       );
       const actualPage12Ids = await browser.evaluate(`(() => {
         return Array.from(document.querySelectorAll('[data-testid^="memory-row-"]')).map((r) => r.getAttribute('data-row-key'));

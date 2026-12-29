@@ -24,7 +24,6 @@ interface MemoryDetailModalProps {
   readonly canReview: boolean;
   readonly canManageSpaces: boolean;
   readonly canMoveItem?: boolean;
-  readonly inlineSaving: boolean;
   readonly busyAction: string | null;
   readonly agentIdentities: readonly HostIdentityItemDto[];
   readonly revocationEpoch: number;
@@ -89,7 +88,6 @@ export function MemoryDetailModal({
   canReview,
   canManageSpaces,
   canMoveItem = false,
-  inlineSaving,
   busyAction,
   agentIdentities,
   revocationEpoch,
@@ -215,7 +213,7 @@ export function MemoryDetailModal({
     <WorkspaceModal
       open={open}
       testId="memory-detail-modal"
-      maxWidthClassName="max-w-3xl"
+      size="inspector"
       mobileFullscreen
       autoFocusPrimaryField={false}
       breadcrumb={`${t('memory.title')} / ${effectivePathLabel}`}
@@ -246,7 +244,7 @@ export function MemoryDetailModal({
               type="button"
               className="oc-btn"
               data-testid="detail-move-memory-btn"
-              disabled={inlineSaving || busyAction !== null}
+              disabled={busyAction !== null}
               onClick={() => onRequestMoveItem(item)}
             >
               {isZh ? '移动到其他目录' : 'Move to Folder'}
@@ -326,7 +324,7 @@ export function MemoryDetailModal({
               type="button"
               className="oc-btn oc-btn-primary"
               data-testid="toggle-edit-revision-btn"
-              disabled={inlineSaving || busyAction !== null}
+              disabled={busyAction !== null}
               onClick={() =>
                 onTransitionToEdit(
                   { ...item, displayTitle: effectiveDisplayTitle },

@@ -64,8 +64,8 @@ internal sealed partial class SqliteMemoryWriteContext
         return session.ExecuteNonQueryAsync("""
             INSERT INTO memory_folders (
                 folder_id, space_id, parent_folder_id, display_name, normalized_name,
-                sort_order, revision, created_at_utc, updated_at_utc, created_by_principal_id
-            ) VALUES (@fid, @sid, @pid, @name, @norm, @ord, @rev, @cat, @uat, @cby);
+                sort_order, revision, created_at_utc, updated_at_utc, created_by_principal_id, icon_key
+            ) VALUES (@fid, @sid, @pid, @name, @norm, @ord, @rev, @cat, @uat, @cby, @icon);
             """,
             new[]
             {
@@ -78,7 +78,8 @@ internal sealed partial class SqliteMemoryWriteContext
                 new SqlParam("@rev", folder.Revision),
                 new SqlParam("@cat", MemoryWireHelpers.FormatUtc(folder.CreatedAtUtc)),
                 new SqlParam("@uat", MemoryWireHelpers.FormatUtc(folder.UpdatedAtUtc)),
-                new SqlParam("@cby", folder.CreatedByPrincipalId)
+                new SqlParam("@cby", folder.CreatedByPrincipalId),
+                new SqlParam("@icon", folder.IconKey)
             },
             ct);
     }
@@ -92,6 +93,7 @@ internal sealed partial class SqliteMemoryWriteContext
                 display_name = @name,
                 normalized_name = @norm,
                 sort_order = @ord,
+                icon_key = @icon,
                 revision = @rev,
                 updated_at_utc = @uat
             WHERE folder_id = @fid AND space_id = @sid;
@@ -104,6 +106,7 @@ internal sealed partial class SqliteMemoryWriteContext
                 new SqlParam("@name", folder.DisplayName),
                 new SqlParam("@norm", folder.NormalizedName),
                 new SqlParam("@ord", folder.SortOrder),
+                new SqlParam("@icon", folder.IconKey),
                 new SqlParam("@rev", folder.Revision),
                 new SqlParam("@uat", MemoryWireHelpers.FormatUtc(folder.UpdatedAtUtc))
             },

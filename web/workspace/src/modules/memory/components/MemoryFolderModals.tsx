@@ -5,6 +5,11 @@ import type {
   MemoryRecallItemDto,
 } from '../../../shell/contracts';
 import { useI18n } from '../../../shell/i18n';
+import { ExplorerFolderIconPicker } from '../../../shell/ui/ExplorerFolderIconPicker';
+import {
+  isExplorerCustomFolderIconKey,
+  type ExplorerCustomFolderIconKey,
+} from '../../../shell/ui/resourceExplorerModel';
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
 import { memoryApi } from '../memoryApi';
 import {
@@ -66,6 +71,7 @@ export function CreateMemoryFolderModal({
   const errorId = useId();
 
   const [displayName, setDisplayName] = useState('');
+  const [iconKey, setIconKey] = useState<ExplorerCustomFolderIconKey | null>(null);
   const [hasInteracted, setHasInteracted] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -74,6 +80,7 @@ export function CreateMemoryFolderModal({
   useEffect(() => {
     if (open) {
       setDisplayName('');
+      setIconKey(null);
       setHasInteracted(false);
       setFieldError(null);
       setServerError(null);
@@ -85,7 +92,7 @@ export function CreateMemoryFolderModal({
     return null;
   }
 
-  const isDirty = displayName.trim().length > 0;
+  const isDirty = displayName.trim().length > 0 || iconKey !== null;
 
   async function submitCreate(): Promise<void> {
     if (saving) {
@@ -106,6 +113,7 @@ export function CreateMemoryFolderModal({
       const created = await memoryApi.createFolder(spaceId, {
         displayName: displayName.trim(),
         parentFolderId,
+        ...(iconKey ? { iconKey } : {}),
       });
       await onCreated(created);
     } catch (err) {
@@ -119,7 +127,7 @@ export function CreateMemoryFolderModal({
     <WorkspaceModal
       open={open}
       testId="create-memory-folder-modal"
-      maxWidthClassName="max-w-lg"
+      size="form"
       breadcrumb={parentPathLabel}
       title={isZh ? '新建文件夹' : 'New Folder'}
       subtitle={
@@ -196,6 +204,20 @@ export function CreateMemoryFolderModal({
           )}
         </div>
 
+        <ExplorerFolderIconPicker
+          value={iconKey}
+          defaultPreviewIconKind="folder"
+          disabled={saving}
+          locale={locale}
+          testIdPrefix="create-folder-icon-picker"
+          onChange={(nextIcon) => {
+            setIconKey(nextIcon);
+            if (serverError) {
+              setServerError(null);
+            }
+          }}
+        />
+
         <div
           data-testid="create-folder-inheritance-notice"
           className="rounded-oc-md border border-oc-accent-border/70 bg-oc-surface-sage/55 px-3.5 py-2.5 text-xs leading-relaxed text-oc-ink-secondary"
@@ -236,6 +258,7 @@ export function RenameMemoryFolderModal({
   const errorId = useId();
 
   const [displayName, setDisplayName] = useState('');
+  const [iconKey, setIconKey] = useState<ExplorerCustomFolderIconKey | null>(null);
   const [hasInteracted, setHasInteracted] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -245,20 +268,28 @@ export function RenameMemoryFolderModal({
   useEffect(() => {
     if (open && folder) {
       setDisplayName(folder.displayName);
+      setIconKey(isExplorerCustomFolderIconKey(folder.iconKey) ? folder.iconKey : null);
       setHasInteracted(false);
       setFieldError(null);
       setServerError(null);
       setIsRevisionConflict(false);
       setSaving(false);
     }
-  }, [open, folder?.folderId, folder?.revision, folder?.displayName]);
+  }, [open, folder?.folderId, folder?.revision, folder?.displayName, folder?.iconKey]);
 
   if (!open || !folder) {
     return null;
   }
 
   const activeFolder = folder;
-  const isDirty = displayName.trim() !== activeFolder.displayName;
+  const baselineIconKey: ExplorerCustomFolderIconKey | null = isExplorerCustomFolderIconKey(
+    activeFolder.iconKey,
+  )
+    ? activeFolder.iconKey
+    : null;
+  const nameChanged = displayName.trim() !== activeFolder.displayName;
+  const iconChanged = iconKey !== baselineIconKey;
+  const isDirty = nameChanged || iconChanged;
 
   async function submitRename(): Promise<void> {
     if (saving) {
@@ -272,6 +303,11 @@ export function RenameMemoryFolderModal({
       return;
     }
 
+    if (!nameChanged && !iconChanged) {
+      onClose();
+      return;
+    }
+
     setFieldError(null);
     setServerError(null);
     setIsRevisionConflict(false);
@@ -279,7 +315,8 @@ export function RenameMemoryFolderModal({
     try {
       const updated = await memoryApi.updateFolder(activeFolder.spaceId, activeFolder.folderId, {
         expectedRevision: activeFolder.revision,
-        displayName: displayName.trim(),
+        ...(nameChanged ? { displayName: displayName.trim() } : {}),
+        ...(iconChanged ? { iconKey } : {}),
       });
       await onRenamed(updated);
     } catch (err) {
@@ -296,13 +333,13 @@ export function RenameMemoryFolderModal({
     <WorkspaceModal
       open={open}
       testId="rename-memory-folder-modal"
-      maxWidthClassName="max-w-lg"
+      size="form"
       breadcrumb={folderPathLabel}
-      title={isZh ? '重命名文件夹' : 'Rename Folder'}
+      title={isZh ? '重命名与文件夹图标' : 'Rename & Folder Icon'}
       subtitle={
         isZh
-          ? '文件夹稳定标识保持不变，历史返回栈与下级路径自动跟随更新'
-          : 'Folder ID stays stable; breadcrumbs and history update automatically'
+          ? '文件夹稳定标识保持不变，历史返回栈、图标与下级路径自动跟随更新'
+          : 'Folder ID stays stable; breadcrumbs, icon, and history update automatically'
       }
       isDirty={isDirty}
       isSaving={saving}
@@ -319,7 +356,7 @@ export function RenameMemoryFolderModal({
             disabled={saving}
             onClick={() => void submitRename()}
           >
-            {saving ? (isZh ? '保存中…' : 'Saving…') : isZh ? '保存名称' : 'Save Name'}
+            {saving ? (isZh ? '保存中…' : 'Saving…') : isZh ? '保存文件夹设置' : 'Save Folder'}
           </button>
         </>
       )}
@@ -369,6 +406,20 @@ export function RenameMemoryFolderModal({
             </span>
           )}
         </div>
+
+        <ExplorerFolderIconPicker
+          value={iconKey}
+          defaultPreviewIconKind="folder"
+          disabled={saving}
+          locale={locale}
+          testIdPrefix="edit-folder-icon-picker"
+          onChange={(nextIcon) => {
+            setIconKey(nextIcon);
+            if (serverError) {
+              setServerError(null);
+            }
+          }}
+        />
 
         {serverError && (
           <div
@@ -474,7 +525,7 @@ export function MoveMemoryFolderModal({
     <WorkspaceModal
       open={open}
       testId="move-memory-folder-modal"
-      maxWidthClassName="max-w-lg"
+      size="compact"
       breadcrumb={folderPathLabel}
       title={isZh ? '移动目录（同空间内）' : 'Move Folder (Same Space)'}
       subtitle={
@@ -639,7 +690,7 @@ export function DeleteEmptyFolderModal({
     <WorkspaceModal
       open={open}
       testId="delete-empty-folder-modal"
-      maxWidthClassName="max-w-md"
+      size="confirm"
       autoFocusPrimaryField={false}
       breadcrumb={folderPathLabel}
       title={isZh ? '确认删除空文件夹' : 'Delete Empty Folder'}
@@ -786,7 +837,7 @@ export function MoveMemoryItemModal({
     <WorkspaceModal
       open={open}
       testId="move-memory-item-modal"
-      maxWidthClassName="max-w-lg"
+      size="compact"
       breadcrumb={currentPathLabel}
       title={isZh ? '移动记忆到其他目录' : 'Move Memory to Folder'}
       subtitle={

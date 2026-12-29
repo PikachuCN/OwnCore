@@ -10,6 +10,38 @@ export interface WorkspaceModalLabels {
   readonly savingWaitHint: string;
 }
 
+export type WorkspaceModalSize =
+  | 'confirm'
+  | 'compact'
+  | 'form'
+  | 'inspector'
+  | 'wide-form'
+  | 'board';
+
+export function resolveWorkspaceModalMaxWidthClass(
+  size: WorkspaceModalSize = 'form',
+  maxWidthClassName?: string,
+): string {
+  if (maxWidthClassName && maxWidthClassName.trim().length > 0) {
+    return maxWidthClassName.trim();
+  }
+  switch (size) {
+    case 'confirm':
+      return 'max-w-md';
+    case 'compact':
+      return 'max-w-lg';
+    case 'inspector':
+      return 'max-w-3xl';
+    case 'wide-form':
+      return 'max-w-5xl';
+    case 'board':
+      return 'max-w-6xl';
+    case 'form':
+    default:
+      return 'max-w-xl';
+  }
+}
+
 export interface WorkspaceModalProps {
   readonly open: boolean;
   readonly breadcrumb?: string;
@@ -21,6 +53,7 @@ export interface WorkspaceModalProps {
   readonly shouldRestoreFocusOnClose?: () => boolean;
   readonly fallbackFocusSelector?: string;
   readonly testId?: string;
+  readonly size?: WorkspaceModalSize;
   readonly maxWidthClassName?: string;
   readonly mobileFullscreen?: boolean;
   readonly autoFocusPrimaryField?: boolean;
@@ -67,13 +100,15 @@ export function WorkspaceModal({
   shouldRestoreFocusOnClose,
   fallbackFocusSelector,
   testId = 'workspace-modal',
-  maxWidthClassName = 'max-w-xl',
+  size = 'form',
+  maxWidthClassName,
   mobileFullscreen = false,
   autoFocusPrimaryField = true,
   labels,
   footer,
   children,
 }: WorkspaceModalProps): React.JSX.Element | null {
+  const resolvedMaxWidthClass = resolveWorkspaceModalMaxWidthClass(size, maxWidthClassName);
   const mergedLabels: WorkspaceModalLabels = { ...DEFAULT_LABELS, ...labels };
   const titleId = useId();
   const { navigate } = useHashRoute();
@@ -329,10 +364,11 @@ export function WorkspaceModal({
         aria-modal="true"
         aria-labelledby={titleId}
         data-testid={testId}
+        data-modal-size={size}
         className={
           mobileFullscreen
-            ? `flex w-full ${maxWidthClassName} h-[100dvh] max-h-[100dvh] flex-col overflow-hidden rounded-none border-0 bg-oc-surface shadow-oc-drawer tablet:my-auto tablet:h-auto tablet:max-h-[calc(100vh-3rem)] tablet:rounded-oc-xl tablet:border tablet:border-oc-border`
-            : `my-auto flex w-full ${maxWidthClassName} max-h-[calc(100vh-1.5rem)] flex-col overflow-hidden rounded-oc-xl border border-oc-border bg-oc-surface shadow-oc-drawer tablet:max-h-[calc(100vh-3rem)]`
+            ? `flex w-full ${resolvedMaxWidthClass} h-[100dvh] max-h-[100dvh] flex-col overflow-hidden rounded-none border-0 bg-oc-surface shadow-oc-drawer tablet:my-auto tablet:h-auto tablet:max-h-[calc(100vh-3rem)] tablet:rounded-oc-xl tablet:border tablet:border-oc-border`
+            : `my-auto flex w-full ${resolvedMaxWidthClass} max-h-[calc(100vh-1.5rem)] flex-col overflow-hidden rounded-oc-xl border border-oc-border bg-oc-surface shadow-oc-drawer tablet:max-h-[calc(100vh-3rem)]`
         }
         onClick={(e) => e.stopPropagation()}
         onCompositionStart={() => {

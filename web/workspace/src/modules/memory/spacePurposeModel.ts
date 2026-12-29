@@ -3,6 +3,7 @@ import type {
   MemorySpaceViewDto,
   SpaceWritePolicy,
 } from '../../shell/contracts';
+import { isExplorerCustomFolderIconKey } from '../../shell/ui/resourceExplorerModel.ts';
 
 /**
  * MEM-06 记忆空间四用途选择模型（先问“给谁用”，再用通俗中文说清后果，底层零改权限契约）：
@@ -24,6 +25,7 @@ export interface SpacePurposeFormInput {
   readonly sharedAgentIds: readonly string[];
   readonly writePolicy: SpaceWritePolicy;
   readonly sensitivityLevel: 'standard' | 'sensitive';
+  readonly iconKey?: string | null;
   readonly hasSingleAgentLabelCollision?: boolean;
   readonly hasSharedAgentLabelCollision?: boolean;
 }
@@ -91,6 +93,8 @@ export function buildSpaceCreationPlan(input: SpacePurposeFormInput): SpaceCreat
     blockReason = 'ambiguous_assistant_label';
   }
 
+  const normalizedIconKey = isExplorerCustomFolderIconKey(input.iconKey) ? input.iconKey : null;
+
   return {
     canSubmit: blockReason === null,
     blockReason,
@@ -102,6 +106,7 @@ export function buildSpaceCreationPlan(input: SpacePurposeFormInput): SpaceCreat
       displayName: cleanName,
       writePolicy: effectiveWritePolicy,
       sensitivityLevel: effectiveSensitivity,
+      ...(normalizedIconKey ? { iconKey: normalizedIconKey } : {}),
     },
     followUpGrantPrincipalIds,
     isWritePolicyLockedManual,

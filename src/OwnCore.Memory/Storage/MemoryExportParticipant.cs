@@ -33,13 +33,20 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
             .DetectAndValidateMemorySchemaVersionAsync(snapshotReader, ct)
             .ConfigureAwait(false);
 
+        var spaceSelectSql = dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion
+            ? SqliteMemoryRecordMappers.SelectSpaceColumns
+            : SqliteMemoryRecordMappers.SelectSpaceColumnsV3;
+
         var spaces = await snapshotReader.QueryAsync(
-            "SELECT space_id, space_kind, shared_audience_mode, owner_principal_id, display_name, write_policy, sensitivity_level, is_archived, created_at_utc, updated_at_utc FROM memory_spaces ORDER BY space_id ASC;",
+            spaceSelectSql + " FROM memory_spaces ORDER BY space_id ASC;",
             Array.Empty<SqlParam>(),
             r => new ExportSpaceDto(
                 r.GetString(0), r.GetString(1), r.GetString(2),
                 r.IsDBNull(3) ? null : r.GetString(3), r.GetString(4), r.GetString(5),
-                r.GetString(6), r.GetInt64(7) != 0, r.GetString(8), r.GetString(9)),
+                r.GetString(6), r.GetInt64(7) != 0, r.GetString(8), r.GetString(9),
+                dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion && r.FieldCount > 10 && !r.IsDBNull(10)
+                    ? MemoryFolderIconCatalog.NormalizeReadIconKeyOrNull(r.GetString(10))
+                    : null),
             ct).ConfigureAwait(false);
 
         var grants = await snapshotReader.QueryAsync(
@@ -81,15 +88,22 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
         }
         else
         {
+            var folderSelectSql = dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion
+                ? SqliteMemoryRecordMappers.SelectFolderColumns
+                : SqliteMemoryRecordMappers.SelectFolderColumnsV3;
+
             var rawFolders = await snapshotReader.QueryAsync(
-                SqliteMemoryRecordMappers.SelectFolderColumns + " FROM memory_folders ORDER BY folder_id ASC;",
+                folderSelectSql + " FROM memory_folders ORDER BY folder_id ASC;",
                 Array.Empty<SqlParam>(),
                 r => new ExportMemoryFolderDto(
                     r.GetString(0), r.GetString(1),
                     r.IsDBNull(2) ? null : r.GetString(2),
                     r.GetString(3), r.GetString(4),
                     r.GetInt32(5), r.GetInt64(6),
-                    r.GetString(7), r.GetString(8), r.GetString(9)),
+                    r.GetString(7), r.GetString(8), r.GetString(9),
+                    dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion && r.FieldCount > 10 && !r.IsDBNull(10)
+                        ? MemoryFolderIconCatalog.NormalizeReadIconKeyOrNull(r.GetString(10))
+                        : null),
                 ct).ConfigureAwait(false);
             folders = MemoryExportSchema.OrderFoldersTopologically(rawFolders);
 
@@ -104,7 +118,7 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                     r.IsDBNull(9) ? null : r.GetInt64(9)),
                 ct).ConfigureAwait(false);
 
-            var itemSelectSql = dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion
+            var itemSelectSql = dbSchemaVersion >= MemoryExportSchema.LegacyV3ExportSchemaVersion
                 ? SqliteMemoryRecordMappers.SelectItemColumns
                 : SqliteMemoryRecordMappers.SelectItemColumnsV2;
 
@@ -120,13 +134,13 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                     r.IsDBNull(13) ? null : r.GetString(13), r.IsDBNull(14) ? null : r.GetString(14),
                     r.GetString(15), r.GetString(16),
                     r.IsDBNull(17) ? null : r.GetString(17),
-                    dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion && r.FieldCount > 18 && !r.IsDBNull(18)
+                    dbSchemaVersion >= MemoryExportSchema.LegacyV3ExportSchemaVersion && r.FieldCount > 18 && !r.IsDBNull(18)
                         ? r.GetString(18)
                         : null),
                 ct).ConfigureAwait(false);
         }
 
-        var revSelectSql = dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion
+        var revSelectSql = dbSchemaVersion >= MemoryExportSchema.LegacyV3ExportSchemaVersion
             ? SqliteMemoryRecordMappers.SelectRevisionColumns
             : SqliteMemoryRecordMappers.SelectRevisionColumnsV2;
 
@@ -144,7 +158,7 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                 r.IsDBNull(18) ? null : r.GetString(18), r.IsDBNull(19) ? null : r.GetString(19),
                 r.IsDBNull(20) ? null : r.GetString(20), r.GetString(21), r.GetString(22),
                 r.IsDBNull(23) ? null : r.GetString(23), r.GetString(24), r.IsDBNull(25) ? null : r.GetString(25),
-                dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion && r.FieldCount > 26 && !r.IsDBNull(26)
+                dbSchemaVersion >= MemoryExportSchema.LegacyV3ExportSchemaVersion && r.FieldCount > 26 && !r.IsDBNull(26)
                     ? r.GetString(26)
                     : null),
             ct).ConfigureAwait(false);
@@ -158,7 +172,7 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                 r.IsDBNull(5) ? null : r.GetString(5), r.GetString(6), r.GetString(7), r.GetString(8)),
             ct).ConfigureAwait(false);
 
-        var propSelectSql = dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion
+        var propSelectSql = dbSchemaVersion >= MemoryExportSchema.LegacyV3ExportSchemaVersion
             ? SqliteMemoryRecordMappers.SelectProposalColumns
             : SqliteMemoryRecordMappers.SelectProposalColumnsV2;
 
@@ -180,7 +194,7 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                 r.IsDBNull(31) ? null : r.GetString(31), r.IsDBNull(32) ? null : r.GetString(32),
                 r.IsDBNull(33) ? null : r.GetString(33), r.IsDBNull(34) ? null : r.GetString(34),
                 r.IsDBNull(35) ? null : r.GetInt64(35), r.GetString(36), r.IsDBNull(37) ? null : r.GetString(37),
-                dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion && r.FieldCount > 38 && !r.IsDBNull(38)
+                dbSchemaVersion >= MemoryExportSchema.LegacyV3ExportSchemaVersion && r.FieldCount > 38 && !r.IsDBNull(38)
                     ? r.GetString(38)
                     : null),
             ct).ConfigureAwait(false);
@@ -231,6 +245,7 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
         {
             MemoryExportSchema.LegacyV1ExportSchemaVersion => MemoryExportSchema.LegacyV1ExportSchemaVersion,
             MemoryExportSchema.LegacyV2ExportSchemaVersion => MemoryExportSchema.LegacyV2ExportSchemaVersion,
+            MemoryExportSchema.LegacyV3ExportSchemaVersion => MemoryExportSchema.LegacyV3ExportSchemaVersion,
             _ => MemoryExportSchema.CurrentExportSchemaVersion
         };
 

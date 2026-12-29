@@ -186,8 +186,8 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
     public Task<IReadOnlyList<MemorySpaceRecord>> ListSpacesReadOnlyAsync(bool includeArchived, CancellationToken ct = default) =>
         _sql.QueryAsync(
             includeArchived
-                ? "SELECT space_id, space_kind, shared_audience_mode, owner_principal_id, display_name, write_policy, sensitivity_level, is_archived, created_at_utc, updated_at_utc FROM memory_spaces ORDER BY created_at_utc ASC, space_id ASC;"
-                : "SELECT space_id, space_kind, shared_audience_mode, owner_principal_id, display_name, write_policy, sensitivity_level, is_archived, created_at_utc, updated_at_utc FROM memory_spaces WHERE is_archived = 0 ORDER BY created_at_utc ASC, space_id ASC;",
+                ? SqliteMemoryRecordMappers.SelectSpaceColumns + " FROM memory_spaces ORDER BY created_at_utc ASC, space_id ASC;"
+                : SqliteMemoryRecordMappers.SelectSpaceColumns + " FROM memory_spaces WHERE is_archived = 0 ORDER BY created_at_utc ASC, space_id ASC;",
             Array.Empty<SqlParam>(),
             SqliteMemoryRecordMappers.MapSpace,
             ct);
@@ -195,7 +195,7 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
     public async Task<MemorySpaceRecord?> GetSpaceReadOnlyAsync(string spaceId, CancellationToken ct = default)
     {
         var rows = await _sql.QueryAsync(
-            "SELECT space_id, space_kind, shared_audience_mode, owner_principal_id, display_name, write_policy, sensitivity_level, is_archived, created_at_utc, updated_at_utc FROM memory_spaces WHERE space_id = @sid;",
+            SqliteMemoryRecordMappers.SelectSpaceColumns + " FROM memory_spaces WHERE space_id = @sid;",
             new[] { new SqlParam("@sid", spaceId) },
             SqliteMemoryRecordMappers.MapSpace,
             ct).ConfigureAwait(false);

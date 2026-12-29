@@ -24,10 +24,15 @@ public sealed record CreateMemorySpaceRequest
 
     [JsonPropertyName("sensitivityLevel")]
     public string? SensitivityLevel { get; init; }
+
+    [JsonPropertyName("iconKey")]
+    public string? IconKey { get; init; }
 }
 
 public sealed record UpdateMemorySpaceRequest
 {
+    private string? _iconKey;
+
     [JsonPropertyName("displayName")]
     public string? DisplayName { get; init; }
 
@@ -42,6 +47,20 @@ public sealed record UpdateMemorySpaceRequest
 
     [JsonPropertyName("isArchived")]
     public bool? IsArchived { get; init; }
+
+    [JsonPropertyName("iconKey")]
+    public string? IconKey
+    {
+        get => _iconKey;
+        init
+        {
+            _iconKey = value;
+            HasIconKey = true;
+        }
+    }
+
+    [JsonIgnore]
+    public bool HasIconKey { get; private set; }
 }
 
 public sealed record UpsertSpaceGrantRequest
@@ -86,7 +105,8 @@ public sealed record MemorySpaceViewDto(
     [property: JsonPropertyName("sensitivityLevel")] string SensitivityLevel,
     [property: JsonPropertyName("isArchived")] bool IsArchived,
     [property: JsonPropertyName("createdAtUtc")] DateTimeOffset CreatedAtUtc,
-    [property: JsonPropertyName("updatedAtUtc")] DateTimeOffset UpdatedAtUtc);
+    [property: JsonPropertyName("updatedAtUtc")] DateTimeOffset UpdatedAtUtc,
+    [property: JsonPropertyName("iconKey")] string? IconKey = null);
 
 public sealed record SpaceGrantViewDto(
     [property: JsonPropertyName("grantId")] string GrantId,

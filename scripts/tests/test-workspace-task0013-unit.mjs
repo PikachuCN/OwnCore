@@ -237,20 +237,21 @@ await test('统一关闭与中文输入法（IME）保护状态机：五种关�
     '中文输入法选词按 Esc 取消候选词时不得误触弹窗关闭',
   );
 
+  // TASK-0019 WS-13 #1：行内快改键盘专属分支已随快改完整移除，统一收口至弹窗五路径关闭状态机
   assert.equal(
-    model.evaluateInlineKeyDown({ key: 'Enter', shiftKey: false, isComposing: true, keyCode: 229 }),
-    'ignore_ime',
-    '中文输入法拼音上屏按 Enter 时严禁误触行内快改提交',
+    'evaluateInlineKeyDown' in model,
+    false,
+    'dataListModel.ts 已彻底移除行内快改专属键盘函数 evaluateInlineKeyDown',
   );
   assert.equal(
-    model.evaluateInlineKeyDown({ key: 'Enter', shiftKey: false, isComposing: false, keyCode: 13 }),
-    'commit',
-    '非输入法合成态按 Enter 应触发行内快改提交',
-  );
-  assert.equal(
-    model.evaluateInlineKeyDown({ key: 'Escape', shiftKey: false, isComposing: false, keyCode: 27 }),
-    'cancel',
-    '非输入法合成态按 Escape 应触发行内快改取消检查',
+    model.evaluateCloseAttempt({
+      isDirty: true,
+      isSaving: false,
+      isComposing: false,
+      reason: 'escape_key',
+    }).action,
+    'confirm_discard_required',
+    '非输入法合成态按 Escape 应统一触发编辑弹窗脏草稿放弃确认',
   );
 });
 
@@ -376,13 +377,24 @@ await test('MEM-06 四用途空间创建映射与分步部分成功恢复：绝�
   assert.deepEqual(retryRun.succeededPrincipalIds, ['agt_a', 'agt_b']);
 });
 
-await test('记忆行内快改资格判定与 120 条核对演示数据集精确对账（含跨第 50 条、直飞 10/0、空空间、长文）', async () => {
+await test('统一完整编辑会话替代原行内快改资格判定，并与 120 条核对演示数据集精确对账（含跨第 50 条、直飞 10/0、空空间、长文）', async () => {
   assert.ok(fs.existsSync(syntheticMemoryFixturePath), '缺少 src/modules/memory/syntheticMemoryFixture.ts');
   const ms = await import(pathToFileURL(memoryStatePath).href);
   const mf = await import(pathToFileURL(syntheticMemoryFixturePath).href);
   const model = await import(pathToFileURL(dataListModelPath).href);
 
-  // 1) 行内快改仅限有写权限、主人已核实、无冲突/无计划更新且单行非长文的正文
+  // 1) TASK-0019 WS-13 #1：已完整移除行内快改资格分流，短单句、长文、多行、待确认与竞争提议条目统一走完整编辑会话
+  assert.equal(
+    'evaluateMemoryInlineQuickEditEligibility' in ms,
+    false,
+    'memoryState.ts 已移除行内快改资格分流函数 evaluateMemoryInlineQuickEditEligibility',
+  );
+  assert.equal(
+    'INLINE_QUICK_EDIT_MAX_CHARS' in ms,
+    false,
+    'memoryState.ts 已移除行内快改字数阈值常量 INLINE_QUICK_EDIT_MAX_CHARS',
+  );
+
   const baseItem = {
     memoryId: 'mem_001',
     revision: 1,
@@ -394,6 +406,7 @@ await test('记忆行内快改资格判定与 120 条核对演示数据集精确
     workingGroupKey: null,
     expiresAtUtc: null,
     factKey: null,
+    displayTitle: '早起饮水习惯',
     statement: '早起后先喝一杯温水。',
     verificationState: 'owner_confirmed',
     originKind: 'owner_statement',
@@ -410,24 +423,20 @@ await test('记忆行内快改资格判定与 120 条核对演示数据集精确
     sources: [],
   };
 
-  assert.equal(ms.evaluateMemoryInlineQuickEditEligibility(baseItem, true).allowed, true);
-  assert.equal(ms.evaluateMemoryInlineQuickEditEligibility(baseItem, false).reason, 'no_review_permission');
-  assert.equal(
-    ms.evaluateMemoryInlineQuickEditEligibility({ ...baseItem, statement: '长'.repeat(125) }, true).reason,
-    'long_or_multiline_text',
-  );
-  assert.equal(
-    ms.evaluateMemoryInlineQuickEditEligibility({ ...baseItem, statement: '第一段\n第二段' }, true).reason,
-    'long_or_multiline_text',
-  );
-  assert.equal(
-    ms.evaluateMemoryInlineQuickEditEligibility({ ...baseItem, verificationState: 'auto_accepted' }, true).reason,
-    'requires_modal_confirmation',
-  );
-  assert.equal(
-    ms.evaluateMemoryInlineQuickEditEligibility({ ...baseItem, hasPendingCompetingProposal: true }, true).reason,
-    'requires_modal_confirmation',
-  );
+  for (const variant of [
+    baseItem,
+    { ...baseItem, statement: '长'.repeat(125) },
+    { ...baseItem, statement: '第一段\n第二段' },
+    { ...baseItem, verificationState: 'auto_accepted' },
+    { ...baseItem, hasPendingCompetingProposal: true },
+  ]) {
+    const session = ms.createModalEditSession(0, variant, 'row-modal', '背景详情');
+    assert.equal(session.memoryId, variant.memoryId);
+    assert.equal(session.draft.baseRevision, variant.revision);
+    assert.equal(session.draft.statement, variant.statement);
+    assert.equal(session.draft.displayTitle, '早起饮水习惯');
+    assert.equal(ms.isModalEditDraftDirty(variant, session.draft, '背景详情'), false);
+  }
 
   // 2) 120 条核对演示数据集对账：6 个非空空间各 20 条，长短期各 60，搜“直飞”10 条，叠加短期 0 条，另含空空间与长文
   const demo = mf.createSyntheticMemoryFixtureDataset();
@@ -506,24 +515,14 @@ await test('8. R13-01 编辑保存后行保留与行离开双分支焦点回归�
     '应包含搜索输入框作为无写权降级兜底焦点目标',
   );
 
-  // 2) 行内「快改」保存后该行仍在当前列表：优先归还原行「快改」按钮，若变长文禁用则回退同行「编辑」按钮
-  const stayQuick = ms.resolveMemoryPostEditFocusCandidates({
-    editedMemoryId: 'mem_stay_02',
-    triggerKind: 'row-quick',
-    rowStillInList: true,
-  });
+  // 2) TASK-0019 WS-13 #1：列表不再渲染快改按钮，任何候选选择器中严禁残留 memory-quick-edit-*
   assert.equal(
-    stayQuick[0],
-    '[data-testid="memory-quick-edit-mem_stay_02"]:not([disabled])',
-    '行仍在列表时快改保存应优先聚焦原行快改按钮',
-  );
-  assert.equal(
-    stayQuick[1],
-    '[data-testid="memory-modal-edit-mem_stay_02"]:not([disabled])',
-    '原行快改若因长度变为禁用，应回退聚焦同行弹窗编辑按钮而非落入 body',
+    stayModal.some((sel) => sel.includes('memory-quick-edit-')),
+    false,
+    '回焦候选选择器严禁残留已移除的行内快改按钮',
   );
 
-  // 3) 底部详情卡「编辑」打开弹窗且保存后行仍在列表：优先归还详情卡编辑按钮，折叠时回退行编辑按钮
+  // 3) 详情浮窗「编辑」打开弹窗且保存后行仍在列表：优先归还详情入口或同行编辑按钮
   const stayDetail = ms.resolveMemoryPostEditFocusCandidates({
     editedMemoryId: 'mem_stay_03',
     triggerKind: 'detail-modal',
@@ -531,9 +530,10 @@ await test('8. R13-01 编辑保存后行保留与行离开双分支焦点回归�
   });
   assert.equal(stayDetail[0], '[data-testid="toggle-edit-revision-btn"]:not([disabled])');
   assert.equal(stayDetail[1], '[data-testid="memory-modal-edit-mem_stay_03"]:not([disabled])');
+  assert.equal(stayDetail.some((sel) => sel.includes('memory-quick-edit-')), false);
 
   // 4) 行离开当前筛选列表（如搜“直飞”时改掉关键词）：绝不可再等待已卸载的旧行按钮，必须指向可见且可继续操作的稳定控件
-  for (const triggerKind of ['row-modal', 'row-quick', 'detail-modal']) {
+  for (const triggerKind of ['row-modal', 'detail-modal']) {
     const movedOut = ms.resolveMemoryPostEditFocusCandidates({
       editedMemoryId: 'mem_left_99',
       triggerKind,
@@ -556,35 +556,45 @@ await test('8. R13-01 编辑保存后行保留与行离开双分支焦点回归�
   }
 });
 
-await test('9. R13-02 行内快改跨记录切换/弹窗/筛选统一草稿保护与异步保存代次隔离状态机', async () => {
+await test('9. R13-02（TASK-0019 统一完整编辑迁移）跨记录切换/五路径关闭统一草稿保护与异步保存代次隔离状态机', async () => {
   const model = await import(pathToFileURL(dataListModelPath).href);
-  assert.equal(
-    typeof model.evaluateInlineTransitionAttempt,
-    'function',
-    'dataListModel.ts 必须导出统一行内切换决策函数 evaluateInlineTransitionAttempt',
-  );
-  assert.equal(
-    typeof model.createInlineEditSession,
-    'function',
-    'dataListModel.ts 必须导出行内编辑会话构造函数 createInlineEditSession',
-  );
+  const ms = await import(pathToFileURL(memoryStatePath).href);
 
-  // 1) 无活动行内编辑时，任何切换直接放行
+  // 0) 核实冗余行内快改状态机已彻底移除，不留死代码
+  assert.equal('evaluateInlineTransitionAttempt' in model, false);
+  assert.equal('createInlineEditSession' in model, false);
+  assert.equal(typeof ms.evaluateModalEditSwitchAttempt, 'function');
+  assert.equal(typeof ms.createModalEditSession, 'function');
+
+  const itemA = {
+    memoryId: 'mem_A',
+    revision: 1,
+    statement: '原文甲',
+    displayTitle: null,
+    validTo: null,
+  };
+  const itemB = {
+    memoryId: 'mem_B',
+    revision: 3,
+    statement: '原文乙',
+    displayTitle: null,
+    validTo: null,
+  };
+
+  // 1) 无活动编辑会话时，打开目标记录直接放行
   assert.equal(
-    model.evaluateInlineTransitionAttempt({
-      activeRowKey: null,
-      targetRowKey: 'mem_B',
+    ms.evaluateModalEditSwitchAttempt({
+      activeMemoryId: null,
+      targetMemoryId: 'mem_B',
       isDirty: false,
       isSaving: false,
-      reason: 'switch_inline_row',
     }).action,
-    'allow_immediately',
+    'allow_switch',
   );
 
   // 2) 中文输入法合成中按 Escape 忽略不误关
   assert.equal(
-    model.evaluateInlineTransitionAttempt({
-      activeRowKey: 'mem_A',
+    model.evaluateCloseAttempt({
       isDirty: true,
       isSaving: false,
       isComposing: true,
@@ -593,98 +603,102 @@ await test('9. R13-02 行内快改跨记录切换/弹窗/筛选统一草稿保�
     'ignore_ime_composing',
   );
 
-  // 3) 重复点击当前活动行的「快改」绝不重置或清空已有草稿
+  // 3) 重复点击当前活动记录的「编辑」绝不重置或清空已有草稿
   assert.equal(
-    model.evaluateInlineTransitionAttempt({
-      activeRowKey: 'mem_A',
-      targetRowKey: 'mem_A',
+    ms.evaluateModalEditSwitchAttempt({
+      activeMemoryId: 'mem_A',
+      targetMemoryId: 'mem_A',
       isDirty: true,
       isSaving: false,
-      reason: 'switch_inline_row',
     }).action,
-    'noop_same_row',
+    'noop_same_record',
   );
 
-  // 4) 行内存在未保存草稿时：切另一行快改、打开任意完整编辑弹窗、修改筛选、翻页、改页大小、切路由、取消/Esc 全部统一要求显式放弃确认
-  for (const reason of [
-    'switch_inline_row',
-    'open_modal_edit',
-    'change_filter',
-    'change_page',
-    'change_page_size',
-    'route_navigation',
-    'cancel_button',
-    'escape_key',
-  ]) {
-    const res = model.evaluateInlineTransitionAttempt({
-      activeRowKey: 'mem_A',
-      targetRowKey: reason === 'switch_inline_row' ? 'mem_B' : null,
+  // 4) 存在未保存草稿时：切另一条记录编辑，或触发 ×/取消/Esc/遮罩/切路由全部统一要求显式放弃确认
+  assert.equal(
+    ms.evaluateModalEditSwitchAttempt({
+      activeMemoryId: 'mem_A',
+      targetMemoryId: 'mem_B',
       isDirty: true,
       isSaving: false,
-      reason,
-    });
+    }).action,
+    'confirm_discard_required',
+  );
+  for (const reason of ['close_button', 'cancel_button', 'escape_key', 'backdrop', 'route_change']) {
     assert.equal(
-      res.action,
-      'confirm_discard_required',
-      `存在未保存快改草稿时触发 ${reason} 必须要求显式确认，绝不可静默丢失草稿`,
-    );
-  }
-
-  // 5) 行内未做任何文字修改（isDirty=false）时，切另一行快改或打开弹窗直接顺畅切换
-  for (const reason of ['switch_inline_row', 'open_modal_edit', 'change_filter']) {
-    assert.equal(
-      model.evaluateInlineTransitionAttempt({
-        activeRowKey: 'mem_A',
-        targetRowKey: 'mem_B',
-        isDirty: false,
+      model.evaluateCloseAttempt({
+        isDirty: true,
         isSaving: false,
+        isComposing: false,
         reason,
       }).action,
-      'allow_immediately',
+      'confirm_discard_required',
+      `存在未保存编辑草稿时触发 ${reason} 必须要求显式确认，绝不可静默丢失草稿`,
     );
   }
 
-  // 6) 保存请求进行中（isSaving=true）：所有跨行快改、弹窗编辑、筛选、翻页、取消与切路由一律阻断，禁止在慢响应期间混入第二行编辑状态
-  for (const reason of [
-    'switch_inline_row',
-    'open_modal_edit',
-    'change_filter',
-    'change_page',
-    'change_page_size',
-    'route_navigation',
-    'cancel_button',
-    'escape_key',
-  ]) {
+  // 5) 未做任何修改（isDirty=false）时，切另一条记录或关闭弹窗直接顺畅放行
+  assert.equal(
+    ms.evaluateModalEditSwitchAttempt({
+      activeMemoryId: 'mem_A',
+      targetMemoryId: 'mem_B',
+      isDirty: false,
+      isSaving: false,
+    }).action,
+    'allow_switch',
+  );
+  assert.equal(
+    model.evaluateCloseAttempt({
+      isDirty: false,
+      isSaving: false,
+      isComposing: false,
+      reason: 'close_button',
+    }).action,
+    'allow_close',
+  );
+
+  // 6) 保存请求进行中（isSaving=true）：所有跨记录编辑与关闭/切路由一律阻断
+  assert.equal(
+    ms.evaluateModalEditSwitchAttempt({
+      activeMemoryId: 'mem_A',
+      targetMemoryId: 'mem_B',
+      isDirty: true,
+      isSaving: true,
+    }).action,
+    'block_while_saving',
+  );
+  for (const reason of ['close_button', 'cancel_button', 'escape_key', 'backdrop', 'route_change']) {
     assert.equal(
-      model.evaluateInlineTransitionAttempt({
-        activeRowKey: 'mem_A',
-        targetRowKey: 'mem_B',
+      model.evaluateCloseAttempt({
         isDirty: true,
         isSaving: true,
+        isComposing: false,
         reason,
       }).action,
       'block_while_saving',
-      `保存进行中触发 ${reason} 必须阻断，防止跨行状态干扰`,
     );
   }
 
-  // 7) 按 (sessionEpoch, rowKey, savingReqId) 三元组隔离异步保存结算：即使旧请求迟到，绝不可关闭或污染新会话 B
-  const sessA0 = model.createInlineEditSession(0, 'mem_A', '原文甲', 1);
-  const sessA1 = model.updateInlineEditDraft(sessA0, '改后甲');
-  const sessASaving = model.beginInlineEditSave(sessA1, 101);
+  // 7) 按 (sessionEpoch, memoryId, savingReqId) 三元组隔离异步保存结算：即使旧请求迟到，绝不可关闭或污染新会话 B
+  const sessA0 = ms.createModalEditSession(0, itemA, 'row-modal', null);
+  const sessA1 = { ...sessA0, draft: { ...sessA0.draft, statement: '改后甲' } };
+  const sessASaving = ms.beginModalEditSave(sessA1, 101);
   assert.equal(sessASaving.isSaving, true);
   assert.equal(sessASaving.savingReqId, 101);
 
-  // 模拟会话已被替换为 B（例如异常重置后新开会话 epoch=2, rowKey=mem_B）
-  const sessB = model.updateInlineEditDraft(
-    model.createInlineEditSession(sessASaving.sessionEpoch, 'mem_B', '原文乙', 3),
-    'B 正在输入的草稿',
+  const sessB0 = ms.createModalEditSession(sessASaving.sessionEpoch, itemB, 'row-modal', null);
+  const sessB = { ...sessB0, draft: { ...sessB0.draft, statement: 'B 正在输入的草稿' } };
+
+  const lateSuccessOnB = ms.settleModalEditSaveSuccess(
+    sessB,
+    sessASaving.sessionEpoch,
+    'mem_A',
+    101,
   );
-  const lateSuccessOnB = model.settleInlineEditSaveSuccess(sessB, sessASaving.sessionEpoch, 'mem_A', 101);
   assert.equal(lateSuccessOnB.matched, false, '旧会话 A 的迟到成功响应不得匹配新会话 B');
   assert.equal(lateSuccessOnB.nextSession, sessB, '旧会话 A 的迟到成功响应不得关闭或清空 B 的编辑器');
 
-  const lateFailOnB = model.settleInlineEditSaveFailure(
+  const lateFailOnB = ms.settleModalEditSaveFailure(
     sessB,
     sessASaving.sessionEpoch,
     'mem_A',
@@ -692,11 +706,10 @@ await test('9. R13-02 行内快改跨记录切换/弹窗/筛选统一草稿保�
     'A 的网络超时错误',
   );
   assert.equal(lateFailOnB.matched, false, '旧会话 A 的迟到失败响应不得匹配新会话 B');
-  assert.equal(lateFailOnB.nextSession.errorMessage, null, '旧会话 A 的错误不得挂载到 B 行上');
-  assert.equal(lateFailOnB.nextSession.draftText, 'B 正在输入的草稿');
+  assert.equal(lateFailOnB.nextSession.errorMessage, null, '旧会话 A 的错误不得挂载到 B 会话上');
+  assert.equal(lateFailOnB.nextSession.draft.statement, 'B 正在输入的草稿');
 
-  // 正常同代次同 rowKey 同 reqId 结算成功 -> 清空会话
-  const validSuccess = model.settleInlineEditSaveSuccess(
+  const validSuccess = ms.settleModalEditSaveSuccess(
     sessASaving,
     sessASaving.sessionEpoch,
     'mem_A',

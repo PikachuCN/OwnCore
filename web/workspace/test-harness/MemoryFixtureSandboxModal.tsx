@@ -1,14 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { MemoryLifecycle } from '../src/shell/contracts';
 import { useI18n } from '../src/shell/i18n';
 import {
   applyControlledListQuery,
-  createInlineEditSession,
-  evaluateInlineTransitionAttempt,
-  isInlineEditSessionDirty,
-  updateInlineEditDraft,
-  type InlineEditSessionState,
-  type InlineTransitionReason,
   type SortDirection,
 } from '../src/shell/ui/dataListModel';
 import {
@@ -57,7 +51,6 @@ import {
 import { ThumbnailCell } from '../src/shell/ui/ThumbnailCell';
 import {
   WorkspaceDataList,
-  type WorkspaceExternalInlineDiscardRequest,
   type WorkspaceListColumn,
 } from '../src/shell/ui/WorkspaceDataList';
 import { WorkspaceModal } from '../src/shell/ui/WorkspaceModal';
@@ -385,59 +378,7 @@ export function MemoryFixtureSandboxModal({
   const [memSortDir, setMemSortDir] = useState<SortDirection>('desc');
   const [memPage, setMemPage] = useState(0);
   const [memPageSize, setMemPageSize] = useState(10);
-  const [memInlineSession, setMemInlineSession] = useState<InlineEditSessionState | null>(null);
-  const memInlineSessionRef = useRef<InlineEditSessionState | null>(null);
-  memInlineSessionRef.current = memInlineSession;
-  const memInlineEpochRef = useRef(0);
-  const memDiscardNonceRef = useRef(0);
-  const [memExternalDiscardReq, setMemExternalDiscardReq] =
-    useState<WorkspaceExternalInlineDiscardRequest | null>(null);
   const [recoveredThumbIds, setRecoveredThumbIds] = useState<Readonly<Record<string, boolean>>>({});
-
-  const memInlineRowKey = memInlineSession?.rowKey ?? null;
-  const memInlineInitial = memInlineSession?.initialText ?? '';
-  const memInlineDraft = memInlineSession?.draftText ?? '';
-
-  const runGuardedFixtureTransition = (
-    reason: InlineTransitionReason,
-    executeAfterClear: () => void,
-    targetRowKey: string | null = null,
-  ) => {
-    const cur = memInlineSessionRef.current;
-    const decision = evaluateInlineTransitionAttempt({
-      activeRowKey: cur?.rowKey ?? null,
-      targetRowKey,
-      isDirty: isInlineEditSessionDirty(cur),
-      isSaving: Boolean(cur?.isSaving),
-      reason,
-    });
-    if (
-      decision.action === 'ignore_ime_composing' ||
-      decision.action === 'block_while_saving' ||
-      decision.action === 'noop_same_row'
-    ) {
-      return;
-    }
-    if (decision.action === 'confirm_discard_required') {
-      memDiscardNonceRef.current += 1;
-      setMemExternalDiscardReq({
-        nonce: memDiscardNonceRef.current,
-        onConfirmDiscard: () => {
-          setMemExternalDiscardReq(null);
-          executeAfterClear();
-        },
-        onKeepEditing: () => {
-          setMemExternalDiscardReq(null);
-        },
-      });
-      return;
-    }
-    setMemExternalDiscardReq(null);
-    if (cur) {
-      setMemInlineSession(null);
-    }
-    executeAfterClear();
-  };
 
   const [catRecords, setCatRecords] = useState<readonly SyntheticCatalogRecord[]>(() =>
     createInitialSyntheticCatalogRecords(),
@@ -465,8 +406,6 @@ export function MemoryFixtureSandboxModal({
     setMemSortDir('desc');
     setMemPage(0);
     setMemPageSize(10);
-    setMemInlineSession(null);
-    setMemExternalDiscardReq(null);
     setRecoveredThumbIds({});
 
     setCatRecords(createInitialSyntheticCatalogRecords());
@@ -580,37 +519,6 @@ export function MemoryFixtureSandboxModal({
       mobileRole: 'date',
       renderCell: (item) => <span>{item.recordedDateLabel}</span>,
     },
-    {
-      key: 'actions',
-      title: isZh ? '操作' : 'Actions',
-      mobileRole: 'actions',
-      renderCell: (item) => (
-        <button
-          type="button"
-          className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
-          data-testid={`fixture-mem-quick-edit-${item.memoryId}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            runGuardedFixtureTransition(
-              'switch_inline_row',
-              () => {
-                const nextSess = createInlineEditSession(
-                  memInlineEpochRef.current,
-                  item.memoryId,
-                  item.statement,
-                  item.revision,
-                );
-                memInlineEpochRef.current = nextSess.sessionEpoch;
-                setMemInlineSession(nextSess);
-              },
-              item.memoryId,
-            );
-          }}
-        >
-          {isZh ? '快改（仅内存）' : 'Quick Edit'}
-        </button>
-      ),
-    },
   ];
 
   const catColumns: readonly WorkspaceListColumn<SyntheticCatalogRecord>[] = [
@@ -712,13 +620,11 @@ export function MemoryFixtureSandboxModal({
     },
   ];
 
-  const isInlineDirty = isInlineEditSessionDirty(memInlineSession);
-
   return (
     <WorkspaceModal
       open={open}
       testId="component-fixture-modal"
-      maxWidthClassName="max-w-6xl"
+      size="board"
       mobileFullscreen
       breadcrumb={
         isZh
@@ -730,7 +636,7 @@ export function MemoryFixtureSandboxModal({
           ? '多级目录资源浏览器、图片/文本预览与多数据源复用原型（仅内存，不写数据库）'
           : 'Multi-Level Resource Explorer, Image/Text Preview & Multi-Adapter Prototype'
       }
-      isDirty={isInlineDirty}
+      isDirty={false}
       onClose={onClose}
     >
       <div className="flex flex-col gap-4">
@@ -753,7 +659,7 @@ export function MemoryFixtureSandboxModal({
             type="button"
             className="oc-btn py-1 text-xs"
             data-testid="fixture-reset-btn"
-            onClick={() => runGuardedFixtureTransition('change_filter', resetAllFixtures)}
+            onClick={resetAllFixtures}
           >
             {isZh ? '重置全部样例' : 'Reset All'}
           </button>
@@ -765,9 +671,7 @@ export function MemoryFixtureSandboxModal({
             type="button"
             data-testid="fixture-tab-explorer-proto"
             className={sandboxTab === 'explorer_proto' ? 'oc-btn oc-btn-primary text-xs' : 'oc-btn text-xs'}
-            onClick={() =>
-              runGuardedFixtureTransition('change_filter', () => setSandboxTab('explorer_proto'))
-            }
+            onClick={() => setSandboxTab('explorer_proto')}
           >
             {isZh
               ? 'WS-10/11 资源浏览器原型（4 级目录 + 图文预览 + 组织树）'
@@ -777,9 +681,7 @@ export function MemoryFixtureSandboxModal({
             type="button"
             data-testid="fixture-tab-datalist"
             className={sandboxTab === 'datalist_fixture' ? 'oc-btn oc-btn-primary text-xs' : 'oc-btn text-xs'}
-            onClick={() =>
-              runGuardedFixtureTransition('change_filter', () => setSandboxTab('datalist_fixture'))
-            }
+            onClick={() => setSandboxTab('datalist_fixture')}
           >
             {isZh
               ? '通用表格夹具（120 条四列排序 + 单格容错重试）'
@@ -1097,12 +999,6 @@ export function MemoryFixtureSandboxModal({
                             isZh ? `第 ${cur} / ${tot} 页` : `Page ${cur} / ${tot}`,
                           prevPageLabel: isZh ? '上一页' : 'Prev',
                           nextPageLabel: isZh ? '下一页' : 'Next',
-                          inlineSaveLabel: '',
-                          inlineSavingLabel: '',
-                          inlineCancelLabel: '',
-                          inlineDiscardPrompt: '',
-                          inlineKeepEditingLabel: '',
-                          inlineConfirmDiscardLabel: '',
                           cellErrorLabel: isZh ? '异常' : 'Error',
                           cellRetryLabel: isZh ? '重试' : 'Retry',
                         }}
@@ -1120,11 +1016,7 @@ export function MemoryFixtureSandboxModal({
                 type="button"
                 data-testid="fixture-switch-memory-btn"
                 className={datasetMode === 'memory_fixture' ? 'oc-btn oc-btn-primary' : 'oc-btn'}
-                onClick={() =>
-                  runGuardedFixtureTransition('change_filter', () =>
-                    setDatasetMode('memory_fixture'),
-                  )
-                }
+                onClick={() => setDatasetMode('memory_fixture')}
               >
                 {isZh
                   ? '数据源 1：120 条合成记忆（完整四列排序 + 缩略图）'
@@ -1134,11 +1026,7 @@ export function MemoryFixtureSandboxModal({
                 type="button"
                 data-testid="fixture-switch-catalog-btn"
                 className={datasetMode === 'second_catalog' ? 'oc-btn oc-btn-primary' : 'oc-btn'}
-                onClick={() =>
-                  runGuardedFixtureTransition('change_filter', () =>
-                    setDatasetMode('second_catalog'),
-                  )
-                }
+                onClick={() => setDatasetMode('second_catalog')}
               >
                 {isZh
                   ? '数据源 2：非记忆整理摘记样表（换列 + 单格故障重试）'
@@ -1236,38 +1124,6 @@ export function MemoryFixtureSandboxModal({
                     setMemPageSize(sz);
                     setMemPage(0);
                   }}
-                  inlineEdit={{
-                    activeRowKey: memInlineRowKey,
-                    initialText: memInlineInitial,
-                    draftText: memInlineDraft,
-                    isSaving: false,
-                    errorMessage: null,
-                    externalDiscardRequest: memExternalDiscardReq,
-                    onChangeDraft: (nextText) =>
-                      setMemInlineSession((prev) =>
-                        prev ? updateInlineEditDraft(prev, nextText) : null,
-                      ),
-                    onSave: () => {
-                      if (!memInlineRowKey || !memInlineDraft.trim()) {
-                        return;
-                      }
-                      const trimmed = memInlineDraft.trim();
-                      setMemDataset((prev) => ({
-                        ...prev,
-                        items: prev.items.map((it) =>
-                          it.memoryId === memInlineRowKey
-                            ? { ...it, statement: trimmed, revision: it.revision + 1 }
-                            : it,
-                        ),
-                      }));
-                      setMemInlineSession(null);
-                      setMemExternalDiscardReq(null);
-                    },
-                    onCancelConfirmed: () => {
-                      setMemInlineSession(null);
-                      setMemExternalDiscardReq(null);
-                    },
-                  }}
                   labels={{
                     totalSummary: isZh
                       ? `共 ${memQueryOut.totalCount} 条夹具记忆`
@@ -1283,14 +1139,6 @@ export function MemoryFixtureSandboxModal({
                     pageSizeLabel: (sz) => (isZh ? `每页 ${sz} 条` : `${sz} / page`),
                     prevPageLabel: isZh ? '上一页' : 'Prev',
                     nextPageLabel: isZh ? '下一页' : 'Next',
-                    inlineSaveLabel: isZh ? '保存' : 'Save',
-                    inlineSavingLabel: isZh ? '保存中…' : 'Saving…',
-                    inlineCancelLabel: isZh ? '取消' : 'Cancel',
-                    inlineDiscardPrompt: isZh
-                      ? '放弃本行未保存的夹具修改？'
-                      : 'Discard inline edits?',
-                    inlineKeepEditingLabel: isZh ? '继续编辑' : 'Keep Editing',
-                    inlineConfirmDiscardLabel: isZh ? '放弃修改' : 'Discard',
                     cellErrorLabel: isZh ? '单元格异常' : 'Cell error',
                     cellRetryLabel: isZh ? '重试' : 'Retry',
                   }}
@@ -1368,12 +1216,6 @@ export function MemoryFixtureSandboxModal({
                       isZh ? `第 ${cur} / ${tot} 页` : `Page ${cur} / ${tot}`,
                     prevPageLabel: isZh ? '上一页' : 'Prev',
                     nextPageLabel: isZh ? '下一页' : 'Next',
-                    inlineSaveLabel: isZh ? '保存' : 'Save',
-                    inlineSavingLabel: isZh ? '保存中…' : 'Saving…',
-                    inlineCancelLabel: isZh ? '取消' : 'Cancel',
-                    inlineDiscardPrompt: isZh ? '放弃修改？' : 'Discard?',
-                    inlineKeepEditingLabel: isZh ? '继续编辑' : 'Keep',
-                    inlineConfirmDiscardLabel: isZh ? '放弃' : 'Discard',
                     cellErrorLabel: isZh ? '单元格渲染失败' : 'Cell failed',
                     cellRetryLabel: isZh ? '局部重试' : 'Retry Cell',
                   }}

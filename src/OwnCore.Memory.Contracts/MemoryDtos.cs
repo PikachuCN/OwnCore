@@ -88,6 +88,7 @@ public static class MemoryContractErrorCodes
     public const string InvalidDisplayTitle = "INVALID_DISPLAY_TITLE";
     public const string InvalidExpiryLifecycle = "INVALID_EXPIRY_LIFECYCLE";
     public const string InvalidTimeRange = "INVALID_TIME_RANGE";
+    public const string InvalidFolderIconKey = "INVALID_FOLDER_ICON_KEY";
 }
 
 /// <summary>

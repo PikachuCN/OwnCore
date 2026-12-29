@@ -17,18 +17,7 @@ import {
 } from '../../shell/displayLabels';
 import { useI18n } from '../../shell/i18n';
 import { TechnicalDetails, type TechnicalDetailItem } from '../../shell/TechnicalDetails';
-import {
-  beginInlineEditSave,
-  buildPaginationModel,
-  createInlineEditSession,
-  evaluateInlineTransitionAttempt,
-  isInlineEditSessionDirty,
-  settleInlineEditSaveFailure,
-  settleInlineEditSaveSuccess,
-  updateInlineEditDraft,
-  type InlineEditSessionState,
-  type InlineTransitionReason,
-} from '../../shell/ui/dataListModel';
+import { buildPaginationModel } from '../../shell/ui/dataListModel';
 import {
   ExplorerFolderGridTile,
   type FolderTileRenderContext,
@@ -40,9 +29,9 @@ import {
 } from '../../shell/ui/resourceExplorerModel';
 import { ExplorerFolderGlyph } from '../../shell/ui/WorkspaceTreeView';
 import { ThumbnailCell } from '../../shell/ui/ThumbnailCell';
+import { WorkspaceCheckbox } from '../../shell/ui/WorkspaceCheckbox';
 import {
   WorkspaceDataList,
-  type WorkspaceExternalInlineDiscardRequest,
   type WorkspaceListColumn,
 } from '../../shell/ui/WorkspaceDataList';
 import { ManualEntryCard } from './components/ManualEntryCard';
@@ -52,18 +41,22 @@ import { MoveMemoryItemModal } from './components/MemoryFolderModals';
 import { MemoryHistoryPanel } from './components/MemoryHistoryPanel';
 import { memoryApi } from './memoryApi';
 import {
+  beginModalEditSave,
   buildDisplayTitleUpdatePatch,
   buildMemoryQuerySignature,
   closeMemoryDetailModalState,
   createInitialMemoryDetailModalState,
-  createItemEditDraft,
+  createModalEditSession,
   deriveMemoryConcisePresentation,
-  evaluateMemoryInlineQuickEditEligibility,
+  evaluateModalEditSwitchAttempt,
   isAccessRevocationStatus,
+  isModalEditDraftDirty,
   openMemoryDetailModalState,
   preserveItemEditDraftOnConflict,
   resolveMemoryDirectoryLineage,
   resolveMemoryPostEditFocusCandidates,
+  settleModalEditSaveFailure,
+  settleModalEditSaveSuccess,
   transitionDetailModalToEditModal,
   type ConflictNotice,
   type ControlledMemoryQueryState,
@@ -73,6 +66,7 @@ import {
   type MemoryEditTriggerKind,
   type MemoryItemEditDraft,
   type MemoryViewScope,
+  type ModalEditSessionState,
 } from './memoryState';
 
 interface CurrentMemoriesTabProps {
@@ -104,9 +98,6 @@ interface CurrentMemoriesTabProps {
   readonly onRequestMoveFolder?: (folderId: string) => void;
   readonly onRequestDeleteEmptyFolder?: (folderId: string) => void;
   readonly onRefreshDirectoryTree?: () => Promise<void>;
-  readonly onRegisterInlineGuard?: (
-    guard: ((executeAfterClear: () => void) => void) | null,
-  ) => void;
   readonly onBackToSpacesList?: () => void;
   readonly returnPositionSnapshot?: MemoryDirectoryReturnSnapshot | null;
   readonly onConsumeReturnPosition?: (nonce: number) => void;
@@ -194,7 +185,6 @@ export function CurrentMemoriesTab({
   onRequestMoveFolder,
   onRequestDeleteEmptyFolder,
   onRefreshDirectoryTree,
-  onRegisterInlineGuard,
   onBackToSpacesList,
   returnPositionSnapshot = null,
   onConsumeReturnPosition,
@@ -236,30 +226,29 @@ export function CurrentMemoriesTab({
   const [historyViewOpen, setHistoryViewOpen] = useState(false);
   const [externalDetailItem, setExternalDetailItem] = useState<MemoryRecallItemDto | null>(null);
 
-  // R13-02：统一行内快改原子会话状态（绑定 sessionEpoch + rowKey + savingReqId，杜绝跨行状态干扰与草稿静默丢失）
-  const [inlineSession, setInlineSession] = useState<InlineEditSessionState | null>(null);
-  const inlineSessionRef = useRef<InlineEditSessionState | null>(null);
-  inlineSessionRef.current = inlineSession;
-  const inlineSessionEpochRef = useRef(0);
-  const inlineSaveReqIdRef = useRef(0);
-  const inlineDiscardNonceRef = useRef(0);
-  const [externalInlineDiscardReq, setExternalInlineDiscardReq] =
-    useState<WorkspaceExternalInlineDiscardRequest | null>(null);
-
-  const inlineRowId = inlineSession?.rowKey ?? null;
-  const inlineInitialText = inlineSession?.initialText ?? '';
-  const inlineDraftText = inlineSession?.draftText ?? '';
-  const inlineSaving = Boolean(inlineSession?.isSaving);
-  const inlineError = inlineSession?.errorMessage ?? null;
-
   const itemsRef = useRef(items);
   itemsRef.current = items;
 
-  // 分层编辑弹窗状态（支持长文、复杂变更与 409 冲突保护）
+  // WS-13 #1 统一完整编辑会话状态机（绑定 sessionEpoch + memoryId + savingReqId，覆盖跨记录防丢稿、同行重复点击幂等与迟到响应隔离）
   const [modalTargetItem, setModalTargetItem] = useState<MemoryRecallItemDto | null>(null);
-  const [editDraft, setEditDraft] = useState<MemoryItemEditDraft | null>(null);
-  const [editConflict, setEditConflict] = useState<ConflictNotice | null>(null);
-  const [modalSaveError, setModalSaveError] = useState<string | null>(null);
+  const modalTargetItemRef = useRef<MemoryRecallItemDto | null>(null);
+  modalTargetItemRef.current = modalTargetItem;
+  const [modalSession, setModalSession] = useState<ModalEditSessionState | null>(null);
+  const modalSessionRef = useRef<ModalEditSessionState | null>(null);
+  modalSessionRef.current = modalSession;
+  const modalSessionEpochRef = useRef(0);
+  const modalSaveReqIdRef = useRef(0);
+  const [pendingSwitchTarget, setPendingSwitchTarget] = useState<{
+    readonly item: MemoryRecallItemDto;
+    readonly triggerKind: MemoryEditTriggerKind;
+    readonly initialDetails?: string | null;
+  } | null>(null);
+  const savedScrollYBeforeModalRef = useRef<number | null>(null);
+
+  const editDraft = modalSession?.draft ?? null;
+  const editConflict = modalSession?.conflict ?? null;
+  const modalSaveError = modalSession?.errorMessage ?? null;
+  const isModalSaving = Boolean(modalSession?.isSaving);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<CurrentStatusBannerState | null>(null);
@@ -277,7 +266,6 @@ export function CurrentMemoriesTab({
   const pendingSelectMemoryIdRef = useRef<string | null>(null);
   const pendingLocateFocusIdRef = useRef<string | null>(null);
   const pendingEditedOutcomeRef = useRef<PendingEditedOutcome | null>(null);
-  const modalTriggerKindRef = useRef<MemoryEditTriggerKind>('row-modal');
   const suppressModalAutoFocusRef = useRef(false);
   const focusPlanNonceRef = useRef(0);
   const lastAppliedFocusNonceRef = useRef(0);
@@ -299,12 +287,12 @@ export function CurrentMemoriesTab({
     [],
   );
 
-  // R13-01：在列表数据、状态横幅及编辑弹窗/行内输入框卸载统一提交到 DOM 后，同步将键盘焦点移至稳定可见目标
+  // R13-01：在列表数据、状态横幅及编辑弹窗卸载统一提交到 DOM 后，同步恢复滚动位置并将键盘焦点移至稳定可见目标
   useLayoutEffect(() => {
     if (!pendingFocusPlan || lastAppliedFocusNonceRef.current === pendingFocusPlan.nonce) {
       return;
     }
-    if (modalTargetItem !== null || inlineRowId !== null || detailModalState.open) {
+    if (modalTargetItem !== null || detailModalState.open) {
       return;
     }
     lastAppliedFocusNonceRef.current = pendingFocusPlan.nonce;
@@ -315,6 +303,11 @@ export function CurrentMemoriesTab({
     }
     if (document.querySelector('[role="dialog"]')) {
       return;
+    }
+
+    if (savedScrollYBeforeModalRef.current !== null) {
+      window.scrollTo({ top: savedScrollYBeforeModalRef.current, left: 0 });
+      savedScrollYBeforeModalRef.current = null;
     }
 
     if (pendingFocusPlan.preserveActiveFilterFocus) {
@@ -357,77 +350,14 @@ export function CurrentMemoriesTab({
         break;
       }
     }
-  }, [pendingFocusPlan, items, statusBanner, modalTargetItem, inlineRowId, detailModalState.open]);
-
-  const runGuardedInlineTransition = useCallback(
-    (
-      reason: InlineTransitionReason,
-      executeAfterClear: () => void,
-      targetRowKey: string | null = null,
-    ) => {
-      const cur = inlineSessionRef.current;
-      const decision = evaluateInlineTransitionAttempt({
-        activeRowKey: cur?.rowKey ?? null,
-        targetRowKey,
-        isDirty: isInlineEditSessionDirty(cur),
-        isSaving: Boolean(cur?.isSaving),
-        reason,
-      });
-
-      if (decision.action === 'ignore_ime_composing' || decision.action === 'block_while_saving') {
-        return;
-      }
-      if (decision.action === 'noop_same_row') {
-        window.requestAnimationFrame(() => {
-          const inp = rootRef.current?.querySelector<HTMLInputElement>(
-            `[data-testid="memory-list-inline-input-${cur?.rowKey ?? ''}"]`,
-          );
-          inp?.focus();
-        });
-        return;
-      }
-      if (decision.action === 'confirm_discard_required') {
-        inlineDiscardNonceRef.current += 1;
-        setExternalInlineDiscardReq({
-          nonce: inlineDiscardNonceRef.current,
-          onConfirmDiscard: () => {
-            setExternalInlineDiscardReq(null);
-            executeAfterClear();
-          },
-          onKeepEditing: () => {
-            setExternalInlineDiscardReq(null);
-          },
-        });
-        return;
-      }
-
-      setExternalInlineDiscardReq(null);
-      if (cur) {
-        setInlineSession(null);
-      }
-      executeAfterClear();
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (!onRegisterInlineGuard) {
-      return;
-    }
-    onRegisterInlineGuard((executeAfterClear: () => void) => {
-      runGuardedInlineTransition('change_filter', executeAfterClear);
-    });
-    return () => {
-      onRegisterInlineGuard(null);
-    };
-  }, [onRegisterInlineGuard, runGuardedInlineTransition]);
+  }, [pendingFocusPlan, items, statusBanner, modalTargetItem, detailModalState.open]);
 
   useEffect(() => {
     if (manualRecordNonce > 0 && manualRecordNonce !== handledManualNonceRef.current && canReview) {
       handledManualNonceRef.current = manualRecordNonce;
-      runGuardedInlineTransition('open_modal_edit', () => setShowManualModal(true));
+      setShowManualModal(true);
     }
-  }, [manualRecordNonce, canReview, runGuardedInlineTransition]);
+  }, [manualRecordNonce, canReview]);
 
   useEffect(() => {
     if (searchFocusNonce > 0) {
@@ -495,17 +425,14 @@ export function CurrentMemoriesTab({
   const wipeSensitiveDetails = useCallback(
     (clearList: boolean) => {
       setExpandedSourceIds([]);
-      setInlineSession(null);
-      setExternalInlineDiscardReq(null);
+      setPendingSwitchTarget(null);
       setDetailModalState(closeMemoryDetailModalState());
       if (clearList) {
         setItems([]);
         setTotalCount(0);
         onQueryStateChange({ selectedMemoryId: null });
         setModalTargetItem(null);
-        setEditDraft(null);
-        setEditConflict(null);
-        setModalSaveError(null);
+        setModalSession(null);
       }
     },
     [onQueryStateChange],
@@ -706,7 +633,7 @@ export function CurrentMemoriesTab({
             locatedOnPage
               ? [
                   `[data-testid="memory-modal-edit-${locatedTargetId}"]:not([disabled])`,
-                  `[data-testid="memory-quick-edit-${locatedTargetId}"]:not([disabled])`,
+                  `[data-testid="memory-open-detail-${locatedTargetId}"]:not([disabled])`,
                   '[data-testid="memory-search-input"]:not([disabled])',
                 ]
               : [
@@ -761,19 +688,13 @@ export function CurrentMemoriesTab({
     ],
   );
 
-  // 外部记忆变更（如待我确认页批准新提议或顶栏点击刷新）时自动刷新；若当前存在未保存快改草稿或正在保存，统一走草稿保护避免冲掉正在编辑的行
+  // 外部记忆变更（如待我确认页批准新提议或顶栏点击刷新）时自动刷新列表，不重置已打开的编辑会话草稿
   const lastSeenMutationEpochRef = useRef(memoryMutationEpoch);
   useEffect(() => {
     if (lastSeenMutationEpochRef.current !== memoryMutationEpoch) {
       lastSeenMutationEpochRef.current = memoryMutationEpoch;
       if (selfMutatingCountRef.current > 0) {
         selfMutatingCountRef.current -= 1;
-        return;
-      }
-      if (inlineSessionRef.current) {
-        runGuardedInlineTransition('change_filter', () => {
-          void runSearch();
-        });
         return;
       }
     }
@@ -883,21 +804,15 @@ export function CurrentMemoriesTab({
     item: MemoryRecallItemDto,
     source: MemoryDetailOpenSource = 'row-statement',
   ): void {
-    if (loadingList) {
+    if (loadingList || isModalSaving) {
       return;
     }
-    runGuardedInlineTransition(
-      'open_detail_modal',
-      () => {
-        suppressDetailCloseFocusRef.current = false;
-        onQueryStateChange({ selectedMemoryId: item.memoryId });
-        setExpandedSourceIds([]);
-        setStatusBanner(null);
-        setErrorBanner(null);
-        setDetailModalState(openMemoryDetailModalState(item.memoryId, source));
-      },
-      item.memoryId,
-    );
+    suppressDetailCloseFocusRef.current = false;
+    onQueryStateChange({ selectedMemoryId: item.memoryId });
+    setExpandedSourceIds([]);
+    setStatusBanner(null);
+    setErrorBanner(null);
+    setDetailModalState(openMemoryDetailModalState(item.memoryId, source));
   }
 
   function executeResetFiltersImmediate(selectMemoryId?: string | null, scopeSpaceId = ''): void {
@@ -945,9 +860,7 @@ export function CurrentMemoriesTab({
         : selectMemoryId
           ? ''
           : lockedFolderSpaceId ?? '';
-    runGuardedInlineTransition('change_filter', () => {
-      executeResetFiltersImmediate(selectMemoryId, targetSpace);
-    });
+    executeResetFiltersImmediate(selectMemoryId, targetSpace);
   }
 
   function openEditModalForItemImmediate(
@@ -958,36 +871,50 @@ export function CurrentMemoriesTab({
     initialDetails?: string | null,
   ): void {
     suppressModalAutoFocusRef.current = false;
-    modalTriggerKindRef.current = triggerKind;
-    setInlineSession(null);
-    setExternalInlineDiscardReq(null);
+    savedScrollYBeforeModalRef.current = window.scrollY;
+    setPendingSwitchTarget(null);
     setDetailModalState(closeMemoryDetailModalState());
     onQueryStateChange({ selectedMemoryId: item.memoryId });
+
+    const nextSess = createModalEditSession(
+      modalSessionEpochRef.current,
+      item,
+      triggerKind,
+      initialDetails ?? null,
+      presetDraft,
+      presetConflict ?? null,
+    );
+    modalSessionEpochRef.current = nextSess.sessionEpoch;
     setModalTargetItem(item);
-    setEditDraft(presetDraft ?? createItemEditDraft(item, initialDetails ?? null));
-    setEditConflict(presetConflict ?? null);
-    setModalSaveError(null);
+    setModalSession(nextSess);
 
     if (!presetDraft && initialDetails === undefined) {
       const targetId = item.memoryId;
+      const capturedEpoch = nextSess.sessionEpoch;
       void memoryApi
         .getItemDetail(targetId)
         .then((det) => {
           if (det.memoryId !== targetId) {
             return;
           }
-          setEditDraft((prev) => {
-            if (!prev || prev.memoryId !== targetId) {
+          setModalSession((prev) => {
+            if (!prev || prev.sessionEpoch !== capturedEpoch || prev.memoryId !== targetId) {
               return prev;
             }
-            const nextDetails = prev.details.length === 0 && det.details ? det.details : prev.details;
+            const nextDetails =
+              prev.draft.details.length === 0 && det.details ? det.details : prev.draft.details;
             const nextInitTitle = det.displayTitle?.trim() || null;
-            const titleUnchanged = prev.displayTitle === (prev.initialDisplayTitle ?? '');
+            const titleUnchanged =
+              prev.draft.displayTitle === (prev.draft.initialDisplayTitle ?? '');
             return {
               ...prev,
-              initialDisplayTitle: nextInitTitle,
-              displayTitle: titleUnchanged ? (nextInitTitle ?? '') : prev.displayTitle,
-              details: nextDetails,
+              initialDetails: det.details ?? null,
+              draft: {
+                ...prev.draft,
+                initialDisplayTitle: nextInitTitle,
+                displayTitle: titleUnchanged ? (nextInitTitle ?? '') : prev.draft.displayTitle,
+                details: nextDetails,
+              },
             };
           });
         })
@@ -1007,7 +934,7 @@ export function CurrentMemoriesTab({
     }
     suppressDetailCloseFocusRef.current = true;
     setDetailModalState(handoff.nextDetailState);
-    openEditModalForItemImmediate(item, undefined, null, 'detail-modal', fullDetails ?? null);
+    openEditModalForItem(item, undefined, null, 'detail-modal', fullDetails ?? null);
   }
 
   function openEditModalForItem(
@@ -1015,158 +942,33 @@ export function CurrentMemoriesTab({
     presetDraft?: MemoryItemEditDraft,
     presetConflict?: ConflictNotice | null,
     triggerKind: MemoryEditTriggerKind = 'row-modal',
+    initialDetails?: string | null,
   ): void {
-    runGuardedInlineTransition(
-      'open_modal_edit',
-      () => {
-        openEditModalForItemImmediate(item, presetDraft, presetConflict, triggerKind);
-      },
-      item.memoryId,
-    );
-  }
+    const curSess = modalSessionRef.current;
+    const curTarget = modalTargetItemRef.current;
+    const switchDecision = evaluateModalEditSwitchAttempt({
+      activeMemoryId: curSess?.memoryId ?? null,
+      targetMemoryId: item.memoryId,
+      isDirty:
+        curSess && curTarget
+          ? isModalEditDraftDirty(curTarget, curSess.draft, curSess.initialDetails)
+          : false,
+      isSaving: Boolean(curSess?.isSaving),
+    });
 
-  function startInlineQuickEdit(item: MemoryRecallItemDto): void {
-    const eligibility = evaluateMemoryInlineQuickEditEligibility(item, canReview);
-    if (!eligibility.allowed) {
-      if (canReview) {
-        openEditModalForItem(item, undefined, null, 'row-modal');
-      }
-      return;
-    }
-    runGuardedInlineTransition(
-      'switch_inline_row',
-      () => {
-        onQueryStateChange({ selectedMemoryId: item.memoryId });
-        const nextSess = createInlineEditSession(
-          inlineSessionEpochRef.current,
-          item.memoryId,
-          item.statement,
-          item.revision,
-        );
-        inlineSessionEpochRef.current = nextSess.sessionEpoch;
-        setInlineSession(nextSess);
-        setExternalInlineDiscardReq(null);
-        setStatusBanner(null);
-        setErrorBanner(null);
-      },
-      item.memoryId,
-    );
-  }
-
-  async function commitInlineQuickEdit(): Promise<void> {
-    const curSession = inlineSessionRef.current;
-    if (!curSession || curSession.isSaving) {
-      return;
-    }
-    const targetId = curSession.rowKey;
-    const capturedEpoch = curSession.sessionEpoch;
-    const capturedBaseRevision = curSession.baseRevision;
-    const trimmed = curSession.draftText.trim();
-    if (!trimmed) {
-      return;
-    }
-    if (trimmed === curSession.initialText.trim()) {
-      setInlineSession(null);
-      setExternalInlineDiscardReq(null);
-      scheduleFocusPlan(
-        resolveMemoryPostEditFocusCandidates({
-          editedMemoryId: targetId,
-          triggerKind: 'row-quick',
-          rowStillInList: true,
-        }),
-        targetId,
-        true,
-      );
+    if (
+      switchDecision.action === 'block_while_saving' ||
+      switchDecision.action === 'noop_same_record'
+    ) {
       return;
     }
 
-    const reqId = ++inlineSaveReqIdRef.current;
-    setExternalInlineDiscardReq(null);
-    setInlineSession((prev) =>
-      prev && prev.sessionEpoch === capturedEpoch && prev.rowKey === targetId
-        ? beginInlineEditSave(prev, reqId)
-        : prev,
-    );
-    setErrorBanner(null);
-    setStatusBanner(null);
-    try {
-      const updated = await memoryApi.appendRevision(targetId, {
-        expectedLatestRevision: capturedBaseRevision,
-        changeKind: 'wording_fix',
-        statement: trimmed,
-        details: null,
-        reason: isZh ? '工作台列表行内快改表述' : 'Workspace list inline wording quick-edit',
-        validFrom: null,
-      });
-
-      const editedSpaceId = itemsRef.current.find((i) => i.memoryId === targetId)?.spaceId ?? '';
-      const stillOwnsSession =
-        inlineSessionRef.current?.sessionEpoch === capturedEpoch &&
-        inlineSessionRef.current?.rowKey === targetId &&
-        inlineSessionRef.current?.savingReqId === reqId;
-
-      if (stillOwnsSession) {
-        pendingEditedOutcomeRef.current = {
-          editedMemoryId: targetId,
-          triggerKind: 'row-quick',
-          editedSpaceId,
-          editedRevision: updated.revision,
-          editedKindLabel: t(`memory.changeKind.${updated.changeKind}`),
-        };
-      }
-      selfMutatingCountRef.current += 1;
-      onMemoryMutated();
-      await runSearch(stillOwnsSession ? { selectMemoryId: targetId } : undefined);
-
-      setInlineSession((prev) => settleInlineEditSaveSuccess(prev, capturedEpoch, targetId, reqId).nextSession);
-    } catch (err) {
-      if (err instanceof OwnCoreApiError && err.status === 409) {
-        // 409 并发冲突：仅当本会话仍归属该行时才升级到分层编辑弹窗展示服务端最新正文与一键变基按钮！
-        const stillOwnsSession =
-          inlineSessionRef.current?.sessionEpoch === capturedEpoch &&
-          inlineSessionRef.current?.rowKey === targetId &&
-          inlineSessionRef.current?.savingReqId === reqId;
-        const rowItem = itemsRef.current.find((i) => i.memoryId === targetId);
-        if (stillOwnsSession && rowItem) {
-          const baseDraft: MemoryItemEditDraft = {
-            ...createItemEditDraft(rowItem),
-            baseRevision: capturedBaseRevision,
-            changeKind: 'wording_fix',
-            statement: trimmed,
-            reason: isZh ? '工作台列表行内快改表述' : 'Workspace list inline wording quick-edit',
-          };
-          const preserved = preserveItemEditDraftOnConflict(
-            baseDraft,
-            err.status,
-            err.errorCode,
-            err.message,
-            err.payload,
-          );
-          setInlineSession(null);
-          openEditModalForItemImmediate(rowItem, preserved.preservedDraft, preserved.conflict, 'row-modal');
-        } else {
-          setInlineSession(
-            (prev) =>
-              settleInlineEditSaveFailure(
-                prev,
-                capturedEpoch,
-                targetId,
-                reqId,
-                `${err.errorCode}: ${err.message}`,
-              ).nextSession,
-          );
-        }
-      } else if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
-        wipeSensitiveDetails(true);
-        setErrorBanner(t('memory.accessClearedNotice'));
-      } else {
-        const failMsg = t('memory.actionFailed', { detail: formatError(err) });
-        setInlineSession(
-          (prev) =>
-            settleInlineEditSaveFailure(prev, capturedEpoch, targetId, reqId, failMsg).nextSession,
-        );
-      }
+    if (switchDecision.action === 'confirm_discard_required') {
+      setPendingSwitchTarget({ item, triggerKind, initialDetails });
+      return;
     }
+
+    openEditModalForItemImmediate(item, presetDraft, presetConflict, triggerKind, initialDetails);
   }
 
   async function handleManualCreated(created: OwnerMemoryItemResponse): Promise<void> {
@@ -1181,11 +983,24 @@ export function CurrentMemoriesTab({
   }
 
   async function submitModalItemRevision(draftToSubmit: MemoryItemEditDraft): Promise<void> {
-    if (busyAction === 'append-revision') {
+    const curSess = modalSessionRef.current;
+    if (!curSess || curSess.isSaving || busyAction === 'append-revision') {
       return;
     }
+    const capturedEpoch = curSess.sessionEpoch;
+    const targetId = draftToSubmit.memoryId;
+    const capturedTriggerKind = curSess.triggerKind;
+    const reqId = ++modalSaveReqIdRef.current;
+
+    const nextSavingSession = beginModalEditSave({ ...curSess, draft: draftToSubmit }, reqId);
+    modalSessionRef.current = nextSavingSession;
     setBusyAction('append-revision');
-    setModalSaveError(null);
+    setPendingSwitchTarget(null);
+    setModalSession((prev) =>
+      prev && prev.sessionEpoch === capturedEpoch && prev.memoryId === targetId
+        ? nextSavingSession
+        : prev,
+    );
     setErrorBanner(null);
     setStatusBanner(null);
     try {
@@ -1216,7 +1031,7 @@ export function CurrentMemoriesTab({
         draftToSubmit.displayTitle,
       );
 
-      const updated = await memoryApi.appendRevision(draftToSubmit.memoryId, {
+      const updated = await memoryApi.appendRevision(targetId, {
         expectedLatestRevision: draftToSubmit.baseRevision,
         changeKind: draftToSubmit.changeKind,
         ...titlePatch,
@@ -1233,22 +1048,32 @@ export function CurrentMemoriesTab({
         validTo,
       });
 
-      const editedSpaceId = modalTargetItem?.spaceId ?? '';
-      pendingEditedOutcomeRef.current = {
-        editedMemoryId: draftToSubmit.memoryId,
-        triggerKind: modalTriggerKindRef.current,
-        editedSpaceId,
-        editedRevision: updated.revision,
-        editedKindLabel: t(`memory.changeKind.${updated.changeKind}`),
-      };
+      const stillOwnsSession =
+        modalSessionRef.current?.sessionEpoch === capturedEpoch &&
+        modalSessionRef.current?.memoryId === targetId &&
+        modalSessionRef.current?.savingReqId === reqId;
+
+      if (stillOwnsSession) {
+        const editedSpaceId = modalTargetItemRef.current?.spaceId ?? '';
+        pendingEditedOutcomeRef.current = {
+          editedMemoryId: targetId,
+          triggerKind: capturedTriggerKind,
+          editedSpaceId,
+          editedRevision: updated.revision,
+          editedKindLabel: t(`memory.changeKind.${updated.changeKind}`),
+        };
+      }
       selfMutatingCountRef.current += 1;
       onMemoryMutated();
-      await runSearch({ selectMemoryId: draftToSubmit.memoryId });
-      suppressModalAutoFocusRef.current = true;
-      setModalTargetItem(null);
-      setEditDraft(null);
-      setEditConflict(null);
-      setModalSaveError(null);
+      await runSearch(stillOwnsSession ? { selectMemoryId: targetId } : undefined);
+
+      if (stillOwnsSession) {
+        suppressModalAutoFocusRef.current = true;
+        setModalSession((prev) =>
+          settleModalEditSaveSuccess(prev, capturedEpoch, targetId, reqId).nextSession,
+        );
+        setModalTargetItem(null);
+      }
     } catch (err) {
       if (err instanceof OwnCoreApiError && err.status === 409) {
         const preserved = preserveItemEditDraftOnConflict(
@@ -1258,13 +1083,27 @@ export function CurrentMemoriesTab({
           err.message,
           err.payload,
         );
-        setEditDraft(preserved.preservedDraft);
-        setEditConflict(preserved.conflict);
+        setModalSession(
+          (prev) =>
+            settleModalEditSaveFailure(
+              prev,
+              capturedEpoch,
+              targetId,
+              reqId,
+              null,
+              preserved.conflict,
+              preserved.preservedDraft,
+            ).nextSession,
+        );
       } else if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
         wipeSensitiveDetails(true);
         setErrorBanner(t('memory.accessClearedNotice'));
       } else {
-        setModalSaveError(t('memory.actionFailed', { detail: formatError(err) }));
+        const failMsg = t('memory.actionFailed', { detail: formatError(err) });
+        setModalSession(
+          (prev) =>
+            settleModalEditSaveFailure(prev, capturedEpoch, targetId, reqId, failMsg).nextSession,
+        );
       }
     } finally {
       setBusyAction(null);
@@ -1393,7 +1232,7 @@ export function CurrentMemoriesTab({
                 <button
                   type="button"
                   data-testid={`memory-open-detail-${item.memoryId}`}
-                  disabled={inlineSaving || loadingList}
+                  disabled={isModalSaving || loadingList}
                   className="m-0 block w-full cursor-pointer border-0 bg-transparent p-0 text-left font-medium leading-relaxed break-words text-oc-ink-strong hover:text-oc-accent focus-visible:rounded-oc-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent disabled:cursor-not-allowed"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1471,9 +1310,7 @@ export function CurrentMemoriesTab({
                 className="cursor-pointer border-0 bg-transparent p-0 text-left text-xs font-medium text-oc-accent hover:underline"
                 onClick={(e) => {
                   e.stopPropagation();
-                  runGuardedInlineTransition('change_filter', () =>
-                    onJumpToSpaceFolder(targetLocationKey),
-                  );
+                  onJumpToSpaceFolder(targetLocationKey);
                 }}
               >
                 {t('memory.title')} / {itemPathLabel}
@@ -1525,18 +1362,6 @@ export function CurrentMemoriesTab({
             );
           }
 
-          const eligibility = evaluateMemoryInlineQuickEditEligibility(item, canReview);
-          const disableQuickTitle =
-            eligibility.reason === 'long_or_multiline_text'
-              ? isZh
-                ? '长文或多行内容请点击右侧「编辑」弹窗完整核对'
-                : 'Long or multiline text requires the Edit dialog'
-              : eligibility.reason === 'requires_modal_confirmation'
-                ? isZh
-                  ? '存在待确认状态、冲突或计划变更，请使用「编辑」弹窗'
-                  : 'Item requires full modal confirmation'
-                : undefined;
-
           const canMoveThisItem =
             canManageSpaces &&
             ((folderCountBySpaceId.get(item.spaceId) ?? 0) > 0 || Boolean(item.folderId));
@@ -1545,21 +1370,8 @@ export function CurrentMemoriesTab({
             <div className="inline-flex items-center gap-3">
               <button
                 type="button"
-                data-testid={`memory-quick-edit-${item.memoryId}`}
-                disabled={!eligibility.allowed || inlineSaving}
-                title={disableQuickTitle}
-                className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline disabled:cursor-not-allowed disabled:text-oc-ink-muted disabled:no-underline"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  startInlineQuickEdit(item);
-                }}
-              >
-                {isZh ? '快改' : 'Quick Edit'}
-              </button>
-              <button
-                type="button"
                 data-testid={`memory-modal-edit-${item.memoryId}`}
-                disabled={inlineSaving}
+                disabled={isModalSaving}
                 className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline disabled:cursor-not-allowed disabled:text-oc-ink-muted disabled:no-underline"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -1572,15 +1384,11 @@ export function CurrentMemoriesTab({
                 <button
                   type="button"
                   data-testid={`memory-move-btn-${item.memoryId}`}
-                  disabled={inlineSaving}
+                  disabled={isModalSaving}
                   className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline disabled:cursor-not-allowed disabled:text-oc-ink-muted disabled:no-underline"
                   onClick={(e) => {
                     e.stopPropagation();
-                    runGuardedInlineTransition(
-                      'open_modal_edit',
-                      () => setMovingMemoryItem(item),
-                      item.memoryId,
-                    );
+                    setMovingMemoryItem(item);
                   }}
                 >
                   {isZh ? '移动' : 'Move'}
@@ -1598,7 +1406,7 @@ export function CurrentMemoriesTab({
       effectiveBrowseScope,
       folderCountBySpaceId,
       formatItemDirectoryPath,
-      inlineSaving,
+      isModalSaving,
       isZh,
       loadingList,
       locale,
@@ -1616,7 +1424,7 @@ export function CurrentMemoriesTab({
     pageSize: queryState.pageSize,
     compact: typeof window !== 'undefined' && window.innerWidth < 680,
   });
-  const showMemoryCardGrid = viewMode === 'grid' && inlineRowId === null;
+  const showMemoryCardGrid = viewMode === 'grid';
 
   const modalSpaceObj = useMemo(
     () => (modalTargetItem ? spaces.find((s) => s.spaceId === modalTargetItem.spaceId) ?? null : null),
@@ -1656,8 +1464,8 @@ export function CurrentMemoriesTab({
                 type="button"
                 className="oc-btn py-1 text-xs"
                 data-testid="back-to-spaces-from-filter-btn"
-                disabled={inlineSaving}
-                onClick={() => runGuardedInlineTransition('change_filter', onBackToSpacesList)}
+                disabled={isModalSaving}
+                onClick={onBackToSpacesList}
               >
                 {isZh ? '← 返回空间根目录' : '← Back to Folders'}
               </button>
@@ -1674,11 +1482,9 @@ export function CurrentMemoriesTab({
                   type="button"
                   className="oc-btn py-1 text-xs"
                   data-testid="folder-header-new-subfolder-btn"
-                  disabled={inlineSaving}
+                  disabled={isModalSaving}
                   onClick={() =>
-                    runGuardedInlineTransition('open_modal_edit', () =>
-                      onRequestCreateSubfolder(activeFilteredSpace.spaceId, lockedFolderId),
-                    )
+                    onRequestCreateSubfolder(activeFilteredSpace.spaceId, lockedFolderId)
                   }
                 >
                   {isZh ? '+ 新建文件夹' : '+ New Folder'}
@@ -1693,12 +1499,8 @@ export function CurrentMemoriesTab({
                   type="button"
                   className="oc-btn py-1 text-xs"
                   data-testid={`folder-header-edit-basic-${activeFilteredSpace.spaceId}`}
-                  disabled={inlineSaving}
-                  onClick={() =>
-                    runGuardedInlineTransition('open_modal_edit', () =>
-                      onEditSpaceBasic(activeFilteredSpace.spaceId),
-                    )
-                  }
+                  disabled={isModalSaving}
+                  onClick={() => onEditSpaceBasic(activeFilteredSpace.spaceId)}
                 >
                   {isZh ? '文件夹信息' : 'Folder Info'}
                 </button>
@@ -1710,14 +1512,10 @@ export function CurrentMemoriesTab({
                     type="button"
                     className="oc-btn py-1 text-xs"
                     data-testid="folder-header-rename-btn"
-                    disabled={inlineSaving}
-                    onClick={() =>
-                      runGuardedInlineTransition('open_modal_edit', () =>
-                        onRequestRenameFolder(activeFolderDto.folderId),
-                      )
-                    }
+                    disabled={isModalSaving}
+                    onClick={() => onRequestRenameFolder(activeFolderDto.folderId)}
                   >
-                    {isZh ? '重命名' : 'Rename'}
+                    {isZh ? '重命名与图标' : 'Rename & Icon'}
                   </button>
                 )}
                 {onRequestMoveFolder && (
@@ -1725,12 +1523,8 @@ export function CurrentMemoriesTab({
                     type="button"
                     className="oc-btn py-1 text-xs"
                     data-testid="folder-header-move-btn"
-                    disabled={inlineSaving}
-                    onClick={() =>
-                      runGuardedInlineTransition('open_modal_edit', () =>
-                        onRequestMoveFolder(activeFolderDto.folderId),
-                      )
-                    }
+                    disabled={isModalSaving}
+                    onClick={() => onRequestMoveFolder(activeFolderDto.folderId)}
                   >
                     {isZh ? '移动目录' : 'Move Folder'}
                   </button>
@@ -1742,12 +1536,8 @@ export function CurrentMemoriesTab({
                       type="button"
                       className="oc-btn py-1 text-xs text-oc-danger"
                       data-testid="folder-header-delete-btn"
-                      disabled={inlineSaving}
-                      onClick={() =>
-                        runGuardedInlineTransition('open_modal_edit', () =>
-                          onRequestDeleteEmptyFolder(activeFolderDto.folderId),
-                        )
-                      }
+                      disabled={isModalSaving}
+                      onClick={() => onRequestDeleteEmptyFolder(activeFolderDto.folderId)}
                     >
                       {isZh ? '删除空目录' : 'Delete Empty Folder'}
                     </button>
@@ -1759,12 +1549,8 @@ export function CurrentMemoriesTab({
                 type="button"
                 className="oc-btn py-1 text-xs"
                 data-testid={`folder-header-grants-${activeFilteredSpace.spaceId}`}
-                disabled={inlineSaving}
-                onClick={() =>
-                  runGuardedInlineTransition('open_modal_edit', () =>
-                    onOpenSpaceGrants(activeFilteredSpace.spaceId),
-                  )
-                }
+                disabled={isModalSaving}
+                onClick={() => onOpenSpaceGrants(activeFilteredSpace.spaceId)}
               >
                 {activeFolderDto
                   ? isZh
@@ -1780,12 +1566,8 @@ export function CurrentMemoriesTab({
                 type="button"
                 className={historyViewOpen ? 'oc-btn oc-btn-primary py-1 text-xs' : 'oc-btn py-1 text-xs'}
                 data-testid="toggle-history-view-btn"
-                disabled={inlineSaving}
-                onClick={() =>
-                  runGuardedInlineTransition('change_filter', () =>
-                    setHistoryViewOpen((prev) => !prev),
-                  )
-                }
+                disabled={isModalSaving}
+                onClick={() => setHistoryViewOpen((prev) => !prev)}
               >
                 {historyViewOpen ? t('memory.historyBackActiveBtn') : t('memory.historyViewBtn')}
               </button>
@@ -1795,10 +1577,8 @@ export function CurrentMemoriesTab({
                 type="button"
                 className="oc-btn oc-btn-primary py-1 text-xs"
                 data-testid="toggle-manual-entry-btn"
-                disabled={inlineSaving}
-                onClick={() =>
-                  runGuardedInlineTransition('open_modal_edit', () => setShowManualModal(true))
-                }
+                disabled={isModalSaving}
+                onClick={() => setShowManualModal(true)}
               >
                 {isZh ? '+ 记一条' : '+ Record Memory'}
               </button>
@@ -1807,18 +1587,16 @@ export function CurrentMemoriesTab({
         </div>
 
         <form
-          className="flex flex-wrap items-end gap-2.5"
+          className="flex flex-wrap items-center gap-2.5"
           onSubmit={(e) => {
             e.preventDefault();
             const submittedQuery = draftQueryInput;
-            runGuardedInlineTransition('change_filter', () => {
-              const curQ = queryStateRef.current;
-              if (submittedQuery !== curQ.queryText || curQ.pageIndex !== 0) {
-                skipNextFilterEffectRef.current = true;
-              }
-              onQueryStateChange({ queryText: submittedQuery, pageIndex: 0 });
-              void runSearch({ queryText: submittedQuery, pageIndex: 0 });
-            });
+            const curQ = queryStateRef.current;
+            if (submittedQuery !== curQ.queryText || curQ.pageIndex !== 0) {
+              skipNextFilterEffectRef.current = true;
+            }
+            onQueryStateChange({ queryText: submittedQuery, pageIndex: 0 });
+            void runSearch({ queryText: submittedQuery, pageIndex: 0 });
           }}
         >
           <label className="flex min-w-[200px] flex-1 flex-col gap-1">
@@ -1827,7 +1605,7 @@ export function CurrentMemoriesTab({
               type="text"
               className="oc-input"
               data-testid="memory-search-input"
-              disabled={inlineSaving}
+              disabled={isModalSaving}
               value={draftQueryInput}
               onChange={(e) => setDraftQueryInput(e.target.value)}
               placeholder={isZh ? '搜索记忆内容' : t('memory.current.searchPlaceholder')}
@@ -1840,17 +1618,15 @@ export function CurrentMemoriesTab({
               <select
                 className="oc-input w-full max-w-full min-w-0 truncate tablet:w-auto tablet:max-w-[260px] tablet:min-w-[148px]"
                 data-testid="memory-space-filter"
-                disabled={inlineSaving}
+                disabled={isModalSaving}
                 value={queryState.spaceFilter}
                 onChange={(e) => {
                   const nextSp = e.target.value;
                   const nextQuery = draftQueryInput;
-                  runGuardedInlineTransition('change_filter', () => {
-                    onQueryStateChange({
-                      queryText: nextQuery,
-                      spaceFilter: nextSp,
-                      pageIndex: 0,
-                    });
+                  onQueryStateChange({
+                    queryText: nextQuery,
+                    spaceFilter: nextSp,
+                    pageIndex: 0,
                   });
                 }}
               >
@@ -1870,17 +1646,15 @@ export function CurrentMemoriesTab({
             <select
               className="oc-input w-auto min-w-[132px]"
               data-testid="memory-lifecycle-filter"
-              disabled={inlineSaving}
+              disabled={isModalSaving}
               value={queryState.lifecycleFilter}
               onChange={(e) => {
                 const nextLc = e.target.value as MemoryLifecycle | '';
                 const nextQuery = draftQueryInput;
-                runGuardedInlineTransition('change_filter', () => {
-                  onQueryStateChange({
-                    queryText: nextQuery,
-                    lifecycleFilter: nextLc,
-                    pageIndex: 0,
-                  });
+                onQueryStateChange({
+                  queryText: nextQuery,
+                  lifecycleFilter: nextLc,
+                  pageIndex: 0,
                 });
               }}
             >
@@ -1890,41 +1664,37 @@ export function CurrentMemoriesTab({
             </select>
           </label>
 
-          <label className="oc-checkbox-item py-1.5">
-            <input
-              type="checkbox"
-              data-testid="memory-only-confirmed-checkbox"
-              disabled={inlineSaving}
-              checked={queryState.onlyConfirmed}
-              onChange={(e) => {
-                const nextChecked = e.target.checked;
-                const nextQuery = draftQueryInput;
-                runGuardedInlineTransition('change_filter', () => {
-                  onQueryStateChange({
-                    queryText: nextQuery,
-                    onlyConfirmed: nextChecked,
-                    pageIndex: 0,
-                  });
-                });
-              }}
-            />
-            <span className="text-xs">{t('memory.current.onlyConfirmed')}</span>
-          </label>
+          <WorkspaceCheckbox
+            variant="toolbar"
+            testId="memory-only-confirmed-checkbox"
+            containerTestId="memory-only-confirmed-pill"
+            disabled={isModalSaving}
+            checked={queryState.onlyConfirmed}
+            label={t('memory.current.onlyConfirmed')}
+            onChange={(nextChecked) => {
+              const nextQuery = draftQueryInput;
+              onQueryStateChange({
+                queryText: nextQuery,
+                onlyConfirmed: nextChecked,
+                pageIndex: 0,
+              });
+            }}
+          />
 
           <div className="flex items-center gap-2">
             <button
               type="submit"
-              className="oc-btn oc-btn-primary"
+              className="oc-btn oc-btn-primary min-h-[40px]"
               data-testid="memory-search-submit"
-              disabled={inlineSaving}
+              disabled={isModalSaving}
             >
               {isZh ? '查询' : t('memory.current.searchBtn')}
             </button>
             <button
               type="button"
-              className="oc-btn"
+              className="oc-btn min-h-[40px]"
               data-testid="memory-reset-filters"
-              disabled={inlineSaving}
+              disabled={isModalSaving}
               onClick={() => handleResetFilters()}
             >
               {isZh ? '清空筛选' : t('memory.current.resetSearchBtn')}
@@ -2036,13 +1806,9 @@ export function CurrentMemoriesTab({
                                 type="button"
                                 data-testid={`subfolder-rename-btn-${folderDesc.nodeKey}`}
                                 className="cursor-pointer rounded border border-oc-border bg-oc-surface px-2 py-0.5 text-xs text-oc-ink-secondary hover:bg-oc-surface-warm hover:text-oc-ink-strong"
-                                onClick={() =>
-                                  runGuardedInlineTransition('open_modal_edit', () =>
-                                    onRequestRenameFolder(folderDesc.nodeKey),
-                                  )
-                                }
+                                onClick={() => onRequestRenameFolder(folderDesc.nodeKey)}
                               >
-                                {isZh ? '重命名' : 'Rename'}
+                                {isZh ? '重命名与图标' : 'Rename & Icon'}
                               </button>
                             )}
                             {onRequestMoveFolder && (
@@ -2050,11 +1816,7 @@ export function CurrentMemoriesTab({
                                 type="button"
                                 data-testid={`subfolder-move-btn-${folderDesc.nodeKey}`}
                                 className="cursor-pointer rounded border border-oc-border bg-oc-surface px-2 py-0.5 text-xs text-oc-ink-secondary hover:bg-oc-surface-warm hover:text-oc-ink-strong"
-                                onClick={() =>
-                                  runGuardedInlineTransition('open_modal_edit', () =>
-                                    onRequestMoveFolder(folderDesc.nodeKey),
-                                  )
-                                }
+                                onClick={() => onRequestMoveFolder(folderDesc.nodeKey)}
                               >
                                 {isZh ? '移动' : 'Move'}
                               </button>
@@ -2064,11 +1826,7 @@ export function CurrentMemoriesTab({
                                 type="button"
                                 data-testid={`subfolder-delete-btn-${folderDesc.nodeKey}`}
                                 className="cursor-pointer rounded border border-oc-danger/40 bg-oc-surface px-2 py-0.5 text-xs text-oc-danger hover:bg-oc-danger-soft"
-                                onClick={() =>
-                                  runGuardedInlineTransition('open_modal_edit', () =>
-                                    onRequestDeleteEmptyFolder(folderDesc.nodeKey),
-                                  )
-                                }
+                                onClick={() => onRequestDeleteEmptyFolder(folderDesc.nodeKey)}
                               >
                                 {isZh ? '删除' : 'Delete'}
                               </button>
@@ -2170,13 +1928,9 @@ export function CurrentMemoriesTab({
                                   type="button"
                                   data-testid={`subfolder-rename-btn-${folderDesc.nodeKey}`}
                                   className="cursor-pointer rounded border border-oc-border bg-oc-surface px-2 py-0.5 text-xs text-oc-ink-secondary hover:bg-oc-surface-warm hover:text-oc-ink-strong"
-                                  onClick={() =>
-                                    runGuardedInlineTransition('open_modal_edit', () =>
-                                      onRequestRenameFolder(folderDesc.nodeKey),
-                                    )
-                                  }
+                                  onClick={() => onRequestRenameFolder(folderDesc.nodeKey)}
                                 >
-                                  {isZh ? '重命名' : 'Rename'}
+                                  {isZh ? '重命名与图标' : 'Rename & Icon'}
                                 </button>
                               )}
                               {onRequestMoveFolder && (
@@ -2184,11 +1938,7 @@ export function CurrentMemoriesTab({
                                   type="button"
                                   data-testid={`subfolder-move-btn-${folderDesc.nodeKey}`}
                                   className="cursor-pointer rounded border border-oc-border bg-oc-surface px-2 py-0.5 text-xs text-oc-ink-secondary hover:bg-oc-surface-warm hover:text-oc-ink-strong"
-                                  onClick={() =>
-                                    runGuardedInlineTransition('open_modal_edit', () =>
-                                      onRequestMoveFolder(folderDesc.nodeKey),
-                                    )
-                                  }
+                                  onClick={() => onRequestMoveFolder(folderDesc.nodeKey)}
                                 >
                                   {isZh ? '移动' : 'Move'}
                                 </button>
@@ -2198,11 +1948,7 @@ export function CurrentMemoriesTab({
                                   type="button"
                                   data-testid={`subfolder-delete-btn-${folderDesc.nodeKey}`}
                                   className="cursor-pointer rounded border border-oc-danger/40 bg-oc-surface px-2 py-0.5 text-xs text-oc-danger hover:bg-oc-danger-soft"
-                                  onClick={() =>
-                                    runGuardedInlineTransition('open_modal_edit', () =>
-                                      onRequestDeleteEmptyFolder(folderDesc.nodeKey),
-                                    )
-                                  }
+                                  onClick={() => onRequestDeleteEmptyFolder(folderDesc.nodeKey)}
                                 >
                                   {isZh ? '删除' : 'Delete'}
                                 </button>
@@ -2291,7 +2037,6 @@ export function CurrentMemoriesTab({
             >
               {items.map((item) => {
                 const concise = deriveMemoryConcisePresentation(item);
-                const eligibility = evaluateMemoryInlineQuickEditEligibility(item, canReview);
                 const spLabel = formatItemDirectoryPath(item.spaceId, item.folderId);
                 const canMoveThisItem =
                   canManageSpaces &&
@@ -2325,17 +2070,8 @@ export function CurrentMemoriesTab({
                         <div className="inline-flex items-center gap-2.5">
                           <button
                             type="button"
-                            data-testid={`memory-quick-edit-${item.memoryId}`}
-                            disabled={!eligibility.allowed || inlineSaving}
-                            className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline disabled:text-oc-ink-muted"
-                            onClick={() => startInlineQuickEdit(item)}
-                          >
-                            {isZh ? '快改' : 'Quick Edit'}
-                          </button>
-                          <button
-                            type="button"
                             data-testid={`memory-modal-edit-${item.memoryId}`}
-                            disabled={inlineSaving}
+                            disabled={isModalSaving}
                             className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
                             onClick={() => openEditModalForItem(item)}
                           >
@@ -2345,15 +2081,9 @@ export function CurrentMemoriesTab({
                             <button
                               type="button"
                               data-testid={`memory-move-btn-${item.memoryId}`}
-                              disabled={inlineSaving}
+                              disabled={isModalSaving}
                               className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-oc-accent hover:underline"
-                              onClick={() =>
-                                runGuardedInlineTransition(
-                                  'open_modal_edit',
-                                  () => setMovingMemoryItem(item),
-                                  item.memoryId,
-                                )
-                              }
+                              onClick={() => setMovingMemoryItem(item)}
                             >
                               {isZh ? '移动' : 'Move'}
                             </button>
@@ -2471,33 +2201,6 @@ export function CurrentMemoriesTab({
         onPageSizeChange={(nextSize) =>
           onQueryStateChange({ pageSize: nextSize, pageIndex: 0 })
         }
-        inlineEdit={{
-          activeRowKey: inlineRowId,
-          initialText: inlineInitialText,
-          draftText: inlineDraftText,
-          isSaving: inlineSaving,
-          errorMessage: inlineError,
-          externalDiscardRequest: externalInlineDiscardReq,
-          onChangeDraft: (nextText) =>
-            setInlineSession((prev) => (prev ? updateInlineEditDraft(prev, nextText) : null)),
-          onSave: () => void commitInlineQuickEdit(),
-          onCancelConfirmed: (reason) => {
-            const canceledId = inlineSessionRef.current?.rowKey ?? null;
-            setInlineSession(null);
-            setExternalInlineDiscardReq(null);
-            if (canceledId && (!reason || reason === 'cancel')) {
-              scheduleFocusPlan(
-                resolveMemoryPostEditFocusCandidates({
-                  editedMemoryId: canceledId,
-                  triggerKind: 'row-quick',
-                  rowStillInList: true,
-                }),
-                canceledId,
-                true,
-              );
-            }
-          },
-        }}
         emptyAction={
           <div className="flex flex-wrap items-center justify-center gap-2" data-testid="current-memories-empty">
             {queryState.spaceFilter || queryState.queryText || queryState.lifecycleFilter ? (
@@ -2561,14 +2264,6 @@ export function CurrentMemoriesTab({
                 : `Go to page ${page}`,
           prevPageLabel: isZh ? '上一页' : 'Prev',
           nextPageLabel: isZh ? '下一页' : 'Next',
-          inlineSaveLabel: isZh ? '保存' : 'Save',
-          inlineSavingLabel: isZh ? '保存中…' : 'Saving…',
-          inlineCancelLabel: isZh ? '取消' : 'Cancel',
-          inlineDiscardPrompt: isZh
-            ? '本行快改内容尚未保存，是否放弃修改？'
-            : 'Discard unsaved inline quick-edit?',
-          inlineKeepEditingLabel: isZh ? '继续修改' : 'Keep Editing',
-          inlineConfirmDiscardLabel: isZh ? '放弃修改' : 'Discard',
           cellErrorLabel: isZh ? '单元格加载异常' : 'Cell load failed',
           cellRetryLabel: isZh ? '重试' : 'Retry',
         }}
@@ -2594,7 +2289,6 @@ export function CurrentMemoriesTab({
           canManageSpaces &&
           ((folderCountBySpaceId.get(detailItem!.spaceId) ?? 0) > 0 || Boolean(detailItem!.folderId))
         }
-        inlineSaving={inlineSaving}
         busyAction={busyAction}
         agentIdentities={agentIdentities}
         revocationEpoch={revocationEpoch}
@@ -2698,31 +2392,60 @@ export function CurrentMemoriesTab({
         />
       )}
 
-      {/* 编辑记忆分层弹窗（统一草稿关闭保护 + 409 冲突保留草稿变基） */}
+      {/* 编辑记忆分层弹窗（统一草稿关闭保护 + 跨记录切换防丢稿 + 409 冲突保留草稿变基） */}
       {canReview && (
         <MemoryEditModal
-          open={modalTargetItem !== null && editDraft !== null}
+          open={modalTargetItem !== null && modalSession !== null}
           targetItem={modalTargetItem}
+          initialDetails={modalSession?.initialDetails ?? null}
           spaceLabel={modalSpaceLabel}
           spaceAudienceHint={modalAudienceHint}
           draft={editDraft}
           conflict={editConflict}
           errorMessage={modalSaveError}
-          isSaving={busyAction === 'append-revision'}
+          isSaving={isModalSaving}
+          pendingSwitchTargetLabel={
+            pendingSwitchTarget
+              ? deriveMemoryConcisePresentation(pendingSwitchTarget.item).displayTitle
+              : null
+          }
+          onKeepCurrentEdit={() => setPendingSwitchTarget(null)}
+          onConfirmSwitchTarget={() => {
+            if (!pendingSwitchTarget) {
+              return;
+            }
+            const nextTarget = pendingSwitchTarget;
+            setPendingSwitchTarget(null);
+            openEditModalForItemImmediate(
+              nextTarget.item,
+              undefined,
+              null,
+              nextTarget.triggerKind,
+              nextTarget.initialDetails,
+            );
+          }}
           shouldRestoreFocusOnClose={() => !suppressModalAutoFocusRef.current}
           fallbackFocusSelector={
             modalTargetItem
-              ? `[data-testid="memory-open-detail-${modalTargetItem.memoryId}"]:not([disabled]), [data-testid="memory-modal-edit-${modalTargetItem.memoryId}"]:not([disabled]), [data-testid="memory-search-input"]:not([disabled])`
+              ? `[data-testid="memory-modal-edit-${modalTargetItem.memoryId}"]:not([disabled]), [data-testid="memory-open-detail-${modalTargetItem.memoryId}"]:not([disabled]), [data-testid="memory-search-input"]:not([disabled])`
               : undefined
           }
-          onChangeDraft={setEditDraft}
+          onChangeDraft={(nextDraft) =>
+            setModalSession((prev) => (prev ? { ...prev, draft: nextDraft } : null))
+          }
           onSubmit={(draftToSubmit) => void submitModalItemRevision(draftToSubmit)}
           onClose={() => {
             suppressModalAutoFocusRef.current = false;
+            setPendingSwitchTarget(null);
             setModalTargetItem(null);
-            setEditDraft(null);
-            setEditConflict(null);
-            setModalSaveError(null);
+            setModalSession(null);
+            if (savedScrollYBeforeModalRef.current !== null) {
+              const targetY = savedScrollYBeforeModalRef.current;
+              savedScrollYBeforeModalRef.current = null;
+              window.requestAnimationFrame(() => {
+                window.scrollTo({ top: targetY, left: 0 });
+              });
+            }
           }}
         />
       )}

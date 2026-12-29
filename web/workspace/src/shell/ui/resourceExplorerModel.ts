@@ -28,6 +28,17 @@ export type ExplorerTrustedCount =
   | { readonly kind: 'known'; readonly count: number }
   | { readonly kind: 'unknown'; readonly count?: null };
 
+export type ExplorerCustomFolderIconKey =
+  | 'folder-life'
+  | 'folder-family'
+  | 'folder-travel'
+  | 'folder-work'
+  | 'folder-project'
+  | 'folder-study'
+  | 'folder-health'
+  | 'folder-finance'
+  | 'folder-media';
+
 export type ExplorerNodeIconKind =
   | 'root'
   | 'folder'
@@ -38,7 +49,47 @@ export type ExplorerNodeIconKind =
   | 'department'
   | 'team'
   | 'member'
-  | 'library';
+  | 'library'
+  | ExplorerCustomFolderIconKey;
+
+export interface ExplorerFolderIconOption {
+  readonly iconKey: ExplorerCustomFolderIconKey;
+  readonly labelZh: string;
+  readonly labelEn: string;
+}
+
+export const BUILTIN_FOLDER_ICON_OPTIONS: readonly ExplorerFolderIconOption[] = Object.freeze([
+  { iconKey: 'folder-life', labelZh: '日常与生活', labelEn: 'Daily Life' },
+  { iconKey: 'folder-family', labelZh: '家庭与亲友', labelEn: 'Family' },
+  { iconKey: 'folder-travel', labelZh: '旅行与出行', labelEn: 'Travel' },
+  { iconKey: 'folder-work', labelZh: '工作与协作', labelEn: 'Work' },
+  { iconKey: 'folder-project', labelZh: '项目与研发', labelEn: 'Projects' },
+  { iconKey: 'folder-study', labelZh: '学习与创作', labelEn: 'Study & Writing' },
+  { iconKey: 'folder-health', labelZh: '健康与运动', labelEn: 'Health' },
+  { iconKey: 'folder-finance', labelZh: '财务与账单', labelEn: 'Finance' },
+  { iconKey: 'folder-media', labelZh: '影音与收藏', labelEn: 'Media' },
+]);
+
+const VALID_CUSTOM_FOLDER_ICON_KEYS = new Set<string>(
+  BUILTIN_FOLDER_ICON_OPTIONS.map((opt) => opt.iconKey),
+);
+
+export function isExplorerCustomFolderIconKey(
+  raw: unknown,
+): raw is ExplorerCustomFolderIconKey {
+  return typeof raw === 'string' && VALID_CUSTOM_FOLDER_ICON_KEYS.has(raw);
+}
+
+/**
+ * 将后端持久化的可选 iconKey 归一化为安全离线矢量图标类型；
+ * null、空字符串、未识别旧值、外链或任何非法字符串一律安全回落至 fallbackIconKind，绝不发起网络请求或崩溃。
+ */
+export function resolveExplorerNodeIconKind(
+  customIconKey: unknown,
+  fallbackIconKind: ExplorerNodeIconKind = 'folder',
+): ExplorerNodeIconKind {
+  return isExplorerCustomFolderIconKey(customIconKey) ? customIconKey : fallbackIconKind;
+}
 
 export interface ExplorerNodeDescriptor {
   readonly nodeKey: string;
@@ -612,7 +663,7 @@ export function resolveFolderPointerKind(input: {
 
 /**
  * WS-11 / R15-02 / R15-03 右侧文件夹与普通条目指针/键盘语义判定：
- * - 非文件夹条目（itemKind === 'leaf'）一律返回 'ignore'，绝不绑定双击进入目录，防止抢占记忆正文单击详情、快改、复选或输入；
+ * - 非文件夹条目（itemKind === 'leaf'）一律返回 'ignore'，绝不绑定双击进入目录，防止抢占记忆正文单击详情、编辑、复选或输入；
  * - R15-02：当事件源自文件夹卡片内部嵌套子按钮/控件（isDirectCardTarget === false）时一律返回 'ignore'，防止父卡片抢占子按钮的 Enter / Space / 点击动作；
  * - R15-03：存在明确 pointerKind 时严格按本次指针类型决定单击语义（'touch' 单击直接进入，无论 390 或 1024/1920 宽屏；'mouse'/'pen' 单击仅选中，即使在带触屏电脑或 834 视口也不误进）；
  * - 双击、卡片本体按 Enter 键或显式「打开」按钮进入一级（'enter_folder'）；卡片本体按空格键选中（'select_only'）。

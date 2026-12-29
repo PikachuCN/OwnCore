@@ -29,15 +29,16 @@ public sealed class MemoryModule
     {
         new MemoryMigrationV1(),
         new MemoryMigrationV2(),
-        new MemoryMigrationV3()
+        new MemoryMigrationV3(),
+        new MemoryMigrationV4()
     };
 
     public ModuleDescriptor Descriptor { get; } = new(
         moduleId: MemoryCapabilities.ModuleId,
-        version: "0.4.0",
+        version: "0.5.0",
         contractVersion: "1.0",
         dependencies: Array.Empty<ModuleDependency>(),
-        declaredFeatures: new[] { "memory.core", "memory.folders", "memory.titles", "memory.lifecycle" },
+        declaredFeatures: new[] { "memory.core", "memory.folders", "memory.titles", "memory.lifecycle", "memory.folder_icons" },
         declaredCapabilities: MemoryCapabilities.AllDeclarations);
 
     public IReadOnlyList<IModuleMigration> GetMigrations() => Migrations;

@@ -105,6 +105,7 @@ internal sealed class MemoryFolderService
             var spaceWinners = MemoryRecallProjection.ResolveSingleValueSlots(spaceCandidates);
             var (spSummary, spFolderViews) = BuildSpaceDirectoryRollup(
                 sp.SpaceId,
+                sp.IconKey,
                 spaceFolders,
                 spaceWinners,
                 nonPurgedByFolder);
@@ -186,7 +187,7 @@ internal sealed class MemoryFolderService
                 nowUtc,
                 ct).ConfigureAwait(false);
         var spaceWinners = MemoryRecallProjection.ResolveSingleValueSlots(spaceCandidates);
-        var (_, folderViews) = BuildSpaceDirectoryRollup(spaceId, spaceFolders, spaceWinners, nonPurgedByFolder);
+        var (_, folderViews) = BuildSpaceDirectoryRollup(spaceId, space.IconKey, spaceFolders, spaceWinners, nonPurgedByFolder);
 
         if (!filterByParent)
         {
@@ -209,6 +210,7 @@ internal sealed class MemoryFolderService
 
         var spaceId = MemorySpaceService.EnsureOwnerSpaceManageOnSpace(actor, rawSpaceId);
         ValidateAndNormalizeFolderNameOrThrow(request.DisplayName, out var trimmedName, out var normalizedName);
+        var validatedIconKey = MemoryFolderIconCatalog.ValidateWriteIconKeyOrThrow(request.IconKey, spaceId: spaceId.Value);
 
         string? parentFolderId = null;
         if (request.ParentFolderId is not null)
@@ -290,7 +292,8 @@ internal sealed class MemoryFolderService
                 Revision: 1,
                 CreatedAtUtc: nowUtc,
                 UpdatedAtUtc: nowUtc,
-                CreatedByPrincipalId: actor.Principal.PrincipalId);
+                CreatedByPrincipalId: actor.Principal.PrincipalId,
+                IconKey: validatedIconKey);
 
             await tx.InsertFolderAsync(record, token).ConfigureAwait(false);
             await tx.InsertFolderAuditLogAsync(new MemoryFolderAuditLogRecord(
@@ -364,6 +367,10 @@ internal sealed class MemoryFolderService
             nextNormalizedName = nName;
         }
 
+        var validatedIconKey = request.HasIconKey
+            ? MemoryFolderIconCatalog.ValidateWriteIconKeyOrThrow(request.IconKey, spaceId: spaceId.Value, folderId: folderId.Value)
+            : null;
+
         string? requestedParentId = null;
         if (request.HasParentFolderId && request.ParentFolderId is not null)
         {
@@ -431,6 +438,7 @@ internal sealed class MemoryFolderService
             var targetNormalized = nextNormalizedName ?? existing.NormalizedName;
             var targetParentId = request.HasParentFolderId ? requestedParentId : existing.ParentFolderId;
             var targetSortOrder = request.SortOrder ?? existing.SortOrder;
+            var targetIconKey = request.HasIconKey ? validatedIconKey : existing.IconKey;
 
             var allInSpace = await tx.ListFoldersInSpaceAsync(spaceId.Value, token).ConfigureAwait(false);
             var folderMap = allInSpace.ToDictionary(f => f.FolderId, StringComparer.Ordinal);
@@ -529,8 +537,9 @@ internal sealed class MemoryFolderService
             var nameChanged = !string.Equals(targetName, existing.DisplayName, StringComparison.Ordinal);
             var parentChanged = !string.Equals(targetParentId, existing.ParentFolderId, StringComparison.Ordinal);
             var orderChanged = targetSortOrder != existing.SortOrder;
+            var iconChanged = !string.Equals(targetIconKey, existing.IconKey, StringComparison.Ordinal);
 
-            if (!nameChanged && !parentChanged && !orderChanged)
+            if (!nameChanged && !parentChanged && !orderChanged && !iconChanged)
             {
                 return existing;
             }
@@ -542,6 +551,7 @@ internal sealed class MemoryFolderService
                 DisplayName = targetName,
                 NormalizedName = targetNormalized,
                 SortOrder = targetSortOrder,
+                IconKey = targetIconKey,
                 Revision = nextRevision,
                 UpdatedAtUtc = nowUtc
             };
@@ -552,7 +562,11 @@ internal sealed class MemoryFolderService
                 ? "folder_moved_and_renamed"
                 : parentChanged
                     ? "folder_moved"
-                    : "folder_renamed";
+                    : nameChanged
+                        ? "folder_renamed"
+                        : iconChanged
+                            ? "folder_icon_updated"
+                            : "folder_reordered";
 
             await tx.InsertFolderAuditLogAsync(new MemoryFolderAuditLogRecord(
                 AuditId: IdentifierFormat.NewPrefixedVersion7Value(AuditPrefix),
@@ -1002,6 +1016,7 @@ internal sealed class MemoryFolderService
 
     private static (MemorySpaceDirectorySummaryDto SpaceSummary, IReadOnlyList<MemoryFolderViewDto> FolderViews) BuildSpaceDirectoryRollup(
         string spaceId,
+        string? spaceIconKey,
         IReadOnlyList<MemoryFolderRecord> spaceFolders,
         List<(EvaluatedCandidate Candidate, bool HasConfirmedConflict)> spaceWinners,
         IReadOnlyDictionary<string, int> nonPurgedByFolder)
@@ -1094,7 +1109,8 @@ internal sealed class MemoryFolderService
             SpaceId: spaceId,
             DirectMemoryCount: spaceDirectCount,
             SubtreeMemoryCount: spaceWinners.Count,
-            ChildFolderCount: rootFoldersCount);
+            ChildFolderCount: rootFoldersCount,
+            IconKey: spaceIconKey);
 
         return (spaceSummary, views);
     }
@@ -1187,5 +1203,6 @@ internal sealed class MemoryFolderService
         ChildFolderCount: childFolderCount,
         AssociatedRecordCount: associatedRecordCount,
         CreatedAtUtc: f.CreatedAtUtc,
-        UpdatedAtUtc: f.UpdatedAtUtc);
+        UpdatedAtUtc: f.UpdatedAtUtc,
+        IconKey: f.IconKey);
 }

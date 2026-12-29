@@ -536,6 +536,7 @@ export interface MemorySpaceViewDto {
   readonly isArchived: boolean;
   readonly createdAtUtc: string;
   readonly updatedAtUtc: string;
+  readonly iconKey?: string | null;
 }
 
 export interface CreateMemorySpaceRequest {
@@ -545,6 +546,7 @@ export interface CreateMemorySpaceRequest {
   readonly displayName: string;
   readonly writePolicy?: SpaceWritePolicy | null;
   readonly sensitivityLevel?: string | null;
+  readonly iconKey?: string | null;
 }
 
 export interface UpdateMemorySpaceRequest {
@@ -553,6 +555,7 @@ export interface UpdateMemorySpaceRequest {
   readonly writePolicy?: SpaceWritePolicy | null;
   readonly sensitivityLevel?: string | null;
   readonly isArchived?: boolean | null;
+  readonly iconKey?: string | null;
 }
 
 export interface SpaceGrantViewDto {
@@ -642,6 +645,7 @@ export interface CreateMemoryFolderRequest {
   readonly displayName: string;
   readonly parentFolderId?: string | null;
   readonly sortOrder?: number;
+  readonly iconKey?: string | null;
 }
 
 export interface UpdateMemoryFolderRequest {
@@ -650,6 +654,7 @@ export interface UpdateMemoryFolderRequest {
   readonly parentFolderId?: string | null;
   readonly targetSpaceId?: string | null;
   readonly sortOrder?: number | null;
+  readonly iconKey?: string | null;
 }
 
 export interface MoveMemoryItemRequest {
@@ -679,6 +684,7 @@ export interface MemoryFolderViewDto {
   readonly associatedRecordCount: number;
   readonly createdAtUtc: string;
   readonly updatedAtUtc: string;
+  readonly iconKey?: string | null;
 }
 
 export interface MemorySpaceDirectorySummaryDto {
@@ -686,6 +692,7 @@ export interface MemorySpaceDirectorySummaryDto {
   readonly directMemoryCount: number;
   readonly subtreeMemoryCount: number;
   readonly childFolderCount: number;
+  readonly iconKey?: string | null;
 }
 
 export interface MemoryDirectoryTreeResponse {

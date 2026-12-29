@@ -1016,56 +1016,6 @@ export function deriveMemoryConcisePresentation(
   };
 }
 
-export const INLINE_QUICK_EDIT_MAX_CHARS = 120;
-
-export type InlineQuickEditRejectReason =
-  | 'ok'
-  | 'no_review_permission'
-  | 'long_or_multiline_text'
-  | 'requires_modal_confirmation';
-
-export interface InlineQuickEditEligibility {
-  readonly allowed: boolean;
-  readonly reason: InlineQuickEditRejectReason;
-}
-
-/**
- * TASK-0013 第 4 项行内快改边界守卫：
- * 行内快改仅限当前主体具备写/审阅权限、记录已为主人核实、无冲突/竞争提议/计划更新、且单行不超过 120 字的普通正文；
- * 长文、多行正文、未核实自动采纳记录或含冲突/计划变更的复杂修改一律走分层编辑弹窗。
- */
-export function evaluateMemoryInlineQuickEditEligibility(
-  item: Pick<
-    MemoryRecallItemDto,
-    | 'statement'
-    | 'verificationState'
-    | 'hasConfirmedFactConflict'
-    | 'hasPendingCompetingProposal'
-    | 'hasScheduledUpdate'
-  >,
-  canReview: boolean,
-): InlineQuickEditEligibility {
-  if (!canReview) {
-    return { allowed: false, reason: 'no_review_permission' };
-  }
-  if (
-    item.statement.length > INLINE_QUICK_EDIT_MAX_CHARS ||
-    item.statement.includes('\n') ||
-    item.statement.includes('\r')
-  ) {
-    return { allowed: false, reason: 'long_or_multiline_text' };
-  }
-  if (
-    item.verificationState !== 'owner_confirmed' ||
-    item.hasConfirmedFactConflict ||
-    item.hasPendingCompetingProposal ||
-    item.hasScheduledUpdate
-  ) {
-    return { allowed: false, reason: 'requires_modal_confirmation' };
-  }
-  return { allowed: true, reason: 'ok' };
-}
-
 export interface ControlledMemoryQueryState {
   readonly queryText: string;
   readonly spaceFilter: string;
@@ -1348,7 +1298,7 @@ export function restoreMemoryDirectorySnapshot(
   };
 }
 
-export type MemoryEditTriggerKind = 'row-quick' | 'row-modal' | 'detail-modal';
+export type MemoryEditTriggerKind = 'row-modal' | 'detail-modal';
 
 export interface MemoryPostEditFocusInput {
   readonly editedMemoryId: string;
@@ -1357,11 +1307,10 @@ export interface MemoryPostEditFocusInput {
 }
 
 /**
- * R13-01 编辑/快改保存后焦点回归选择器规划：
- * - 当被编辑记忆仍在当前列表（rowStillInList = true）时，优先将键盘焦点归还原编辑触发按钮；
- *   若行内快改后正文变长导致「快改」按钮转为禁用，自动回退至同行的「编辑」按钮，绝不把焦点放到禁用控件或 body 上。
+ * R13-01 / WS-13 #1 统一弹窗编辑保存后焦点回归选择器规划：
+ * - 当被编辑记忆仍在当前列表（rowStillInList = true）时，优先将键盘焦点归还原行「编辑」触发按钮；
  * - 当被编辑记忆因不再匹配当前筛选条件（或移至其他页）而离开当前列表（rowStillInList = false）时，
- *   绝不等待已卸载的旧行按钮，优先将焦点移至移出提示条内的可操作按钮「清空筛选查看该条」，并依次以搜索输入框与状态提示区兜底。
+ *   优先将焦点移至移出提示条内的可操作按钮「清空筛选查看该条」，并依次以搜索输入框与状态提示区兜底。
  */
 export function resolveMemoryPostEditFocusCandidates(
   input: MemoryPostEditFocusInput,
@@ -1373,14 +1322,6 @@ export function resolveMemoryPostEditFocusCandidates(
       '[data-testid="memory-search-input"]:not([disabled])',
       '[data-testid="memory-moved-out-notice"]',
       '[data-testid="memory-list-total-count"]',
-    ];
-  }
-
-  if (triggerKind === 'row-quick') {
-    return [
-      `[data-testid="memory-quick-edit-${editedMemoryId}"]:not([disabled])`,
-      `[data-testid="memory-modal-edit-${editedMemoryId}"]:not([disabled])`,
-      '[data-testid="memory-search-input"]:not([disabled])',
     ];
   }
 
@@ -1397,6 +1338,174 @@ export function resolveMemoryPostEditFocusCandidates(
     `[data-testid="memory-modal-edit-${editedMemoryId}"]:not([disabled])`,
     '[data-testid="memory-search-input"]:not([disabled])',
   ];
+}
+
+export type ModalEditSwitchDecision =
+  | { readonly action: 'allow_switch' }
+  | { readonly action: 'noop_same_record' }
+  | { readonly action: 'block_while_saving' }
+  | { readonly action: 'confirm_discard_required' };
+
+export interface ModalEditSessionState {
+  readonly sessionEpoch: number;
+  readonly memoryId: string;
+  readonly triggerKind: MemoryEditTriggerKind;
+  readonly initialDetails: string | null;
+  readonly draft: MemoryItemEditDraft;
+  readonly conflict: ConflictNotice | null;
+  readonly isSaving: boolean;
+  readonly savingReqId: number | null;
+  readonly errorMessage: string | null;
+}
+
+export function isModalEditDraftDirty(
+  targetItem: Pick<MemoryRecallItemDto, 'statement' | 'displayTitle' | 'validTo'> | null,
+  draft: MemoryItemEditDraft | null,
+  initialDetails: string | null = null,
+): boolean {
+  if (!targetItem || !draft) {
+    return false;
+  }
+  if ((draft.displayTitle.trim() || null) !== (draft.initialDisplayTitle?.trim() || null)) {
+    return true;
+  }
+  if (draft.statement.trim() !== targetItem.statement.trim()) {
+    return true;
+  }
+  if (draft.details.trim() !== (initialDetails?.trim() ?? '')) {
+    return true;
+  }
+  if (draft.reason.trim().length > 0) {
+    return true;
+  }
+  if (draft.changeKind !== 'fact_change') {
+    return true;
+  }
+  if (draft.validFromPrecision !== 'exact_utc' || draft.validFromRaw.trim().length > 0) {
+    return true;
+  }
+  const initValidToPrec =
+    targetItem.validTo && targetItem.validTo.precision !== 'unknown'
+      ? targetItem.validTo.precision
+      : '';
+  const initValidToRaw =
+    targetItem.validTo && targetItem.validTo.precision !== 'unknown'
+      ? (targetItem.validTo.raw ?? '')
+      : '';
+  if (
+    draft.validToPrecision !== initValidToPrec ||
+    draft.validToRaw.trim() !== initValidToRaw.trim()
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function createModalEditSession(
+  previousEpoch: number,
+  item: Pick<MemoryRecallItemDto, 'memoryId' | 'revision' | 'statement' | 'displayTitle' | 'validTo'>,
+  triggerKind: MemoryEditTriggerKind = 'row-modal',
+  initialDetails: string | null = null,
+  presetDraft?: MemoryItemEditDraft,
+  presetConflict?: ConflictNotice | null,
+): ModalEditSessionState {
+  return {
+    sessionEpoch: previousEpoch + 1,
+    memoryId: item.memoryId,
+    triggerKind,
+    initialDetails,
+    draft: presetDraft ?? createItemEditDraft(item, initialDetails),
+    conflict: presetConflict ?? null,
+    isSaving: false,
+    savingReqId: null,
+    errorMessage: null,
+  };
+}
+
+export function evaluateModalEditSwitchAttempt(input: {
+  readonly activeMemoryId: string | null;
+  readonly targetMemoryId: string;
+  readonly isDirty: boolean;
+  readonly isSaving: boolean;
+}): ModalEditSwitchDecision {
+  if (!input.activeMemoryId) {
+    return { action: 'allow_switch' };
+  }
+  if (input.isSaving) {
+    return { action: 'block_while_saving' };
+  }
+  if (input.activeMemoryId === input.targetMemoryId) {
+    return { action: 'noop_same_record' };
+  }
+  if (input.isDirty) {
+    return { action: 'confirm_discard_required' };
+  }
+  return { action: 'allow_switch' };
+}
+
+export function beginModalEditSave(
+  session: ModalEditSessionState,
+  savingReqId: number,
+): ModalEditSessionState {
+  return {
+    ...session,
+    isSaving: true,
+    savingReqId,
+    errorMessage: null,
+  };
+}
+
+export function settleModalEditSaveSuccess(
+  currentSession: ModalEditSessionState | null,
+  expectedEpoch: number,
+  expectedMemoryId: string,
+  expectedReqId: number,
+): {
+  readonly matched: boolean;
+  readonly nextSession: ModalEditSessionState | null;
+} {
+  if (
+    !currentSession ||
+    currentSession.sessionEpoch !== expectedEpoch ||
+    currentSession.memoryId !== expectedMemoryId ||
+    currentSession.savingReqId !== expectedReqId
+  ) {
+    return { matched: false, nextSession: currentSession };
+  }
+  return { matched: true, nextSession: null };
+}
+
+export function settleModalEditSaveFailure(
+  currentSession: ModalEditSessionState | null,
+  expectedEpoch: number,
+  expectedMemoryId: string,
+  expectedReqId: number,
+  errorMessage: string | null,
+  conflict: ConflictNotice | null = null,
+  preservedDraft?: MemoryItemEditDraft,
+): {
+  readonly matched: boolean;
+  readonly nextSession: ModalEditSessionState | null;
+} {
+  if (
+    !currentSession ||
+    currentSession.sessionEpoch !== expectedEpoch ||
+    currentSession.memoryId !== expectedMemoryId ||
+    currentSession.savingReqId !== expectedReqId
+  ) {
+    return { matched: false, nextSession: currentSession };
+  }
+  return {
+    matched: true,
+    nextSession: {
+      ...currentSession,
+      draft: preservedDraft ?? currentSession.draft,
+      conflict,
+      isSaving: false,
+      savingReqId: null,
+      errorMessage,
+    },
+  };
 }
 
 export type MemoryDetailOpenSource = 'row-statement' | 'row-click';

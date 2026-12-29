@@ -372,10 +372,10 @@ async function launchCdpBrowser(browserBin, userDataDir) {
     const diag = await evaluate(`(() => ({
       hash: window.location.hash,
       totalText: document.querySelector('[data-testid="memory-list-total-count"]')?.textContent || '',
-      inlineInputId: document.querySelector('[data-testid^="memory-list-inline-input-"]')?.getAttribute('data-testid') || '',
-      inlineInputVal: document.querySelector('[data-testid^="memory-list-inline-input-"]')?.value || '',
-      discardBar: Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]')),
-      inlineErr: document.querySelector('[data-testid^="memory-list-inline-error-"]')?.textContent || '',
+      modalOpen: Boolean(document.querySelector('[data-testid="memory-edit-modal"]')),
+      modalDiscardBar: Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]')),
+      switchDiscardBar: Boolean(document.querySelector('[data-testid="memory-edit-switch-discard-bar"]')),
+      quickEditBtnCount: document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length,
       statusText: document.querySelector('[role="status"]')?.textContent || '',
       alertText: Array.from(document.querySelectorAll('[role="alert"]')).map(x => x.textContent).join(' | '),
     }))()`).catch(() => null);
@@ -950,20 +950,21 @@ if (!browserBin) {
       );
       const longRowInfo = await browser.evaluate(`(() => {
         const rows = Array.from(document.querySelectorAll('[data-testid^="memory-row-"]'));
+        const quickBtnCount = document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length;
         for (const r of rows) {
           if ((r.innerText || '').includes('长文弹窗编辑核验样例')) {
             const id = r.getAttribute('data-row-key');
-            const quickBtn = document.querySelector('[data-testid="memory-quick-edit-' + id + '"]');
-            return { id, quickDisabled: Boolean(quickBtn?.disabled), quickTitle: quickBtn?.getAttribute('title') || '' };
+            const modalBtn = document.querySelector('[data-testid="memory-modal-edit-' + id + '"]');
+            return { id, quickBtnCount, modalBtnEnabled: Boolean(modalBtn && !modalBtn.disabled) };
           }
         }
         return null;
       })()`);
       assert.ok(longRowInfo, '写作素材空间应包含超长文核验记录');
-      assert.equal(longRowInfo.quickDisabled, true, '超长文记录必须禁用单行快改，引导使用分层编辑弹窗');
-      assert.ok(longRowInfo.quickTitle.includes('长文'), '禁用快改按钮应提供清晰原因提示');
+      assert.equal(longRowInfo.quickBtnCount, 0, 'TASK-0019 WS-13 #1：记忆列表必须彻底移除快改按钮（0 个）');
+      assert.equal(longRowInfo.modalBtnEnabled, true, '长文与短单句记录统一通过行「编辑」打开完整编辑弹窗');
 
-      // 3) 恢复每页 10 条并搜索“直飞”（命中 10 条）：对第 1 条测试中文输入法合成期按 Enter 不误交 + 改掉“直飞”保存后移出结果显式解释！
+      // 3) 恢复每页 10 条并搜索“直飞”（命中 10 条）：对第 1 条测试统一编辑弹窗中文输入法合成期按 Escape 不误关 + 改掉“直飞”保存后移出结果显式解释！
       await browser.setInputValue('memory-list-page-size', '10');
       await browser.clickTestId('memory-reset-filters');
       await browser.waitFor(
@@ -981,43 +982,52 @@ if (!browserBin) {
         `(() => document.querySelector('[data-testid^="memory-row-"]')?.getAttribute('data-row-key'))()`,
       );
       assert.ok(firstFlightId);
+      assert.equal(
+        await browser.evaluate(`document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length`),
+        0,
+        '搜索结果列表不得渲染任何快改按钮',
+      );
 
-      await browser.clickTestId(`memory-quick-edit-${firstFlightId}`);
+      await browser.clickTestId(`memory-modal-edit-${firstFlightId}`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${firstFlightId}"]'))`,
-        'inline input opened',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`,
+        'unified edit modal opened',
       );
 
-      // 模拟中文输入法拼音合成：触发 compositionstart 后派发 isComposing=true 的 Enter，严禁提交关闭输入框！
+      // 模拟中文输入法拼音合成：触发 compositionstart 后派发 isComposing=true 的 Escape，严禁误关弹窗或弹出放弃条！
       await browser.setInputValue(
-        `memory-list-inline-input-${firstFlightId}`,
-        '跨城出差优先选上午高铁一等座 · 已快改出行交通方式',
+        'item-edit-statement',
+        '跨城出差优先选上午高铁一等座 · 已统一弹窗修订出行交通方式',
       );
-      const stillEditingDuringIme = await browser.evaluate(`((id) => {
-        const inp = document.querySelector('[data-testid="memory-list-inline-input-' + id + '"]');
-        inp.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-        const ev = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true });
-        inp.dispatchEvent(ev);
-        return Boolean(document.querySelector('[data-testid="memory-list-inline-input-' + id + '"]'));
-      })(${JSON.stringify(firstFlightId)})`);
-      assert.equal(stillEditingDuringIme, true, '中文输入法选词按 Enter 时绝不可误提交关闭行内编辑框');
+      const stillEditingDuringIme = await browser.evaluate(`(() => {
+        const dlg = document.querySelector('[data-testid="memory-edit-modal"]');
+        const inp = document.querySelector('[data-testid="item-edit-statement"]');
+        dlg?.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true });
+        inp?.dispatchEvent(ev);
+        return (
+          Boolean(document.querySelector('[data-testid="memory-edit-modal"]')) &&
+          !document.querySelector('[data-testid="memory-edit-modal-discard-bar"]')
+        );
+      })()`);
+      assert.equal(stillEditingDuringIme, true, '中文输入法选词按 Escape 时绝不可误关统一编辑弹窗');
 
       // 结束 IME 合成并点击显式「保存」：该条因不再含“直飞”将移出当前 10 条结果变为 9 条，必须保留“直飞”筛选并展示移出说明！
-      await browser.evaluate(`((id) => {
-        const inp = document.querySelector('[data-testid="memory-list-inline-input-' + id + '"]');
-        inp.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
-      })(${JSON.stringify(firstFlightId)})`);
-      await browser.clickTestId(`memory-list-inline-save-${firstFlightId}`);
+      await browser.evaluate(`(() => {
+        const dlg = document.querySelector('[data-testid="memory-edit-modal"]');
+        dlg?.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      })()`);
+      await browser.clickTestId('item-edit-submit-btn');
 
       await browser.waitFor(
-        `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('9') && Boolean(document.querySelector('[data-testid="memory-moved-out-notice"]'))`,
+        `() => !document.querySelector('[data-testid="memory-edit-modal"]') && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('9') && Boolean(document.querySelector('[data-testid="memory-moved-out-notice"]'))`,
         'item moved out of 直飞 filter with explicit notice and total updated to 9',
       );
 
-      // R13-01（行内快改行消失分支）：原行已卸载，焦点不得留在死按钮或 body，必须落在稳定、可见且可继续操作的目标上
+      // R13-01（统一编辑保存行消失分支）：原行已卸载，焦点不得留在死按钮或 body，必须落在稳定、可见且可继续操作的目标上
       await browser.waitFor(
         `() => document.activeElement?.getAttribute('data-testid') === 'memory-locate-moved-out-btn'`,
-        'inline save moved-out focus landed on operable locate button',
+        'unified modal save moved-out focus landed on operable locate button',
       );
       const inlineMovedOutSnap = await browser.evaluate(`((removedId) => {
         const active = document.activeElement;
@@ -1025,6 +1035,7 @@ if (!browserBin) {
         return {
           oldRowExists: Boolean(document.querySelector('[data-testid="memory-row-' + removedId + '"]')),
           oldQuickBtnExists: Boolean(document.querySelector('[data-testid="memory-quick-edit-' + removedId + '"]')),
+          oldModalBtnExists: Boolean(document.querySelector('[data-testid="memory-modal-edit-' + removedId + '"]')),
           activeTag: active?.tagName || '',
           activeTestId: active?.getAttribute('data-testid') || '',
           activeDisabled: Boolean(active && 'disabled' in active && active.disabled),
@@ -1034,7 +1045,8 @@ if (!browserBin) {
         };
       })(${JSON.stringify(firstFlightId)})`);
       assert.equal(inlineMovedOutSnap.oldRowExists, false, '移出当前筛选结果的旧行必须已从列表卸载');
-      assert.equal(inlineMovedOutSnap.oldQuickBtnExists, false, '旧行快改按钮必须已卸载');
+      assert.equal(inlineMovedOutSnap.oldQuickBtnExists, false, '列表无快改按钮残留');
+      assert.equal(inlineMovedOutSnap.oldModalBtnExists, false, '旧行编辑按钮必须已随行卸载');
       assert.equal(inlineMovedOutSnap.activeTestId, 'memory-locate-moved-out-btn', '行离开列表时焦点必须移至稳定可操作的定位按钮');
       assert.equal(inlineMovedOutSnap.activeDisabled, false, '回焦目标必须处于可操作（非禁用）状态');
       assert.equal(inlineMovedOutSnap.activeVisible, true, '回焦目标必须在视口中真实可见');
@@ -1044,7 +1056,7 @@ if (!browserBin) {
       // 点击「清空筛选查看该条」：定位到刚保存的 v2 记录，验证真实 SQLite 持久化读回与定位后稳定回焦
       await browser.clickTestId('memory-locate-moved-out-btn');
       await browser.waitFor(
-        `() => document.querySelector('[data-testid="memory-open-detail-${firstFlightId}"]')?.textContent?.includes('已快改出行交通方式')`,
+        `() => document.querySelector('[data-testid="memory-open-detail-${firstFlightId}"]')?.textContent?.includes('已统一弹窗修订出行交通方式')`,
         'located updated v2 memory from server readback',
       );
       await browser.waitFor(
@@ -1186,27 +1198,34 @@ if (!browserBin) {
       );
       assert.ok(filteredRowId, '当前筛选列表必须存在可编辑的首行记录');
 
-      // 分支 1A：筛选条件下行内快改保存后，该行【仍在】当前筛选列表中 -> 焦点返回原行「快改」按钮
+      // 分支 1A（TASK-0019 迁移：无快改入口 + 统一编辑弹窗 wording_fix 文字润色保存）：该行【仍在】当前筛选列表中 -> 焦点返回原行「编辑」按钮
+      assert.equal(
+        await browser.evaluate(`document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length`),
+        0,
+        'R13-01 列表严禁渲染快改按钮',
+      );
       await browser.evaluate(
-        `((id) => document.querySelector('[data-testid="memory-quick-edit-' + id + '"]')?.focus())(${JSON.stringify(filteredRowId)})`,
+        `((id) => document.querySelector('[data-testid="memory-modal-edit-' + id + '"]')?.focus())(${JSON.stringify(filteredRowId)})`,
       );
-      await browser.clickTestId(`memory-quick-edit-${filteredRowId}`);
+      await browser.clickTestId(`memory-modal-edit-${filteredRowId}`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${filteredRowId}"]'))`,
-        'inline editor opened under active filter',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`,
+        'unified edit modal opened under active filter (wording_fix stay branch)',
       );
+      await browser.setInputValue('item-edit-change-kind', 'wording_fix');
+      await browser.setInputValue('item-edit-reason', '统一弹窗润色表述回焦校验');
       await browser.setInputValue(
-        `memory-list-inline-input-${filteredRowId}`,
-        '跨城出差优先选直飞早班航班 · 筛选保留行内回焦核验',
+        'item-edit-statement',
+        '跨城出差优先选直飞早班航班 · 筛选保留润色回焦核验',
       );
-      await browser.clickTestId(`memory-list-inline-save-${filteredRowId}`);
+      await browser.clickTestId('item-edit-submit-btn');
       await browser.waitFor(
-        `() => !document.querySelector('[data-testid="memory-list-inline-input-${filteredRowId}"]') && Boolean(document.querySelector('[data-testid="memory-status-banner"]'))`,
-        'inline save completed while keeping row in filtered list',
+        `() => !document.querySelector('[data-testid="memory-edit-modal"]') && Boolean(document.querySelector('[data-testid="memory-status-banner"]'))`,
+        'wording_fix modal save completed while keeping row in filtered list',
       );
       await browser.waitFor(
-        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-quick-edit-${filteredRowId}`)}`,
-        'focus returned to original quick-edit button when row remained in filtered list',
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-modal-edit-${filteredRowId}`)}`,
+        'focus returned to original row edit button when row remained in filtered list',
       );
 
       // 分支 1B：筛选条件下通过行「编辑」弹窗保存后，该行【仍在】当前筛选列表中 -> 焦点返回原行「编辑」按钮
@@ -1337,7 +1356,7 @@ if (!browserBin) {
       );
     });
 
-    await test('真实浏览器：R13-02 行内快改跨记录切换（A↔B 快改/弹窗编辑/筛选切换）统一草稿保护与慢响应保存异步状态隔离（读回零串写）', async () => {
+    await test('真实浏览器：R13-02（TASK-0019 统一完整编辑迁移）跨记录切换（A↔B 弹窗编辑/遮罩/路由）统一草稿保护、同行重复点击幂等与慢响应保存异步状态隔离（读回零串写）', async () => {
       await browser.clickTestId('memory-reset-filters');
       await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120')`,
@@ -1346,114 +1365,116 @@ if (!browserBin) {
       await browser.setInputValue('memory-search-input', '直飞');
       await browser.clickTestId('memory-search-submit');
       await browser.waitFor(
-        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && !document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120') && document.querySelectorAll('[data-testid^="memory-quick-edit-"]:not([disabled])').length >= 2`,
-        'filtered 直飞 list settled with at least two quick-editable rows',
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && !document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120') && document.querySelectorAll('[data-testid^="memory-modal-edit-"]:not([disabled])').length >= 2`,
+        'filtered 直飞 list settled with at least two editable rows',
+      );
+
+      assert.equal(
+        await browser.evaluate(`document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length`),
+        0,
+        'R13-02 列表严禁出现任何快改按钮',
       );
 
       const pair = await browser.evaluate(`(() => {
-        const btns = Array.from(document.querySelectorAll('[data-testid^="memory-quick-edit-"]:not([disabled])')).slice(0, 2);
+        const btns = Array.from(document.querySelectorAll('[data-testid^="memory-modal-edit-"]:not([disabled])')).slice(0, 2);
         return btns.map((b) => {
-          const id = (b.getAttribute('data-testid') || '').replace('memory-quick-edit-', '');
-          const row = document.querySelector('[data-testid="memory-row-' + id + '"]');
-          const stmtEl = row?.querySelector('.break-words');
-          return { id, origText: (stmtEl?.textContent || '').trim() };
+          const id = (b.getAttribute('data-testid') || '').replace('memory-modal-edit-', '');
+          const detailBtn = document.querySelector('[data-testid="memory-open-detail-' + id + '"]');
+          return { id, origText: (detailBtn?.textContent || '').trim() };
         });
       })()`);
-      assert.equal(pair.length, 2, '应能取到前两条可快改记录 A 与 B');
+      assert.equal(pair.length, 2, '应能取到前两条可编辑记录 A 与 B');
       const [rowA, rowB] = pair;
       assert.notEqual(rowA.id, rowB.id);
 
-      // 1) A 快改输入“未保存的改动甲” -> 点 B 快改、点 B 完整编辑、尝试改筛选，全部弹出放弃确认且绝不静默丢失草稿！
-      await browser.clickTestId(`memory-quick-edit-${rowA.id}`);
+      // 1) A 完整编辑弹窗输入“未保存的改动甲” -> 同行重复点击零丢稿；点 B 编辑、点遮罩、尝试切路由全部弹出放弃确认且绝不静默丢失草稿！
+      await browser.clickTestId(`memory-modal-edit-${rowA.id}`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${rowA.id}"]'))`,
-        'row A inline input opened',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`,
+        'row A edit modal opened',
       );
-      await browser.setInputValue(`memory-list-inline-input-${rowA.id}`, '未保存的改动甲');
+      const serverOrigA = await browser.evaluate(
+        `(() => document.querySelector('[data-testid="item-edit-statement"]')?.value || '')()`,
+      );
+      await browser.setInputValue('item-edit-statement', '未保存的改动甲');
 
-      // 1a) 点 B 快改 -> 拦截并显示放弃提示，点「继续修改」保留 A 草稿并归还输入框焦点
-      await browser.clickTestId(`memory-quick-edit-${rowB.id}`);
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
-        'cross-row quick-edit A -> B guarded by discard bar',
+      // 1a) 重复触发同一条 A 的「编辑」 -> 幂等忽略，绝不清空“未保存的改动甲”
+      await browser.clickTestId(`memory-modal-edit-${rowA.id}`);
+      assert.equal(
+        await browser.evaluate(`document.querySelector('[data-testid="item-edit-statement"]')?.value || ''`),
+        '未保存的改动甲',
+        '重复触发当前活动记录编辑不得重置草稿',
       );
-      const bOpenedDuringBlock = await browser.evaluate(
-        `((bId) => Boolean(document.querySelector('[data-testid="memory-list-inline-input-' + bId + '"]')))(${JSON.stringify(rowB.id)})`,
-      );
-      assert.equal(bOpenedDuringBlock, false, '未确认放弃 A 草稿前严禁打开 B 行编辑器');
-      await browser.clickTestId('memory-list-inline-keep-btn');
-      await browser.waitFor(
-        `() => !document.querySelector('[data-testid="memory-list-inline-discard-bar"]') && document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-list-inline-input-${rowA.id}`)}`,
-        'keep editing preserved A draft and returned focus to A inline input',
-      );
-      const aDraftAfterKeep1 = await browser.evaluate(
-        `((aId) => document.querySelector('[data-testid="memory-list-inline-input-' + aId + '"]')?.value || '')(${JSON.stringify(rowA.id)})`,
-      );
-      assert.equal(aDraftAfterKeep1, '未保存的改动甲', '选择继续修改后 A 未保存草稿必须原样保留');
 
-      // 1b) 点 B 完整编辑弹窗 -> 同样拦截，弹窗不开，点「继续修改」保留 A 草稿
+      // 1b) 触发记录 B 的「编辑」 -> 拦截并显示跨记录切换放弃提示，点「继续当前编辑」保留 A 草稿
       await browser.clickTestId(`memory-modal-edit-${rowB.id}`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
-        'inline A -> modal B guarded by discard bar',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-switch-discard-bar"]'))`,
+        'cross-record edit A -> B guarded by switch discard bar',
       );
-      const modalOpenedDuringBlock = await browser.evaluate(
-        `(() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]')))()`,
+      assert.equal(
+        await browser.evaluate(`document.querySelector('[data-testid="item-edit-statement"]')?.value || ''`),
+        '未保存的改动甲',
+        '未确认放弃 A 草稿前严禁把表单替换为 B',
       );
-      assert.equal(modalOpenedDuringBlock, false, '未确认放弃 A 快改草稿前严禁打开 B 完整编辑弹窗');
-      await browser.clickTestId('memory-list-inline-keep-btn');
-
-      // 1c) 尝试切换长短期筛选 -> 同样拦截，受控下拉维持原值，A 草稿不丢
-      await browser.setInputValue('memory-lifecycle-filter', 'short_term');
+      await browser.clickTestId('memory-edit-switch-keep-btn');
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
-        'inline A -> lifecycle filter change guarded by discard bar',
-      );
-      const keptLifecycleVal = await browser.evaluate(
-        `(() => document.querySelector('[data-testid="memory-lifecycle-filter"]')?.value || '')()`,
-      );
-      assert.equal(keptLifecycleVal, '', '未确认放弃前筛选条件不得提前变更');
-      await browser.clickTestId('memory-list-inline-keep-btn');
-
-      // 1d) 再次点 B 快改并显式选择「放弃修改」 -> A 恢复原文并平稳切入 B 快改
-      await browser.clickTestId(`memory-quick-edit-${rowB.id}`);
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
-        'discard bar shown before explicit A -> B switch',
-      );
-      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
-      await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${rowB.id}"]')) && !document.querySelector('[data-testid="memory-list-inline-input-${rowA.id}"]')`,
-        'explicit discard closed A and opened B inline editor',
+        `() => !document.querySelector('[data-testid="memory-edit-switch-discard-bar"]')`,
+        'keep editing closed switch discard bar',
       );
 
-      // 2) 反向 B -> A 快改拦截 + B -> A 完整编辑弹窗显式放弃切换
-      await browser.setInputValue(`memory-list-inline-input-${rowB.id}`, '未保存的改动乙');
-      await browser.clickTestId(`memory-quick-edit-${rowA.id}`);
+      // 1c) 尝试切路由（nav-home） -> 同样拦截，保持在当前页且 A 草稿不丢
+      await browser.clickTestId('nav-home');
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
-        'reverse B -> A quick-edit guarded by discard bar',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`,
+        'modal A -> route change guarded by discard bar',
       );
-      await browser.clickTestId('memory-list-inline-keep-btn');
-      const bDraftAfterKeep = await browser.evaluate(
-        `((bId) => document.querySelector('[data-testid="memory-list-inline-input-' + bId + '"]')?.value || '')(${JSON.stringify(rowB.id)})`,
+      await browser.clickTestId('memory-edit-modal-keep-editing-btn');
+      assert.equal(
+        await browser.evaluate(`document.querySelector('[data-testid="item-edit-statement"]')?.value || ''`),
+        '未保存的改动甲',
       );
-      assert.equal(bDraftAfterKeep, '未保存的改动乙', '反向 B -> A 选择继续修改后 B 草稿必须保留');
+
+      // 1d) 再次触发 B 的「编辑」并显式选择「放弃并切换」 -> 平稳切入 B 编辑弹窗
+      await browser.clickTestId(`memory-modal-edit-${rowB.id}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-switch-discard-bar"]'))`,
+        'switch discard bar shown before explicit A -> B switch',
+      );
+      await browser.clickTestId('memory-edit-switch-confirm-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-edit-switch-discard-bar"]') && document.querySelector('[data-testid="item-edit-statement"]')?.value !== '未保存的改动甲'`,
+        'explicit discard closed A draft and switched modal to B',
+      );
+      const serverOrigB = await browser.evaluate(
+        `(() => document.querySelector('[data-testid="item-edit-statement"]')?.value || '')()`,
+      );
+      assert.notEqual(serverOrigB, serverOrigA);
+
+      // 2) 反向 B -> A 切换拦截 + 显式放弃切回 A
+      await browser.setInputValue('item-edit-statement', '未保存的改动乙');
+      await browser.clickTestId(`memory-modal-edit-${rowA.id}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-switch-discard-bar"]'))`,
+        'reverse B -> A edit guarded by switch discard bar',
+      );
+      await browser.clickTestId('memory-edit-switch-keep-btn');
+      assert.equal(
+        await browser.evaluate(`document.querySelector('[data-testid="item-edit-statement"]')?.value || ''`),
+        '未保存的改动乙',
+        '反向 B -> A 选择继续当前编辑后 B 草稿必须保留',
+      );
 
       await browser.clickTestId(`memory-modal-edit-${rowA.id}`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-discard-bar"]'))`,
-        'reverse B inline -> A modal guarded by discard bar',
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-switch-discard-bar"]'))`,
+        'reverse B -> A switch discard bar shown again',
       );
-      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
+      await browser.clickTestId('memory-edit-switch-confirm-btn');
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]')) && !document.querySelector('[data-testid="memory-list-inline-input-${rowB.id}"]')`,
-        'explicit discard on B opened A full edit modal',
+        `() => !document.querySelector('[data-testid="memory-edit-switch-discard-bar"]') && document.querySelector('[data-testid="item-edit-statement"]')?.value === ${JSON.stringify(serverOrigA)}`,
+        'explicit discard on B switched back to A clean server statement',
       );
-      const modalAStmt = await browser.evaluate(
-        `(() => document.querySelector('[data-testid="item-edit-statement"]')?.value || '')()`,
-      );
-      assert.equal(modalAStmt, rowA.origText, 'A 弹窗打开时必须显示 A 自身未污染的服务端原文');
       await browser.clickTestId('memory-edit-modal-close-btn');
       await browser.waitFor(`() => !document.querySelector('[data-testid="memory-edit-modal"]')`, 'modal A closed');
 
@@ -1481,41 +1502,36 @@ if (!browserBin) {
         };
       })(${JSON.stringify(rowA.id)})`);
 
-      await browser.clickTestId(`memory-quick-edit-${rowA.id}`);
+      await browser.clickTestId(`memory-modal-edit-${rowA.id}`);
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="memory-list-inline-input-${rowA.id}"]'))`,
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`,
         'row A reopened for delayed save check',
       );
-      await browser.setInputValue(`memory-list-inline-input-${rowA.id}`, delayedSaveTextA);
-      await browser.clickTestId(`memory-list-inline-save-${rowA.id}`);
+      await browser.setInputValue('item-edit-statement', delayedSaveTextA);
+      await browser.clickTestId('item-edit-submit-btn');
 
       await browser.waitFor(`() => window.__revA201Held === true`, 'real 201 response received and held at gate');
-      const whileHeldSnap = await browser.evaluate(`((aId, bId) => {
-        const bQuick = document.querySelector('[data-testid="memory-quick-edit-' + bId + '"]');
+      const whileHeldSnap = await browser.evaluate(`((bId) => {
         const bModal = document.querySelector('[data-testid="memory-modal-edit-' + bId + '"]');
-        const bQuickDisabled = Boolean(bQuick?.disabled);
         const bModalDisabled = Boolean(bModal?.disabled);
-        // 即使强行触发 click，也不得切入 B 行或打开弹窗
-        bQuick?.click();
+        // 即使强行触发 click，也不得切入 B 记录
         bModal?.click();
         return {
           revStatus: window.__revA201Status,
-          aInputDisabled: Boolean(document.querySelector('[data-testid="memory-list-inline-input-' + aId + '"]')?.disabled),
-          aInputVal: document.querySelector('[data-testid="memory-list-inline-input-' + aId + '"]')?.value || '',
-          bQuickDisabled,
+          aInputDisabled: Boolean(document.querySelector('[data-testid="item-edit-statement"]')?.disabled),
+          aSubmitDisabled: Boolean(document.querySelector('[data-testid="item-edit-submit-btn"]')?.disabled),
+          aInputVal: document.querySelector('[data-testid="item-edit-statement"]')?.value || '',
           bModalDisabled,
-          bInputExists: Boolean(document.querySelector('[data-testid="memory-list-inline-input-' + bId + '"]')),
-          modalExists: Boolean(document.querySelector('[data-testid="memory-edit-modal"]')),
+          switchBarExists: Boolean(document.querySelector('[data-testid="memory-edit-switch-discard-bar"]')),
         };
-      })(${JSON.stringify(rowA.id)}, ${JSON.stringify(rowB.id)})`);
+      })(${JSON.stringify(rowB.id)})`);
 
       assert.equal(whileHeldSnap.revStatus, 201, 'A 的真实服务端追加修订应已返回 201');
       assert.equal(whileHeldSnap.aInputDisabled, true, 'A 保存挂起期间输入框必须锁定禁用');
+      assert.equal(whileHeldSnap.aSubmitDisabled, true, 'A 保存挂起期间提交按钮必须锁定禁用防重复提交');
       assert.equal(whileHeldSnap.aInputVal, delayedSaveTextA, 'A 保存挂起期间应保持 A 自身待保存文本');
-      assert.equal(whileHeldSnap.bQuickDisabled, true, 'A 保存进行中必须禁用 B 的快改入口防止跨行状态干扰');
-      assert.equal(whileHeldSnap.bModalDisabled, true, 'A 保存进行中必须禁用 B 的完整编辑入口');
-      assert.equal(whileHeldSnap.bInputExists, false, 'A 保存挂起期间点 B 严禁打开被禁用的 B 行输入框');
-      assert.equal(whileHeldSnap.modalExists, false, 'A 保存挂起期间点 B 严禁打开完整编辑弹窗');
+      assert.equal(whileHeldSnap.bModalDisabled, true, 'A 保存进行中必须禁用 B 的编辑入口防止跨记录状态干扰');
+      assert.equal(whileHeldSnap.switchBarExists, false, 'A 保存挂起期间点 B 严禁混入切换确认状态');
 
       await browser.evaluate(`(() => {
         if (typeof window.__releaseRevA201 === 'function') window.__releaseRevA201();
@@ -1526,12 +1542,12 @@ if (!browserBin) {
       })()`);
 
       await browser.waitFor(
-        `() => !document.querySelector('[data-testid="memory-list-inline-input-${rowA.id}"]') && Boolean(document.querySelector('[data-testid="memory-status-banner"]'))`,
+        `() => !document.querySelector('[data-testid="memory-edit-modal"]') && Boolean(document.querySelector('[data-testid="memory-status-banner"]'))`,
         'delayed A save settled cleanly',
       );
       await browser.waitFor(
-        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-quick-edit-${rowA.id}`)}`,
-        'focus returned to A quick-edit button after delayed save',
+        `() => document.activeElement?.getAttribute('data-testid') === ${JSON.stringify(`memory-modal-edit-${rowA.id}`)}`,
+        'focus returned to A edit button after delayed save',
       );
 
       // 服务端真实读回：A 更新为新正文，B 严格保持原正文零串写
@@ -1545,8 +1561,8 @@ if (!browserBin) {
       const serverB = verifyRecall.json.items.find((x) => x.memoryId === rowB.id);
       assert.ok(serverA, '服务端召回结果应包含 A');
       assert.ok(serverB, '服务端召回结果应包含 B');
-      assert.equal(serverA.statement, delayedSaveTextA, 'A 服务端落库正文应精确等于本次快改内容');
-      assert.equal(serverB.statement, rowB.origText, 'B 服务端正文必须分毫不差保持原文（零串写）');
+      assert.equal(serverA.statement, delayedSaveTextA, 'A 服务端落库正文应精确等于本次修订内容');
+      assert.equal(serverB.statement, serverOrigB, 'B 服务端正文必须分毫不差保持原文（零串写）');
     });
 
     await test('真实浏览器：MEM-06 四用途空间创建说明（零“显式 Deny”）与分步授权部分成功诚实恢复（重试不重复建空间）', async () => {
@@ -1653,7 +1669,14 @@ if (!browserBin) {
         await harnessBrowser.clickTestId('open-component-fixture-btn');
         await harnessBrowser.waitFor(`() => Boolean(document.querySelector('[data-testid="fixture-isolation-banner"]'))`, 'fixture modal open');
 
-        // 1) 夹具 A：多列排序切换 + 本地 SVG 缩略图放大预览（Esc 关闭归还焦点）
+        // 1) 夹具 A：零快改残留 + 多列排序切换 + 本地 SVG 缩略图放大预览（Esc 关闭归还焦点）
+        assert.equal(
+          await harnessBrowser.evaluate(
+            `document.querySelectorAll('[data-testid^="fixture-mem-quick-edit-"]').length`,
+          ),
+          0,
+          '隔离组件夹具也已彻底移除行内快改按钮',
+        );
         await harnessBrowser.clickTestId('fixture-mem-list-th-sort-space');
         const firstThumbTestId = await harnessBrowser.evaluate(`(() => {
           return document.querySelector('[data-testid^="thumb-preview-btn-"]')?.getAttribute('data-testid') || null;
@@ -1685,18 +1708,27 @@ if (!browserBin) {
         await ws12Harness.close();
       }
 
-      // 3) 1920 -> 1024 -> 834 -> 414 -> 390 -> 1920 跨全部断点连续拖动：保留行内快改草稿、414/390 切换为移动端卡片且零横向溢出
+      // 3) 1920 -> 1024 -> 834 -> 414 -> 390 -> 1920 跨全部断点连续拖动：保留统一编辑弹窗草稿、414/390 切换为移动端卡片且零横向溢出
       await browser.waitFor(
-        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && Boolean(document.querySelector('[data-testid^="memory-quick-edit-"]:not([disabled])'))`,
-        'memory list ready for inline quick edit resize check',
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && Boolean(document.querySelector('[data-testid^="memory-modal-edit-"]:not([disabled])'))`,
+        'memory list ready for unified modal edit resize check',
       );
-      const inlineTestRowId = await browser.evaluate(
-        `(() => document.querySelector('[data-testid^="memory-quick-edit-"]:not([disabled])')?.getAttribute('data-testid')?.replace('memory-quick-edit-', ''))()`,
+      assert.equal(
+        await browser.evaluate(`document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length`),
+        0,
+        '跨断点测试前记忆列表不得存在快改按钮',
       );
-      assert.ok(inlineTestRowId);
-      await browser.clickTestId(`memory-quick-edit-${inlineTestRowId}`);
-      const resizeDraft = '跨五种分辨率连续切换保留行内快改未保存草稿';
-      await browser.setInputValue(`memory-list-inline-input-${inlineTestRowId}`, resizeDraft);
+      const modalTestRowId = await browser.evaluate(
+        `(() => document.querySelector('[data-testid^="memory-modal-edit-"]:not([disabled])')?.getAttribute('data-testid')?.replace('memory-modal-edit-', ''))()`,
+      );
+      assert.ok(modalTestRowId);
+      await browser.clickTestId(`memory-modal-edit-${modalTestRowId}`);
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal"]'))`,
+        'edit modal opened for multi-viewport resize check',
+      );
+      const resizeDraft = '跨五种分辨率连续切换保留统一编辑弹窗未保存草稿';
+      await browser.setInputValue('item-edit-statement', resizeDraft);
 
       for (const [w, h, mob, expectCards] of [
         [1920, 1080, false, false],
@@ -1707,21 +1739,29 @@ if (!browserBin) {
         [1920, 1080, false, false],
       ]) {
         await browser.setViewport(w, h, mob);
-        const snap = await browser.evaluate(`((id) => ({
+        const snap = await browser.evaluate(`(() => ({
           overflowX: document.documentElement.scrollWidth - window.innerWidth,
           hasMobileCards: Boolean(document.querySelector('[data-testid="memory-list-mobile-cards"]')),
           hasDesktopTable: Boolean(document.querySelector('[data-testid="memory-list-desktop-table"]')),
-          inlineVal: document.querySelector('[data-testid="memory-list-inline-input-' + id + '"]')?.value || '',
-        }))(${JSON.stringify(inlineTestRowId)})`);
+          modalVal: document.querySelector('[data-testid="item-edit-statement"]')?.value || '',
+        }))()`);
         assert.ok(snap.overflowX <= 0, `${w}×${h} 不得出现横向溢出，实际 ${snap.overflowX}`);
         assert.equal(snap.hasMobileCards, expectCards, `${w}×${h} 移动卡片切换应为 ${expectCards}`);
         assert.equal(snap.hasDesktopTable, !expectCards, `${w}×${h} 桌面表格切换应为 ${!expectCards}`);
-        assert.equal(snap.inlineVal, resizeDraft, `${w}×${h} 连续切屏不得丢失行内快改草稿`);
+        assert.equal(snap.modalVal, resizeDraft, `${w}×${h} 连续切屏不得丢失完整编辑弹窗草稿`);
       }
 
-      // 放弃该行内草稿
-      await browser.clickTestId(`memory-list-inline-cancel-${inlineTestRowId}`);
-      await browser.clickTestId('memory-list-inline-discard-confirm-btn');
+      // 放弃该弹窗草稿
+      await browser.clickTestId('memory-edit-cancel-btn');
+      await browser.waitFor(
+        `() => Boolean(document.querySelector('[data-testid="memory-edit-modal-discard-bar"]'))`,
+        'discard bar shown on cancel after resize',
+      );
+      await browser.clickTestId('memory-edit-modal-confirm-discard-btn');
+      await browser.waitFor(
+        `() => !document.querySelector('[data-testid="memory-edit-modal"]')`,
+        'edit modal closed cleanly after resize discard',
+      );
 
       // 4) 退出并重新解锁时模拟只读无写权视角（拦截 /api/system/capabilities 移除 memory.review）：同时验证退出重入清理与只读权限无快改/编辑按钮
       await browser.clickTestId('logout-btn');

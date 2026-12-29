@@ -9,6 +9,10 @@ import {
   type ControlledListQueryResult,
   type SortDirection,
 } from '../../shell/ui/dataListModel.ts';
+import {
+  isExplorerCustomFolderIconKey,
+  type ExplorerCustomFolderIconKey,
+} from '../../shell/ui/resourceExplorerModel.ts';
 import type { SpaceGrantFormDraft } from './memoryState.ts';
 import type { SpacePurposeMode } from './spacePurposeModel.ts';
 
@@ -150,7 +154,8 @@ export type SpaceEditableField =
   | 'displayName'
   | 'sharedAudienceMode'
   | 'writePolicy'
-  | 'sensitivityLevel';
+  | 'sensitivityLevel'
+  | 'iconKey';
 
 export type SpaceLinkedAdjustment =
   | {
@@ -170,6 +175,7 @@ export interface SpaceBasicEditDraft {
   readonly sharedAudienceMode: SharedAudienceMode;
   readonly writePolicy: SpaceWritePolicy;
   readonly sensitivityLevel: 'standard' | 'sensitive';
+  readonly iconKey: ExplorerCustomFolderIconKey | null;
   readonly confirmLinkedAdjustments: boolean;
   readonly isDirty: boolean;
 }
@@ -202,6 +208,7 @@ export function createSpaceBasicEditDraft(space: MemorySpaceViewDto): SpaceBasic
     sharedAudienceMode: space.sharedAudienceMode,
     writePolicy: space.writePolicy,
     sensitivityLevel: space.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard',
+    iconKey: isExplorerCustomFolderIconKey(space.iconKey) ? space.iconKey : null,
     confirmLinkedAdjustments: false,
     isDirty: false,
   };
@@ -214,7 +221,8 @@ export function createSpaceBasicEditDraft(space: MemorySpaceViewDto): SpaceBasic
  */
 export function rebaseSpaceBasicEditDraft(
   previousBaseline: MemorySpaceViewDto,
-  currentDraft: Omit<SpaceBasicEditDraft, 'isDirty' | 'confirmLinkedAdjustments'> & {
+  currentDraft: Omit<SpaceBasicEditDraft, 'isDirty' | 'confirmLinkedAdjustments' | 'iconKey'> & {
+    readonly iconKey?: string | null;
     readonly confirmLinkedAdjustments?: boolean;
     readonly isDirty?: boolean;
   },
@@ -224,6 +232,22 @@ export function rebaseSpaceBasicEditDraft(
     previousBaseline.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard';
   const latestSens: 'standard' | 'sensitive' =
     latestServerSpace.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard';
+  const prevOrigIcon: ExplorerCustomFolderIconKey | null = isExplorerCustomFolderIconKey(
+    previousBaseline.iconKey,
+  )
+    ? previousBaseline.iconKey
+    : null;
+  const latestIcon: ExplorerCustomFolderIconKey | null = isExplorerCustomFolderIconKey(
+    latestServerSpace.iconKey,
+  )
+    ? latestServerSpace.iconKey
+    : null;
+  const draftIcon: ExplorerCustomFolderIconKey | null =
+    currentDraft.iconKey === undefined
+      ? prevOrigIcon
+      : isExplorerCustomFolderIconKey(currentDraft.iconKey)
+        ? currentDraft.iconKey
+        : null;
 
   const userChangedName =
     currentDraft.displayName.trim() !== previousBaseline.displayName.trim();
@@ -234,6 +258,7 @@ export function rebaseSpaceBasicEditDraft(
     currentDraft.writePolicy !== previousBaseline.writePolicy;
   const userChangedSensitivity =
     currentDraft.sensitivityLevel !== prevOrigSens;
+  const userChangedIcon = draftIcon !== prevOrigIcon;
 
   const nextDraftBase = {
     spaceId: latestServerSpace.spaceId,
@@ -245,6 +270,7 @@ export function rebaseSpaceBasicEditDraft(
       ? currentDraft.writePolicy
       : latestServerSpace.writePolicy,
     sensitivityLevel: userChangedSensitivity ? currentDraft.sensitivityLevel : latestSens,
+    iconKey: userChangedIcon ? draftIcon : latestIcon,
     confirmLinkedAdjustments: false,
     isDirty: false,
   };
@@ -265,7 +291,8 @@ export function rebaseSpaceBasicEditDraft(
  */
 export function buildSpaceBasicUpdatePlan(
   space: MemorySpaceViewDto,
-  draft: Omit<SpaceBasicEditDraft, 'isDirty' | 'confirmLinkedAdjustments'> & {
+  draft: Omit<SpaceBasicEditDraft, 'isDirty' | 'confirmLinkedAdjustments' | 'iconKey'> & {
+    readonly iconKey?: string | null;
     readonly confirmLinkedAdjustments?: boolean;
     readonly isDirty?: boolean;
   },
@@ -292,12 +319,22 @@ export function buildSpaceBasicUpdatePlan(
 
   const origSensitivity: 'standard' | 'sensitive' =
     space.sensitivityLevel === 'sensitive' ? 'sensitive' : 'standard';
+  const origIcon: ExplorerCustomFolderIconKey | null = isExplorerCustomFolderIconKey(space.iconKey)
+    ? space.iconKey
+    : null;
+  const draftIcon: ExplorerCustomFolderIconKey | null =
+    draft.iconKey === undefined
+      ? origIcon
+      : isExplorerCustomFolderIconKey(draft.iconKey)
+        ? draft.iconKey
+        : null;
 
   const nameChanged = cleanName !== baseCleanName;
   const audienceChanged =
     canEditSharedAudienceMode && effectiveAudience !== space.sharedAudienceMode;
   const writePolicyChanged = effectiveWritePolicy !== space.writePolicy;
   const sensitivityChanged = effectiveSensitivity !== origSensitivity;
+  const iconChanged = draftIcon !== origIcon;
 
   const changedFields: SpaceEditableField[] = [];
   const partialRequest: {
@@ -305,6 +342,7 @@ export function buildSpaceBasicUpdatePlan(
     sharedAudienceMode?: SharedAudienceMode;
     writePolicy?: SpaceWritePolicy;
     sensitivityLevel?: string;
+    iconKey?: string | null;
   } = {};
 
   if (nameChanged) {
@@ -322,6 +360,10 @@ export function buildSpaceBasicUpdatePlan(
   if (sensitivityChanged) {
     changedFields.push('sensitivityLevel');
     partialRequest.sensitivityLevel = effectiveSensitivity;
+  }
+  if (iconChanged) {
+    changedFields.push('iconKey');
+    partialRequest.iconKey = draftIcon;
   }
 
   const linkedAdjustments: SpaceLinkedAdjustment[] = [];

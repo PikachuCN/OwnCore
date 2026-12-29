@@ -1143,16 +1143,131 @@ select.oc-input:disabled {
   gap: var(--oc-space-2);
 }
 
+/* WS-13 #3 统一公共复选框组件样式（固定 20px 首行对齐槽，工具栏 40px 等高，高对比焦点环） */
+.oc-checkbox {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--oc-border);
+  border-radius: var(--oc-radius-sm);
+  background: var(--oc-surface-warm);
+  color: var(--oc-ink);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.oc-checkbox-toolbar {
+  min-height: 40px;
+  padding: 9px 12px;
+  background: var(--oc-surface);
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .oc-checkbox-toolbar {
+    white-space: normal;
+  }
+}
+
+.oc-checkbox-warning {
+  border-color: var(--oc-notice-warm-border);
+  background: var(--oc-surface);
+}
+
+.oc-checkbox:hover:not(:has(input:disabled)) {
+  border-color: #a4b7ab;
+  background: var(--oc-surface);
+}
+
+.oc-checkbox:has(input:checked) {
+  border-color: var(--oc-accent);
+  background: var(--oc-surface-sage);
+}
+
+.oc-checkbox:has(input:disabled) {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+
+.oc-checkbox-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.oc-checkbox-input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex-shrink: 0;
+  border-radius: 5px;
+  border: 1.5px solid #96a49b;
+  background-color: var(--oc-surface);
+  cursor: inherit;
+  display: inline-grid;
+  place-content: center;
+  transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.oc-checkbox-input:checked {
+  background-color: var(--oc-accent);
+  border-color: var(--oc-accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.3 6.2l2.4 2.4 5-5.2'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.oc-checkbox-input:focus-visible {
+  outline: 2px solid var(--oc-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px rgba(50, 96, 78, 0.22);
+}
+
+.oc-checkbox-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.oc-checkbox-label {
+  font-size: 0.85rem;
+  line-height: 20px;
+  color: var(--oc-ink);
+  word-break: break-word;
+}
+
+.oc-checkbox-toolbar .oc-checkbox-label {
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+
+.oc-checkbox-description {
+  font-size: 0.78rem;
+  line-height: 1.38;
+  color: var(--oc-ink-secondary);
+  word-break: break-word;
+}
+
 .oc-checkbox-item {
   display: inline-flex;
   align-items: flex-start;
-  gap: 9px;
+  gap: 10px;
   min-height: 38px;
   padding: 8px 12px;
   border: 1px solid var(--oc-border);
   border-radius: var(--oc-radius-sm);
   background: var(--oc-surface-warm);
   font-size: 0.86rem;
+  line-height: 20px;
   color: var(--oc-ink);
   cursor: pointer;
   transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
@@ -1179,7 +1294,7 @@ select.oc-input:disabled {
   -webkit-appearance: none;
   width: 18px;
   height: 18px;
-  margin: 2px 0 0 0;
+  margin: 1px 0 0 0;
   flex-shrink: 0;
   border: 1.5px solid #9eaaa2;
   background-color: var(--oc-surface);
@@ -1213,7 +1328,8 @@ select.oc-input:disabled {
 
 .oc-checkbox-item input[type="checkbox"]:focus-visible,
 .oc-checkbox-item input[type="radio"]:focus-visible {
-  outline: none;
+  outline: 2px solid var(--oc-accent);
+  outline-offset: 2px;
   box-shadow: 0 0 0 3px rgba(50, 96, 78, 0.22);
 }
 

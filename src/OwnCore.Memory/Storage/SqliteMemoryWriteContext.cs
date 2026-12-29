@@ -16,8 +16,8 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
     public Task<IReadOnlyList<MemorySpaceRecord>> ListSpacesAsync(bool includeArchived, CancellationToken ct) =>
         session.QueryAsync(
             includeArchived
-                ? "SELECT space_id, space_kind, shared_audience_mode, owner_principal_id, display_name, write_policy, sensitivity_level, is_archived, created_at_utc, updated_at_utc FROM memory_spaces ORDER BY created_at_utc ASC, space_id ASC;"
-                : "SELECT space_id, space_kind, shared_audience_mode, owner_principal_id, display_name, write_policy, sensitivity_level, is_archived, created_at_utc, updated_at_utc FROM memory_spaces WHERE is_archived = 0 ORDER BY created_at_utc ASC, space_id ASC;",
+                ? SqliteMemoryRecordMappers.SelectSpaceColumns + " FROM memory_spaces ORDER BY created_at_utc ASC, space_id ASC;"
+                : SqliteMemoryRecordMappers.SelectSpaceColumns + " FROM memory_spaces WHERE is_archived = 0 ORDER BY created_at_utc ASC, space_id ASC;",
             Array.Empty<SqlParam>(),
             SqliteMemoryRecordMappers.MapSpace,
             ct);
@@ -25,7 +25,7 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
     public async Task<MemorySpaceRecord?> GetSpaceAsync(string spaceId, CancellationToken ct)
     {
         var rows = await session.QueryAsync(
-            "SELECT space_id, space_kind, shared_audience_mode, owner_principal_id, display_name, write_policy, sensitivity_level, is_archived, created_at_utc, updated_at_utc FROM memory_spaces WHERE space_id = @sid;",
+            SqliteMemoryRecordMappers.SelectSpaceColumns + " FROM memory_spaces WHERE space_id = @sid;",
             new[] { new SqlParam("@sid", spaceId) },
             SqliteMemoryRecordMappers.MapSpace,
             ct).ConfigureAwait(false);
@@ -37,8 +37,8 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
             INSERT INTO memory_spaces (
                 space_id, space_kind, shared_audience_mode, owner_principal_id,
                 display_name, write_policy, sensitivity_level, is_archived,
-                created_at_utc, updated_at_utc
-            ) VALUES (@id, @kind, @aud, @owner, @name, @wp, @sens, @arch, @created, @updated);
+                created_at_utc, updated_at_utc, icon_key
+            ) VALUES (@id, @kind, @aud, @owner, @name, @wp, @sens, @arch, @created, @updated, @icon);
             """,
             new[]
             {
@@ -51,7 +51,8 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
                 new SqlParam("@sens", space.SensitivityLevel),
                 new SqlParam("@arch", space.IsArchived ? 1 : 0),
                 new SqlParam("@created", MemoryWireHelpers.FormatUtc(space.CreatedAtUtc)),
-                new SqlParam("@updated", MemoryWireHelpers.FormatUtc(space.UpdatedAtUtc))
+                new SqlParam("@updated", MemoryWireHelpers.FormatUtc(space.UpdatedAtUtc)),
+                new SqlParam("@icon", space.IconKey)
             },
             ct);
 
@@ -65,6 +66,7 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
                 write_policy = @wp,
                 sensitivity_level = @sens,
                 is_archived = @arch,
+                icon_key = @icon,
                 updated_at_utc = @updated
             WHERE space_id = @id;
             """,
@@ -76,6 +78,7 @@ internal sealed partial class SqliteMemoryWriteContext(ISqlTransactionSession se
                 new SqlParam("@wp", MemoryWireHelpers.ToWire(space.WritePolicy)),
                 new SqlParam("@sens", space.SensitivityLevel),
                 new SqlParam("@arch", space.IsArchived ? 1 : 0),
+                new SqlParam("@icon", space.IconKey),
                 new SqlParam("@updated", MemoryWireHelpers.FormatUtc(space.UpdatedAtUtc))
             },
             ct);
