@@ -483,6 +483,9 @@ $configObj = [ordered]@{
             memory = [ordered]@{
                 Enabled = $true
             }
+            storage = [ordered]@{
+                Enabled = $true
+            }
         }
     }
 }

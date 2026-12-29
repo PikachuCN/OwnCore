@@ -58,6 +58,14 @@ OwnCore 容器默认**严格仅在宿主机 `127.0.0.1:<port>` 可达**。若未
 2. 反向代理必须透传 `Host`、`X-Forwarded-Proto` 且保留 `Set-Cookie`（`HttpOnly; SameSite=Strict`）与 `X-CSRF-TOKEN` 头，不得缓存 `/api/**` 响应。
 3. 公网暴露前须另行评估访问控制（mTLS / 零信任隧道 / IP 白名单）并保持 `EnableRestrictedTestTokens=false`。
 
+## 原件模块与持久卷
+
+在实例配置 `OwnCore.Modules` 中显式加入 `"storage": { "Enabled": true }` 后重启。已有的持久卷 `/app/data` 保存 `storage/storage.db`，`/app/attachments` 保存 `storage/store.id` 和不可变对象。不要把这两个目录映射到静态站点、镜像层或临时卷。启用前应确保没有普通附件占用保留目录 `attachments/storage/`。容器内进程需能以原有非 root 身份读写两个挂载点。
+
+运维工具对含原件的备份调用匹配版本的 `OwnCore.Host.dll`，可用 `--host-dll` 指定。两种备份模式均包含全部已提交的历史版本。结构化恢复选择 `--mode json-export`，需要全量包中的 `export/`、`attachments/`、配置和清单，无需源 `db/`。仅快照包选择 `--mode snapshot`。目标必须为空，恢复后重新配置凭据并检查启用状态。若包还含当前 Host 无法导入的外部模块，结构化恢复将拒绝完成。不要拆掉模块清单绕过校验。
+
+`bash scripts/verify-compose-linux.sh` 在独立合成实例内通过 HTTP 上传一个二进制原件，分别检查首次写入、重启和强制重建后的原 ID 下载与快照字节。`down` 后再核对宿主卷。备份原理和本机复验见[原始文件与版本](storage-originals.md)。
+
 ## 4. 一键运维（部署 / 升级 / 备份 / 恢复 / 回滚）
 
 Windows 与 Linux/CI 复用统一核心引擎 `scripts/core/owncore-ops.mjs`（Windows 双击 `scripts/一键运维.cmd` 或 `scripts/owncore-ops.ps1`，Linux 执行 `scripts/owncore-ops.sh`）：

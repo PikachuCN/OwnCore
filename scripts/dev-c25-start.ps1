@@ -183,7 +183,7 @@ if ([string]::IsNullOrWhiteSpace($ownerCredential)) {
     }
 }
 
-# 写入隔离配置 instances/dev-c25/owncore.json（零密钥、仅回环、启用 memory、禁用受限测试令牌）
+# 写入隔离配置 instances/dev-c25/owncore.json（零密钥、仅回环、启用 memory 和 storage、禁用受限测试令牌）
 $configPath = Join-Path $instanceRoot "owncore.json"
 $configObj = [ordered]@{
     OwnCore = [ordered]@{
@@ -214,6 +214,9 @@ $configObj = [ordered]@{
         }
         Modules = [ordered]@{
             memory = [ordered]@{
+                Enabled = $true
+            }
+            storage = [ordered]@{
                 Enabled = $true
             }
         }

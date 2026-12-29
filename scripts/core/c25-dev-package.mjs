@@ -7,6 +7,7 @@
  * - 绝非 C4 自包含 OwnCore.DemoLauncher 包，绝不含任何真实凭据、数据库、私库文件或模拟旁路。
  */
 import fs from 'node:fs';
+import { writeOriginalExamples } from './demo/originals.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -66,9 +67,6 @@ function scanForForbiddenArtifacts(rootDir) {
 }
 
 function createZipArchive(sourceDir, zipPath) {
-  if (fs.existsSync(zipPath)) {
-    fs.rmSync(zipPath, { force: true });
-  }
   if (process.platform === 'win32') {
     const psCmd = `
       $ErrorActionPreference = 'Stop'
@@ -82,7 +80,7 @@ function createZipArchive(sourceDir, zipPath) {
       `import pathlib, zipfile, sys
 src = pathlib.Path(sys.argv[1])
 dst = pathlib.Path(sys.argv[2])
-with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zf:
+with zipfile.ZipFile(dst, 'x', zipfile.ZIP_DEFLATED) as zf:
     for p in sorted(src.rglob('*')):
         if p.is_file():
             zf.write(p, p.relative_to(src).as_posix())`,
@@ -103,6 +101,14 @@ export async function packageC25DevExperience({
 
   const commitSha = runGit(repoRoot, ['rev-parse', 'HEAD']).stdout.trim();
   const shortSha = commitSha.slice(0, 12);
+  const packageName = `owncore-c25-win-dev-${shortSha}`;
+  const zipFileName = `${packageName}.zip`;
+  const manifestFile = 'package-manifest.json';
+  for (const name of [zipFileName, manifestFile, 'SHA256SUMS']) {
+    if (fs.existsSync(path.join(outDir, name))) {
+      throw new Error(`已存在 ${name}，保留原文件。请用 --output-dir 指定独立的构建目录。`);
+    }
+  }
   const statusOut = runGit(repoRoot, ['status', '--porcelain']).stdout.trim();
   const sourceClean = statusOut.length === 0;
 
@@ -123,7 +129,6 @@ export async function packageC25DevExperience({
   }
 
   const stagingRoot = createMarkedTempDir(os.tmpdir(), 'owncore-c25-pkg');
-  const packageName = `owncore-c25-win-dev-${shortSha}`;
   const stagingDir = path.join(stagingRoot, packageName);
   const hostPublishDir = path.join(stagingDir, 'host');
   const scriptsOutDir = path.join(stagingDir, 'scripts');
@@ -201,13 +206,14 @@ export async function packageC25DevExperience({
       path.join(stagingDir, 'README-C2.5开发体验指南.md'),
     );
 
+    writeOriginalExamples(stagingDir);
+
     // 打包前安全洁净扫描
     const forbidden = scanForForbiddenArtifacts(stagingDir);
     if (forbidden.length > 0) {
       throw new Error(`体验包洁净扫描失败，检测到禁止产物：${forbidden.join(', ')}`);
     }
 
-    const zipFileName = `${packageName}.zip`;
     const zipFullPath = path.join(outDir, zipFileName);
     log(`=== 5. 打包压缩体验包：${zipFullPath} ===`);
     createZipArchive(stagingDir, zipFullPath);
@@ -234,6 +240,7 @@ export async function packageC25DevExperience({
       archiveSizeBytes: zipSizeBytes,
       archiveSha256: zipSha256,
       defaultStartupEntry: '启动-C2.5开发体验.cmd',
+      manualStorageExamples: '示例文件/2026-12-31/',
       securityBoundaries: {
         loopbackOnly: true,
         isolatedInstanceDirectory: 'instances/dev-workspace-demo/',
@@ -244,13 +251,12 @@ export async function packageC25DevExperience({
       },
     };
 
-    const manifestFile = 'package-manifest.json';
     fs.writeFileSync(
       path.join(outDir, manifestFile),
       `${JSON.stringify(manifest, null, 2)}\n`,
-      'utf8',
+      { encoding: 'utf8', flag: 'wx' },
     );
-    await writeSha256Sums(outDir, [manifestFile, zipFileName]);
+    await writeSha256Sums(outDir, [manifestFile, zipFileName], { flag: 'wx' });
 
     log(`[PASS] C2.5 Windows 开发体验包已生成：${zipFullPath}`);
     log(`       SHA-256: ${zipSha256}`);

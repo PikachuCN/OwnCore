@@ -14,6 +14,7 @@ using OwnCore.Hosting.Modules;
 using OwnCore.Hosting.Security;
 using OwnCore.Hosting.Storage;
 using OwnCore.Memory;
+using OwnCore.Storage;
 using OwnCore.Storage.Sqlite;
 
 namespace OwnCore.Host;
@@ -47,7 +48,8 @@ public static class OwnCoreHostFactory
     public static IReadOnlyList<IOwnCoreModuleDescriptorProvider> CreateDefaultModules() =>
         new IOwnCoreModuleDescriptorProvider[]
         {
-            new MemoryModule()
+            new MemoryModule(),
+            new StorageModule()
         };
 
     public static WebApplication CreateApplication(string[] args, OwnCoreHostOverrides? overrides = null)
@@ -228,6 +230,17 @@ public static class OwnCoreHostFactory
         // 4. 仅对启用模块执行强类型库绑定、启动前迁移注册与业务服务注册（禁用模块彻底零激活、零建库、零迁移）
         ModuleStorageBinder.BindEnabledModules(builder.Services, modulePlan, options.DataDirectory, writePauseGate);
 
+        if (modulePlan.EnabledModulesInOrder.Any(m => m is StorageModule))
+        {
+            var attachments = options.ResolveAttachmentsDirectory();
+            InstancePathValidator.EnsureNoOverlap("AttachmentsDirectory", attachments, "BackupDirectory", options.BackupDirectory);
+            InstancePathValidator.EnsureNoOverlap("AttachmentsDirectory", attachments, "LogDirectory", options.ResolveLogDirectory());
+            InstancePathValidator.EnsureNoOverlap("AttachmentsDirectory", attachments, "TempDirectory", options.ResolveTempDirectory());
+            var originals = new LocalContentStore<StorageMarker>(attachments);
+            originals.CheckBeforeMigration(HostBackupOrchestrator.ResolveModuleDatabasePath(options.DataDirectory, StorageMarker.ModuleId));
+            builder.Services.AddSingleton<IModuleContentStore<StorageMarker>>(originals);
+        }
+
         foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
         {
             if (enabledModule is IServiceRegistrarModule registrar)
@@ -318,6 +331,9 @@ public static class OwnCoreHostFactory
         var workspaceDir = ResolveStaticWorkspaceDirectory(options.StaticWorkspaceDirectory, app.Environment.ContentRootPath);
         if (workspaceDir is not null)
         {
+            InstancePathValidator.EnsureNoOverlap("StaticWorkspaceDirectory", workspaceDir, "AttachmentsDirectory", options.ResolveAttachmentsDirectory());
+            InstancePathValidator.EnsureNoOverlap("StaticWorkspaceDirectory", workspaceDir, "DataDirectory", options.DataDirectory);
+            InstancePathValidator.EnsureNoOverlap("StaticWorkspaceDirectory", workspaceDir, "BackupDirectory", options.BackupDirectory);
             var fileProvider = new PhysicalFileProvider(workspaceDir);
             app.Lifetime.ApplicationStopping.Register(() => fileProvider.Dispose());
 

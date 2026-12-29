@@ -326,7 +326,7 @@ public static class HostMaintenanceCli
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("[FAIL] Missing --ops-maintenance subcommand: cold-backup | verify-db | validate-json-export | import-json");
+            Console.Error.WriteLine("[FAIL] Missing --ops-maintenance subcommand: cold-backup | verify-db | validate-json-export | import-json | restore-snapshot");
             return 2;
         }
 
@@ -343,8 +343,9 @@ public static class HostMaintenanceCli
                     return await RunValidateJsonExportAsync(map, ct).ConfigureAwait(false);
                 case "cold-backup":
                     return await RunColdBackupAsync(map, ct).ConfigureAwait(false);
+                case "restore-snapshot":
                 case "import-json":
-                    return await RunImportJsonAsync(map, ct).ConfigureAwait(false);
+                    return await RunRestoreAsync(map, sub, ct).ConfigureAwait(false);
                 default:
                     Console.Error.WriteLine($"[FAIL] Unknown --ops-maintenance subcommand: '{sub}'");
                     return 2;
@@ -458,6 +459,8 @@ public static class HostMaintenanceCli
             "cold-backup",
             createDirectoryIfMissing: false);
 
+        // 冷备也保留已知模块的真实版本及契约。这里只用声明，绝不启动业务生命周期。
+        var builtins = OwnCoreHostFactory.CreateDefaultModules().ToDictionary(m => m.Descriptor.ModuleId, StringComparer.Ordinal);
         var discoveredModules = new List<IOwnCoreModuleDescriptorProvider>();
         foreach (var subDir in Directory.GetDirectories(dataDir).OrderBy(d => d, StringComparer.Ordinal))
         {
@@ -477,7 +480,7 @@ public static class HostMaintenanceCli
             var dbPath = Path.Combine(subDir, $"{modId}.db");
             if (File.Exists(dbPath) && ModuleIdFormat.IsValid(modId))
             {
-                discoveredModules.Add(new ColdDiscoveredModuleProvider(modId));
+                discoveredModules.Add(builtins.GetValueOrDefault(modId) ?? new ColdDiscoveredModuleProvider(modId));
                 if (!moduleEnabledFlags.ContainsKey(modId))
                 {
                     moduleEnabledFlags[modId] = false;
@@ -485,6 +488,14 @@ public static class HostMaintenanceCli
             }
         }
 
+        // 显式停用且从未建库的内置模块也有合法声明。只加入描述，不注册服务或执行迁移。
+        foreach (var builtin in builtins.Values)
+        {
+            var id = builtin.Descriptor.ModuleId;
+            if (moduleEnabledFlags.TryGetValue(id, out var enabled) && !enabled
+                && !discoveredModules.Any(m => m.Descriptor.ModuleId == id))
+                discoveredModules.Add(builtin);
+        }
         var modulePlan = ModuleBootstrapper.BuildPlan(discoveredModules, moduleEnabledFlags);
         var gate = new WritePauseGate();
         var svc = new HostMigrationPackageService(gate, TimeProvider.System);
@@ -556,23 +567,21 @@ public static class HostMaintenanceCli
         return 0;
     }
 
-    private static async Task<int> RunImportJsonAsync(Dictionary<string, string> flags, CancellationToken ct)
+    private static async Task<int> RunRestoreAsync(Dictionary<string, string> flags, string sub, CancellationToken ct)
     {
         if (!flags.TryGetValue("backup-dir", out var backupDir) || string.IsNullOrWhiteSpace(backupDir)
             || !flags.TryGetValue("target-dir", out var targetDir) || string.IsNullOrWhiteSpace(targetDir)
             || !flags.TryGetValue("target-instance", out var targetInstance) || string.IsNullOrWhiteSpace(targetInstance))
         {
-            Console.Error.WriteLine("[FAIL] import-json requires --backup-dir <dir> --target-dir <empty-dir> --target-instance <name>");
+            Console.Error.WriteLine($"[FAIL] {sub} requires --backup-dir <dir> --target-dir <empty-dir> --target-instance <name>");
             return 2;
         }
 
-        // Host 内置纯 JSON 恢复原生支持 host-identity；如迁移包包含未知外部业务模块则 Fail-Closed 拒绝
-        var result = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
-            Path.GetFullPath(backupDir),
-            Path.GetFullPath(targetDir),
-            targetInstance.Trim(),
-            createCleanStoreImporterForModule: null,
-            ct).ConfigureAwait(false);
+        var result = sub == "restore-snapshot"
+            ? await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(
+                Path.GetFullPath(backupDir), Path.GetFullPath(targetDir), targetInstance.Trim(), ct)
+            : await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+                Path.GetFullPath(backupDir), Path.GetFullPath(targetDir), targetInstance.Trim(), ct: ct);
 
         Console.WriteLine(JsonSerializer.Serialize(new
         {

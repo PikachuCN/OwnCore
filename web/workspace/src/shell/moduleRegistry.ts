@@ -1,4 +1,5 @@
 import type React from 'react';
+import { storageModuleRegistration } from '../modules/storage/registration';
 import { memoryModuleRegistration } from '../modules/memory/registration';
 import type { LocaleCode, SystemCapabilitiesResponse } from './contracts';
 import { loadHostIdentitiesMessages } from './identities/messages';
@@ -122,6 +123,7 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
  */
 export const REGISTERED_WORKSPACE_MODULES: readonly WorkspaceModuleRegistration[] = [
   memoryModuleRegistration,
+  storageModuleRegistration,
 ];
 
 function pathMatchesPrefix(prefix: string, currentRoute: string): boolean {

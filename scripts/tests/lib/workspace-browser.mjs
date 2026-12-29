@@ -63,7 +63,8 @@ async function waitForHealth(baseUrl, timeoutMs = 20_000) {
   throw new Error(`OwnCore.Host at ${baseUrl} did not become healthy within ${timeoutMs}ms.`);
 }
 
-function startHostProcess({ instanceDir, port, secretFile, enableFts, developerMode = true }) {
+function startHostProcess({ instanceDir, port, secretFile, enableFts, developerMode = true, enableStorage,
+  hostDll = hostDllPath, syntheticOwnerToken }) {
   const configPath = path.join(instanceDir, 'owncore.json');
   for (const sub of ['data', 'state', 'attachments', 'backups', 'logs', 'tmp', 'secrets']) {
     fs.mkdirSync(path.join(instanceDir, sub), { recursive: true });
@@ -92,7 +93,10 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
         LogDirectory: path.join(instanceDir, 'logs'),
         MinimumLevel: 'Warning',
       },
-      Modules: { memory: { Enabled: true, EnableFtsCandidateIndex: enableFts } },
+      Modules: {
+        memory: { Enabled: true, EnableFtsCandidateIndex: enableFts },
+        ...(enableStorage === undefined ? {} : { storage: { Enabled: enableStorage } }),
+      },
     },
   };
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
@@ -106,9 +110,10 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
   };
   delete env.OWNCORE_OWNER_CREDENTIAL;
   delete env.OWNCORE_OWNER_API_TOKEN;
+  if (syntheticOwnerToken) env.OWNCORE_OWNER_API_TOKEN = syntheticOwnerToken;
   delete env.OWNCORE_TEST_RESTRICTED_TOKEN;
 
-  const child = spawn('dotnet', [hostDllPath], {
+  const child = spawn('dotnet', [hostDll], {
     cwd: repoRoot,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -117,7 +122,7 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
   child.stderr?.resume();
 
   async function stop() {
-    if (child.exitCode !== null) return;
+    if (child.exitCode !== null || child.signalCode !== null) return;
     child.kill();
     await new Promise((resolve) => {
       const timer = setTimeout(() => {

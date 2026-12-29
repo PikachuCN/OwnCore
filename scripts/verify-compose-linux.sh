@@ -4,7 +4,7 @@
 #   Part A：原样生产 Host 镜像经 compose.yaml 编排验收（127.0.0.1 端口绑定、宿主机 HTTP、禁公网外发、
 #           活机一致性备份端点、合成 SQLite 数据/附件/备份/旧日志在 restart / force-recreate / down 前后真实读回核验、
 #           重建后旧会话 Cookie 401 与只读日志目录 Fail-Closed 负例）
-#   Part B：同 SHA Release OwnCore.Verifier.dll 在目标容器镜像内断网运行完整 sqlite-real + ops-migration 套件
+#   Part B：同 SHA Release OwnCore.Verifier.dll 在目标容器镜像内断网运行完整 sqlite-real + ops-migration + storage 套件
 #           （严禁 unset 镜像内 OwnCore__* 环境变量，严禁缺 DLL 时宣称 PASS）
 set -euo pipefail
 
@@ -135,7 +135,8 @@ trap cleanup EXIT
 
 mkdir -p "${TEMP_ROOT}/data/compose-probe" "${TEMP_ROOT}/state" "${TEMP_ROOT}/attachments/probe" "${TEMP_ROOT}/backups" "${TEMP_ROOT}/logs" "${TEMP_ROOT}/tmp"
 printf 'created_utc=%s\nowner=verify-compose-linux\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${TEMP_ROOT}/.owncore-temp-test-marker"
-cp "${REPO_ROOT}/deploy/owncore.docker.sample.json" "${TEMP_ROOT}/owncore.json"
+# 仅在标记的合成实例里开启原件业务，保留生产模板的显式启用策略。
+sed 's/"Modules": {}/"Modules": {"storage": {"Enabled": true}}/' "${REPO_ROOT}/deploy/owncore.docker.sample.json" > "${TEMP_ROOT}/owncore.json"
 printf 'OWNCORE_OWNER_CREDENTIAL=%s\nOWNCORE_OWNER_API_TOKEN=%s\n' "${OWNER_SECRET}" "${OWNER_API_TOKEN}" > "${TEMP_ROOT}/secrets.env"
 
 # 预置合成 SQLite 数据与附件（严格隔离在 instances/test/ 下，绝不触碰真实数据）
@@ -393,6 +394,44 @@ test -s "${TEMP_ROOT}/data/host-identity/host-identity.db"
 test -s "${TEMP_ROOT}/state/host-auth.db"
 echo "[PASS] Compose 宿主身份与多凭据实测：CSRF 403、双凭据独立撤销、无效 Bearer 不回退 Cookie、/app/state 物理分离"
 
+# 用业务 API 创建原件，证明元数据和字节均落入各自的持久卷。原文件名不参与磁盘路径。
+ORIGINAL_API="http://${BOUND_PORT}/api/storage"
+ORIGINAL_FILE="${TEMP_ROOT}/tmp/synthetic-original.bin"
+printf 'OwnCore 2026-12-31\n\000original\377\n' > "${ORIGINAL_FILE}"
+ORIGINAL_SIZE="$(wc -c < "${ORIGINAL_FILE}")"
+ORIGINAL_SHA="$(sha256sum "${ORIGINAL_FILE}" | awk '{print $1}')"
+BATCH="$(curl -fsS -H "Authorization: Bearer ${OWNER_API_TOKEN}" -H 'Content-Type: application/json' \
+  -d "{\"items\":[{\"originalName\":\"记录.bin\",\"byteLength\":${ORIGINAL_SIZE},\"sha256\":\"${ORIGINAL_SHA}\"}]}" \
+  "${ORIGINAL_API}/batches")"
+BATCH_ID="$(printf '%s' "${BATCH}" | sed -n 's/.*"batchId":"\(bat_[0-9a-f]*\)".*/\1/p')"
+ITEM_ID="$(printf '%s' "${BATCH}" | sed -n 's/.*"itemId":"\(itm_[0-9a-f]*\)".*/\1/p')"
+test -n "${BATCH_ID}" && test -n "${ITEM_ID}"
+SAVED="$(curl -fsS -X PUT -H "Authorization: Bearer ${OWNER_API_TOKEN}" -H 'Content-Type: application/octet-stream' \
+  --data-binary "@${ORIGINAL_FILE}" "${ORIGINAL_API}/batches/${BATCH_ID}/items/${ITEM_ID}")"
+RESOURCE_ID="$(printf '%s' "${SAVED}" | sed -n 's/.*"resourceId":"\(res_[0-9a-f]*\)".*/\1/p')"
+VERSION_ID="$(printf '%s' "${SAVED}" | sed -n 's/.*"versionId":"\(ver_[0-9a-f]*\)".*/\1/p')"
+test -n "${RESOURCE_ID}" && test -n "${VERSION_ID}"
+ORIGINAL_URL="${ORIGINAL_API}/files/${RESOURCE_ID}/versions/${VERSION_ID}/content"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "${ORIGINAL_URL}")" = "403"
+
+verify_original_bytes() {
+  local stage="$1"
+  local dir
+  test -s "${TEMP_ROOT}/data/storage/storage.db"
+  test -s "${TEMP_ROOT}/backups/${BKP_ID}/db/storage.db"
+  grep -Fqi "${ORIGINAL_SHA}" "${BKP_MANIFEST}"
+  for dir in "${TEMP_ROOT}/attachments/storage" "${TEMP_ROOT}/backups/${BKP_ID}/attachments/storage"; do
+    test -s "${dir}/store.id"
+    test "$(find "${dir}" -type f -name '*.blob' | wc -l)" -eq 1
+    cmp "${ORIGINAL_FILE}" "${dir}"/*.blob
+  done
+  if [ "${stage}" != "down" ]; then
+    curl -fsS -H "Authorization: Bearer ${OWNER_API_TOKEN}" "${ORIGINAL_URL}" -o "${TEMP_ROOT}/tmp/read-back.bin"
+    cmp "${ORIGINAL_FILE}" "${TEMP_ROOT}/tmp/read-back.bin"
+  fi
+  echo "[PASS] ${stage} 原件持久卷与快照逐字节一致"
+}
+
 # 1) full-consistent 在存在无导出器的 compose-probe.db 时必须返回 409 BACKUP_INCOMPLETE
 FULL_BKP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
   -H "Authorization: Bearer ${OWNER_API_TOKEN}" -H "Content-Type: application/json" \
@@ -425,6 +464,7 @@ echo "[PASS] 活机一致性备份端点验收：缺导出器 409 Fail-Closed，
 OLD_AUDIT_LINE="$(grep -m 1 '"action":"auth.unlock"' "${TEMP_ROOT}/logs/audit.jsonl")"
 test -n "${OLD_AUDIT_LINE}"
 verify_persisted_state "重启前基线" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
+verify_original_bytes "initial"
 
 CURRENT_STAGE="part-a6-restart-recreate-down"
 echo "=== Part A-6. restart（保持 ID）与 force-recreate（改变 ID + 旧会话 401）及 down 前后全项持久化核验 ==="
@@ -437,6 +477,7 @@ wait_health "${BOUND_PORT}"
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/system/capabilities")" = "200"
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_REVOKED}" "http://${BOUND_PORT}/api/system/capabilities")" = "401"
 verify_persisted_state "restart 之后" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
+verify_original_bytes "restart"
 
 docker compose -f compose.yaml up -d --force-recreate owncore
 ID_AFTER_RECREATE="$(docker compose -f compose.yaml ps -q owncore)"
@@ -454,9 +495,11 @@ AGENT_ADMIN_AFTER_RECREATE="$(curl -sS -o /dev/null -w '%{http_code}' -H "Author
 test "${AGENT_ADMIN_AFTER_RECREATE}" = "403"
 echo "[PASS] force-recreate 后旧会话 Cookie 返回 401，/app/state 有效 Agent 凭据保留返回 200，已撤销凭据仍 401 且越权仍 403"
 verify_persisted_state "force-recreate 之后" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
+verify_original_bytes "force-recreate"
 
 docker compose -f compose.yaml down --remove-orphans
 verify_persisted_state "down 删除容器之后" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
+verify_original_bytes "down"
 
 CURRENT_STAGE="part-a7a-ro-log-control"
 echo "=== Part A-7. 同配置对照 + 只读日志目录受控失败负例（仅切 /app/logs 为 :ro，严禁接受 139/125/超时等无关失败）==="
@@ -651,10 +694,13 @@ docker run --rm --network none \
     set -eu
     mkdir -p /verify-run/instances/test
     cp /verify-src/OwnCore.sln /verify-src/global.json /verify-run/
+    mkdir -p /verify-run/docs/contracts
+    cp /verify-src/docs/contracts/storage-original-version-reference.v1.json /verify-run/docs/contracts/
     cd /verify-run
     dotnet /verify-src/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll --suite sqlite-real
     dotnet /verify-src/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll --suite ops-migration
+    dotnet /verify-src/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll --suite storage
   '
 CURRENT_STAGE="done"
-echo "[PASS] 容器内断网执行同 SHA Verifier (sqlite-real + ops-migration) 在原样镜像环境下全部 PASS"
+echo "[PASS] 容器内断网执行同 SHA Verifier (sqlite-real + ops-migration + storage) 在原样镜像环境下全部 PASS"
 echo "=== OwnCore Linux Docker Compose 全链路验收全部 PASS ==="

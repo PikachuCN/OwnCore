@@ -83,7 +83,8 @@ public sealed class HostMigrationPackageService
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true
+        WriteIndented = true,
+        AllowDuplicateProperties = false
     };
 
     private readonly IWritePauseGate _writePauseGate;
@@ -214,6 +215,10 @@ public sealed class HostMigrationPackageService
                     var snap = preferOfflineMaintenanceSnapshots
                         ? await SqliteSingleDbBackupService.BackupDisabledDatabaseMaintenanceAsync(moduleId, srcPath, dstPath, ct).ConfigureAwait(false)
                         : await SqliteSingleDbBackupService.BackupEnabledDatabaseAsync(moduleId, srcPath, dstPath, ct).ConfigureAwait(false);
+                    // 首次启用原件恰逢其他模块升级时，强制升级前快照仍须描述旧实例。
+                    // 有遗留内容但缺库会在 CopyManagedAsync 拒绝，不能静默跳过。
+                    if (preferOfflineMaintenanceSnapshots && instanceRootDirectory is null
+                        && enabled is OwnCore.Storage.StorageModule && !snap.DatabaseFileExisted) continue;
                     snapshotResults.Add((enabled, true, snap));
                 }
 
@@ -248,24 +253,11 @@ public sealed class HostMigrationPackageService
                 }
 
                 // 同停写窗口拷贝附件目录，确保附件与 SQLite 引用处于同一时间切面
-                if (Directory.Exists(sourceAttachmentsDir))
-                {
-                    var allAttachmentFiles = Directory
-                        .GetFiles(sourceAttachmentsDir, "*", SearchOption.AllDirectories)
-                        .OrderBy(p => p, StringComparer.Ordinal);
-
-                    foreach (var srcFile in allAttachmentFiles)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var relUnderAttachments = Path.GetRelativePath(sourceAttachmentsDir, srcFile).Replace('\\', '/');
-                        ValidateSafeRelativePath(relUnderAttachments);
-
-                        var dstFile = Path.Combine(attachmentsDestDir, relUnderAttachments.Replace('/', Path.DirectorySeparatorChar));
-                        Directory.CreateDirectory(Path.GetDirectoryName(dstFile)!);
-                        File.Copy(srcFile, dstFile, overwrite: false);
-                    }
-                }
+                ContentBackup.CopyOrdinary(sourceAttachmentsDir, attachmentsDestDir, ct);
             }
+
+            var inventory = await ContentBackup.CopyManagedAsync(sourceAttachmentsDir, attachmentsDestDir,
+                snapshotResults.Select(x => x.Snap), ct);
 
             // 步骤 2：停写已释放；先复核已快照的 host-identity 完整性与 sourceInstanceId 一致性，再计算附件校验和与 Canonical JSON 导出
             if (identityLifecycle.RequireHostIdentityDatabase)
@@ -309,6 +301,7 @@ public sealed class HostMigrationPackageService
             }
 
             // 生成严格脱敏的配置模板（不含任何运行期明文密钥、会话或个人绝对路径）
+            ContentBackup.Verify(attachmentsDestDir, inventory, attachmentEntries);
             var sanitizedTemplate = BuildSanitizedConfigTemplate(sourceOptions, modulePlan);
             var configRelPath = "config/owncore.template.json";
             var configFullPath = Path.Combine(packageDir, configRelPath.Replace('/', Path.DirectorySeparatorChar));
@@ -425,6 +418,8 @@ public sealed class HostMigrationPackageService
                 Attachments: attachmentEntries,
                 ExternalStorageReferences: externalStorageReferences ?? Array.Empty<ExternalStorageReferenceRecord>(),
                 FilesSha256: filesSha256);
+            foreach (var path in filesSha256.Keys) ValidateSafeRelativePath(path);
+            ContentBackup.CheckManifest(manifest);
 
             var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, JsonOptions);
             await File.WriteAllBytesAsync(tempManifestPath, manifestBytes, ct).ConfigureAwait(false);
@@ -567,6 +562,10 @@ public sealed class HostMigrationPackageService
                     var snap = preferOfflineMaintenanceSnapshots
                         ? await SqliteSingleDbBackupService.BackupDisabledDatabaseMaintenanceAsync(moduleId, srcPath, dstPath, ct).ConfigureAwait(false)
                         : await SqliteSingleDbBackupService.BackupEnabledDatabaseAsync(moduleId, srcPath, dstPath, ct).ConfigureAwait(false);
+                    // 首次启用原件恰逢其他模块升级时，强制升级前快照仍须描述旧实例。
+                    // 有遗留内容但缺库会在 CopyManagedAsync 拒绝，不能静默跳过。
+                    if (preferOfflineMaintenanceSnapshots && instanceRootDirectory is null
+                        && enabled is OwnCore.Storage.StorageModule && !snap.DatabaseFileExisted) continue;
                     snapshotResults.Add((enabled, true, snap));
                 }
 
@@ -600,19 +599,11 @@ public sealed class HostMigrationPackageService
                     snapshotResults.Add((extraMod, false, snap));
                 }
 
-                if (Directory.Exists(sourceAttachmentsDir))
-                {
-                    foreach (var srcFile in Directory.GetFiles(sourceAttachmentsDir, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal))
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var relUnderAttachments = Path.GetRelativePath(sourceAttachmentsDir, srcFile).Replace('\\', '/');
-                        ValidateSafeRelativePath(relUnderAttachments);
-                        var dstFile = Path.Combine(attachmentsDestDir, relUnderAttachments.Replace('/', Path.DirectorySeparatorChar));
-                        Directory.CreateDirectory(Path.GetDirectoryName(dstFile)!);
-                        File.Copy(srcFile, dstFile, overwrite: false);
-                    }
-                }
+                ContentBackup.CopyOrdinary(sourceAttachmentsDir, attachmentsDestDir, ct);
             }
+
+            var inventory = await ContentBackup.CopyManagedAsync(sourceAttachmentsDir, attachmentsDestDir,
+                snapshotResults.Select(x => x.Snap), ct);
 
             if (identityLifecycle.RequireHostIdentityDatabase)
             {
@@ -654,6 +645,7 @@ public sealed class HostMigrationPackageService
                 }
             }
 
+            ContentBackup.Verify(attachmentsDestDir, inventory, attachmentEntries);
             var sanitizedTemplate = BuildSanitizedConfigTemplate(sourceOptions, modulePlan);
             var configRelPath = "config/owncore.template.json";
             var configFullPath = Path.Combine(packageDir, configRelPath.Replace('/', Path.DirectorySeparatorChar));
@@ -708,6 +700,8 @@ public sealed class HostMigrationPackageService
                 Attachments: attachmentEntries,
                 ExternalStorageReferences: externalStorageReferences ?? Array.Empty<ExternalStorageReferenceRecord>(),
                 FilesSha256: filesSha256);
+            foreach (var path in filesSha256.Keys) ValidateSafeRelativePath(path);
+            ContentBackup.CheckManifest(manifest);
 
             await File.WriteAllBytesAsync(tempManifestPath, JsonSerializer.SerializeToUtf8Bytes(manifest, JsonOptions), ct).ConfigureAwait(false);
             File.Move(tempManifestPath, finalManifestPath, overwrite: true);
@@ -765,6 +759,7 @@ public sealed class HostMigrationPackageService
         MigrationPackageManifest manifest;
         try
         {
+            ContentPaths.NoLinks(manifestPath);
             var raw = await File.ReadAllBytesAsync(manifestPath, ct).ConfigureAwait(false);
             manifest = JsonSerializer.Deserialize<MigrationPackageManifest>(raw, JsonOptions)
                 ?? throw new InvalidOperationException("Migration manifest deserialized to null.");
@@ -796,7 +791,9 @@ public sealed class HostMigrationPackageService
         }
 
         // 硬安全边界：物理磁盘与清单均严禁包含 state/ 或 host-auth.db（含 -wal/-shm/-journal 与导出文件）
+        ContentBackup.CheckManifest(manifest);
         AssertPackageContainsZeroHostAuthArtifacts(fullPkgDir, manifest);
+        ContentBackup.CheckPackageFiles(fullPkgDir, manifest);
 
         // 逐项校验路径安全与 SHA-256
         foreach (var (relPath, expectedHash) in manifest.FilesSha256)
@@ -985,6 +982,7 @@ public sealed class HostMigrationPackageService
             await ValidateCrossDbPrincipalReferencesAsync(dataDir, manifest.Modules, ct).ConfigureAwait(false);
 
             var restoredAttachments = await RestoreAttachmentsAsync(fullPkgDir, attachmentsDir, manifest.Attachments, ct).ConfigureAwait(false);
+            await ContentBackup.VerifyRestoredAsync(dataDir, attachmentsDir, manifest, ct);
             await WriteRestoredInstanceConfigAsync(fullPkgDir, targetRoot, targetInstanceName, manifest, ct).ConfigureAwait(false);
             restoredCompleted = true;
 
@@ -1115,6 +1113,7 @@ public sealed class HostMigrationPackageService
             await ValidateCrossDbPrincipalReferencesAsync(dataDir, manifest.Modules, ct).ConfigureAwait(false);
 
             var restoredAttachments = await RestoreAttachmentsAsync(fullPkgDir, attachmentsDir, manifest.Attachments, ct).ConfigureAwait(false);
+            await ContentBackup.VerifyRestoredAsync(dataDir, attachmentsDir, manifest, ct);
             await WriteRestoredInstanceConfigAsync(fullPkgDir, targetRoot, targetInstanceName, manifest, ct).ConfigureAwait(false);
             restoredCompleted = true;
 
@@ -1158,7 +1157,7 @@ public sealed class HostMigrationPackageService
             File.Copy(srcPath, dstPath, overwrite: false);
 
             var actualSha = await SqliteSingleDbBackupService.ComputeSha256HexAsync(dstPath, ct).ConfigureAwait(false);
-            if (!string.Equals(actualSha, att.Sha256, StringComparison.OrdinalIgnoreCase))
+            if (new FileInfo(dstPath).Length != att.SizeBytes || !string.Equals(actualSha, att.Sha256, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException($"Restored attachment checksum mismatch: '{att.RelativePath}'.");
             }
@@ -1311,6 +1310,7 @@ public sealed class HostMigrationPackageService
     private static string EnsureEmptyTargetInstanceDirectory(string targetInstanceRoot)
     {
         var fullTarget = Path.GetFullPath(targetInstanceRoot);
+        ContentPaths.NoLinks(fullTarget);
         if (File.Exists(fullTarget))
         {
             throw new InvalidOperationException($"Restore target path is an existing file, not a directory: '{fullTarget}'.");
@@ -1348,7 +1348,7 @@ public sealed class HostMigrationPackageService
         }
 
         var segments = relativePath.Replace('\\', '/').Split('/');
-        if (segments.Any(s => s == ".." || s == "."))
+        if (relativePath.Contains('\\') || segments.Any(s => s is "" or ".." or "." || s.Contains(':') || s.Any(char.IsControl)))
         {
             throw new InvalidOperationException($"Path traversal forbidden in migration manifest: '{relativePath}'.");
         }
@@ -1463,6 +1463,9 @@ public sealed class HostMigrationPackageService
         InstancePathValidator.EnsureNoOverlap("StateDirectory", sourceStateDir, "BackupOutputDirectory", outputRootDir);
         InstancePathValidator.EnsureNoOverlap("DataDirectory", sourceDataDir, "AttachmentsDirectory", sourceAttachmentsDir);
 
+        InstancePathValidator.EnsureNoOverlap("AttachmentsDirectory", sourceAttachmentsDir, "BackupOutputDirectory", outputRootDir);
+        InstancePathValidator.EnsureNoOverlap("DataDirectory", sourceDataDir, "BackupOutputDirectory", outputRootDir);
+
         // 额外深度防御：若便携数据目录或附件目录内被人为放入 host-auth.db 或其 -wal/-shm/-journal 旁文件，立即 Fail-Closed 拒绝打包
         foreach (var dir in new[] { sourceDataDir, sourceAttachmentsDir })
         {
@@ -1471,7 +1474,7 @@ public sealed class HostMigrationPackageService
                 continue;
             }
 
-            foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+            foreach (var file in ContentBackup.FilesWithoutLinks(dir))
             {
                 var rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
                 if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(rel))
@@ -1514,7 +1517,7 @@ public sealed class HostMigrationPackageService
             }
         }
 
-        foreach (var diskFile in Directory.GetFiles(fullPkgDir, "*", SearchOption.AllDirectories))
+        foreach (var diskFile in ContentBackup.FilesWithoutLinks(fullPkgDir))
         {
             var rel = Path.GetRelativePath(fullPkgDir, diskFile).Replace('\\', '/');
             if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(rel))
@@ -1535,6 +1538,7 @@ public sealed class HostMigrationPackageService
             throw new InvalidOperationException($"Resolved path escapes root directory: '{relativePath}'.");
         }
 
+        ContentPaths.NoLinks(resolved);
         return resolved;
     }
 }

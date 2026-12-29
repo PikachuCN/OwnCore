@@ -222,16 +222,24 @@ export class OwnCoreApiClient {
     });
   }
 
+  async putBinary<T>(path: string, file: Blob, signal?: AbortSignal): Promise<T> {
+    await this.ensureAntiforgeryToken(signal);
+    return this.rawRequest<T>(path, {
+      method: 'PUT', body: file, requireCsrf: true, signal, timeoutMs: 600_000,
+    });
+  }
+
   private async rawRequest<T>(
     path: string,
     options: {
       method: string;
-      body?: string;
+      body?: string | Blob;
       requireCsrf?: boolean;
       signal?: AbortSignal;
       timeoutMs?: number;
     },
   ): Promise<T> {
+    options.signal?.throwIfAborted();
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 
@@ -243,7 +251,7 @@ export class OwnCoreApiClient {
         Accept: 'application/json',
       };
       if (options.body !== undefined) {
-        headers['Content-Type'] = 'application/json';
+        headers['Content-Type'] = typeof options.body === 'string' ? 'application/json' : 'application/octet-stream';
       }
       if (options.requireCsrf && this.csrfToken) {
         headers[this.csrfHeaderName] = this.csrfToken;

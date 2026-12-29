@@ -163,6 +163,11 @@ public sealed class HostBackupOrchestrator
     {
         ct.ThrowIfCancellationRequested();
 
+        // 此旧接口只处理数据库，不能为携带外部内容的实例签发完成清单。
+        if (File.Exists(ResolveModuleDatabasePath(dataDirectory, OwnCore.Storage.StorageMarker.ModuleId))
+            || modulePlan.EnabledModulesInOrder.Any(m => m is OwnCore.Storage.StorageModule))
+            throw new BackupIncompleteException(OwnCore.Storage.StorageMarker.ModuleId, "原件必须使用含附件的迁移备份。");
+
         var nowUtc = _timeProvider.GetUtcNow();
         var backupId = $"bkp_{nowUtc:yyyyMMddTHHmmssZ}_{Guid.NewGuid():N}"[..36];
         var backupDir = Path.Combine(Path.GetFullPath(backupRootDirectory), backupId);

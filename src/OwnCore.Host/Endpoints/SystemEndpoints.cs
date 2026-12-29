@@ -476,7 +476,7 @@ public static class SystemEndpoints
                 {
                     errorCode = "BACKUP_INCOMPLETE",
                     moduleId = ex.ModuleId,
-                    message = "Consistent full backup failed closed because a module database lacks a valid structured JSON export."
+                    message = "Backup failed because module data, original content or a required export is missing or inconsistent."
                 }, statusCode: StatusCodes.Status409Conflict);
             }
             catch (TimeoutException)

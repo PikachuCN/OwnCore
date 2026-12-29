@@ -2,6 +2,8 @@
 
 OwnCore is designed as an owner-controlled modular monolith with strict separation between core primitives, hosting integration, persistence adapters, domain contracts, business modules, and the standalone frontend workspace. Per [ADR-009](decisions/ADR-009-multi-agent-memory-contracts-and-core-isolation.md), `OwnCore.Memory` is the independent multi-Agent long-term memory system, `OwnCore.Core` remains free of business prefixes and business capabilities, and `OwnCore.Blog` is deferred to a later independent stage.
 
+[原始文件与版本](storage-originals.md)由可独立启停的 `OwnCore.Storage` 负责。`OwnCore.Storage.Sqlite` 只提供数据库适配。文件能力、ID 和版本规则不进入 Core，Memory 不依赖文件模块的实现。详见 [ADR-012](decisions/ADR-012-original-file-versions.md)。
+
 ## 1. Project Dependency Graph
 
 ```mermaid
@@ -10,17 +12,20 @@ flowchart TD
         Core["OwnCore.Core\n(Pure .NET 10 / Zero Web / Zero DB / Zero Business Prefixes or Capabilities\nInternalsVisibleTo: OwnCore.Hosting)"]
         Hosting["OwnCore.Hosting\n(ISP Module Interfaces + Hosting.Storage\nInternalsVisibleTo: OwnCore.Host)"]
         Sqlite["OwnCore.Storage.Sqlite\n(Sole Microsoft.Data.Sqlite Adapter\nPrivateAssets=compile / Zero AspNetCore IL)"]
+        StorageContracts["OwnCore.Storage.Contracts\nOriginalVersionReference v1"]
         MemContracts["OwnCore.Memory.Contracts\n(Memory v2 Strong IDs / Space & Source Policy\nMemoryAccessDecision & AuthorizedRecallEnvelope / DTOs\nInternalsVisibleTo: OwnCore.Memory)"]
         Host["OwnCore.Host\n(Composition Root / TrustedCapabilityCatalog / Auth\nBackup Orchestrator / Same-Origin SPA Hosting)"]
         Verifier["tests/OwnCore.Verifier\n(Architecture Guard + Real Runtime Verification)"]
     end
 
-    subgraph Modules["Planned Business Modules (Zero Cross-Implementation Refs)"]
+    subgraph Modules["Business Modules (Zero Cross-Implementation Refs)"]
+        Storage["OwnCore.Storage\n原件目录、批次和版本\nIModuleSqlExecutor + IModuleContentStore"]
         Memory["OwnCore.Memory\n(Authoritative Multi-Agent Memory Store\nIModuleSqlExecutor<MemoryMarker>)"]
     end
 
     subgraph Frontend["web/workspace (Standalone Static SPA)"]
         Shell["src/shell/\n(Layout / Tokens / Fetch / i18n\nmoduleRegistry / navigationIntents)"]
+        FeStorage["src/modules/storage/\n文件与版本"]
         FeMemory["src/modules/memory/\n(Planned Lazy-Loaded Chunk)"]
     end
 
@@ -28,6 +33,10 @@ flowchart TD
     Sqlite --> Core
     Sqlite -. "Hosting.Storage Only\n(Zero AspNetCore IL)" .-> Hosting
     MemContracts --> Core
+    StorageContracts --> Core
+    Storage --> Core
+    Storage --> Hosting
+    Storage --> StorageContracts
 
     Memory --> Core
     Memory --> Hosting
@@ -36,7 +45,8 @@ flowchart TD
     Host --> Core
     Host --> Hosting
     Host --> Sqlite
-    Host -. "Planned Composition Root (C2)" .-> Memory
+    Host --> Memory
+    Host --> Storage
 
     Verifier --> Core
     Verifier --> Hosting
@@ -44,6 +54,9 @@ flowchart TD
     Verifier --> MemContracts
     Verifier --> Host
 
+    Verifier --> Storage
+    Verifier --> StorageContracts
+    FeStorage --> Shell
     FeMemory --> Shell
     Host -. "Same-Origin dist/" .-> Shell
 ```
@@ -112,6 +125,10 @@ stateDiagram-v2
   - Local non-portable Agent credential digests live in an isolated `StateDirectory` (`state/host-auth.db`), are validated against bidirectional/symlink path overlaps, and are strictly excluded from all backups, snapshots, and JSON exports (never resurrected on restore, while remaining intact across in-place container rebuilds).
   - Sessions and ephemeral `DataProtection` keys are never included in backups and are never resurrected on restore.
   - Recovery verification tests SQLite snapshots and pure Canonical JSON exports in two separate clean directories.
+
+### 原件备份边界
+
+原件内容由宿主保管，业务模块透过强类型端口写入流或打开通过完整性校验的对象。存储位置与下载文件名分离。备份时普通附件在停写窗口复制。不可变原件可以在恢复写入后按冻结元数据中的精确清单复制，因为本阶段没有物理删除。全量和仅快照备份都检查 `storage.db`、目录标记、每版对象、字节长度与 SHA-256。一旦引入回收，必须先解决备份和读取期间的对象保留问题。JSON 恢复无需源数据库文件，仍须提供原件和清单。
 
 ## 5. Security Boundary Honesty & Phased Roadmap
 

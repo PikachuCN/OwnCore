@@ -189,7 +189,7 @@ export function sha256File(filePath) {
   });
 }
 
-export async function writeSha256Sums(targetDir, relativeFiles) {
+export async function writeSha256Sums(targetDir, relativeFiles, { flag = 'w' } = {}) {
   const lines = [];
   const entries = {};
   for (const rel of [...relativeFiles].sort()) {
@@ -200,7 +200,7 @@ export async function writeSha256Sums(targetDir, relativeFiles) {
     entries[normalizedRel] = digest;
   }
   const sumsPath = path.join(targetDir, 'SHA256SUMS');
-  fs.writeFileSync(sumsPath, `${lines.join('\n')}\n`, 'utf8');
+  fs.writeFileSync(sumsPath, `${lines.join('\n')}\n`, { encoding: 'utf8', flag });
   return { sumsPath, entries };
 }
 

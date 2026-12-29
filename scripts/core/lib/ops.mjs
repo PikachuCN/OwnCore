@@ -1313,7 +1313,12 @@ export async function runRestore({
   const modulesWithDb = (check.manifest.modules || []).filter((m) => m.databaseExisted);
   const externalModulesWithDb = modulesWithDb.filter((m) => m.moduleId !== 'host-identity');
   const builtinHostIdentityOnly = modulesWithDb.length > 0 && externalModulesWithDb.length === 0;
-  if (mode === 'json-export' && externalModulesWithDb.length > 0 && !jsonImporterDll && !runtimeHooks?.runJsonImport) {
+  const hasOriginals = (check.manifest.modules || []).some((m) => m.moduleId === 'storage' && (m.databaseExisted || m.enabled))
+    || Object.keys(check.manifest.filesSha256).some((key) =>
+      key === 'db/storage.db' || key === 'export/storage.export.json' || key.startsWith('attachments/storage/'))
+    || check.manifest.attachments?.some((a) => a.relativePath?.startsWith('storage/'))
+    || ['attachments/storage', 'db/storage.db', 'export/storage.export.json'].some((key) => fs.existsSync(path.join(fullBackupDir, key)));
+  if (!hasOriginals && mode === 'json-export' && externalModulesWithDb.length > 0 && !jsonImporterDll && !runtimeHooks?.runJsonImport) {
     logError(
       '[FAIL] json-export 恢复拒绝空转：备份包包含需要重建的模块库，必须提供真实模块 JSON 导入器（--json-importer-dll <path>），绝不通过复制到 inbox 冒充导入成功！'
     );
@@ -1363,7 +1368,25 @@ export async function runRestore({
   let verificationInfo = null;
 
   try {
-    if (mode === 'json-export') {
+    if (hasOriginals) {
+      // 有原件时必须用宿主核对冻结元数据和实际内容，不能只复制 SQLite 后标记成功。
+      const host = resolveHostDllPath(repoRoot, hostDllPath);
+      if (!host || !fs.existsSync(host)) throw new Error('缺少可核验原件的 OwnCore.Host.dll。');
+      const restore = runCommand('dotnet', [host, '--ops-maintenance',
+        mode === 'snapshot' ? 'restore-snapshot' : 'import-json',
+        '--backup-dir', fullBackupDir, '--target-dir', fullTargetDir, '--target-instance', targetInstanceName],
+        { cwd: repoRoot, allowFailure: true });
+      if (restore.status !== 0) throw new Error('原件及元数据恢复校验失败。请核对源备份与宿主版本。');
+      const receipt = parseJsonFromStdout(restore.stdout);
+      if (!receipt.ok || receipt.copiedAnyDb !== (mode === 'snapshot')
+          || receipt.restoredModuleCount !== modulesWithDb.length
+          || receipt.restoredAttachmentCount !== check.manifest.attachments.length) {
+        throw new Error('恢复回执与模块、附件清单不一致。');
+      }
+      copiedAnyDb = receipt.copiedAnyDb;
+      restoredModuleCount = receipt.restoredModuleCount;
+      restoredFiles = restoredModuleCount + receipt.restoredAttachmentCount + 1;
+    } else if (mode === 'json-export') {
       if (runtimeHooks?.runJsonImport) {
         const importRes = await runtimeHooks.runJsonImport({
           backupDir: fullBackupDir,
@@ -1435,17 +1458,6 @@ export async function runRestore({
         restoredFiles = (check.manifest.attachments?.length ?? 0) + 1;
       }
 
-      // 核验所有重建出来的 SQLite 物理库均存在且通过只读 PRAGMA integrity_check
-      for (const mod of modulesWithDb) {
-        const rebuiltDb = path.join(fullTargetDir, 'data', mod.moduleId, `${mod.moduleId}.db`);
-        if (!fs.existsSync(rebuiltDb)) {
-          throw new Error(`纯 JSON 恢复后未生成重建数据库：${rebuiltDb}`);
-        }
-        const dbCheck = verifySqliteDbIntegrity(repoRoot, rebuiltDb, hostDllPath);
-        if (!dbCheck.ok) {
-          throw new Error(dbCheck.error);
-        }
-      }
       copiedAnyDb = false;
     } else {
       // mode === 'snapshot'
@@ -1507,6 +1519,20 @@ export async function runRestore({
           )}\n`,
           'utf8'
         );
+      }
+    }
+
+    if (hasOriginals || mode === 'json-export') {
+      // 即便由宿主管理原件恢复，也需核验所有目标 SQLite 物理库均存在且通过只读 PRAGMA integrity_check
+      for (const mod of modulesWithDb) {
+        const rebuiltDb = path.join(fullTargetDir, 'data', mod.moduleId, `${mod.moduleId}.db`);
+        if (!fs.existsSync(rebuiltDb)) {
+          throw new Error(`恢复后未生成目标数据库：${rebuiltDb}`);
+        }
+        const dbCheck = verifySqliteDbIntegrity(repoRoot, rebuiltDb, hostDllPath);
+        if (!dbCheck.ok) {
+          throw new Error(dbCheck.error);
+        }
       }
     }
 

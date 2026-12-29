@@ -1095,6 +1095,17 @@ export function AppShell(): React.JSX.Element {
           </button>
         )}
 
+        {visibleModules.some((module) => module.moduleId === 'storage') && (
+          <button
+            type="button"
+            data-testid="mobile-tab-files"
+            className={activeRoute === '/files' ? 'oc-mobile-tab oc-mobile-tab-active' : 'oc-mobile-tab'}
+            onClick={() => navigate('/files')}
+          >
+            <span>{t('storage.navLabel')}</span>
+          </button>
+        )}
+
         {canReviewMemory && (
           <button
             type="button"

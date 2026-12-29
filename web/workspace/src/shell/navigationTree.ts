@@ -120,6 +120,17 @@ export interface PendingCountBadgePresentation {
  * 当前已实现的正式业务模块导航声明清单（纯元数据，供编译期注册表与自动化夹具共用）。
  * 未安装的模块绝不写入此默认清单占位。
  */
+export const storageNavigation = {
+  moduleId: 'storage',
+  navLabelKey: 'storage.navLabel',
+  routePath: '/files',
+  navSection: 'my-space',
+  extensionSlot: 'file-content',
+  icon: 'files',
+  requiredFeatures: ['storage.files', 'storage.versions'],
+  requiredCapabilities: ['storage.list'],
+} as const satisfies WorkspaceNavModuleDescriptor;
+
 export const REGISTERED_WORKSPACE_MODULES: readonly WorkspaceNavModuleDescriptor[] = [
   {
     moduleId: 'memory',
@@ -133,6 +144,7 @@ export const REGISTERED_WORKSPACE_MODULES: readonly WorkspaceNavModuleDescriptor
     requiredCapabilities: ['memory.read'],
     navChildren: [],
   },
+  storageNavigation,
 ];
 
 /**

@@ -13,6 +13,7 @@ import {
 } from '../core/lib/common.mjs';
 import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import { findFreePort, waitForHealth } from './lib/workspace-browser.mjs';
+import { runStorageBrowser } from './test-workspace-storage.mjs';
 import { runTopicBrowser } from './test-workspace-task0020.mjs';
 
 const { values } = parseArgs({ options: {
@@ -30,6 +31,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package-manifest.jso
 assert.equal(manifest.commitSha, runGit(root, ['rev-parse', 'HEAD']).stdout.trim());
 assert.equal(manifest.sourceClean, true, 'Rebuild the development package from a clean checkout');
 assert.equal(manifest.initialDataset, 'v3');
+assert.equal(manifest.manualStorageExamples, '示例文件/2026-12-31/');
 assert.equal(manifest.archiveFile, 'owncore-c25-win-dev-' + manifest.commitSha.slice(0, 12) + '.zip');
 assert.equal(manifest.defaultStartupEntry, '启动-C2.5开发体验.cmd');
 const checks = await verifySha256Sums(dir);
@@ -67,7 +69,9 @@ async function checkPublishedWorkspace(unpacked, instanceDir, initial, screensho
     const credential = fs.readFileSync(secretFile, 'utf8').trim();
     await owner.unlock(credential);
     await runTopicBrowser({ owner, credential, url, instanceDir, readLedger: () => initial }, screenshots);
-    console.log('[PASS] Packaged Host, matching frontend files and real browser flow');
+    await runStorageBrowser({ owner, credential, url, instanceDir }, path.join(screenshots, 'storage'),
+      path.join(unpacked, manifest.manualStorageExamples));
+    console.log('[PASS] Packaged Host, matching frontend files and real browser flow for Memory and Storage');
   } finally {
     if (host.exitCode === null) {
       const done = once(host, 'exit');
@@ -97,7 +101,10 @@ try {
       }
     }
   }
-  for (const f of ['host/OwnCore.Host.dll', 'host/wwwroot/index.html', 'scripts/core/demo/seed-v3.mjs',
+  for (const f of ['host/OwnCore.Host.dll', 'host/OwnCore.Storage.dll', 'host/OwnCore.Storage.Contracts.dll',
+    '示例文件/2026-12-31/河湾手记.txt', '示例文件/2026-12-31/修订/河湾手记.txt',
+    '示例文件/2026-12-31/试音信号.wav', '示例文件/2026-12-31/色点样张.png', '示例文件/2026-12-31/器材清单.rtf',
+    'host/wwwroot/index.html', 'scripts/core/demo/seed-v3.mjs',
     'scripts/core/demo/portrait.mjs', 'README-C2.5开发体验指南.md', manifest.defaultStartupEntry]) {
     assert.ok(fs.existsSync(path.join(unpacked, f)), 'Missing ' + f);
   }
@@ -115,6 +122,7 @@ try {
     assert.equal(config.Network.BindAddress, '127.0.0.1');
     assert.equal(config.Network.Port, port);
     assert.equal(config.DeveloperMode, true);
+    assert.equal(config.Modules.storage.Enabled, true);
     const state = JSON.parse(fs.readFileSync(ledger, 'utf8'));
     assert.equal(state.status, 'completed');
     assert.equal(state.datasetVersion, 'v3');

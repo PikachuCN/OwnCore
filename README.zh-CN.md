@@ -4,6 +4,8 @@
 
 OwnCore 是一个由所有者完全控制的个人数字中枢，基于 **.NET 10 LTS** 与 **React + TypeScript** 构建为模块化单体架构。个人记忆（Memory）是核心权威资产，博客（Blog）等上层应用作为解耦模块构建于显式最小权限契约之上。即便关闭 AI 能力、断开公网或禁用单个业务模块，所有者依然能够完整记录、读取、修改、检索并导出全部个人原件。
 
+[文件与版本](docs/storage-originals.md)支持主人在本地导入、整理、下载原件，按版本核对并把旧版恢复成新版本。正式实例按需启用。可用 [Windows 开发体验指南](docs/c25-dev-experience.md)中的虚构资料离线试用。
+
 ## 核心架构原则
 
 - **核心足够小**：`OwnCore.Core` 保持纯 `.NET 10` 内核，零 ASP.NET Core Web、零数据库驱动、零关系数据库抽象、零业务 ID 前缀与零硬编码业务能力常量。
@@ -16,6 +18,7 @@ OwnCore 是一个由所有者完全控制的个人数字中枢，基于 **.NET 1
 - `src/OwnCore.Core/`：纯 `.NET 10` 通用标识/版本原语、`SystemCapabilities`、5 维不可变 `AccessContext`、模块元数据及无副作用依赖图与能力命名空间校验。
 - `src/OwnCore.Hosting/`：ISP 宿主模块接口、`Hosting.Storage` 受控 SQL 执行器/迁移/导出端口、可信认证上下文签发桥接。
 - `src/OwnCore.Memory.Contracts/`：多 Agent 记忆 v2 强类型标识（`mem_`/`spc_`/`prop_`/`src_`/`gnt_`/`prg_`）、`MemoryCapabilities`、空间与来源正交授权策略、内部受控 `MemoryAccessDecision` / `AuthorizedRecallEnvelope` 与共享 DTO。
+- `src/OwnCore.Storage/` 管理原件目录、资源、版本和导入批次，`src/OwnCore.Storage.Contracts/` 只提供稳定的资源与版本引用。
 - `src/OwnCore.Storage.Sqlite/`：唯一直接引用 `Microsoft.Data.Sqlite` 的单库持久化适配器（`PrivateAssets="compile"`，编译产物 IL 零 `Microsoft.AspNetCore.*` 引用）。
 - `src/OwnCore.Host/`：唯一组合根、按已启用模块冻结的 `TrustedCapabilityCatalog`、内置 Cookie/Antiforgery/受限测试令牌认证、跨模块停写一致性备份编排、同源 SPA 静态托管。
 - `tests/OwnCore.Verifier/`：零第三方测试框架 NuGet 的控制台架构守卫与真实运行验收程序。

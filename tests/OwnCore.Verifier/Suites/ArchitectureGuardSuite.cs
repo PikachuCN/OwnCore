@@ -10,6 +10,8 @@ using OwnCore.Hosting.Security;
 using OwnCore.Hosting.Storage;
 using OwnCore.Memory;
 using OwnCore.Memory.Contracts;
+using OwnCore.Storage;
+using OwnCore.Storage.Contracts;
 using OwnCore.Storage.Sqlite;
 
 namespace OwnCore.Verifier.Suites;
@@ -31,7 +33,7 @@ public static class ArchitectureGuardSuite
 
     // Core 严禁硬编码业务能力或业务 ID 前缀（ADR-009 / ADR-010 / ADR-011）
     private static readonly Regex CoreForbiddenBusinessLiteralRegex =
-        new(@"""(?:memory\.|blog\.|mem_|prv_|blk_|tmp_|spc_|fld_|prop_|src_|gnt_|prg_|rcl_|revt_)[^""]*""", RegexOptions.Compiled);
+        new(@"""(?:memory\.|blog\.|mem_|prv_|blk_|tmp_|spc_|fld_|prop_|src_|gnt_|prg_|rcl_|revt_|storage\.|res_|ver_|dir_|bat_|itm_)[^""]*""", RegexOptions.Compiled);
 
     // Memory.Contracts 严禁残留旧块/博客预览契约或前缀（ADR-009）
     private static readonly Regex MemoryContractsLegacyLeakRegex =
@@ -106,13 +108,15 @@ public static class ArchitectureGuardSuite
         var coreBusinessLeaks = coreStringFields
             .Where(f => f.Value.StartsWith("memory.", StringComparison.OrdinalIgnoreCase)
                         || f.Value.StartsWith("blog.", StringComparison.OrdinalIgnoreCase)
-                        || f.Value is "mem_" or "prv_" or "blk_" or "tmp_" or "spc_" or "fld_" or "prop_" or "src_" or "gnt_" or "prg_" or "rcl_" or "revt_")
+                        || f.Value is "mem_" or "prv_" or "blk_" or "tmp_" or "spc_" or "fld_" or "prop_" or "src_" or "gnt_" or "prg_" or "rcl_" or "revt_"
+                        || f.Value.StartsWith("storage.", StringComparison.OrdinalIgnoreCase)
+                        || f.Value is "res_" or "ver_" or "dir_" or "bat_" or "itm_")
             .Select(f => $"{f.Type}.{f.Name}='{f.Value}'")
             .ToArray();
         ctx.AssertTrue(
             coreBusinessLeaks.Length == 0,
             coreBusinessLeaks.Length == 0
-                ? "Core 去业务化反射守卫：OwnCore.Core 零硬编码 memory.*/blog.* 能力与业务 ID 前缀常量"
+                ? "Core 去业务化反射守卫：OwnCore.Core 零硬编码 memory.*/blog.*/storage.* 能力与业务 ID 前缀常量"
                 : "OwnCore.Core 残留业务常量: " + string.Join(", ", coreBusinessLeaks));
 
         var systemCapConsts = typeof(SystemCapabilities)
@@ -175,6 +179,20 @@ public static class ArchitectureGuardSuite
                                  || string.Equals(n, "OwnCore.DemoLauncher", StringComparison.OrdinalIgnoreCase)),
             "IL 守卫：OwnCore.Memory 零依赖 OwnCore.Storage.Sqlite、Microsoft.Data.Sqlite、OwnCore.Host、OwnCore.Blog 与 OwnCore.DemoLauncher");
 
+        var storageAssembly = typeof(StorageModule).Assembly;
+        ctx.AssertTrue(typeof(OriginalVersionReference).Assembly.GetReferencedAssemblies().All(a =>
+            a.Name is "OwnCore.Core" || a.Name!.StartsWith("System.", StringComparison.Ordinal)),
+            "原件引用契约仅依赖标准库及 Core");
+        ctx.AssertTrue(storageAssembly.GetReferencedAssemblies().All(a =>
+            !a.Name!.Contains("Sqlite", StringComparison.OrdinalIgnoreCase)
+            && (!a.Name.StartsWith("OwnCore.", StringComparison.OrdinalIgnoreCase)
+                || a.Name is "OwnCore.Core" or "OwnCore.Hosting" or "OwnCore.Storage.Contracts")),
+            "原件业务模块不依赖宿主实现、SQLite 驱动、数据库基础设施或其他业务模块");
+        var contentPorts = new[] { typeof(IModuleContentStore<>), typeof(IStagedContent), typeof(IContentSnapshotParticipant) };
+        ctx.AssertTrue(new[] { typeof(string), typeof(FileSystemInfo), typeof(DbConnection), typeof(FileStream) }
+            .All(bad => FindForbiddenTypeLeaks(contentPorts, bad).Count == 0),
+            "受控内容端口不接受路径或提供文件系统及数据库句柄");
+
         var memoryDomainAndServiceTypes = memoryAssembly.GetTypes()
             .Where(t => (t.Namespace?.StartsWith("OwnCore.Memory.Domain", StringComparison.Ordinal) == true
                          || t.Namespace?.StartsWith("OwnCore.Memory.Services", StringComparison.Ordinal) == true)
@@ -186,42 +204,49 @@ public static class ArchitectureGuardSuite
             typeof(ISqlTransactionSession),
             typeof(DbConnection)
         };
-        var memoryDomainLeaks = new List<string>();
-        foreach (var t in memoryDomainAndServiceTypes)
+        CheckDomain("OwnCore.Memory", memoryDomainAndServiceTypes);
+        CheckDomain("OwnCore.Storage", storageAssembly.GetTypes()
+            .Where(t => t.Namespace?.StartsWith("OwnCore.Storage.Domain", StringComparison.Ordinal) == true).ToArray());
+
+        void CheckDomain(string module, Type[] domainTypes)
         {
-            foreach (var bad in domainForbiddenTypes)
+            var leaks = new List<string>();
+            foreach (var t in domainTypes)
             {
-                foreach (var f in t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+                foreach (var bad in domainForbiddenTypes)
                 {
-                    if (ContainsForbiddenType(f.FieldType, bad))
+                    foreach (var f in t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
                     {
-                        memoryDomainLeaks.Add($"{t.Name}.{f.Name}->{bad.Name}");
+                        if (ContainsForbiddenType(f.FieldType, bad))
+                        {
+                            leaks.Add($"{t.Name}.{f.Name}->{bad.Name}");
+                        }
                     }
-                }
 
-                foreach (var c in t.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
-                {
-                    if (c.GetParameters().Any(p => ContainsForbiddenType(p.ParameterType, bad)))
+                    foreach (var c in t.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
                     {
-                        memoryDomainLeaks.Add($"{t.Name}.ctor->{bad.Name}");
+                        if (c.GetParameters().Any(p => ContainsForbiddenType(p.ParameterType, bad)))
+                        {
+                            leaks.Add($"{t.Name}.ctor->{bad.Name}");
+                        }
                     }
-                }
 
-                foreach (var m in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
-                {
-                    if (ContainsForbiddenType(m.ReturnType, bad) || m.GetParameters().Any(p => ContainsForbiddenType(p.ParameterType, bad)))
+                    foreach (var m in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
                     {
-                        memoryDomainLeaks.Add($"{t.Name}.{m.Name}->{bad.Name}");
+                        if (ContainsForbiddenType(m.ReturnType, bad) || m.GetParameters().Any(p => ContainsForbiddenType(p.ParameterType, bad)))
+                        {
+                            leaks.Add($"{t.Name}.{m.Name}->{bad.Name}");
+                        }
                     }
                 }
             }
-        }
 
-        ctx.AssertTrue(
-            memoryDomainAndServiceTypes.Length > 0 && memoryDomainLeaks.Count == 0,
-            memoryDomainLeaks.Count == 0
-                ? $"领域层纯净度守卫：OwnCore.Memory Domain/Services（{memoryDomainAndServiceTypes.Length} 个类型）零依赖 HttpContext、ISqlTransactionSession 与 DbConnection"
-                : "OwnCore.Memory Domain/Services 存在非法基础设施依赖: " + string.Join(", ", memoryDomainLeaks));
+            ctx.AssertTrue(
+                domainTypes.Length > 0 && leaks.Count == 0,
+                leaks.Count == 0
+                    ? $"领域层纯净度守卫：{module} Domain/Services（{domainTypes.Length} 个类型）零依赖 HttpContext、ISqlTransactionSession 与 DbConnection"
+                    : $"{module} Domain/Services 存在非法基础设施依赖: " + string.Join(", ", leaks));
+        }
 
         // 3. P0-1 守卫：OwnCore.Hosting 不得向业务模块公开任何构造/修改/返回 AccessContext 的工厂入口（仅允许只读 TryGetAccessContext）
         var hostingPublicAccessContextLeak = typeof(HttpContextAccessReader).Assembly
@@ -589,6 +614,12 @@ public static class ArchitectureGuardSuite
                 }
             }
         }
+        else if (projName == "OwnCore.Storage.Contracts")
+        {
+            if (sdkAttr != "Microsoft.NET.Sdk" || fwRefs.Count > 0 || ivtFriends.Count > 0
+                || projRefs.Any(r => r != "OwnCore.Core"))
+                violations.Add("StorageContractsForbiddenDependency:" + projName);
+        }
         else if (projName == "OwnCore.Storage.Sqlite")
         {
             foreach (var csFile in EnumerateSourceCsFiles(projDir))
@@ -618,6 +649,14 @@ public static class ArchitectureGuardSuite
 
         if (isBusinessModule)
         {
+            if (projName == "OwnCore.Storage")
+            {
+                foreach (var path in EnumerateSourceCsFiles(projDir))
+                {
+                    if (Regex.IsMatch(File.ReadAllText(path), @"\b(?:File|Directory|Path)\s*\.\s*[A-Z]|\b(?:FileInfo|DirectoryInfo|FileStream|DbConnection)\b|\bATTACH\s+DATABASE\b"))
+                        violations.Add("StorageModuleRawFileOrDatabaseAccess:" + Path.GetFileName(path));
+                }
+            }
             foreach (var r in projRefs)
             {
                 if (string.Equals(r, "OwnCore.Storage.Sqlite", StringComparison.OrdinalIgnoreCase))
@@ -795,6 +834,13 @@ public static class ArchitectureGuardSuite
                 </Project>
                 """);
 
+            WriteSample(tempDir, "src/OwnCore.Storage.Contracts/OwnCore.Storage.Contracts.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <ItemGroup><ProjectReference Include="../OwnCore.Host/OwnCore.Host.csproj" /></ItemGroup>
+                </Project>
+                """);
+            WriteSample(tempDir, "src/OwnCore.Storage/OwnCore.Storage.csproj", """<Project Sdk="Microsoft.NET.Sdk" />""");
+            WriteSample(tempDir, "src/OwnCore.Storage/UnsafePath.cs", "class Reader { string Load(string p) => File.ReadAllText(p); }");
             // 负向样例 4：Storage.Sqlite 缺少 PrivateAssets=compile 且源码使用完全限定名 Microsoft.AspNetCore
             WriteSample(tempDir, "src/OwnCore.Storage.Sqlite/OwnCore.Storage.Sqlite.csproj", """
                 <Project Sdk="Microsoft.NET.Sdk">
@@ -868,6 +914,9 @@ public static class ArchitectureGuardSuite
 
             ctx.AssertTrue(detected.Any(v => v.StartsWith("CoreForbiddenBusinessLiteral:", StringComparison.Ordinal)),
                 "负向自证 8a：拦截 OwnCore.Core 源码重新硬编码 memory.* 能力或 mem_/prv_ 业务前缀");
+            ctx.AssertTrue(detected.Contains("StorageContractsForbiddenDependency:OwnCore.Storage.Contracts")
+                && detected.Contains("StorageModuleRawFileOrDatabaseAccess:UnsafePath.cs"),
+                "负向自证拦截原件契约反向依赖与原件模块直接访问文件系统");
             ctx.AssertTrue(detected.Any(v => v.StartsWith("MemoryContractsLegacyLeak:", StringComparison.Ordinal)),
                 "负向自证 8b：拦截 OwnCore.Memory.Contracts 混入已退役的 PreviewId/BlockId/prv_ 契约");
             ctx.AssertTrue(
