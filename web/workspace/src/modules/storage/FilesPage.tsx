@@ -207,7 +207,7 @@ function Browser() {
       close={close} changed={refresh} edit={(file) => show({ kind: 'file', file })} add={(target) => show({ kind: 'import', target })} />}
     {dialog?.kind === 'history' && <HistoryDialog close={close} inspect={(batchId) => show({ kind: 'import', target: null, batchId })} />}
     {dialog?.kind === 'import' && <ImportDialog folderId={folderId} stats={stats} target={dialog.target}
-      existingId={dialog.batchId} destination={folderPath(index, folderId)}
+      existingId={dialog.batchId}
       inspect={open} close={close} changed={refresh} history={history} />}
   </div>;
 }

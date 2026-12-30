@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { findBrowserBinary, launchCdpBrowser, sleep } from './lib/workspace-browser.mjs';
 import { expectStatus, withTopicInstance } from './lib/topic-instance.mjs';
 import { mixedOriginals, writeOriginalExamples } from '../core/demo/originals.mjs';
+import { checkImportRetry } from './lib/storage-retry.mjs';
 
 const sha = (value) => createHash('sha256').update(value).digest('hex');
 
@@ -60,7 +61,7 @@ export async function runStorageBrowser(app, screenshots, examples = writeOrigin
   };
   const upload = async (files) => {
     await chooseFiles('storage-picker', files);
-    await waitFor('() => !' + q('storage-start') + '?.disabled', 'selected files');
+    await waitFor('() => ' + q('storage-start') + '?.disabled === false', 'selected files');
     await click('storage-start');
     await waitFor('() => ' + q('storage-receipt') + '?.dataset.complete === "true"', 'batch receipt');
   };
@@ -87,7 +88,7 @@ export async function runStorageBrowser(app, screenshots, examples = writeOrigin
     const site = await folder('2026-12-31', 'folder-media');
     await click('storage-open-' + site);
     await waitFor('() => ' + q('storage-crumb-current') + '?.textContent === "2026-12-31"', 'open folder');
-    await folder('复核材料', 'folder-study');
+    const review = await folder('复核材料', 'folder-study');
     const files = [...mixedOriginals().keys()].map((name) => path.join(examples, name));
     const textPath = path.join(examples, '河湾手记.txt');
     const revised = path.join(examples, '修订', '河湾手记.txt');
@@ -205,6 +206,8 @@ export async function runStorageBrowser(app, screenshots, examples = writeOrigin
     await wait('storage-file');
     await capture('12-duplicates');
     console.log('[PASS] mobile retry after failed upload, pending item, two distinct IDs and display names with identical bytes');
+    await checkImportRetry({ app, browser, site, review, archive, textPath, revised,
+      capture, chooseFiles, closeReceipt, openFile, upload });
   } catch (error) {
     await browser.saveScreenshot('failure.png');
     throw error;

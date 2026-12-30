@@ -34,6 +34,8 @@ export function problem(error: unknown, t: Translate) {
     case 'INVALID_FOLDER_TREE': return t('不能移入自身或子目录，目录最多 16 层。', 'No loops. Maximum folder depth is 16.');
     case 'FILE_TOO_LARGE': return t('单个文件不能超过 128 MiB。', 'The file exceeds the 128 MiB limit.');
     case 'DIGEST_MISMATCH': return t('文件校验失败，请核对原件。', 'Checksum mismatch. Check the original.');
+    case 'DIGEST_UNAVAILABLE': return t('浏览器无法校验文件。请通过本机回环地址或 HTTPS 打开工作台。', 'File verification requires localhost or HTTPS.');
+    case 'DIGEST_FAILED': return t('无法校验所选文件，请确认文件可读后重新选择。', 'Could not verify the file. Check that it is readable and select it again.');
     case 'LENGTH_MISMATCH': return t('收到的字节数不符，请重新选择原件。', 'Length mismatch. Reselect the original.');
     case 'REVISION_CONFLICT': return t('文件已更新，请关闭后重新打开再操作。', 'The file changed. Close it and reopen the latest version.');
     case 'INTERRUPTED': return t('上传中断，请重新选择原件。', 'Interrupted. Reselect the file.');

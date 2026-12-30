@@ -45,17 +45,24 @@ export interface BatchItem {
   itemId: string;
   originalName: string;
   byteLength: number;
+  expectedSha256: string | null;
   status: 'pending' | 'failed' | 'succeeded';
   errorCode: string | null;
   resourceId: string | null;
   versionId: string | null;
 }
-export interface Batch {
-  batchId: string;
-  createdAtUtc: string;
+export interface SelectedFile {
+  file: File;
+  sha256: string | null; // 超限项仍须登记失败原因，但不读取其内容。
+}
+export interface ImportTarget {
   folderId: string | null;
   targetResourceId: string | null;
   expectedRevision: number | null;
+}
+export interface Batch extends ImportTarget {
+  batchId: string;
+  createdAtUtc: string;
   items: BatchItem[];
 }
 
@@ -80,12 +87,10 @@ export const filesApi = {
     write<Resource>(`/files/${id(file.resourceId)}`, { displayName, folderId, expectedRevision: file.revision }, 'PATCH'),
   restore: (file: Resource, versionId: string) =>
     write<FileVersion>(`/files/${id(file.resourceId)}/restore`, { versionId, expectedRevision: file.revision }),
-  startBatch: (files: File[], folderId: string | null, target: Resource | null, signal: AbortSignal) =>
+  startBatch: (files: SelectedFile[], target: ImportTarget, signal: AbortSignal) =>
     write<Batch>('/batches', {
-      folderId: target ? null : folderId,
-      targetResourceId: target?.resourceId,
-      expectedRevision: target?.revision,
-      items: files.map((file) => ({ originalName: file.name, byteLength: file.size })),
+      ...target,
+      items: files.map(({ file, sha256 }) => ({ originalName: file.name, byteLength: file.size, sha256 })),
     }, 'POST', signal),
   upload: (batchId: string, itemId: string, file: File, signal: AbortSignal) =>
     apiClient.putBinary<BatchItem>(`${base}/batches/${id(batchId)}/items/${id(itemId)}`, file, signal),
