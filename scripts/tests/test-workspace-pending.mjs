@@ -11,7 +11,7 @@ const screenshots = values['screenshots-dir'];
 function installProbe() {
   const request = window.fetch.bind(window);
   const probe = window.pendingProbe = {
-    calls: [], gate: null, watchHome: false, sawOldHome: false, sawEmptyQueue: false,
+    calls: [], gates: {}, watchHome: false, sawOldHome: false, sawEmptyQueue: false,
   };
   new MutationObserver(() => {
     if (probe.watchHome && document.querySelector(
@@ -25,13 +25,14 @@ function installProbe() {
     if (!pathname.startsWith(queue) || init?.method !== 'GET') return request(input, init);
     const kind = pathname === queue ? 'list' : pathname.split('/').at(-1);
     probe.calls.push(kind);
-    const gate = probe.gate;
+    const gate = probe.gates[kind];
     const response = await request(input, init);
     if (probe.malformed === kind) {
       response.json = async () => kind === 'pending-count' ? { count: -1 } : { count: 1, first: null };
     }
-    if (gate?.kind === kind && !gate.used) {
+    if (gate && !gate.used) {
       gate.used = true;
+      gate.signal = init.signal;
       const read = response.json.bind(response);
       response.json = async () => {
         const value = await read();
@@ -55,8 +56,8 @@ async function readerAgent(app) {
   return issued.plainTextTokenOnce;
 }
 
-await withPendingBrowser({}, screenshots, async ({ app, browser, read, unlock, wait }) => {
-  const { send, evaluate, waitFor, clickTestId: click, saveScreenshot } = browser;
+function reviewControls(browser) {
+  const { evaluate, waitFor, clickTestId: click } = browser;
   const ready = (expr, label) => waitFor('() => ' + expr, label);
   const gone = id => ready('!' + q(id), id + ' closed');
   const closeReview = async () => {
@@ -68,24 +69,122 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, read, unlock, w
   const calls = kind => evaluate('pendingProbe.calls.filter(x => x === ' + JSON.stringify(kind) + ').length');
   const home = n => ready(q('home-pending-card') + '?.dataset.pendingCount === "' + n + '"', 'home count ' + n);
   const badge = n => ready(q('memory-pending-badge') + '?.textContent === "' + n + '"', 'toolbar count ' + n);
-  const spaces = () => ready(q('home-spaces-card') + '?.textContent.includes("日常偏好")', 'independent spaces card');
-  const hold = kind => evaluate('pendingProbe.gate = { kind: ' + JSON.stringify(kind) + ' }');
-  const held = () => ready('pendingProbe.gate?.release', 'real JSON held');
-  const release = async () => {
-    await evaluate('pendingProbe.gate.release()');
-    await ready('pendingProbe.gate.released', 'held response delivered');
-    await frames();
+  const hold = async kind => {
+    const gate = 'pendingProbe.gates[' + JSON.stringify(kind) + ']';
+    await evaluate(gate + ' = {}');
+    return {
+      held: () => ready(gate + '.release', kind + ' JSON held'),
+      aborted: () => evaluate(gate + '.signal.aborted'),
+      release: async () => {
+        await evaluate(gate + '.release()');
+        await ready(gate + '.released', kind + ' delivered');
+        await frames();
+      },
+    };
   };
-  const block = kind => send('Network.setBlockedURLs', { urls: kind ? ['*/api/memory/proposals/' + kind] : [] });
-  const files = async () => { await click('nav-storage'); await wait('storage-empty'); };
+  return { ready, gone, closeReview, frames, calls, home, badge, hold };
+}
+
+async function createReviewSpace(app) {
   const { spaceId } = await expectStatus(app.owner, 'POST', '/api/memory/spaces', {
     spaceKind: 'owner_private', sharedAudienceMode: 'explicit_grants', displayName: '日常偏好',
     writePolicy: 'manual_review', sensitivityLevel: 'standard',
   }, 201);
-  await send('Network.enable');
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + installProbe + ')()' });
+  return spaceId;
+}
+
+async function openWorkspace(browser, unlock) {
+  await browser.send('Network.enable');
+  await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + installProbe + ')()' });
   await browser.setViewport(1440, 960);
   await unlock();
+}
+
+// Keep the original list in flight across a real tab switch. Only the foreground count sees B.
+for (const countInFlight of [false, true]) {
+  await withPendingBrowser({}, screenshots, async ({ app, browser, read, unlock, wait }) => {
+    const { send, evaluate, clickTestId: click } = browser;
+    const { ready, gone, closeReview, frames, calls, home, badge, hold } = reviewControls(browser);
+    const spaceId = await createReviewSpace(app);
+    const a = await propose(app, spaceId, '我喜欢在上午整理书架。');
+    await openWorkspace(browser, unlock);
+    await home(1);
+    await click('nav-memory');
+    await badge(1);
+    const list = await hold('list');
+    await click('memory-toolbar-pending-btn');
+    await list.held();
+    const background = await send('Target.createTarget', { url: 'about:blank' });
+    let b;
+    try {
+      await ready('document.hidden && !' + q('memory-pending-badge'), 'background clears count');
+      b = await propose(app, spaceId, '我喜欢在傍晚散步。', '需要完整审核的补充说明。');
+      const count = countInFlight ? await hold('pending-count') : null;
+      await send('Page.bringToFront');
+      if (count) await count.held();
+      else await badge(2);
+      assert.equal(read().pending, 2);
+      assert.equal(await calls('list'), 1);
+      await list.release();
+      await wait('proposal-row-' + a.proposalId);
+      await frames();
+      await gone('proposal-row-' + b.proposalId);
+      if (count) assert.equal(await count.aborted(), false, 'old list must not abort the newer count');
+      const currentBadge = () => evaluate(q('memory-pending-badge') + '?.textContent ?? null');
+      assert.equal(await currentBadge(), count ? null : '2', 'old list must not publish its count');
+      await closeReview();
+      await frames();
+      assert.equal(await currentBadge(), count ? null : '2', 'closing must preserve the foreground read');
+      if (count) await count.release();
+      await badge(2);
+      assert.equal(read().pending, 2);
+      if (!count) await browser.saveScreenshot('foreground-after-close.png');
+    } finally {
+      await send('Target.closeTarget', { targetId: background.targetId });
+    }
+    assert.equal(await calls('pending-count'), 2, 'entry and foreground only');
+    const refresh = await hold('pending-count');
+    await click('memory-refresh-all-btn');
+    await refresh.held();
+    await gone('memory-pending-badge');
+    await refresh.release();
+    await badge(2);
+    assert.equal(await calls('pending-count'), 3);
+    assert.equal(await calls('list'), 1);
+    assert.equal(read().tickets, 1);
+    await click('memory-toolbar-pending-btn');
+    await wait('proposal-row-' + a.proposalId);
+    await wait('proposal-row-' + b.proposalId);
+    assert.equal(await calls('list'), 2, 'one queue load per open');
+    assert.equal(read().tickets, 2);
+    await click('proposal-row-' + a.proposalId);
+    await wait('card-direct-approve-btn');
+    await click('card-direct-approve-btn');
+    await gone('proposal-row-' + a.proposalId);
+    await badge(1);
+    assert.equal(read().pending, 1);
+    await click('proposal-row-' + b.proposalId);
+    await wait('proposal-expand-reasons');
+    await click('proposal-reject-btn');
+    await wait('pending-all-processed-empty');
+    await gone('memory-pending-badge');
+    assert.equal(read().pending, 0);
+    await closeReview();
+    await click('nav-home');
+    await home(0);
+    console.log('[PASS] Older list, foreground count ' + (countInFlight ? 'in flight' : 'ready') +
+      ', close, read-only refresh, reopen, approval and rejection to zero');
+  });
+}
+
+await withPendingBrowser({}, screenshots, async ({ app, browser, read, unlock, wait }) => {
+  const { send, evaluate, clickTestId: click, saveScreenshot } = browser;
+  const { ready, gone, closeReview, calls, home, badge, hold } = reviewControls(browser);
+  const spaces = () => ready(q('home-spaces-card') + '?.textContent.includes("日常偏好")', 'independent spaces card');
+  const block = kind => send('Network.setBlockedURLs', { urls: kind ? ['*/api/memory/proposals/' + kind] : [] });
+  const files = async () => { await click('nav-storage'); await wait('storage-empty'); };
+  const spaceId = await createReviewSpace(app);
+  await openWorkspace(browser, unlock);
   await home(0);
   assert.ok(await evaluate('!document.querySelector(".oc-pending-highlight, .oc-mobile-tile-dot")'));
   const a = await propose(app, spaceId, '我喜欢在上午整理书架。');
@@ -93,10 +192,10 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, read, unlock, w
   await click('nav-home');
   await home(1);
   await files();
-  await hold('pending-summary');
+  const oldSummary = await hold('pending-summary');
   await evaluate('pendingProbe.watchHome = true');
   await click('nav-home');
-  await held();
+  await oldSummary.held();
   await spaces();
   assert.equal(await evaluate(q('home-pending-card') + '.dataset.pendingState'), 'loading');
   assert.equal(await evaluate(q('home-pending-card') + '.dataset.pendingCount'), '');
@@ -108,7 +207,7 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, read, unlock, w
   await badge(2);
   await click('nav-home');
   await home(2);
-  await release();
+  await oldSummary.release();
   await home(2);
   assert.ok(await evaluate('document.querySelector(".oc-pending-highlight-title").textContent === ' + JSON.stringify(read().first)));
   console.log('[PASS] Empty, creation, loading without stale content, late summary ignored');
@@ -167,9 +266,9 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, read, unlock, w
   assert.equal(read().tickets, 0);
   console.log('[PASS] Foreground recheck, blocked requests, malformed JSON shapes, retries, no review tickets');
 
-  await hold('pending-count');
+  const oldCount = await hold('pending-count');
   await click('memory-refresh-all-btn');
-  await held();
+  await oldCount.held();
   await gone('memory-pending-badge');
   await click('memory-toolbar-pending-btn');
   await wait('proposal-row-' + a.proposalId);
@@ -188,7 +287,7 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, read, unlock, w
   await gone('proposal-row-' + a.proposalId);
   await wait('proposal-row-' + b.proposalId);
   assert.equal(read().pending, 1);
-  await release();
+  await oldCount.release();
   await badge(1);
   await closeReview();
   await click('nav-home');
@@ -222,9 +321,9 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, read, unlock, w
   const token = await readerAgent(app);
   await click('mobile-tab-find');
   await badge(1);
-  await hold('pending-summary');
+  const ownerSummary = await hold('pending-summary');
   await click('mobile-tab-home');
-  await held();
+  await ownerSummary.held();
   await send('Network.setExtraHTTPHeaders', { headers: { Authorization: 'Bearer ' + token } });
   await click('mobile-tab-find');
   await wait('memory-workspace-page');
@@ -232,7 +331,7 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, read, unlock, w
   const prior = await evaluate('pendingProbe.calls.length');
   await click('mobile-tab-home');
   await ready('document.querySelector(".oc-compact-kv-row .oc-pill")?.textContent === "Agent"', 'read-only principal');
-  await release();
+  await ownerSummary.release();
   await gone('home-pending-card');
   await gone('mobile-quick-review');
   await gone('overview-link-memory-pending');
@@ -254,12 +353,12 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, read, unlock, w
   await gone('memory-pending-modal');
   await gone('memory-pending-badge');
   await send('Network.setExtraHTTPHeaders', { headers: {} });
-  await hold('pending-summary');
+  const logoutSummary = await hold('pending-summary');
   await click('mobile-tab-home');
-  await held();
+  await logoutSummary.held();
   await click('logout-btn');
   await wait('unlock-credential-input');
-  await release();
+  await logoutSummary.release();
   await gone('home-pending-card');
   await unlock();
   await home(1);

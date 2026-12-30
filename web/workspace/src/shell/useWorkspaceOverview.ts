@@ -1,7 +1,11 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, OwnCoreApiError } from './apiClient';
 import type { SystemCapabilitiesResponse } from './contracts';
-import type { WorkspaceModuleOverviewSnapshot, WorkspaceOverviewEntry } from './moduleRegistry';
+import type {
+  BeginPendingCountUpdate,
+  WorkspaceModuleOverviewSnapshot,
+  WorkspaceOverviewEntry,
+} from './moduleRegistry';
 import type { PendingCountState } from './navigationTree';
 
 const idle: WorkspaceModuleOverviewSnapshot = { pending: { status: 'idle' } };
@@ -12,8 +16,6 @@ function failure(error: unknown): PendingCountState {
   return { status: 'error', message };
 }
 
-type Refresh = (knownCount?: number) => void;
-
 // 一次路由访问只运行一个注册装载器。结果与回调都绑定本次访问，回到同一路径也不能复用旧预览。
 export function useWorkspaceOverview(
   entry: WorkspaceOverviewEntry | undefined,
@@ -23,7 +25,11 @@ export function useWorkspaceOverview(
 ) {
   const scope = useMemo(() => Symbol(), [entry, capabilities, route]);
   const [result, setResult] = useState<{ scope: symbol; snapshot: WorkspaceModuleOverviewSnapshot } | null>(null);
-  const current = useRef<{ scope: symbol; refresh: Refresh } | null>(null);
+  const overviewRef = useRef<{
+    scope: symbol;
+    refresh: () => void;
+    beginPendingCountUpdate: BeginPendingCountUpdate;
+  } | null>(null);
   const previousAccess = useRef<SystemCapabilitiesResponse | null>(null);
 
   useLayoutEffect(() => {
@@ -105,31 +111,39 @@ export function useWorkspaceOverview(
       }
     };
 
-    const refresh: Refresh = (knownCount) => {
-      if (knownCount === undefined || home) {
-        void load(true);
-      } else if (!document.hidden) {
-        // 正式审核列表已给出未筛选的实时数量，优先于在途的旧计数。
-        request?.abort();
-        setResult({ scope, snapshot: { pending: { status: 'ready', count: knownCount } } });
-      }
+    const active = {
+      scope,
+      refresh: () => void load(true),
+      beginPendingCountUpdate: () => {
+        if (home || document.hidden) return;
+        // 同一路由回到前台也会启动新请求。列表只能取代它发起时已有的计数。
+        const requestAtStart = request;
+        return (count: number) => {
+          if (overviewRef.current !== active || request !== requestAtStart || document.hidden) return;
+          requestAtStart?.abort();
+          setResult({ scope, snapshot: { pending: { status: 'ready', count } } });
+        };
+      },
     };
-    current.current = { scope, refresh };
+    overviewRef.current = active;
     const onVisibilityChange = () => void load(true);
     document.addEventListener('visibilitychange', onVisibilityChange);
     void load(home && previousAccess.current === capabilities);
     previousAccess.current = capabilities;
     return () => {
-      current.current = null;
+      overviewRef.current = null;
       request?.abort();
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [scope, entry, capabilities, route, onAccessChange]);
 
-  const refresh = useCallback<Refresh>((count) => {
-    if (current.current?.scope === scope) current.current.refresh(count);
+  const refresh = useCallback(() => {
+    if (overviewRef.current?.scope === scope) overviewRef.current.refresh();
+  }, [scope]);
+  const beginPendingCountUpdate = useCallback<BeginPendingCountUpdate>(() => {
+    if (overviewRef.current?.scope === scope) return overviewRef.current.beginPendingCountUpdate();
   }, [scope]);
 
   const snapshot = result?.scope === scope ? result.snapshot : entry && capabilities ? loading : idle;
-  return { snapshot, refresh };
+  return { snapshot, refresh, beginPendingCountUpdate };
 }

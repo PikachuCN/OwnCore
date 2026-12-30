@@ -14,10 +14,14 @@ import type {
 
 export type WorkspaceWidthTier = 'form' | 'content' | 'workspace' | 'diff';
 
+// 在发起未筛选的待审列表请求时取得回调，响应到达后只能更新同一轮角标。
+export type BeginPendingCountUpdate = () => ((count: number) => void) | undefined;
+
 export interface WorkspacePageProps {
   readonly capabilities?: SystemCapabilitiesResponse;
   readonly shellPendingState?: PendingCountState;
-  readonly onPendingCountChanged?: (knownCount?: number) => void;
+  readonly onPendingCountChanged?: () => void;
+  readonly beginPendingCountUpdate?: BeginPendingCountUpdate;
 }
 
 export interface WorkspaceOverviewQuickLink {

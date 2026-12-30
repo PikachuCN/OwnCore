@@ -17,6 +17,7 @@ import {
   formatSpaceReference,
 } from '../../../shell/displayLabels';
 import { useI18n } from '../../../shell/i18n';
+import type { BeginPendingCountUpdate } from '../../../shell/moduleRegistry';
 import { TechnicalDetails, type TechnicalDetailItem } from '../../../shell/TechnicalDetails';
 import { applyControlledListQuery } from '../../../shell/ui/dataListModel';
 import {
@@ -48,7 +49,8 @@ export interface PendingReviewModalProps {
   readonly revocationEpoch: number;
   readonly sharedRefreshEpoch?: number;
   readonly onClose: () => void;
-  readonly onProposalsChanged: (knownPendingCount?: number) => void;
+  readonly onProposalsChanged: () => void;
+  readonly beginPendingCountUpdate?: BeginPendingCountUpdate;
   readonly onMemoryMutated: () => void;
 }
 
@@ -126,6 +128,7 @@ export function PendingReviewModal({
   sharedRefreshEpoch = 0,
   onClose,
   onProposalsChanged,
+  beginPendingCountUpdate,
   onMemoryMutated,
 }: PendingReviewModalProps): React.JSX.Element | null {
   const { t, locale } = useI18n();
@@ -249,6 +252,9 @@ export function PendingReviewModal({
       setLoadingList(true);
       setErrorBanner(null);
       try {
+        const publishCount = !spaceFilter && statusFilter === 'pending'
+          ? beginPendingCountUpdate?.()
+          : undefined;
         const list = await memoryApi.listProposals(
           {
             spaceId: spaceFilter || undefined,
@@ -260,9 +266,7 @@ export function PendingReviewModal({
           return;
         }
         setProposals(list);
-        if (!spaceFilter && statusFilter === 'pending') {
-          onProposalsChangedRef.current(list.length);
-        }
+        publishCount?.(list.length);
 
         if (options?.returnToList || list.length === 0) {
           invalidateInFlightDetailAndAction();
@@ -300,7 +304,13 @@ export function PendingReviewModal({
         }
       }
     },
-    [spaceFilter, statusFilter, invalidateInFlightDetailAndAction, wipeSensitiveReviewState],
+    [
+      spaceFilter,
+      statusFilter,
+      beginPendingCountUpdate,
+      invalidateInFlightDetailAndAction,
+      wipeSensitiveReviewState,
+    ],
   );
 
   useEffect(() => {

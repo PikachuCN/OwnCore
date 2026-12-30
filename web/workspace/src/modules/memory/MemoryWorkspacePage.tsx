@@ -82,6 +82,7 @@ export default function MemoryWorkspacePage({
   capabilities,
   shellPendingState,
   onPendingCountChanged,
+  beginPendingCountUpdate,
 }: WorkspacePageProps): React.JSX.Element {
   const { locale, t } = useI18n();
   const isZh = locale === 'zh-CN';
@@ -431,8 +432,8 @@ export default function MemoryWorkspacePage({
     void loadDirectoryData();
   }, [loadDirectoryData]);
 
-  const handleRefreshPendingCount = useCallback((knownCount?: number) => {
-    if (canReview) onPendingCountChanged?.(knownCount);
+  const handleRefreshPendingCount = useCallback(() => {
+    if (canReview) onPendingCountChanged?.();
   }, [canReview, onPendingCountChanged]);
 
   const loadSharedData = useCallback(() => {
@@ -1388,6 +1389,7 @@ export default function MemoryWorkspacePage({
           sharedRefreshEpoch={sharedRefreshEpoch}
           onClose={handleClosePendingModal}
           onProposalsChanged={handleRefreshPendingCount}
+          beginPendingCountUpdate={beginPendingCountUpdate}
           onMemoryMutated={handleMemoryMutated}
         />
       )}

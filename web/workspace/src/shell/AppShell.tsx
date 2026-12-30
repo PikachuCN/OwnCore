@@ -285,6 +285,7 @@ export function AppShell(): React.JSX.Element {
   const {
     snapshot: memorySnapshot,
     refresh: refreshGlobalPendingState,
+    beginPendingCountUpdate,
   } = useWorkspaceOverview(
     memoryModule?.overviewEntry,
     logoutState === 'idle' ? capabilities : null,
@@ -939,6 +940,7 @@ export function AppShell(): React.JSX.Element {
                 capabilities={capabilities}
                 shellPendingState={memoryPendingState}
                 onPendingCountChanged={refreshGlobalPendingState}
+                beginPendingCountUpdate={beginPendingCountUpdate}
               />
             </Suspense>
           ) : (
