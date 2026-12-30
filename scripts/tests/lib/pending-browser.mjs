@@ -24,7 +24,10 @@ export async function withPendingBrowser(options, screenshots, run) {
     const browser = await launchCdpBrowser(binary, path.join(app.instanceDir, 'browser'), screenshots);
     let db;
     try {
-      if (options.enableMemory !== false) db = new DatabaseSync(file, { readOnly: true });
+      if (options.enableMemory !== false) {
+        db = new DatabaseSync(file, { readOnly: true });
+        db.exec('PRAGMA busy_timeout=3000');
+      }
       const read = () => db.prepare(`
         SELECT (SELECT COUNT(*) FROM memory_proposals WHERE status='pending') AS pending,
                (SELECT COUNT(*) FROM review_confirm_tickets) AS tickets,

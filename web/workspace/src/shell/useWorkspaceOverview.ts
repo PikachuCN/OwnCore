@@ -11,9 +11,88 @@ import type { PendingCountState } from './navigationTree';
 const idle: WorkspaceModuleOverviewSnapshot = { pending: { status: 'idle' } };
 const loading: WorkspaceModuleOverviewSnapshot = { pending: { status: 'loading' } };
 
+export interface HomeVisit {
+  readonly signal: AbortSignal;
+  readonly verify: (signal: AbortSignal) => Promise<boolean>;
+  readonly lock: () => void;
+}
+
 function failure(error: unknown): PendingCountState {
   const message = error instanceof OwnCoreApiError ? `HTTP ${error.status}` : 'REQUEST_FAILED';
   return { status: 'error', message };
+}
+
+// Layout changes only replace the provider's preview. Keep other widgets in
+// the same verified visit, and never expose an earlier selection while loading.
+function useHomePreview(
+  visit: HomeVisit | undefined,
+  capabilities: SystemCapabilitiesResponse | null,
+  loader: WorkspaceOverviewEntry['loadOverview'],
+  overviewTypes: string,
+) {
+  const selection = useMemo(() => Symbol(), [visit, capabilities, loader, overviewTypes]);
+  const [retry, setRetry] = useState<{ selection: symbol; scope: symbol }>();
+  const scope = retry?.selection === selection ? retry.scope : selection;
+  const [result, setResult] = useState<{ scope: symbol; snapshot: WorkspaceModuleOverviewSnapshot }>();
+
+  useLayoutEffect(() => {
+    setResult(undefined);
+    if (!visit || !capabilities || !loader || visit.signal.aborted) return;
+    const request = new AbortController();
+    const signal = AbortSignal.any([visit.signal, request.signal]);
+    let snapshot = loading;
+    const publish = (patch: Partial<WorkspaceModuleOverviewSnapshot>) => {
+      if (signal.aborted || document.hidden) return;
+      snapshot = { ...snapshot, ...patch };
+      setResult({ scope, snapshot });
+    };
+    const verify = new AbortController();
+    const reject = (part: 'recentItems' | 'pending' | 'both') => async (error: unknown) => {
+      if (signal.aborted) return;
+      if (error instanceof OwnCoreApiError && error.status === 401) {
+        visit.lock();
+        return;
+      }
+      if (error instanceof OwnCoreApiError && (error.status === 403 || error.status === 404)) {
+        // Drop both related previews and recheck exactly once, even if both fail.
+        request.abort();
+        setResult({ scope, snapshot: { pending: failure(error), recentItems: null } });
+        try {
+          await visit.verify(verify.signal);
+        } catch {
+          // The revoked preview stays cleared until an explicit retry.
+        }
+        return;
+      }
+      if (part !== 'recentItems') publish({ pending: failure(error) });
+      if (part !== 'pending') publish({ recentItems: null });
+    };
+    void (async () => {
+      if (scope !== selection && !await visit.verify(signal)) return;
+      if (signal.aborted) return;
+      const tasks = loader(capabilities, signal, new Set(overviewTypes.split(',').filter(Boolean)));
+      void tasks.recentItems.then(recentItems => publish({ recentItems }), reject('recentItems'));
+      void tasks.pending.then(async summary => {
+        publish({
+          pending: summary ? { status: 'ready', count: summary.count } : idle.pending,
+          topPendingItem: summary?.first,
+        });
+        if (summary?.first && summary.resolvedSubtitle) {
+          const subtitle = await summary.resolvedSubtitle;
+          if (subtitle) publish({ topPendingItem: { ...summary.first, subtitle } });
+        }
+      }).catch(reject('pending'));
+    })().catch(reject('both'));
+    return () => {
+      request.abort();
+      verify.abort();
+    };
+  }, [scope, selection, visit, capabilities, loader, overviewTypes]);
+
+  return {
+    snapshot: result?.scope === scope ? result.snapshot : loading,
+    retryPreview: () => setRetry({ selection, scope: Symbol() }),
+  };
 }
 
 // 一次路由访问只运行一个注册装载器。结果与回调都绑定本次访问，回到同一路径也不能复用旧预览。
@@ -22,9 +101,14 @@ export function useWorkspaceOverview(
   capabilities: SystemCapabilitiesResponse | null,
   route: string,
   onAccessChange: (next: SystemCapabilitiesResponse | null) => void,
+  overviewTypes: string,
 ) {
   const scope = useMemo(() => Symbol(), [entry, capabilities, route]);
-  const [result, setResult] = useState<{ scope: symbol; snapshot: WorkspaceModuleOverviewSnapshot } | null>(null);
+  const [result, setResult] = useState<{
+    scope: symbol;
+    snapshot: WorkspaceModuleOverviewSnapshot;
+    visit?: HomeVisit;
+  } | null>(null);
   const overviewRef = useRef<{
     scope: symbol;
     refresh: () => void;
@@ -33,7 +117,7 @@ export function useWorkspaceOverview(
   const previousAccess = useRef<SystemCapabilitiesResponse | null>(null);
 
   useLayoutEffect(() => {
-    if (!entry || !capabilities) {
+    if (!capabilities) {
       setResult(null);
       previousAccess.current = null;
       return;
@@ -44,7 +128,7 @@ export function useWorkspaceOverview(
     const checkAccess = async (signal: AbortSignal) => {
       try {
         const next = await apiClient.getCapabilities(signal);
-        if (signal.aborted) return false;
+        if (signal.aborted || document.hidden) return false;
         if (JSON.stringify(next) === JSON.stringify(capabilities)) return true;
         onAccessChange(next);
       } catch (error) {
@@ -57,6 +141,14 @@ export function useWorkspaceOverview(
       return false;
     };
 
+    function createVisit(signal: AbortSignal): HomeVisit {
+      return {
+        signal,
+        verify: child => checkAccess(AbortSignal.any([signal, child])),
+        lock: () => { if (!signal.aborted) onAccessChange(null); },
+      };
+    }
+
     const load = async (recheck: boolean) => {
       request?.abort();
       setResult(null);
@@ -64,50 +156,44 @@ export function useWorkspaceOverview(
       request = new AbortController();
       const { signal } = request;
       let snapshot = loading;
+      const visit = home ? createVisit(signal) : undefined;
       const publish = (patch: Partial<WorkspaceModuleOverviewSnapshot>) => {
-        if (signal.aborted) return;
+        if (signal.aborted || document.hidden) return;
         snapshot = { ...snapshot, ...patch };
-        setResult({ scope, snapshot });
+        setResult({ scope, snapshot, visit });
       };
 
       try {
         if (recheck && !(await checkAccess(signal))) return;
-        if (home && entry.loadOverview) {
-          const tasks = entry.loadOverview(capabilities, signal);
-          await Promise.all([
-            tasks.recentItems.then((recentItems) => publish({ recentItems })),
-            tasks.pending.then((summary) => publish({
-              pending: summary ? { status: 'ready', count: summary.count } : idle.pending,
-              topPendingItem: summary?.first,
-            })).catch((error: unknown) => {
-              if (error instanceof OwnCoreApiError && [401, 403, 404].includes(error.status)) throw error;
-              publish({ pending: failure(error) });
-            }),
-          ]);
+        if (signal.aborted) return;
+        if (home && entry?.loadOverview) {
+          publish({});
         } else {
-          const count = await entry.loadPendingCount?.(capabilities, signal);
+          const count = await entry?.loadPendingCount?.(capabilities, signal);
           publish({ pending: count == null ? idle.pending : { status: 'ready', count } });
         }
       } catch (error) {
         if (signal.aborted) return;
-        // 权限失败同时清除两张卡，取消尚未返回的配套请求。只重新核对一次，避免反复重试。
+        // 计数失权时重新核对一次，避免反复重试。
         request.abort();
         setResult(null);
         if (error instanceof OwnCoreApiError && error.status === 401) {
           onAccessChange(null);
           return;
         }
+        let verified: HomeVisit | undefined;
         if (error instanceof OwnCoreApiError && (error.status === 403 || error.status === 404)) {
           request = new AbortController();
           const checkSignal = request.signal;
           try {
             if (!(await checkAccess(checkSignal))) return;
+            if (home) verified = createVisit(checkSignal);
           } catch (checkError) {
             error = checkError;
           }
           if (checkSignal.aborted) return;
         }
-        setResult({ scope, snapshot: { pending: failure(error), recentItems: null } });
+        setResult({ scope, visit: verified, snapshot: { pending: failure(error), recentItems: null } });
       }
     };
 
@@ -144,6 +230,8 @@ export function useWorkspaceOverview(
     if (overviewRef.current?.scope === scope) return overviewRef.current.beginPendingCountUpdate();
   }, [scope]);
 
-  const snapshot = result?.scope === scope ? result.snapshot : entry && capabilities ? loading : idle;
-  return { snapshot, refresh, beginPendingCountUpdate };
+  const current = result?.scope === scope ? result.snapshot : entry && capabilities ? loading : idle;
+  const visit = result?.scope === scope ? result.visit : undefined;
+  const { snapshot, retryPreview } = useHomePreview(visit, capabilities, entry?.loadOverview, overviewTypes);
+  return { snapshot: visit && entry?.loadOverview ? snapshot : current, visit, refresh, retryPreview, beginPendingCountUpdate };
 }

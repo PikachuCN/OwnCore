@@ -72,6 +72,10 @@
   border-radius: var(--oc-radius-md); background: var(--oc-surface); color: var(--oc-ink); }
 .st-history-row:hover { background: var(--oc-surface-warm); }
 .st-history-row > span:last-child { margin-left: auto; font-size: 1.4rem; color: var(--oc-accent); }
+.st-recent .st-history-row { padding: 8px; border-color: transparent; line-height: 1.45; }
+.st-recent .st-history-row + .st-history-row { border-top-color: var(--oc-border); }
+.st-recent small { color: var(--oc-ink-secondary); font-size: .8rem; }
+.st-recent-empty { display: grid; justify-items: center; gap: 8px; margin: auto; padding: 16px 0; font-size: .93rem; }
 .st-destination { display: grid; gap: 6px; padding: 12px 14px; border-radius: var(--oc-radius-md);
   background: var(--oc-surface-subtle); font-size: .92rem; overflow-wrap: anywhere; }
 .st-batch { padding: 0; list-style: none; }

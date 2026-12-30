@@ -31,6 +31,8 @@ export type WorkspaceExtensionSlot =
 
 export type WorkspaceNavIconId =
   | 'home'
+  | 'write'
+  | 'search'
   | 'inbox'
   | 'memory'
   | 'agents'
@@ -241,10 +243,17 @@ export function resolvePendingCountBadgeState(state: PendingCountState): Pending
   };
 }
 
+export function meetsRequirements(
+  access: SystemCapabilitiesResponse,
+  item: { readonly requiredFeatures?: readonly string[]; readonly requiredCapabilities?: readonly string[] },
+): boolean {
+  return (item.requiredFeatures ?? []).every(f => access.activeFeatures.includes(f)) &&
+    (item.requiredCapabilities ?? []).every(c => access.grantedCapabilities.includes(c));
+}
+
 function filterChildDeclarations(
   children: readonly WorkspaceNavChildDeclaration[] | undefined,
-  featureSet: ReadonlySet<string>,
-  capSet: ReadonlySet<string>,
+  access: SystemCapabilitiesResponse,
   moduleId: string,
 ): readonly WorkspaceNavNode[] {
   if (!children || children.length === 0) {
@@ -253,12 +262,10 @@ function filterChildDeclarations(
 
   const result: WorkspaceNavNode[] = [];
   for (const child of children) {
-    const hasFeatures = (child.requiredFeatures ?? []).every((f) => featureSet.has(f));
-    const hasCaps = (child.requiredCapabilities ?? []).every((c) => capSet.has(c));
-    if (!hasFeatures || !hasCaps) {
+    if (!meetsRequirements(access, child)) {
       continue;
     }
-    const filteredGrandChildren = filterChildDeclarations(child.children, featureSet, capSet, moduleId);
+    const filteredGrandChildren = filterChildDeclarations(child.children, access, moduleId);
     result.push({
       id: child.id,
       moduleId,
@@ -284,8 +291,6 @@ export function buildWorkspaceNavigationTree(input: {
   }
 
   const enabledSet = new Set(capabilities.enabledModules);
-  const featureSet = new Set(capabilities.activeFeatures);
-  const capSet = new Set(capabilities.grantedCapabilities);
 
   const primaryItems: WorkspaceNavNode[] = [
     {
@@ -309,14 +314,11 @@ export function buildWorkspaceNavigationTree(input: {
     if (!enabledSet.has(mod.moduleId)) {
       continue;
     }
-    if (!mod.requiredFeatures.every((f) => featureSet.has(f))) {
-      continue;
-    }
-    if (!mod.requiredCapabilities.every((c) => capSet.has(c))) {
+    if (!meetsRequirements(capabilities, mod)) {
       continue;
     }
 
-    const filteredChildren = filterChildDeclarations(mod.navChildren, featureSet, capSet, mod.moduleId);
+    const filteredChildren = filterChildDeclarations(mod.navChildren, capabilities, mod.moduleId);
     const targetSection =
       mod.navSection && mod.navSection !== 'primary' && mod.navSection !== 'settings'
         ? mod.navSection
@@ -341,13 +343,10 @@ export function buildWorkspaceNavigationTree(input: {
 
   const visibleHostItems: WorkspaceNavNode[] = [];
   for (const hr of hostRoutes) {
-    if (!hr.requiredFeatures.every((f) => featureSet.has(f))) {
+    if (!meetsRequirements(capabilities, hr)) {
       continue;
     }
-    if (!hr.requiredCapabilities.every((c) => capSet.has(c))) {
-      continue;
-    }
-    const filteredChildren = filterChildDeclarations(hr.navChildren, featureSet, capSet, hr.moduleId);
+    const filteredChildren = filterChildDeclarations(hr.navChildren, capabilities, hr.moduleId);
     visibleHostItems.push({
       id: hr.moduleId,
       moduleId: hr.moduleId,

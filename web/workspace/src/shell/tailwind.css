@@ -9,8 +9,14 @@
 @import "tailwindcss/theme.css" layer(theme);
 @import "./tokens.css" layer(base);
 @import "./shell.css" layer(components);
+@import "./home/widgets.css" layer(components);
 @import "../modules/storage/files.css" layer(components);
-@import "tailwindcss/utilities.css" layer(utilities);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+/* 明确工作台模板范围，避免在没有 Git 忽略规则的源码包中扫描依赖和旧构建。 */
+@source "../../index.html";
+@source "../**/*.{ts,tsx}";
+@source "../../test-harness/**/*.{html,ts,tsx}";
 
 @theme {
   /* 与 AppShell / shell.css 完全对齐的工作台多端断点 */

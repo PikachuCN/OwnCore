@@ -6,24 +6,18 @@ import { FileGlyph, Glyph, Pager, Status, useRead } from './common';
 import { filesApi, type Batch, type BatchItem, type Resource, type SelectedFile, type Stats } from './filesApi';
 import { fileDigest, hasDigest, readDestination, sameDestination, type Destination } from './importChecks';
 import { bytes, date, problem, useWords } from './labels';
+import { BatchRow } from './RecentImports';
 
 export function HistoryDialog({ close, inspect }: { close: () => void; inspect: (id: string) => void }) {
-  const { tr, locale } = useWords();
+  const { tr } = useWords();
   const [page, setPage] = useState(1);
   const history = useRead(useCallback((signal) => filesApi.batches(page, signal), [page]));
   return <WorkspaceModal open testId="storage-history" title={tr('导入记录', 'Import history')} isDirty={false} onClose={close}>
     {!history.value ? history.fallback : <div className="st-stack">
       {history.value.items.length === 0 && <Status>{tr('还没有导入记录。', 'No imports yet.')}</Status>}
-      {history.value.items.map((b) => <button key={b.batchId} data-testid="storage-history-row" className="st-history-row"
-        onClick={() => inspect(b.batchId)}>
-        <Glyph name="history" />
-        <span>
-          <strong>{date(b.createdAtUtc, locale, true)}</strong>
-          <small>{tr(`共 ${b.total} 项 · 成功 ${b.succeeded} · 失败 ${b.failed} · 待传 ${b.total - b.succeeded - b.failed}`,
-            `${b.total} total · ${b.succeeded} saved · ${b.failed} failed · ${b.total - b.succeeded - b.failed} pending`)}</small>
-        </span>
-        <span aria-hidden="true">›</span>
-      </button>)}
+      {history.value.items.map(batch => (
+        <BatchRow key={batch.batchId} batch={batch} inspect={inspect} testId="storage-history-row" />
+      ))}
       <Pager data={history.value} page={page} change={setPage} />
     </div>}
   </WorkspaceModal>;

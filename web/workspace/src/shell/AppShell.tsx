@@ -9,6 +9,8 @@ import {
   HOST_BUILTIN_ROUTES,
   matchesModuleRoute,
   REGISTERED_WORKSPACE_MODULES,
+  type WorkspaceModuleRegistration,
+  type WorkspaceOverviewQuickLink,
 } from './moduleRegistry';
 import { useNavigationIntent } from './navigationIntents';
 import {
@@ -20,6 +22,7 @@ import {
   type WorkspaceNavNode,
 } from './navigationTree';
 import { WorkspaceHomeView } from './WorkspaceHomeView';
+import { useDesktop } from './home/useDesktop';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
 import {
   ChevronIcon,
@@ -63,7 +66,9 @@ function getFocusableInside(container: HTMLElement | null): HTMLElement[] {
   });
 }
 
-export function AppShell(): React.JSX.Element {
+export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
+  readonly modules?: readonly WorkspaceModuleRegistration[];
+}): React.JSX.Element {
   const { locale, t, toggleLocale, mergeScopeMessages } = useI18n();
   const { route: activeRoute, navigate } = useHashRoute();
   const { setIntent, clearIntent } = useNavigationIntent();
@@ -74,7 +79,7 @@ export function AppShell(): React.JSX.Element {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const [memoryAccessEpoch, setMemoryAccessEpoch] = useState(0);
+  const [accessEpoch, setAccessEpoch] = useState(0);
 
   // R12-01：按实时视口层级严格隔离桌面侧栏收起态与窄平板抽屉开关
   const [viewportTier, setViewportTier] = useState<ViewportTier>(() => detectViewportTier());
@@ -159,7 +164,7 @@ export function AppShell(): React.JSX.Element {
   }, [isSidebarVisible, viewportTier]);
 
   const visibleHostRoutes = useMemo(() => getVisibleHostRoutes(capabilities), [capabilities]);
-  const visibleModules = useMemo(() => getVisibleWorkspaceModules(capabilities), [capabilities]);
+  const visibleModules = useMemo(() => getVisibleWorkspaceModules(capabilities, modules), [capabilities, modules]);
   const allVisibleRoutes = useMemo(
     () => [...visibleModules, ...visibleHostRoutes],
     [visibleModules, visibleHostRoutes],
@@ -170,10 +175,10 @@ export function AppShell(): React.JSX.Element {
     () =>
       buildWorkspaceNavigationTree({
         capabilities,
-        modules: REGISTERED_WORKSPACE_MODULES,
+        modules,
         hostRoutes: HOST_BUILTIN_ROUTES,
       }),
-    [capabilities],
+    [capabilities, modules],
   );
 
   const navActiveState = useMemo(
@@ -275,22 +280,26 @@ export function AppShell(): React.JSX.Element {
     };
   }, [allVisibleRoutes, locale, mergeScopeMessages]);
 
-  const memoryModule = visibleModules.find((item) => item.moduleId === 'memory');
+  const sessionAccess = logoutState === 'idle' ? capabilities : null;
+  const desktop = useDesktop(sessionAccess, modules, allVisibleRoutes, activeRoute === '/');
   const handleAccessChange = useCallback((next: SystemCapabilitiesResponse | null) => {
     apiClient.clearClientState();
     clearIntent();
-    setMemoryAccessEpoch((epoch) => epoch + 1);
+    setAccessEpoch((epoch) => epoch + 1);
     setCapabilities(next);
   }, [clearIntent]);
   const {
-    snapshot: memorySnapshot,
+    snapshot,
+    visit,
+    retryPreview,
     refresh: refreshGlobalPendingState,
     beginPendingCountUpdate,
   } = useWorkspaceOverview(
-    memoryModule?.overviewEntry,
-    logoutState === 'idle' ? capabilities : null,
+    desktop.provider?.overviewEntry,
+    sessionAccess,
     activeRoute,
     handleAccessChange,
+    desktop.overviewTypes,
   );
 
   const unlocked = Boolean(capabilities) && logoutState === 'idle';
@@ -334,33 +343,20 @@ export function AppShell(): React.JSX.Element {
     [capabilities],
   );
 
-  const canReadMemory = Boolean(memoryModule);
-  const canReviewMemory = canReadMemory && grantedCapSet.has('memory.review');
+  const search = desktop.actions.find(action => action.toolbar === 'search');
+  const record = desktop.actions.find(action => action.toolbar === 'record');
   const canManageIdentities = grantedCapSet.has('system.identities.manage');
 
-  const memoryPendingState = memorySnapshot.pending;
+  const memoryPendingState = snapshot.pending;
   const pendingBadge = useMemo(
     () => resolvePendingCountBadgeState(memoryPendingState),
     [memoryPendingState],
   );
 
-  const handleOpenManualRecord = useCallback(() => {
-    setIntent({ kind: 'memory-open-manual-entry' });
-    navigate('/memory');
-  }, [setIntent, navigate]);
-
-  const handleOpenMemorySearch = useCallback(() => {
-    setIntent({ kind: 'memory-focus-search' });
-    navigate('/memory');
-  }, [setIntent, navigate]);
-
-  const handleOpenSpaceFolder = useCallback(
-    (spaceId: string) => {
-      setIntent({ kind: 'memory-open-space-folder', payload: { spaceId } });
-      navigate('/memory');
-    },
-    [setIntent, navigate],
-  );
+  function openAction(action: WorkspaceOverviewQuickLink) {
+    setIntent(action.intent ?? { kind: 'none' });
+    navigate(action.routePath);
+  }
 
   const isNodeExpanded = useCallback(
     (nodeId: string): boolean => {
@@ -394,7 +390,7 @@ export function AppShell(): React.JSX.Element {
       setLogoutState('idle');
       setLogoutErrorDetail(null);
 
-      const nextRoutes = [...getVisibleWorkspaceModules(caps), ...getVisibleHostRoutes(caps)];
+      const nextRoutes = [...getVisibleWorkspaceModules(caps, modules), ...getVisibleHostRoutes(caps)];
       const routeStillAccessible =
         activeRoute === '/' || nextRoutes.some((item) => matchesModuleRoute(item, activeRoute));
       if (!routeStillAccessible) {
@@ -878,12 +874,12 @@ export function AppShell(): React.JSX.Element {
                 {t('shell.developerModeBadge')}
               </span>
             )}
-            {canReadMemory && (
+            {search && (
               <button
                 type="button"
                 className="oc-tool-btn"
                 data-testid="topbar-search-btn"
-                onClick={handleOpenMemorySearch}
+                onClick={() => openAction(search)}
               >
                 <SearchIcon />
                 <span>{t('shell.searchTool')}</span>
@@ -917,15 +913,21 @@ export function AppShell(): React.JSX.Element {
         <main className="oc-main">
           {activeRoute === '/' ? (
             <WorkspaceHomeView
+              key={accessEpoch}
               capabilities={capabilities}
               spaceName={spaceName}
-              allVisibleRoutes={allVisibleRoutes}
-              memorySnapshot={memorySnapshot}
-              onRetryPending={() => refreshGlobalPendingState()}
-              onNavigate={(next) => navigate(next)}
-              onOpenManualRecord={handleOpenManualRecord}
-              onOpenMemorySearch={handleOpenMemorySearch}
-              onOpenSpaceFolder={handleOpenSpaceFolder}
+              desktop={desktop}
+              columns={viewportTier === 'desktop' ? 4 : viewportTier === 'tablet' ? 2 : 1}
+              snapshot={snapshot}
+              visit={visit}
+              refresh={refreshGlobalPendingState}
+              retryPreview={retryPreview}
+              navigate={(route, intent) => {
+                if (!allVisibleRoutes.some(item => matchesModuleRoute(item, route))) return;
+                if (intent) setIntent(intent);
+                else clearIntent();
+                navigate(route);
+              }}
             />
           ) : LazyRoutePage ? (
             <Suspense
@@ -936,7 +938,7 @@ export function AppShell(): React.JSX.Element {
               }
             >
               <LazyRoutePage
-                key={activeRouteItem?.moduleId === 'memory' ? memoryAccessEpoch : undefined}
+                key={accessEpoch}
                 capabilities={capabilities}
                 shellPendingState={memoryPendingState}
                 onPendingCountChanged={refreshGlobalPendingState}
@@ -994,38 +996,24 @@ export function AppShell(): React.JSX.Element {
           <span>{t('shell.mobileTabHome')}</span>
         </button>
 
-        {canReadMemory && (
+        {visibleModules.map(item => item.mobileTab && (
           <button
+            key={item.moduleId}
             type="button"
-            data-testid="mobile-tab-find"
-            className={
-              activeRoute === '/memory' || activeRoute.startsWith('/memory/')
-                ? 'oc-mobile-tab oc-mobile-tab-active'
-                : 'oc-mobile-tab'
-            }
-            onClick={() => navigate('/memory')}
+            data-testid={`mobile-tab-${item.mobileTab.id}`}
+            className={matchesModuleRoute(item, activeRoute) ? 'oc-mobile-tab oc-mobile-tab-active' : 'oc-mobile-tab'}
+            onClick={() => navigate(item.routePath)}
           >
-            <span>{t('shell.mobileTabFind')}</span>
+            <span>{t(item.mobileTab.labelKey)}</span>
           </button>
-        )}
+        ))}
 
-        {visibleModules.some((module) => module.moduleId === 'storage') && (
-          <button
-            type="button"
-            data-testid="mobile-tab-files"
-            className={activeRoute === '/files' ? 'oc-mobile-tab oc-mobile-tab-active' : 'oc-mobile-tab'}
-            onClick={() => navigate('/files')}
-          >
-            <span>{t('storage.navLabel')}</span>
-          </button>
-        )}
-
-        {canReviewMemory && (
+        {record && (
           <button
             type="button"
             data-testid="mobile-tab-record"
             className="oc-mobile-tab oc-mobile-tab-record"
-            onClick={handleOpenManualRecord}
+            onClick={() => openAction(record)}
           >
             <span>{t('shell.mobileTabRecord')}</span>
           </button>

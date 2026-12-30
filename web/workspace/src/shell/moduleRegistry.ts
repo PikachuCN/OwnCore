@@ -2,6 +2,9 @@ import type React from 'react';
 import { storageModuleRegistration } from '../modules/storage/registration';
 import { memoryModuleRegistration } from '../modules/memory/registration';
 import type { LocaleCode, SystemCapabilitiesResponse } from './contracts';
+import type { WidgetDefinition } from './home/widgetRegistry';
+import type { WorkspaceNavigationIntent } from './navigationIntents';
+import { meetsRequirements } from './navigationTree';
 import { loadHostIdentitiesMessages } from './identities/messages';
 import type {
   PendingCountState,
@@ -25,11 +28,19 @@ export interface WorkspacePageProps {
 }
 
 export interface WorkspaceOverviewQuickLink {
+  readonly id: string;
   readonly labelKey: string;
   readonly countLabelKey?: string;
   readonly routePath: string;
+  readonly icon?: WorkspaceNavIconId;
+  readonly intent?: WorkspaceNavigationIntent;
+  readonly requiredFeatures?: readonly string[];
   readonly requiredCapabilities?: readonly string[];
-  readonly primary?: boolean;
+  readonly mobile?: { readonly id: string; readonly labelKey: string };
+  readonly toolbar?: 'search' | 'record';
+  readonly hero?: { readonly labelKey: string; readonly titleKey?: string; readonly descriptionKey?: string };
+  readonly mobileHeroLabelKey?: string;
+  readonly shortcutOnly?: boolean;
 }
 
 export interface WorkspaceOverviewHighlightItem {
@@ -52,7 +63,11 @@ export interface WorkspaceModuleOverviewSnapshot {
 }
 
 export interface WorkspaceOverviewLoad {
-  readonly pending: Promise<{ count: number; first: PendingHighlight | null } | null>;
+  readonly pending: Promise<{
+    count: number;
+    first: PendingHighlight | null;
+    resolvedSubtitle?: Promise<string>;
+  } | null>;
   readonly recentItems: Promise<readonly WorkspaceOverviewHighlightItem[] | null>;
 }
 
@@ -66,6 +81,7 @@ export interface WorkspaceOverviewEntry {
   readonly loadOverview?: (
     capabilities: SystemCapabilitiesResponse,
     signal: AbortSignal,
+    visibleTypes: ReadonlySet<string>,
   ) => WorkspaceOverviewLoad;
 }
 
@@ -88,6 +104,8 @@ export interface WorkspaceModuleRegistration extends WorkspaceNavModuleDescripto
   readonly loadMessages: (locale: LocaleCode) => Promise<Record<string, string>>;
   readonly loadPage: () => Promise<{ default: React.ComponentType<WorkspacePageProps> }>;
   readonly overviewEntry?: WorkspaceOverviewEntry;
+  readonly widgets?: readonly WidgetDefinition[];
+  readonly mobileTab?: { readonly id: string; readonly labelKey: string };
 }
 
 /**
@@ -108,11 +126,21 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
     requiredCapabilities: ['system.identities.manage'],
     loadMessages: loadHostIdentitiesMessages,
     loadPage: () => import('./identities/IdentitiesPage'),
+    widgets: [{
+      typeId: 'host-identities.security', titleKey: 'shell.navAccessSecurity', icon: 'shield',
+      version: 1, defaultOrder: 70, widths: [1, 2, 3, 4], heights: [2, 3],
+      defaultSize: { width: 1, height: 2 },
+      load: async () => (await import('./home/ShellWidgets')).SecurityWidget,
+    }],
     overviewEntry: {
       descriptionKey: 'shell.identitiesOverviewDesc',
       quickLinks: [
         {
+          id: 'host-identities.access',
           labelKey: 'shell.openIdentities',
+          icon: 'shield',
+          mobile: { id: 'settings', labelKey: 'shell.mobileQuickAccess' },
+          hero: { labelKey: 'shell.heroPrimaryAccess' },
           routePath: '/settings/access',
           requiredCapabilities: ['system.identities.manage'],
         },
@@ -168,29 +196,18 @@ export function getVisibleHostRoutes(
     return [];
   }
 
-  const capSet = new Set(capabilities.grantedCapabilities);
-  return HOST_BUILTIN_ROUTES.filter((route) =>
-    route.requiredCapabilities.every((cap) => capSet.has(cap)),
-  );
+  return HOST_BUILTIN_ROUTES.filter(route => meetsRequirements(capabilities, route));
 }
 
 export function getVisibleWorkspaceModules(
   capabilities: SystemCapabilitiesResponse | null,
+  modules: readonly WorkspaceModuleRegistration[] = REGISTERED_WORKSPACE_MODULES,
 ): readonly WorkspaceModuleRegistration[] {
   if (!capabilities) {
     return [];
   }
 
   const enabledSet = new Set(capabilities.enabledModules);
-  const featureSet = new Set(capabilities.activeFeatures);
-  const capSet = new Set(capabilities.grantedCapabilities);
-
-  return REGISTERED_WORKSPACE_MODULES.filter((mod) => {
-    if (!enabledSet.has(mod.moduleId)) {
-      return false;
-    }
-    const hasFeatures = mod.requiredFeatures.every((f) => featureSet.has(f));
-    const hasCaps = mod.requiredCapabilities.every((c) => capSet.has(c));
-    return hasFeatures && hasCaps;
-  });
+  return modules.filter(mod =>
+    enabledSet.has(mod.moduleId) && meetsRequirements(capabilities, mod));
 }

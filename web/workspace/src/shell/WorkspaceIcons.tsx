@@ -22,6 +22,8 @@ export function WorkspaceNavIcon({
   };
 
   switch (icon) {
+    case 'write': return <PenNoteIcon />;
+    case 'search': return <SearchIcon />;
     case 'home':
       return (
         <svg {...common}>

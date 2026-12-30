@@ -3,13 +3,16 @@ import { createRoot } from 'react-dom/client';
 import '../src/shell/tailwind.css';
 import { I18nProvider } from '../src/shell/i18n';
 import { MemoryFixtureSandboxModal } from './MemoryFixtureSandboxModal';
+import { WidgetFixture } from './WidgetFixture';
 
 function IsolatedHarnessApp(): React.JSX.Element {
+  const [widgets, setWidgets] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [sandboxTab, setSandboxTab] = useState<'explorer_proto' | 'datalist_fixture'>(
     'datalist_fixture',
   );
 
+  if (widgets) return <WidgetFixture />;
   return (
     <main
       className="mx-auto flex min-h-screen max-w-4xl flex-col gap-4 p-6"
@@ -23,6 +26,9 @@ function IsolatedHarnessApp(): React.JSX.Element {
           本页独立挂载通用列表夹具与多级目录/图文预览原型，仅用于测试通用前端组件交互与容错边界，不暴露于任何用户界面。
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
+          <button type="button" data-testid="open-widget-fixture" onClick={() => setWidgets(true)}>
+            组件注册与故障隔离
+          </button>
           <button
             type="button"
             className="oc-btn oc-btn-primary text-xs"

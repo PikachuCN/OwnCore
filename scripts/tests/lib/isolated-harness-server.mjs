@@ -17,7 +17,7 @@ const CONTENT_TYPES = {
  * 构建并启动 WS-12 独立前端测试夹具页（严格独立于 OwnCore.Host 与 web/workspace/dist/，
  * 仅用于运行通用列表夹具、局部错误边界、缩略图预览与 4 级 ResourceExplorer 原型自动化测试）。
  */
-export async function startIsolatedWorkspaceTestHarness({ repoRoot, outDir }) {
+export async function startIsolatedWorkspaceTestHarness({ repoRoot, outDir, capabilities }) {
   const resolvedOutDir = path.resolve(outDir);
   fs.mkdirSync(resolvedOutDir, { recursive: true });
 
@@ -47,6 +47,11 @@ export async function startIsolatedWorkspaceTestHarness({ repoRoot, outDir }) {
 
   const server = http.createServer((req, res) => {
     const reqPath = (req.url || '/').split('?')[0];
+    if (capabilities && req.method === 'GET' && reqPath === '/api/system/capabilities') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(capabilities));
+      return;
+    }
     const relPath = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
     const candidate = path.resolve(resolvedOutDir, relPath);
     if (!candidate.startsWith(resolvedOutDir + path.sep) && candidate !== path.join(resolvedOutDir, 'index.html')) {

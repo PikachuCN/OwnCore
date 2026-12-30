@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { WorkspacePageProps } from '../../shell/moduleRegistry';
+import { useNavigationIntent } from '../../shell/navigationIntents';
 import { ExplorerFolderGridTile, ResourceExplorer } from '../../shell/ui/ResourceExplorer';
 import { WorkspaceDataList } from '../../shell/ui/WorkspaceDataList';
 import { ExplorerFolderGlyph } from '../../shell/ui/WorkspaceTreeView';
@@ -48,6 +49,15 @@ function Browser() {
   const { tr, locale } = useWords();
   const [state, setState] = useState(() => createInitialExplorerState({ rootKey: ROOT, scopeKey: 'storage' }));
   const [dialog, show] = useState<Dialog>();
+  const { intent, clearIntent } = useNavigationIntent();
+  useEffect(() => {
+    if (intent.kind === 'storage-open-import') {
+      show({ kind: 'import', target: null, batchId: intent.payload.batchId });
+    } else if (intent.kind === 'storage-open-history') {
+      show({ kind: 'history' });
+    } else return;
+    clearIntent();
+  }, [intent, clearIntent]);
   const [notice, setNotice] = useState('');
   const [input, setInput] = useState('');
   const [query, setQuery] = useState('');

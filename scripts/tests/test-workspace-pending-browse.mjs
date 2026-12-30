@@ -25,6 +25,7 @@ function installMeter() {
 function sampleResources() {
   const api = performance.getEntriesByType('resource').filter(r => new URL(r.name).pathname.startsWith('/api/'));
   const review = api.filter(r => new URL(r.name).pathname.startsWith('/api/memory/proposals'));
+  const batches = api.filter(r => new URL(r.name).pathname === '/api/storage/batches');
   const bytes = rows => rows.reduce((total, r) => total + r.decodedBodySize, 0);
   return {
     attempts: window.attempts,
@@ -36,6 +37,7 @@ function sampleResources() {
       return 'other';
     }),
     success: review.every(r => r.responseStatus === 200 && r.decodedBodySize > 0),
+    batches: batches.length, batchBytes: bytes(batches),
     bytes: bytes(review), apiRequests: api.length, apiBytes: bytes(api),
   };
 }
@@ -73,7 +75,9 @@ async function measure(version, options, sample, width) {
         await evaluate('new Promise(resolve => setTimeout(resolve, 2000))');
       } else {
         const ready = {
-          home: element('home-pending-card') + '?.dataset.pendingState === "ready"',
+          home: element('home-pending-card') + '?.dataset.pendingState === "ready"' +
+            (version === 'candidate' ? ' && ' + element('home-recent-imports') +
+              ' && document.querySelector(".oc-space-link")' : ''),
           memory: element('memory-resource-explorer') + ' && ' + element('memory-pending-badge') +
             ' && document.querySelector("[data-testid^=space-grid-tile-]")',
           files: element('storage-empty') + ' && ' + element('storage-stats'),
@@ -101,13 +105,14 @@ async function measure(version, options, sample, width) {
       steps.push({ page, badge, ...metrics, tickets: db.tickets - tickets });
       if (version === 'candidate') {
         assert.deepEqual(metrics.requests, page === 'idle' ? [] : [page === 'home' ? 'summary' : 'count']);
+        assert.equal(metrics.batches, page === 'home' ? 1 : 0);
         assert.equal(db.tickets, tickets, 'browsing must not issue review tickets');
       }
     }
     const sum = key => steps.reduce((total, row) => total + row[key], 0);
     console.log(JSON.stringify({ version, browser: (await send('Browser.getVersion')).product, width, sample,
       pending, steps, requests: sum('attempts'), bytes: sum('bytes'), apiRequests: sum('apiRequests'),
-      apiBytes: sum('apiBytes'), tickets: read().tickets - tickets }));
+      apiBytes: sum('apiBytes'), batches: sum('batches'), batchBytes: sum('batchBytes'), tickets: read().tickets - tickets }));
   });
 }
 

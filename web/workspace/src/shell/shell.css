@@ -638,22 +638,6 @@
   opacity: 0.92;
 }
 
-/* 首页双栏（宽屏同看主体与右侧提醒卡片，方屏/窄平板自然纵排） */
-.oc-home-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1.85fr) minmax(290px, 0.95fr);
-  gap: var(--oc-space-5);
-  align-items: start;
-}
-
-.oc-home-main-col,
-.oc-home-side-col {
-  display: flex;
-  flex-direction: column;
-  gap: var(--oc-space-5);
-  min-width: 0;
-}
-
 .oc-pending-highlight {
   padding: var(--oc-space-4);
   border-radius: var(--oc-radius-md);
@@ -680,36 +664,6 @@
   flex-wrap: wrap;
 }
 
-.oc-warm-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.oc-warm-list-row {
-  padding: 12px 0;
-  border-bottom: 1px solid var(--oc-divider-color);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--oc-space-3);
-}
-
-.oc-warm-list-row:first-child {
-  padding-top: 4px;
-}
-
-.oc-warm-list-row:last-child {
-  border-bottom: none;
-  padding-bottom: 2px;
-}
-
-.oc-warm-list-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
 .oc-warm-row-icon {
   width: 40px;
   height: 40px;
@@ -720,10 +674,6 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-}
-
-.oc-warm-row-text {
-  min-width: 0;
 }
 
 .oc-warm-row-title {
@@ -1668,24 +1618,6 @@ select.oc-input:disabled {
   word-break: break-word;
 }
 
-.oc-entry-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: var(--oc-space-4);
-  margin-top: var(--oc-space-3);
-}
-
-.oc-entry-card {
-  background: var(--oc-surface-warm);
-  border: 1px solid var(--oc-border);
-  border-radius: var(--oc-radius-md);
-  padding: var(--oc-space-4);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: var(--oc-space-3);
-}
-
 .oc-subnav {
   display: flex;
   align-items: center;
@@ -1919,10 +1851,6 @@ select.oc-input:disabled {
   .oc-footer {
     padding-left: var(--oc-space-5);
     padding-right: var(--oc-space-5);
-  }
-
-  .oc-home-columns {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .oc-workspace-tri {

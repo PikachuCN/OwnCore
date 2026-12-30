@@ -52,20 +52,24 @@ async function loadLabels(capabilities: SystemCapabilitiesResponse, signal: Abor
 export function loadMemoryOverview(
   capabilities: SystemCapabilitiesResponse,
   signal: AbortSignal,
+  visibleTypes: ReadonlySet<string>,
 ): WorkspaceOverviewLoad {
-  const labels = loadLabels(capabilities, signal);
-  const pending = capabilities.grantedCapabilities.includes('memory.review')
-    ? Promise.all([memoryApi.getPendingSummary(signal), labels]).then(([summary, display]) => {
-        const { first, count } = summary;
-        const { principals, spaceMap, locale } = display;
-        return {
-          count,
-          first: first && {
-            title: first.statement,
-            subtitle: `${formatPrincipalReference(first.submittedByPrincipalId, principals, locale)} · ${formatSpaceReference(first.spaceId, spaceMap, locale)}`,
-          },
-        };
-      })
-    : Promise.resolve(null);
-  return { pending, recentItems: labels.then((display) => display.recentItems) };
+  const labels = visibleTypes.has('memory.spaces') ? loadLabels(capabilities, signal).catch(unavailableLabels) : null;
+  const recentItems = labels ? labels.then(display => display?.recentItems ?? null) : Promise.resolve(null);
+  if (!visibleTypes.has('memory.pending') || !capabilities.grantedCapabilities.includes('memory.review')) {
+    const pending = loadMemoryPendingCount(capabilities, signal)
+      .then(count => count === null ? null : { count, first: null });
+    return { pending, recentItems };
+  }
+  const pending = memoryApi.getPendingSummary(signal).then(({ first, count }) => {
+    if (!first) return { count, first: null };
+    // Do not hold the authorized summary for the space card's name lookups.
+    // When spaces are hidden, omit the subtitle instead of showing raw IDs.
+    const resolvedSubtitle = labels?.then(display => display
+      ? [formatPrincipalReference(first.submittedByPrincipalId, display.principals, display.locale),
+        formatSpaceReference(first.spaceId, display.spaceMap, display.locale)].join(' · ')
+      : '');
+    return { count, first: { title: first.statement, subtitle: '' }, resolvedSubtitle };
+  });
+  return { pending, recentItems };
 }

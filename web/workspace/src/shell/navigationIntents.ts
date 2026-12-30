@@ -12,6 +12,8 @@ export interface MemorySpaceAccessIntent {
 
 export type WorkspaceNavigationIntent =
   | { readonly kind: 'none' }
+  | { readonly kind: 'storage-open-import'; readonly payload: { readonly batchId: string } }
+  | { readonly kind: 'storage-open-history' }
   | { readonly kind: 'memory-space-access'; readonly payload: MemorySpaceAccessIntent }
   | { readonly kind: 'memory-open-space-folder'; readonly payload: { readonly spaceId: string } }
   | { readonly kind: 'memory-open-pending-modal' }
