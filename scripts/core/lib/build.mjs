@@ -22,6 +22,29 @@ import { runVerifier, verifierEvidenceErrors } from './verifier.mjs';
 
 export const BUILD_MODES = Object.freeze(['local-fast', 'release-dual-arch', 'code-only']);
 
+// Windows 上的 Verifier apphost 没有声明 longPathAware。按 UTF-16 码元计数，给末尾 NUL 留一位。
+// 从导出根起算，实测最长的 SQLite 旁文件占 130 位。新增更深的夹具时同步核对预算。
+// \instances\test\<12>\c15\missing-migrations-table\backups\<36>\db\host-identity.db-journal
+const WINDOWS_PATH_LIMIT = 259;
+const WINDOWS_VERIFIER_TAIL = 130;
+const WINDOWS_WORK_PREFIX = 'b';
+
+function checkWindowsBuildPath(workBase) {
+  const source = path.join(workBase, `${WINDOWS_WORK_PREFIX}XXXXXX`, 'src');
+  const projected = source.length + WINDOWS_VERIFIER_TAIL;
+  if (projected > WINDOWS_PATH_LIMIT) {
+    throw new Error(
+      `Windows 构建目录过深：受控源码根 ${source.length}，预计 SQLite 测试文件路径 ${projected}，上限 ${WINDOWS_PATH_LIMIT}。` +
+      `请将仓库根路径至少缩短 ${projected - WINDOWS_PATH_LIMIT} 个字符，再运行原命令。--output-dir 只改变产物位置。`
+    );
+  }
+  for (const dir of [path.dirname(workBase), workBase]) {
+    if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error('Windows 构建临时根不能经由 artifacts 或 .work 的符号链接或目录联接。');
+    }
+  }
+}
+
 function findFreeLocalPort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -509,6 +532,17 @@ export async function runBuild({
     resolvedVersion = `0.0.0-sha.${shortSha}`;
   }
 
+  const workBase = path.resolve(repoRoot, 'artifacts', '.work');
+  const compact = process.platform === 'win32';
+  if (compact) {
+    try {
+      checkWindowsBuildPath(workBase);
+    } catch (err) {
+      logError(`[FAIL] ${err.message}`);
+      return { exitCode: EXIT_CODES.FAIL, manifest: null };
+    }
+  }
+
   // 2. 工具链核对
   const toolchain = inspectToolchain(repoRoot);
   log(`目标仓库：${repoRoot}`);
@@ -545,8 +579,7 @@ export async function runBuild({
     archiveLoadAndRunSmoke: { status: 'NOT RUN', exitCode: null },
   };
 
-  const workBase = path.join(repoRoot, 'artifacts', '.work');
-  const workDir = createMarkedTempDir(workBase, 'build');
+  const workDir = createMarkedTempDir(workBase, compact ? WINDOWS_WORK_PREFIX : 'build', { compact });
   const platformsOut = [];
   let finalExitCode = EXIT_CODES.OK;
 

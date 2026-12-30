@@ -13,6 +13,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import {
   EXIT_CODES,
+  TEMP_MARKER_NAME,
   createMarkedTempDir,
   findRepoRoot,
   runCommand,
@@ -687,6 +688,66 @@ async function main() {
   });
 
   // 4. 一键编译：脏工作树拒绝 + 产物校验正反例
+  await test('构建短目录独立创建，清理拒绝越界、无标记和其他所有者', () => {
+    const root = createMarkedTempDir(testTempBase, 'build-dirs');
+    try {
+      const base = path.join(root, '.work');
+      const sibling = path.join(base, 'b123456');
+      fs.mkdirSync(sibling, { recursive: true });
+      const first = createMarkedTempDir(base, 'b', { compact: true });
+      const second = createMarkedTempDir(base, 'b', { compact: true });
+      assert.notEqual(first, second);
+      assert.equal(path.dirname(first), base);
+      assert.equal(path.basename(first).length, 7);
+      assert.throws(() => createMarkedTempDir(base, '../outside', { compact: true }), /前缀/);
+      assert.throws(() => safeRemoveMarkedTempDir(base, root), /越界/);
+
+      const sentinel = path.join(sibling, 'keep.txt');
+      fs.writeFileSync(sentinel, 'keep');
+      assert.throws(() => safeRemoveMarkedTempDir(base, sibling), /标记/);
+      fs.writeFileSync(path.join(sibling, TEMP_MARKER_NAME), 'owner=other\n');
+      assert.throws(() => safeRemoveMarkedTempDir(base, sibling), /标记/);
+      safeRemoveMarkedTempDir(base, first);
+      assert.ok(!fs.existsSync(first));
+      assert.ok(fs.existsSync(path.join(second, TEMP_MARKER_NAME)));
+      safeRemoveMarkedTempDir(base, second);
+      assert.equal(fs.readFileSync(sentinel, 'utf8'), 'keep');
+    } finally {
+      safeRemoveMarkedTempDir(testTempBase, root);
+    }
+  });
+
+  if (process.platform === 'win32') {
+    await test('Windows 过深时在导出前失败，给出 SQLite 文件预算并保留相邻目录', async () => {
+      const root = createMarkedTempDir(testTempBase, 'build-depth');
+      try {
+        const repo = path.join(root, '深 目录'.padEnd(102 - root.length - 1, 'x'));
+        initGitRepo(repo);
+        fs.writeFileSync(path.join(repo, '.gitignore'), 'artifacts/\n');
+        runGit(repo, ['add', '.gitignore']);
+        runGit(repo, ['commit', '-m', '构建路径测试']);
+        const workBase = path.join(repo, 'artifacts', '.work');
+        const sibling = path.join(workBase, 'keep');
+        fs.mkdirSync(sibling, { recursive: true });
+        const outputDir = path.join(root, 'out');
+        const errors = [];
+        const result = await runBuild({
+          repoRoot: repo, mode: 'code-only', outputDir, log: () => {}, logError: e => errors.push(e),
+        });
+        assert.equal(result.exitCode, EXIT_CODES.FAIL);
+        assert.equal(result.manifest, null);
+        assert.match(errors.join('\n'), /目录过深.*SQLite.*--output-dir/);
+        const projected = path.join(workBase, 'bXXXXXX', 'src').length + 130;
+        assert.ok(errors[0].includes(`路径 ${projected}，上限 259`));
+        assert.ok(errors[0].includes(`至少缩短 ${projected - 259} 个字符`));
+        assert.ok(!fs.existsSync(outputDir));
+        assert.deepEqual(fs.readdirSync(workBase), ['keep']);
+      } finally {
+        safeRemoveMarkedTempDir(testTempBase, root);
+      }
+    });
+  }
+
   await test('一键编译拒绝脏工作树，且 verifyArtifactsDir 拦截摘要篡改、非发布资格与单架构缺口', async () => {
     const tempDir = createMarkedTempDir(testTempBase, 'build-neg');
     try {

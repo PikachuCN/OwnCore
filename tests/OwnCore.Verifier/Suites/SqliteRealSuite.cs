@@ -727,7 +727,8 @@ public static class SqliteRealSuite
 
             foreach (var invalidCase in invalidEnabledCases)
             {
-                var caseRoot = Path.Combine(backupDir, $"json-invalid-enabled-{invalidCase.CaseName}");
+                // Windows 路径还要容纳 SQLite 的 -journal，实例名和断言仍使用完整用例名。
+                var caseRoot = Path.Combine(backupDir, (OperatingSystem.IsWindows() ? "bad-" : "json-invalid-enabled-") + invalidCase.CaseName);
                 var rejected = false;
                 string? rejectedModuleId = null;
                 var messageContainsModuleId = false;

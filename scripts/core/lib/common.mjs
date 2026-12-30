@@ -300,16 +300,21 @@ export function verifyGzipArchiveIntegrity(filePath) {
   });
 }
 
-export function createMarkedTempDir(baseRoot, prefix) {
+export function createMarkedTempDir(baseRoot, prefix, { compact = false } = {}) {
   const safeBase = path.resolve(baseRoot);
+  if (!prefix || prefix !== path.basename(prefix) || prefix === '.' || prefix === '..') {
+    throw new Error('临时目录前缀必须是单个名称。');
+  }
   fs.mkdirSync(safeBase, { recursive: true });
-  const suffix = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-  const dirPath = path.join(safeBase, `${prefix}-${suffix}`);
-  fs.mkdirSync(dirPath, { recursive: true });
+  // mkdtemp 原子创建带六位随机后缀的目录，短名碰撞时不会接管已有目录。
+  const dirPath = compact
+    ? fs.mkdtempSync(path.join(safeBase, prefix))
+    : path.join(safeBase, `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
+  if (!compact) fs.mkdirSync(dirPath);
   fs.writeFileSync(
     path.join(dirPath, TEMP_MARKER_NAME),
     `created_utc=${new Date().toISOString()}\nowner=owncore-devctl\n`,
-    'utf8'
+    { encoding: 'utf8', flag: 'wx' }
   );
   return dirPath;
 }
@@ -318,12 +323,14 @@ export function safeRemoveMarkedTempDir(allowedBaseRoot, dirPath) {
   if (!dirPath) return;
   const fullBase = path.resolve(allowedBaseRoot);
   const fullTarget = path.resolve(dirPath);
-  if (!fullTarget.startsWith(fullBase + path.sep)) {
+  if (fullTarget === fullBase || path.dirname(fullTarget) !== fullBase ||
+      fs.lstatSync(fullTarget, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new Error(`拒绝删除越界临时目录：${fullTarget}（允许根：${fullBase}）`);
   }
   const markerPath = path.join(fullTarget, TEMP_MARKER_NAME);
-  if (!fs.existsSync(markerPath)) {
-    throw new Error(`拒绝删除缺少 ${TEMP_MARKER_NAME} 标记的目录：${fullTarget}`);
+  if (!fs.lstatSync(markerPath, { throwIfNoEntry: false })?.isFile() ||
+      !/^owner=owncore-devctl$/m.test(fs.readFileSync(markerPath, 'utf8'))) {
+    throw new Error(`拒绝删除缺少有效 ${TEMP_MARKER_NAME} 标记的目录：${fullTarget}`);
   }
   fs.rmSync(fullTarget, { recursive: true, force: true });
 }

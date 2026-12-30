@@ -1261,7 +1261,7 @@ public static class PersistenceAndMigrationSuite
 
     private static async Task VerifyLiveConsistentBackupEndpointAndLockAsync(VerifierContext ctx, string tempDir)
     {
-        var liveRoot = Path.Combine(tempDir, "live-consistent-backup");
+        var liveRoot = Path.Combine(tempDir, OperatingSystem.IsWindows() ? "live" : "live-consistent-backup");
         var dataDir = Path.Combine(liveRoot, "data");
         var attDir = Path.Combine(liveRoot, "attachments");
         var backupDir = Path.Combine(liveRoot, "backups");
@@ -1935,7 +1935,7 @@ public static class PersistenceAndMigrationSuite
 
     private static async Task VerifyStateDirectoryIsolationAndOverlapFailuresAsync(VerifierContext ctx, string tempDir)
     {
-        var c1Root = Path.Combine(tempDir, "c1-state-isolation");
+        var c1Root = Path.Combine(tempDir, OperatingSystem.IsWindows() ? "c1" : "c1-state-isolation");
         Directory.CreateDirectory(c1Root);
 
         // 1. 自定义 StateDirectory 正向验证：host-auth.db 仅落盘于自定义状态目录，冷备排除 state/
@@ -2234,7 +2234,7 @@ public static class PersistenceAndMigrationSuite
 
     private static async Task VerifyIdentityLifecycleAndMissingIdentityFailClosedAsync(VerifierContext ctx, string tempDir)
     {
-        var r8Root = Path.Combine(tempDir, "r8-identity-lifecycle");
+        var r8Root = Path.Combine(tempDir, OperatingSystem.IsWindows() ? "r8" : "r8-identity-lifecycle");
         Directory.CreateDirectory(r8Root);
 
         var hostDll = new[]
@@ -3034,7 +3034,7 @@ public static class PersistenceAndMigrationSuite
 
     private static async Task VerifyC15V1ToV2MigrationAndNonIntrusiveBackupAsync(VerifierContext ctx, string tempDir)
     {
-        var c15Root = Path.Combine(tempDir, "c15-v1-v2");
+        var c15Root = Path.Combine(tempDir, OperatingSystem.IsWindows() ? "c15" : "c15-v1-v2");
         var v1Src = Path.Combine(c15Root, "v1-src");
         var v1Data = Path.Combine(v1Src, "data");
         var v1State = Path.Combine(v1Src, "state");
@@ -3326,7 +3326,7 @@ public static class PersistenceAndMigrationSuite
         // 6. 负向 Fail-Closed 校验：未知高版本 V3、版本号与表列矛盾、缺失 __owncore_migrations、以及矛盾 V2 JSON 导入清理零残留
         async Task AssertCorruptSchemaRejectedAsync(string caseName, Func<string, Task> mutateDb)
         {
-            var badInst = Path.Combine(c15Root, "bad-schema-" + caseName);
+            var badInst = Path.Combine(c15Root, OperatingSystem.IsWindows() ? caseName : "bad-schema-" + caseName);
             CopyDirectoryRecursive(v1Src, badInst);
             var badDbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(Path.Combine(badInst, "data"), HostIdentityConstants.ModuleId);
             await mutateDb(badDbPath).ConfigureAwait(false);
@@ -3349,12 +3349,26 @@ public static class PersistenceAndMigrationSuite
                 guardRejected = true;
             }
 
-            var coldRejectedExit = await HostMaintenanceCli.RunAsync(new[]
+            // 旧版长路径下，SQLite 打不开备份旁文件也会退出 1。必须核对冷备实际的拒绝原因。
+            var previousError = Console.Error;
+            using var coldError = new StringWriter();
+            int coldRejectedExit;
+            try
             {
-                "cold-backup", "--instance-dir", badInst, "--mode", "full-consistent"
-            }).ConfigureAwait(false);
+                Console.SetError(coldError);
+                coldRejectedExit = await HostMaintenanceCli.RunAsync(new[]
+                {
+                    "cold-backup", "--instance-dir", badInst, "--mode", "full-consistent"
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                Console.SetError(previousError);
+                previousError.Write(coldError.ToString());
+            }
             ctx.AssertTrue(
-                guardRejected && coldRejectedExit != 0,
+                guardRejected && coldRejectedExit == 1
+                && coldError.ToString().StartsWith($"[FAIL] {nameof(HostIdentityStoreIntegrityException)}: ", StringComparison.Ordinal),
                 $"V-M15-01D-R 负向 Fail-Closed（{caseName}）：启动守卫与冷备均拒绝并报 HOST_IDENTITY_STORE_CORRUPT");
         }
 

@@ -46,6 +46,14 @@ Windows 与 Linux CI 均复用零第三方依赖的共享核心引擎 `scripts/c
 3. 依次执行前端 `--frozen-lockfile` / `typecheck` / `build`、后端 `--locked-mode` / `Release`、一次 Verifier `--suite all` 和一次未知套件负向回归。与[本机基线](development.md#3-标准验收流程)按相同顺序校验本次构建的覆盖明细。
 4. 在具备 Linux Docker 时构建多阶段镜像（校验目标架构 `runtimes/linux-x64|linux-arm64/native/libe_sqlite3.so`、零 Node.js、非 root `app 1654`、容器内断网运行 `sqlite-real`、导出离线 `.docker.tar.gz`、生成 `build-manifest.json` 与 `SHA256SUMS`，随后通过 `docker load -i` 重新加载并启动原 `ENTRYPOINT ["dotnet", "OwnCore.Host.dll"]` 验证 HTTP 健康、`401` 拦截与同源 SPA）。
 
+### Windows 构建目录深度
+
+构建在仓库内的 `artifacts\.work\bXXXXXX\src` 导出源码，六个 `X` 由系统随机生成。Verifier 在导出树的 `instances\test` 下使用 12 位随机目录。每次运行单独创建目录，清理时核对所属根和 `.owncore-temp-test-marker`。请勿将构建临时根改为目录联接。
+
+当前 Windows Verifier 通过应用程序宿主启动。SQLite 除了打开数据库，还要在旁边创建 `-journal`、`-wal` 等文件。构建按绝对路径的 UTF-16 码元估算长度，导出树增加 28 位，当前最长的 SQLite 测试路径再增加 130 位。若合计超过 259，命令会在导出前非零退出并给出需缩短的长度。例如仓库根长 102 位时，预计需要 260 位，至少要缩短一位。
+
+遇到提示时，将同一提交检出到较浅的干净目录，再运行原命令。仅调整 `--output-dir` 不会移动导出树。无需修改系统长路径策略或切换启动方式。此估算针对当前构建夹具，不代表其他工具或生产实例的路径上限。
+
 ### 读取构建清单中的验证结果
 
 `build-manifest.json` 的 `verification.verifierSuites.suites` 只列出实际运行的正向进程 `all`。在 `all.report.coverage` 可按执行顺序查看各套件的名称、断言数、失败数和未运行原因。`verification.unknownSuiteNegative` 记录实际退出码 `2` 和未知名称诊断。校验及平台合并均拒绝明细缺失、重复、汇总不符或负例原因错误的清单。只含旧式汇总的产物需重新构建。
