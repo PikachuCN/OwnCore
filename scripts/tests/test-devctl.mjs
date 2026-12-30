@@ -40,6 +40,7 @@ import {
   verifyGhcrIndexAgainstManifest,
 } from '../core/lib/release-merge.mjs';
 import { validateGitHubWorkflows } from '../core/lib/workflow-validator.mjs';
+import { verifierEvidenceErrors } from '../core/lib/verifier.mjs';
 
 const repoRoot = findRepoRoot();
 const testTempBase = path.join(repoRoot, 'instances', 'test');
@@ -216,6 +217,22 @@ function createRealOciArchive(
   };
 }
 
+// 合成清单只测试读写门禁，断言数刻意与实际套件无关。
+function verifierFixture() {
+  const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests/OwnCore.Verifier/suites.json'), 'utf8'));
+  const coverage = catalog.filter((entry) => !entry.includedBy)
+    .map(({ name }) => ({ name, executed: 1, failures: 0, notRun: [] }));
+  const report = { suite: 'all', executed: coverage.length, failures: 0, notRun: 0, coverage };
+  return {
+    verifierSuites: { status: 'PASS', exitCode: 0, suites: { all: { status: 'PASS', exitCode: 0, report } } },
+    unknownSuiteNegative: {
+      status: 'PASS',
+      exitCode: 2,
+      diagnostic: "[FAIL] Unknown suite 'unknown-suite-regression'. Refusing to exit zero.",
+    },
+  };
+}
+
 async function createVerifiedArtifactsFixture(dir, { version, commitSha, dualArch = true, releaseEligible = true, platformsOverride = null }) {
   fs.mkdirSync(dir, { recursive: true });
   const shortSha = commitSha.slice(0, 12);
@@ -285,8 +302,7 @@ async function createVerifiedArtifactsFixture(dir, { version, commitSha, dualArc
       controlledGitSource: { status: 'PASS', exitCode: 0 },
       frontend: { status: 'PASS', exitCode: 0 },
       backendBuild: { status: 'PASS', exitCode: 0 },
-      verifierSuites: { status: 'PASS', exitCode: 0 },
-      unknownSuiteNegative: { status: 'PASS', exitCode: 2 },
+      ...verifierFixture(),
       dockerOriginalEntrypointSmoke: { status: releaseEligible ? 'PASS' : 'BLOCKED', exitCode: releaseEligible ? 0 : 2 },
       archiveLoadAndRunSmoke: { status: releaseEligible ? 'PASS' : 'BLOCKED', exitCode: releaseEligible ? 0 : 2 },
     },
@@ -639,6 +655,37 @@ async function main() {
     }
   });
 
+  await test('保留已有具名套件的顺序与 R9 嵌套关系，拒绝缺项、重复、零断言、虚构进程及错误负例', async () => {
+    // 独立的兼容性基准，允许加套件，不约束实际断言总数。
+    const baseline = [
+      'arch-guard', 'contracts', 'sqlite-real', 'host-auth', 'ops-migration', 'memory-c2',
+      'memory-task0016', 'memory-task0017', 'memory-task0018', 'memory-task0019', 'memory-task0020', 'storage',
+    ];
+    const catalog = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests/OwnCore.Verifier/suites.json'), 'utf8'));
+    assert.deepEqual(catalog.filter((s) => !s.includedBy && baseline.includes(s.name)).map((s) => s.name), baseline);
+    assert.equal(catalog.find((s) => s.name === 'memory-c2-r9')?.includedBy, 'memory-c2');
+    assert.deepEqual(verifierEvidenceErrors(verifierFixture()), []);
+
+    for (const [change, reason] of [
+      [(r) => { r.coverage.pop(); r.executed--; }, /遗漏套件/],
+      [(r) => { r.coverage.push(r.coverage.at(-1)); r.executed++; }, /重复套件/],
+      [(r) => r.coverage.reverse(), /顺序/],
+      [(r) => { r.coverage.at(-1).executed = 0; r.executed--; }, /断言数/],
+      [(r) => { r.coverage.at(-1).failures = 1; }, /失败数/],
+      [(r) => { r.coverage.at(-1).notRun = ['']; r.notRun++; }, /未运行原因/],
+      [(r) => r.executed++, /汇总/],
+      [(_, v) => { v.verifierSuites.suites.storage = { status: 'PASS', exitCode: 0 }; }, /只记录一次/],
+      [(_, v) => { v.verifierSuites.suites.all.exitCode = 1; }, /只记录一次/],
+      [(_, v) => { v.unknownSuiteNegative.exitCode = 0; }, /必须退出 2/],
+      [(_, v) => { v.unknownSuiteNegative.exitCode = 1; }, /必须退出 2/],
+      [(_, v) => { v.unknownSuiteNegative.diagnostic = 'dotnet failed'; }, /诊断不匹配/],
+    ]) {
+      const v = verifierFixture();
+      change(v.verifierSuites.suites.all.report, v);
+      assert.match(verifierEvidenceErrors(v).join('\n'), reason);
+    }
+  });
+
   // 4. 一键编译：脏工作树拒绝 + 产物校验正反例
   await test('一键编译拒绝脏工作树，且 verifyArtifactsDir 拦截摘要篡改、非发布资格与单架构缺口', async () => {
     const tempDir = createMarkedTempDir(testTempBase, 'build-neg');
@@ -678,6 +725,21 @@ async function main() {
         log: () => {},
       });
       assert.equal(okCheck.ok, true, okCheck.errors.join('; '));
+
+      // 摘要正确、总门禁仍是 PASS 也必须拒绝不完整的运行证据。
+      const missingSuite = structuredClone(manifest);
+      const report = missingSuite.verification.verifierSuites.suites.all.report;
+      report.coverage = report.coverage.filter((row) => row.name !== 'storage');
+      report.executed = report.coverage.length;
+      const manifestPath = path.join(artDir, 'build-manifest.json');
+      const files = ['build-manifest.json', ...manifest.platforms.map((p) => p.archiveFile)];
+      fs.writeFileSync(manifestPath, JSON.stringify(missingSuite));
+      await writeSha256Sums(artDir, files);
+      const missingCheck = await verifyArtifactsDir({ artifactsDir: artDir, log: () => {} });
+      assert.equal(missingCheck.ok, false);
+      assert.match(missingCheck.errors.join('\n'), /遗漏套件：storage/);
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+      await writeSha256Sums(artDir, files);
 
       // 篡改归档 1 字节 -> 必须拦截
       const archiveFull = path.join(artDir, manifest.platforms[0].archiveFile);
@@ -1235,6 +1297,22 @@ async function main() {
       assert.equal(failedGateRes.ok, false);
       assert.ok(failedGateRes.errors.some((e) => e.includes('verifierSuites')));
 
+      const repeated = JSON.parse(fs.readFileSync(path.join(armDir, 'build-manifest.json'), 'utf8'));
+      const repeatedReport = repeated.verification.verifierSuites.suites.all.report;
+      repeatedReport.coverage.push(repeatedReport.coverage.at(-1));
+      repeatedReport.executed++;
+      fs.writeFileSync(failedManifestPath, JSON.stringify(repeated));
+      await writeSha256Sums(armFailedDir, ['build-manifest.json', ...repeated.platforms.map((p) => p.archiveFile)]);
+      const repeatedRes = await mergeAndValidatePlatformBundles({
+        platformDirs: [amdDir, armFailedDir],
+        outputDir: path.join(tempDir, 'out-repeated'),
+        expectedVersion: 'v0.1.0',
+        expectedCommitSha: shaOk,
+        log: () => {},
+      });
+      assert.equal(repeatedRes.ok, false);
+      assert.match(repeatedRes.errors.join('\n'), /重复套件/);
+
       // 正例：双架构合法产物合并 -> 真实保留分平台验证结果与区分 archiveSha256 / imageConfigDigest / registryManifestDigest
       const mergedOutDir = path.join(tempDir, 'out-valid');
       const mergedRes = await mergeAndValidatePlatformBundles({
@@ -1248,6 +1326,12 @@ async function main() {
       assert.equal(mergedRes.manifest.platforms.length, 2);
       assert.equal(mergedRes.manifest.verification.verifierSuites.byPlatform['linux/amd64'], 'PASS');
       assert.equal(mergedRes.manifest.verification.verifierSuites.byPlatform['linux/arm64'], 'PASS');
+      const combined = structuredClone(mergedRes.manifest.verification);
+      const platforms = mergedRes.manifest.platforms.map((p) => p.platform);
+      assert.deepEqual(verifierEvidenceErrors(combined, platforms), []);
+      assert.equal(combined.unknownSuiteNegative.resultsByPlatform['linux/arm64'].exitCode, 2);
+      delete combined.verifierSuites.resultsByPlatform['linux/amd64'].suites.all.report;
+      assert.match(verifierEvidenceErrors(combined, platforms).join('\n'), /linux\/amd64.*实测明细/);
       assert.notEqual(
         mergedRes.manifest.platforms[0].archiveSha256,
         mergedRes.manifest.platforms[0].imageConfigDigest

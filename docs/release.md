@@ -43,8 +43,14 @@ Windows 与 Linux CI 均复用零第三方依赖的共享核心引擎 `scripts/c
 每次一键编译强制执行：
 1. 检验工作树完全干净（拒绝未提交/未跟踪文件）并记录完整 40 位 SHA 与工具链版本。
 2. 通过独立临时索引文件执行 `git read-tree + checkout-index` 将目标提交导出至带 `.owncore-temp-test-marker` 的隔离临时目录（零污染 `.git/index`，完整兼容中文/空格文件名与 `.gitattributes`），确保仅从受控 Git 内容构建。
-3. 依次执行前端 `--frozen-lockfile` / `typecheck` / `build`、后端 `--locked-mode` / `Release`、全部 Verifier 套件（`arch-guard`、`contracts`、`sqlite-real`、`host-auth`、`all`）及未知套件负向回归。
+3. 依次执行前端 `--frozen-lockfile` / `typecheck` / `build`、后端 `--locked-mode` / `Release`、一次 Verifier `--suite all` 和一次未知套件负向回归。与[本机基线](development.md#3-标准验收流程)按相同顺序校验本次构建的覆盖明细。
 4. 在具备 Linux Docker 时构建多阶段镜像（校验目标架构 `runtimes/linux-x64|linux-arm64/native/libe_sqlite3.so`、零 Node.js、非 root `app 1654`、容器内断网运行 `sqlite-real`、导出离线 `.docker.tar.gz`、生成 `build-manifest.json` 与 `SHA256SUMS`，随后通过 `docker load -i` 重新加载并启动原 `ENTRYPOINT ["dotnet", "OwnCore.Host.dll"]` 验证 HTTP 健康、`401` 拦截与同源 SPA）。
+
+### 读取构建清单中的验证结果
+
+`build-manifest.json` 的 `verification.verifierSuites.suites` 只列出实际运行的正向进程 `all`。在 `all.report.coverage` 可按执行顺序查看各套件的名称、断言数、失败数和未运行原因。`verification.unknownSuiteNegative` 记录实际退出码 `2` 和未知名称诊断。校验及平台合并均拒绝明细缺失、重复、汇总不符或负例原因错误的清单。只含旧式汇总的产物需重新构建。
+
+由分平台产物合并的清单在上述两道门禁下分别保留 `byPlatform` 状态和 `resultsByPlatform` 原始结果。合并本身没有再运行 Verifier，其汇总退出码为 `null`。单机 `code-only` 清单仍将容器检查列为 `NOT RUN`，无法用于发布。
 
 ## 4. 一键推送（固定 SHA 快进安全门禁）
 

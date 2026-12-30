@@ -10,6 +10,7 @@ import {
   writeSha256Sums,
 } from './common.mjs';
 import { verifyArtifactsDir } from './build.mjs';
+import { verifierEvidenceErrors } from './verifier.mjs';
 import {
   inspectImageArchiveForPlatform,
   isAttestationDescriptor,
@@ -103,6 +104,10 @@ export async function mergeAndValidatePlatformBundles({
       if (gateStatus !== 'PASS') {
         errors.push(`平台验证门禁未通过 (${dir})：${gate}=${gateStatus ?? 'MISSING'}`);
       }
+    }
+
+    for (const error of verifierEvidenceErrors(pm.verification)) {
+      errors.push(`平台清单 (${dir})：${error}`);
     }
 
     const plats = Array.isArray(pm.platforms) ? pm.platforms : [];
@@ -246,6 +251,13 @@ export async function mergeAndValidatePlatformBundles({
         expectedPlatforms.map((plat) => [plat, perPlatformVerification[plat]?.[gate]?.status ?? 'MISSING'])
       ),
     };
+    if (gate === 'verifierSuites' || gate === 'unknownSuiteNegative') {
+      // 合并没有启动新进程，保留各平台的实际退出码和断言明细。
+      aggregatedVerification[gate].exitCode = null;
+      aggregatedVerification[gate].resultsByPlatform = Object.fromEntries(
+        expectedPlatforms.map((plat) => [plat, perPlatformVerification[plat][gate]])
+      );
+    }
   }
 
   const outRoot = path.resolve(outputDir);

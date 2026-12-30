@@ -1,5 +1,5 @@
+using System.Text.Json;
 using OwnCore.Verifier;
-using OwnCore.Verifier.Suites;
 
 if (args.Length > 0 && string.Equals(args[0], "--ops-fixture-cli", StringComparison.OrdinalIgnoreCase))
 {
@@ -24,108 +24,83 @@ static string ResolveRepoRoot()
 }
 
 string? requestedSuite = null;
-for (var i = 0; i < args.Length; i++)
-{
-    if (string.Equals(args[i], "--suite", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
-    {
-        requestedSuite = args[i + 1];
-        i++;
-    }
-}
-
-if (string.IsNullOrWhiteSpace(requestedSuite))
-{
-    Console.Error.WriteLine("[FAIL] Missing required argument: --suite <arch-guard|contracts|sqlite-real|host-auth|ops-migration|memory-c2|memory-c2-r9|memory-task0016|memory-task0017|memory-task0018|memory-task0019|memory-task0020|storage|all>");
-    return 2;
-}
-
-var repoRoot = ResolveRepoRoot();
-var ctx = new VerifierContext(repoRoot);
-
+string? reportPath = null;
+string? currentSuite = null;
 try
 {
-    switch (requestedSuite.ToLowerInvariant())
+    var catalog = SuiteCatalog.Load();
+    for (var i = 0; i < args.Length; i += 2)
     {
-        case "arch-guard":
-            ArchitectureGuardSuite.Run(ctx);
-            break;
-        case "contracts":
-            ContractsAndSecuritySuite.Run(ctx);
-            break;
-        case "sqlite-real":
-            await SqliteRealSuite.RunAsync(ctx);
-            break;
-        case "host-auth":
-            await HostAuthAndStaticSuite.RunAsync(ctx);
-            break;
-        case "ops-migration":
-            await PersistenceAndMigrationSuite.RunAsync(ctx);
-            break;
-        case "memory-c2":
-            await MemoryC2Suite.RunAsync(ctx);
-            break;
-        case "memory-c2-r9":
-            await MemoryC2R9CounterexampleTests.RunAsync(ctx);
-            break;
-        case "memory-task0016":
-            await MemoryTask0016FtsSuite.RunAsync(ctx);
-            break;
-        case "memory-task0017":
-            await MemoryTask0017FolderSuite.RunAsync(ctx);
-            break;
-        case "memory-task0018":
-            await MemoryTask0018ContentLifecycleSuite.RunAsync(ctx);
-            break;
-        case "memory-task0019":
-            await MemoryTask0019FolderIconSuite.RunAsync(ctx);
-            break;
-        case "memory-task0020":
-            await MemoryTopicSuite.RunAsync(ctx);
-            break;
-        case "storage":
-            await StorageSuite.RunAsync(ctx);
-            break;
-        case "all":
-            ArchitectureGuardSuite.Run(ctx);
-            ContractsAndSecuritySuite.Run(ctx);
-            await SqliteRealSuite.RunAsync(ctx);
-            await HostAuthAndStaticSuite.RunAsync(ctx);
-            await PersistenceAndMigrationSuite.RunAsync(ctx);
-            await MemoryC2Suite.RunAsync(ctx);
-            await MemoryTask0016FtsSuite.RunAsync(ctx);
-            await MemoryTask0017FolderSuite.RunAsync(ctx);
-            await MemoryTask0018ContentLifecycleSuite.RunAsync(ctx);
-            await MemoryTask0019FolderIconSuite.RunAsync(ctx);
-            await MemoryTopicSuite.RunAsync(ctx);
-            await StorageSuite.RunAsync(ctx);
-            break;
-        default:
-            Console.Error.WriteLine($"[FAIL] Unknown suite '{requestedSuite}'. Refusing to exit zero.");
+        if (i + 1 < args.Length && args[i].Equals("--suite", StringComparison.OrdinalIgnoreCase) && requestedSuite is null)
+            requestedSuite = args[i + 1];
+        else if (i + 1 < args.Length && args[i].Equals("--report-json", StringComparison.OrdinalIgnoreCase) && reportPath is null)
+            reportPath = args[i + 1];
+        else
+        {
+            Console.Error.WriteLine("[FAIL] Expected --suite <name> [--report-json <new file>].");
             return 2;
+        }
     }
+
+    if (string.IsNullOrWhiteSpace(requestedSuite))
+    {
+        Console.Error.WriteLine($"[FAIL] Missing required argument: --suite <{string.Join("|", catalog.Select(s => s.Name))}|all>");
+        return 2;
+    }
+
+    var all = requestedSuite.Equals("all", StringComparison.OrdinalIgnoreCase);
+    var plan = catalog.Where(s => all ? s.IncludedBy is null : s.Name.Equals(requestedSuite, StringComparison.OrdinalIgnoreCase)).ToArray();
+    if (plan.Length == 0)
+    {
+        Console.Error.WriteLine($"[FAIL] Unknown suite '{requestedSuite}'. Refusing to exit zero.");
+        return 2;
+    }
+
+    var repoRoot = ResolveRepoRoot();
+    var coverage = new List<SuiteResult>();
+    foreach (var suite in plan)
+    {
+        currentSuite = suite.Name;
+        var ctx = new VerifierContext(repoRoot);
+        await suite.Run(ctx);
+        if (ctx.ExecutedAssertions <= 0)
+        {
+            Console.Error.WriteLine($"[FAIL] Zero assertions were executed in suite '{suite.Name}'.");
+            return 1;
+        }
+
+        coverage.Add(new SuiteResult(suite.Name, ctx.ExecutedAssertions, ctx.Failures.Count, ctx.NotRunItems));
+        if (all)
+            Console.WriteLine($"Suite [{suite.Name}]: executed={ctx.ExecutedAssertions}, failures={ctx.Failures.Count}, not_run={ctx.NotRunItems.Count}");
+    }
+    currentSuite = null;
+
+    var executed = coverage.Sum(s => s.Executed);
+    var failures = coverage.Sum(s => s.Failures);
+    var notRun = coverage.Sum(s => s.NotRun.Count);
+    Console.WriteLine();
+    Console.WriteLine($"Summary [{requestedSuite}]: executed={executed}, failures={failures}, not_run={notRun}");
+
+    if (reportPath is not null)
+    {
+        using var report = new FileStream(reportPath, FileMode.CreateNew, FileAccess.Write);
+        JsonSerializer.Serialize(report, new { suite = requestedSuite, executed, failures, notRun, coverage }, JsonSerializerOptions.Web);
+    }
+
+    if (failures > 0)
+    {
+        Console.Error.WriteLine($"Verdict [{requestedSuite}]: FAIL");
+        return 1;
+    }
+
+    Console.WriteLine($"Verdict [{requestedSuite}]: PASS");
+    return 0;
 }
 catch (Exception ex)
 {
-    Console.Error.WriteLine($"[FAIL] Unhandled verifier exception: {ex.GetType().Name}: {ex.Message}");
+    Console.Error.WriteLine($"[FAIL] Verifier [{currentSuite ?? requestedSuite ?? "catalog"}]: {ex.GetType().Name}: {ex.Message}");
     Console.Error.WriteLine(ex.StackTrace);
     return 1;
 }
 
-// 强制门禁：禁止零断言通过冒充验收
-if (ctx.ExecutedAssertions <= 0)
-{
-    Console.Error.WriteLine("[FAIL] Zero assertions were executed. Refusing to treat empty run as PASS.");
-    return 1;
-}
-
-Console.WriteLine();
-Console.WriteLine($"Summary [{requestedSuite}]: executed={ctx.ExecutedAssertions}, failures={ctx.Failures.Count}, not_run={ctx.NotRunItems.Count}");
-
-if (ctx.Failures.Count > 0)
-{
-    Console.Error.WriteLine($"Verdict [{requestedSuite}]: FAIL");
-    return 1;
-}
-
-Console.WriteLine($"Verdict [{requestedSuite}]: PASS");
-return 0;
+internal sealed record SuiteResult(string Name, int Executed, int Failures, IReadOnlyList<string> NotRun);

@@ -1,0 +1,15 @@
+[
+  { "name": "arch-guard", "type": "ArchitectureGuardSuite" },
+  { "name": "contracts", "type": "ContractsAndSecuritySuite" },
+  { "name": "sqlite-real", "type": "SqliteRealSuite" },
+  { "name": "host-auth", "type": "HostAuthAndStaticSuite" },
+  { "name": "ops-migration", "type": "PersistenceAndMigrationSuite" },
+  { "name": "memory-c2", "type": "MemoryC2Suite" },
+  { "name": "memory-c2-r9", "type": "MemoryC2R9CounterexampleTests", "includedBy": "memory-c2" },
+  { "name": "memory-task0016", "type": "MemoryTask0016FtsSuite" },
+  { "name": "memory-task0017", "type": "MemoryTask0017FolderSuite" },
+  { "name": "memory-task0018", "type": "MemoryTask0018ContentLifecycleSuite" },
+  { "name": "memory-task0019", "type": "MemoryTask0019FolderIconSuite" },
+  { "name": "memory-task0020", "type": "MemoryTopicSuite" },
+  { "name": "storage", "type": "StorageSuite" }
+]

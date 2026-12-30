@@ -18,6 +18,7 @@ import {
   writeSha256Sums,
 } from './common.mjs';
 import { inspectImageArchiveForPlatform, isValidDigest } from './oci-inspect.mjs';
+import { runVerifier, verifierEvidenceErrors } from './verifier.mjs';
 
 export const BUILD_MODES = Object.freeze(['local-fast', 'release-dual-arch', 'code-only']);
 
@@ -288,6 +289,7 @@ export async function verifyArtifactsDir({
   }
 
   const platforms = Array.isArray(manifest.platforms) ? manifest.platforms : [];
+  errors.push(...verifierEvidenceErrors(manifest.verification, platforms.map((p) => p.platform)));
   if (requireReleaseEligible && platforms.length === 0) {
     errors.push('build-manifest.json 未列出任何可发布平台镜像产物。');
   }
@@ -588,40 +590,7 @@ export async function runBuild({
 
     // 6. Verifier 全套与未知套件负例
     log('=== 步骤 4/6：Verifier 全套套件与未知套件负例回归 ===');
-    for (const suite of ['arch-guard', 'contracts', 'sqlite-real', 'host-auth', 'ops-migration', 'all']) {
-      log(`  --- 运行 Verifier 套件：${suite} ---`);
-      runCommand(
-        'dotnet',
-        ['run', '--project', 'tests/OwnCore.Verifier', '-c', 'Release', '--no-build', '--no-restore', '--', '--suite', suite],
-        { cwd: srcDir, capture: false }
-      );
-      verification.verifierSuites.suites[suite] = { status: 'PASS', exitCode: 0 };
-    }
-    verification.verifierSuites.status = 'PASS';
-    verification.verifierSuites.exitCode = 0;
-
-    const unknownRes = runCommand(
-      'dotnet',
-      [
-        'run',
-        '--project',
-        'tests/OwnCore.Verifier',
-        '-c',
-        'Release',
-        '--no-build',
-        '--no-restore',
-        '--',
-        '--suite',
-        'unknown-suite-regression',
-      ],
-      { cwd: srcDir, allowFailure: true, capture: true }
-    );
-    if (unknownRes.status === 0) {
-      verification.unknownSuiteNegative = { status: 'FAIL', exitCode: 0 };
-      throw new Error('负向回归失败：未知 Verifier 套件返回了退出码 0。');
-    }
-    verification.unknownSuiteNegative = { status: 'PASS', exitCode: unknownRes.status };
-    log(`  [PASS] 未知套件已按预期非零拦截（exit=${unknownRes.status}）`);
+    Object.assign(verification, runVerifier(srcDir, log));
 
     // 7. Docker 构建、离线镜像打包与原入口冒烟
     if (mode === 'code-only') {
@@ -638,7 +607,7 @@ export async function runBuild({
       };
     } else if (!toolchain.docker.linuxEngineReady) {
       log(
-        `[BLOCKED] 未检测到可用 Linux Docker 引擎（${toolchain.docker.error || `OSType=${toolchain.docker.osType}`}）。代码与 Verifier 验证已全部 PASS，但离线 Linux 镜像打包与容器冒烟阻塞；严禁假通过或产出可发布标记。`
+        `[BLOCKED] 未检测到可用 Linux Docker 引擎（${toolchain.docker.error || `OSType=${toolchain.docker.osType}`}）。构建和 Verifier 门禁通过，离线 Linux 镜像打包与容器冒烟受阻，产物不可发布。`
       );
       verification.dockerOriginalEntrypointSmoke = {
         status: 'BLOCKED',

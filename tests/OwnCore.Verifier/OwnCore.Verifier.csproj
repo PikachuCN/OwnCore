@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="suites.json" LogicalName="OwnCore.Verifier.suites.json" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\..\src\OwnCore.Core\OwnCore.Core.csproj" />
     <ProjectReference Include="..\..\src\OwnCore.Hosting\OwnCore.Hosting.csproj" />
