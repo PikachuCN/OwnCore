@@ -64,6 +64,8 @@ internal static class MemoryC2Step3Tests
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
                 using var ownerClient = MemoryC2Step2Tests.CreateBearerClient(baseUri, ownerToken);
 
+                await MemoryPendingQueryTests.VerifyEmptyAsync(ctx, ownerClient);
+
                 var spacesDoc = await ownerClient.GetFromJsonAsync<JsonElement>("/api/memory/spaces");
                 var commonSpaceId = spacesDoc.GetProperty("spaces").EnumerateArray()
                     .First(s => s.GetProperty("sharedAudienceMode").GetString() == "all_enabled_members")
@@ -361,6 +363,7 @@ internal static class MemoryC2Step3Tests
 
                 var queueDoc = await ownerClient.GetFromJsonAsync<JsonElement>("/api/memory/proposals?status=pending");
                 var queueItems = queueDoc.GetProperty("proposals").EnumerateArray().ToArray();
+                await MemoryPendingQueryTests.VerifyAsync(ctx, app.Services, ownerClient, agentClient, queueItems, commonSpaceId, sharedManualId);
                 var normalCardEntry = queueItems.First(p => p.GetProperty("proposalId").GetString() == normalCardPropId);
                 var pubHighEntry = queueItems.First(p => p.GetProperty("proposalId").GetString() == pubHighRiskPropId);
 
@@ -419,6 +422,7 @@ internal static class MemoryC2Step3Tests
 
                 // 推进时钟 16 分钟令票据过期 -> 422 REVIEW_TICKET_REQUIRED_OR_INVALID
                 clock.Advance(TimeSpan.FromMinutes(16));
+                await MemoryPendingQueryTests.VerifyExpiredTicketsPreservedAsync(ctx, app.Services, ownerClient);
                 var expiredTicketRes = await ownerClient.PostAsJsonAsync($"/api/memory/proposals/{pubHighRiskPropId}/approve", new
                 {
                     reviewTicketId = pubFullTicket,

@@ -142,7 +142,7 @@ export function PendingReviewModal({
   const [pageSize, setPageSize] = useState(10);
 
   const [proposals, setProposals] = useState<readonly ProposalQueueItemDto[]>([]);
-  const [loadingList, setLoadingList] = useState(false);
+  const [loadingList, setLoadingList] = useState(true);
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [fullReview, setFullReview] = useState<ProposalFullReviewResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -212,19 +212,24 @@ export function PendingReviewModal({
   }, []);
 
   const wipeSensitiveReviewState = useCallback(
-    (clearList: boolean) => {
+    (reason: 'closed' | 'accessLost' | 'grantsChanged') => {
       invalidateInFlightDetailAndAction();
-      if (clearList) {
+      if (reason !== 'grantsChanged') {
         listReqGenRef.current += 1;
         listAbortRef.current?.abort();
         listAbortRef.current = null;
-        setLoadingList(false);
+        // 再次打开时首帧也应等待服务端确认，避免闪现“已全部处理”。
+        setLoadingList(reason === 'closed');
         setProposals([]);
         selectedProposalIdRef.current = null;
         setSelectedProposalId(null);
         setDraftsByProposalId({});
         setConflictsByProposalId({});
         setViewStep('list');
+      }
+      if (reason === 'accessLost') {
+        setErrorBanner(tRef.current('memory.accessClearedNotice'));
+        onProposalsChangedRef.current();
       }
     },
     [invalidateInFlightDetailAndAction],
@@ -251,7 +256,7 @@ export function PendingReviewModal({
           },
           controller.signal,
         );
-        if (gen !== listReqGenRef.current) {
+        if (gen !== listReqGenRef.current || controller.signal.aborted) {
           return;
         }
         setProposals(list);
@@ -285,8 +290,7 @@ export function PendingReviewModal({
           return;
         }
         if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
-          wipeSensitiveReviewState(true);
-          setErrorBanner(tRef.current('memory.accessClearedNotice'));
+          wipeSensitiveReviewState('accessLost');
         } else {
           setErrorBanner(tRef.current('memory.loadFailed', { detail: formatError(err) }));
         }
@@ -301,7 +305,7 @@ export function PendingReviewModal({
 
   useEffect(() => {
     if (!open) {
-      wipeSensitiveReviewState(true);
+      wipeSensitiveReviewState('closed');
       return;
     }
     setViewStep('list');
@@ -309,29 +313,22 @@ export function PendingReviewModal({
     setSelectedProposalId(null);
     setStatusBanner(null);
     setErrorBanner(null);
-    void loadProposals();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, wipeSensitiveReviewState]);
 
   useEffect(() => {
-    if (!open) {
-      return;
-    }
     setPageIndex(0);
-    void loadProposals({ reloadActiveDetail: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spaceFilter, statusFilter]);
 
   useEffect(() => {
-    if (open && sharedRefreshEpoch > 0) {
+    // 深链直接打开和手动刷新后再打开也只装载一次，避免并发准备两套审核票据。
+    if (open) {
       void loadProposals({ reloadActiveDetail: true });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, sharedRefreshEpoch]);
+  }, [open, sharedRefreshEpoch, loadProposals]);
 
   useEffect(() => {
     if (revocationEpoch > 0) {
-      wipeSensitiveReviewState(false);
+      wipeSensitiveReviewState('grantsChanged');
       if (open) {
         void loadProposals({ reloadActiveDetail: true });
       }
@@ -408,8 +405,7 @@ export function PendingReviewModal({
           return;
         }
         if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
-          wipeSensitiveReviewState(true);
-          setErrorBanner(tRef.current('memory.accessClearedNotice'));
+          wipeSensitiveReviewState('accessLost');
         } else {
           setErrorBanner(tRef.current('memory.loadFailed', { detail: formatError(err) }));
         }
@@ -610,8 +606,7 @@ export function PendingReviewModal({
         return;
       }
       if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
-        wipeSensitiveReviewState(true);
-        setErrorBanner(tRef.current('memory.accessClearedNotice'));
+        wipeSensitiveReviewState('accessLost');
       } else {
         setErrorBanner(err instanceof OwnCoreApiError && err.status === 413
           ? tRef.current('memory.requestTooLarge')
@@ -756,8 +751,7 @@ export function PendingReviewModal({
           [targetId]: preserved.conflict,
         }));
       } else if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
-        wipeSensitiveReviewState(true);
-        setErrorBanner(tRef.current('memory.accessClearedNotice'));
+        wipeSensitiveReviewState('accessLost');
       } else {
         setErrorBanner(err instanceof OwnCoreApiError && err.status === 413
           ? tRef.current('memory.requestTooLarge')
@@ -829,8 +823,7 @@ export function PendingReviewModal({
         return;
       }
       if (err instanceof OwnCoreApiError && isAccessRevocationStatus(err.status, err.errorCode)) {
-        wipeSensitiveReviewState(true);
-        setErrorBanner(tRef.current('memory.accessClearedNotice'));
+        wipeSensitiveReviewState('accessLost');
       } else {
         setErrorBanner(err instanceof OwnCoreApiError && err.status === 413
           ? tRef.current('memory.requestTooLarge')

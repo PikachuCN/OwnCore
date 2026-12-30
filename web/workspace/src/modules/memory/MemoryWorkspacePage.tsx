@@ -87,8 +87,6 @@ export default function MemoryWorkspacePage({
   const isZh = locale === 'zh-CN';
   const tRef = useRef(t);
   tRef.current = t;
-  const onPendingCountChangedRef = useRef(onPendingCountChanged);
-  onPendingCountChangedRef.current = onPendingCountChanged;
 
   const { route, navigate } = useHashRoute();
   const { intent, clearIntent } = useNavigationIntent();
@@ -112,7 +110,6 @@ export default function MemoryWorkspacePage({
     readonly data: MemoryDirectoryTreeResponse | null;
   }>({ status: 'loading', data: null });
   const [identities, setIdentities] = useState<readonly HostIdentityItemDto[]>([]);
-  const [pendingCount, setPendingCount] = useState<number | null>(null);
 
   // 多级目录新建 / 重命名 / 移动 / 删除空目录弹窗状态
   const [createFolderDialog, setCreateFolderDialog] = useState<{
@@ -199,7 +196,6 @@ export default function MemoryWorkspacePage({
   const sharedDataGenRef = useRef(0);
   const dirTreeGenRef = useRef(0);
   const lastKnownParentByKeyRef = useRef<Map<string, string | null>>(new Map());
-  const pendingReqGenRef = useRef(0);
   const suppressedTargetRouteRef = useRef<string | null>(null);
   const lastHandledRouteRef = useRef<string>(route);
 
@@ -384,9 +380,8 @@ export default function MemoryWorkspacePage({
     }
   }, []);
 
-  const loadSharedData = useCallback(async () => {
+  const loadDirectoryData = useCallback(async () => {
     const sharedGen = ++sharedDataGenRef.current;
-    const pendingGen = ++pendingReqGenRef.current;
     const treeGen = ++dirTreeGenRef.current;
     setLoadError(null);
     const treePromise = memoryApi
@@ -395,12 +390,11 @@ export default function MemoryWorkspacePage({
       .catch(() => ({ ok: false as const, data: null }));
 
     try {
-      const [spaceList, identityList, pendingList, treeOutcome] = await Promise.all([
+      const [spaceList, identityList, treeOutcome] = await Promise.all([
         memoryApi.listSpaces(false),
         canManageIdentities
           ? apiClient.listHostIdentities().then((r) => r.identities)
           : Promise.resolve([]),
-        canReview ? memoryApi.listProposals({ status: 'pending' }) : Promise.resolve(null),
         treePromise,
       ]);
       if (sharedGen !== sharedDataGenRef.current) {
@@ -414,13 +408,6 @@ export default function MemoryWorkspacePage({
             ? { status: 'ready', data: treeOutcome.data }
             : { status: 'error', data: null },
         );
-      }
-      if (pendingGen === pendingReqGenRef.current) {
-        const nextCount = pendingList ? pendingList.length : null;
-        setPendingCount(nextCount);
-        if (canReview) {
-          onPendingCountChangedRef.current?.(nextCount ?? undefined);
-        }
       }
     } catch (err) {
       if (sharedGen !== sharedDataGenRef.current) {
@@ -436,18 +423,22 @@ export default function MemoryWorkspacePage({
             ? err.message
             : String(err);
       setLoadError(tRef.current('memory.loadFailed', { detail }));
-      if (pendingGen === pendingReqGenRef.current) {
-        setPendingCount(null);
-        if (canReview) {
-          onPendingCountChangedRef.current?.();
-        }
-      }
     }
-  }, [canManageIdentities, canReview]);
+  }, [canManageIdentities]);
 
   useEffect(() => {
-    void loadSharedData();
-  }, [loadSharedData]);
+    // 初次进入由 Shell 装载角标，空间和目录加载不依赖待审服务。
+    void loadDirectoryData();
+  }, [loadDirectoryData]);
+
+  const handleRefreshPendingCount = useCallback((knownCount?: number) => {
+    if (canReview) onPendingCountChanged?.(knownCount);
+  }, [canReview, onPendingCountChanged]);
+
+  const loadSharedData = useCallback(() => {
+    handleRefreshPendingCount();
+    return loadDirectoryData();
+  }, [handleRefreshPendingCount, loadDirectoryData]);
 
   const authorizedSpaceIdSet = useMemo(
     () => new Set(spaces.map((s) => s.spaceId)),
@@ -772,38 +763,6 @@ export default function MemoryWorkspacePage({
     viewScope,
   ]);
 
-  const handleRefreshPendingCount = useCallback(
-    (knownCount?: number) => {
-      if (!canReview) {
-        return;
-      }
-      const gen = ++pendingReqGenRef.current;
-      if (typeof knownCount === 'number') {
-        setPendingCount(knownCount);
-        onPendingCountChangedRef.current?.(knownCount);
-        return;
-      }
-
-      void memoryApi
-        .listProposals({ status: 'pending' })
-        .then((list) => {
-          if (gen !== pendingReqGenRef.current) {
-            return;
-          }
-          setPendingCount(list.length);
-          onPendingCountChangedRef.current?.(list.length);
-        })
-        .catch(() => {
-          if (gen !== pendingReqGenRef.current) {
-            return;
-          }
-          setPendingCount(null);
-          onPendingCountChangedRef.current?.();
-        });
-    },
-    [canReview],
-  );
-
   const handleOpenSpaceGrants = useCallback(
     (spaceId: string) => {
       clearIntent();
@@ -937,12 +896,7 @@ export default function MemoryWorkspacePage({
     await loadSharedData();
   }
 
-  const effectivePendingBadge =
-    shellPendingState?.status === 'ready'
-      ? shellPendingState.count
-      : shellPendingState?.status === 'error'
-        ? null
-        : pendingCount;
+  const effectivePendingBadge = shellPendingState?.status === 'ready' ? shellPendingState.count : null;
   const isPendingError = shellPendingState?.status === 'error';
 
   const isAtRootFolders =

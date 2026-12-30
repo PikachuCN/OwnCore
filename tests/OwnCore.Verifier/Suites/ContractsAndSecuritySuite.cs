@@ -76,6 +76,12 @@ public static class ContractsAndSecuritySuite
             && !propRes.RequiresExpandedReview,
             "合成样例：共享空间默认提议进入 pending 且未直接生成生效记忆");
 
+        var count = Deserialize<PendingProposalCountResponse>(contractsDir, "memory-proposal-pending-count.v1.json", jsonOpts);
+        var summary = Deserialize<PendingProposalSummaryResponse>(contractsDir, "memory-proposal-pending-summary.v1.json", jsonOpts);
+        ctx.AssertTrue(count.Count > 0 && count.Count == summary.Count
+            && summary.First == new PendingProposalPreviewDto(propReq.Statement, propRes.SubmittedByPrincipalId, propRes.SpaceId),
+            "合成样例：待确认角标与首页摘要数量一致，首条仅保留提议正文及显示名引用");
+
         // 2. Owner 审核确认请求/响应（来源与审核分离 + 必选 reviewTicketId）
         var approveReq = Deserialize<ApproveMemoryProposalRequest>(contractsDir, "memory-proposal-approve-request.valid.json", jsonOpts);
         ctx.AssertTrue(

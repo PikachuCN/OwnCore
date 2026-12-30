@@ -226,6 +226,8 @@ public static class MemoryC2Suite
                         && !disabledBody.Contains("<html", StringComparison.OrdinalIgnoreCase),
                         "C2-S1-13: 禁用 Memory 重启后 /api/memory/spaces 返回真实 JSON 404");
 
+                    await MemoryPendingQueryTests.VerifyDisabledAsync(ctx, appDisabled.Services, client);
+
                     var capsRes = await client.GetFromJsonAsync<JsonElement>("/api/system/capabilities");
                     var disabledMods = capsRes.GetProperty("disabledModules").EnumerateArray().Select(e => e.GetString()).ToArray();
                     var grantedCaps = capsRes.GetProperty("grantedCapabilities").EnumerateArray().Select(e => e.GetString()!).ToArray();

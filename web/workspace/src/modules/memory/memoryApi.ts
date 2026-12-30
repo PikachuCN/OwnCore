@@ -24,6 +24,8 @@ import type {
   OwnerAppendRevisionRequest,
   OwnerCreateMemoryItemRequest,
   OwnerMemoryItemResponse,
+  PendingProposalCountResponse,
+  PendingProposalSummaryResponse,
   ProposalFullReviewResponse,
   ProposalQueueItemDto,
   ProposalStatus,
@@ -348,6 +350,30 @@ export const memoryApi = {
       `/api/memory/sources/${encodeURIComponent(sourceId)}`,
       { method: 'DELETE', signal },
     );
+  },
+
+  async getPendingCount(signal: AbortSignal): Promise<number> {
+    const result = await apiClient.requestJson<PendingProposalCountResponse>(
+      '/api/memory/proposals/pending-count', { method: 'GET', signal },
+    );
+    if (!Number.isSafeInteger(result?.count) || result.count < 0) {
+      throw new Error('INVALID_PENDING_COUNT');
+    }
+    return result.count;
+  },
+
+  async getPendingSummary(signal: AbortSignal): Promise<PendingProposalSummaryResponse> {
+    const result = await apiClient.requestJson<PendingProposalSummaryResponse>(
+      '/api/memory/proposals/pending-summary', { method: 'GET', signal },
+    );
+    const first = result?.first;
+    if (!Number.isSafeInteger(result?.count) || result.count < 0 ||
+        (result.count === 0 ? first !== null :
+          typeof first?.statement !== 'string' || typeof first.spaceId !== 'string' ||
+          typeof first.submittedByPrincipalId !== 'string')) {
+      throw new Error('INVALID_PENDING_SUMMARY');
+    }
+    return result;
   },
 
   async listProposals(

@@ -118,6 +118,8 @@ internal interface IMemoryRepository
     Task<IReadOnlyDictionary<string, IReadOnlyList<MemorySourceLinkRecord>>> ListSourceLinksForMemoriesReadOnlyAsync(IReadOnlyCollection<string> memoryIds, CancellationToken ct = default);
     Task<IReadOnlyDictionary<string, SourceRefRecord>> GetSourceRefsByIdsReadOnlyAsync(IReadOnlyCollection<string> sourceIds, CancellationToken ct = default);
     Task<IReadOnlyList<MemoryProposalRecord>> ListPendingProposalsInSpacesReadOnlyAsync(IReadOnlyCollection<string>? spaceIds, CancellationToken ct = default);
+    Task<int> CountPendingProposalsReadOnlyAsync(IReadOnlyCollection<string>? spaceIds, CancellationToken ct);
+    Task<PendingProposalSummaryResponse> GetPendingSummaryReadOnlyAsync(IReadOnlyCollection<string>? spaceIds, CancellationToken ct);
     Task<IReadOnlyList<MemoryRecallLogRecord>> QueryRecallLogsReadOnlyAsync(string? principalId, string? memoryId, string? correlationId, int limit, CancellationToken ct = default);
     Task<WorkingGroupClosureRecord?> GetWorkingGroupClosureReadOnlyAsync(string spaceId, string ownerPrincipalId, string workingGroupKey, CancellationToken ct = default);
     Task<IReadOnlyList<WorkingGroupSummaryRecord>> ListWorkingGroupsInSpaceReadOnlyAsync(string spaceId, string? ownerPrincipalFilter, DateTimeOffset nowUtc, CancellationToken ct = default);

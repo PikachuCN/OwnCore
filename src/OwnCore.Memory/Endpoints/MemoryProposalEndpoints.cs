@@ -199,6 +199,11 @@ internal static class MemoryProposalEndpoints
             }
         });
 
+        endpoints.MapGet("/api/memory/proposals/pending-count",
+            (HttpContext context, MemoryPendingQueryService query) => ReadPendingAsync(context, query, includeFirst: false));
+        endpoints.MapGet("/api/memory/proposals/pending-summary",
+            (HttpContext context, MemoryPendingQueryService query) => ReadPendingAsync(context, query, includeFirst: true));
+
         endpoints.MapGet("/api/memory/proposals", async (
             HttpContext httpContext,
             MemoryReviewTicketService ticketService,
@@ -385,5 +390,40 @@ internal static class MemoryProposalEndpoints
                 return MemoryEndpointHelpers.ToErrorResult(ex);
             }
         });
+    }
+
+    private static async Task<IResult> ReadPendingAsync(
+        HttpContext context, MemoryPendingQueryService query, bool includeFirst)
+    {
+        if (!MemoryEndpointHelpers.TryRequireAccessContext(context, out var actor, out var error))
+        {
+            return error!;
+        }
+
+        var parameters = context.Request.Query;
+        string? spaceId = null;
+        if (parameters.Count != 0)
+        {
+            if (parameters.Count != 1 || !parameters.TryGetValue("spaceId", out var values) || values.Count != 1)
+            {
+                return MemoryEndpointHelpers.ToErrorResult(new MemoryDomainException(
+                    422, "INVALID_REQUEST", "Only one optional spaceId is supported."));
+            }
+            spaceId = values[0] ?? string.Empty;
+        }
+
+        try
+        {
+            return includeFirst
+                ? MemoryEndpointHelpers.JsonOk(await query.GetSummaryAsync(actor, spaceId, context.RequestAborted).ConfigureAwait(false))
+                : MemoryEndpointHelpers.JsonOk(await query.CountAsync(actor, spaceId, context.RequestAborted).ConfigureAwait(false));
+        }
+        catch (MemoryDomainException ex)
+        {
+            // 查询参数可能被误填为正文或凭据，只返回错误类型，不回显非法输入。
+            return MemoryEndpointHelpers.ToErrorResult(ex.InvalidIdentifier is null
+                ? ex
+                : new MemoryDomainException(ex.StatusCode, ex.ErrorCode, "Invalid spaceId."));
+        }
     }
 }

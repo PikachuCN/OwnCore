@@ -267,6 +267,18 @@ public sealed record CreateMemoryProposalResponse(
     [property: JsonPropertyName("conflictGroupKey")] string? ConflictGroupKey = null,
     [property: JsonPropertyName("cardReviewTicketId")] string? CardReviewTicketId = null);
 
+public sealed record PendingProposalCountResponse(
+    [property: JsonPropertyName("count")] int Count);
+
+public sealed record PendingProposalPreviewDto(
+    [property: JsonPropertyName("statement")] string Statement,
+    [property: JsonPropertyName("submittedByPrincipalId")] string SubmittedByPrincipalId,
+    [property: JsonPropertyName("spaceId")] string SpaceId);
+
+public sealed record PendingProposalSummaryResponse(
+    [property: JsonPropertyName("count")] int Count,
+    [property: JsonPropertyName("first")] PendingProposalPreviewDto? First);
+
 /// <summary>
 /// Owner 审批采纳候选提议请求。
 /// 必须由主人显式提供服务端签发的 reviewTicketId 及合法的精确 snake_case changeKind 与 derivationMode

@@ -31,21 +31,7 @@ internal sealed class MemoryReviewTicketService
         ProposalStatus? statusFilter,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(actor);
-        MemoryReviewSnapshotBuilder.EnsureOwnerReview(actor);
-
-        if (rawSpaceId is not null)
-        {
-            if (!SpaceId.TryParse(rawSpaceId, out var parsedSpace))
-            {
-                throw new MemoryDomainException(422, "INVALID_IDENTIFIER", $"Invalid spaceId '{rawSpaceId}'.", invalidIdentifier: rawSpaceId);
-            }
-
-            if (!actor.AllowsResource(parsedSpace.Value))
-            {
-                throw new MemoryDomainException(403, "SPACE_ACCESS_DENIED", "Owner Host scope denies access to this space.", spaceId: parsedSpace.Value);
-            }
-        }
+        MemoryReviewSnapshotBuilder.EnsureQueueAccess(actor, rawSpaceId);
 
         var tz = FuzzyTimeResolver.ResolveTimeZone(await _timezoneProvider.GetCalendarTimezoneAsync(ct).ConfigureAwait(false));
         var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();

@@ -702,6 +702,20 @@ export interface MemoryDirectoryTreeResponse {
   readonly folders: readonly MemoryFolderViewDto[];
 }
 
+export interface PendingProposalCountResponse {
+  readonly count: number;
+}
+
+export interface PendingProposalPreviewDto {
+  readonly statement: string;
+  readonly submittedByPrincipalId: string;
+  readonly spaceId: string;
+}
+
+export interface PendingProposalSummaryResponse extends PendingProposalCountResponse {
+  readonly first: PendingProposalPreviewDto | null;
+}
+
 export interface ProposalQueueItemDto {
   readonly proposalId: string;
   readonly spaceId: string;

@@ -589,6 +589,47 @@ internal sealed class SqliteMemoryRepository : IMemoryRepository
             ct);
     }
 
+    private static (string Filter, IReadOnlyList<SqlParam> Parameters) PendingFilter(IReadOnlyCollection<string>? spaceIds)
+    {
+        const string pending = "status = 'pending'";
+        if (spaceIds is null) return (pending, Array.Empty<SqlParam>());
+        if (spaceIds.Count == 0) return ("0", Array.Empty<SqlParam>());
+
+        var (inClause, parameters) = SqliteMemoryRecordMappers.BuildInParams("sp", spaceIds);
+        return ($"{pending} AND space_id IN ({inClause})", parameters);
+    }
+
+    public async Task<int> CountPendingProposalsReadOnlyAsync(IReadOnlyCollection<string>? spaceIds, CancellationToken ct)
+    {
+        var (filter, parameters) = PendingFilter(spaceIds);
+        var rows = await _sql.QueryAsync(
+            $"SELECT COUNT(*) FROM memory_proposals WHERE {filter};",
+            parameters, r => r.GetInt32(0), ct).ConfigureAwait(false);
+        return rows.Single();
+    }
+
+    public async Task<PendingProposalSummaryResponse> GetPendingSummaryReadOnlyAsync(
+        IReadOnlyCollection<string>? spaceIds, CancellationToken ct)
+    {
+        var (filter, parameters) = PendingFilter(spaceIds);
+        // 同一条语句内计数、按审核队列顺序选出首个 ID，仅对这一行读取预览正文。
+        var rows = await _sql.QueryAsync(
+            $"""
+            SELECT (SELECT COUNT(*) FROM memory_proposals WHERE {filter}),
+                   statement, submitted_by_principal_id, space_id
+            FROM memory_proposals
+            WHERE proposal_id = (
+                SELECT proposal_id FROM memory_proposals WHERE {filter}
+                ORDER BY submitted_at_utc ASC, proposal_id ASC LIMIT 1
+            );
+            """,
+            parameters,
+            r => new PendingProposalSummaryResponse(r.GetInt32(0),
+                new PendingProposalPreviewDto(r.GetString(1), r.GetString(2), r.GetString(3))),
+            ct).ConfigureAwait(false);
+        return rows.SingleOrDefault() ?? new PendingProposalSummaryResponse(0, null);
+    }
+
     public Task<IReadOnlyList<MemoryRecallLogRecord>> QueryRecallLogsReadOnlyAsync(
         string? principalId,
         string? memoryId,

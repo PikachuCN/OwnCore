@@ -285,6 +285,23 @@ internal static class MemoryReviewSnapshotBuilder
         }
     }
 
+    internal static void EnsureQueueAccess(AccessContext actor, string? rawSpaceId)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        EnsureOwnerReview(actor);
+        if (rawSpaceId is null) return;
+
+        if (!SpaceId.TryParse(rawSpaceId, out var parsedSpace))
+        {
+            throw new MemoryDomainException(422, "INVALID_IDENTIFIER", $"Invalid spaceId '{rawSpaceId}'.", invalidIdentifier: rawSpaceId);
+        }
+
+        if (!actor.AllowsResource(parsedSpace.Value))
+        {
+            throw new MemoryDomainException(403, "SPACE_ACCESS_DENIED", "Owner Host scope denies access to this space.", spaceId: parsedSpace.Value);
+        }
+    }
+
     internal static ProposalId ParseProposalIdOrThrow(string raw)
     {
         if (!ProposalId.TryParse(raw, out var id))

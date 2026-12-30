@@ -5,7 +5,6 @@ import type {
   WorkspaceModuleOverviewSnapshot,
   WorkspaceModuleRegistration,
 } from './moduleRegistry';
-import type { PendingCountState } from './navigationTree';
 import {
   PenNoteIcon,
   SearchIcon,
@@ -17,8 +16,7 @@ interface WorkspaceHomeViewProps {
   readonly capabilities: SystemCapabilitiesResponse;
   readonly spaceName: string;
   readonly allVisibleRoutes: readonly WorkspaceModuleRegistration[];
-  readonly memoryPendingState: PendingCountState;
-  readonly memorySnapshot: WorkspaceModuleOverviewSnapshot | null;
+  readonly memorySnapshot: WorkspaceModuleOverviewSnapshot;
   readonly onRetryPending: () => void;
   readonly onNavigate: (routePath: string) => void;
   readonly onOpenManualRecord: () => void;
@@ -30,7 +28,6 @@ export function WorkspaceHomeView({
   capabilities,
   spaceName,
   allVisibleRoutes,
-  memoryPendingState,
   memorySnapshot,
   onRetryPending,
   onNavigate,
@@ -40,18 +37,16 @@ export function WorkspaceHomeView({
 }: WorkspaceHomeViewProps): React.JSX.Element {
   const { t } = useI18n();
   const grantedCapSet = new Set(capabilities.grantedCapabilities);
-  const memoryEnabled = capabilities.enabledModules.includes('memory');
+  const memoryEnabled = allVisibleRoutes.some((item) => item.moduleId === 'memory');
   const canReadMemory = memoryEnabled && grantedCapSet.has('memory.read');
   const canReviewMemory = memoryEnabled && grantedCapSet.has('memory.review');
   const canManageSpaces = memoryEnabled && grantedCapSet.has('memory.space.manage');
   const canManageIdentities = grantedCapSet.has('system.identities.manage');
 
+  const { pending: memoryPendingState, recentItems: recentSpaces, topPendingItem: topPending } = memorySnapshot;
   const pendingAttrState = memoryPendingState.status;
   const pendingAttrCount =
     memoryPendingState.status === 'ready' ? String(memoryPendingState.count) : '';
-
-  const recentSpaces = memorySnapshot?.recentItems ?? [];
-  const topPending = memorySnapshot?.topPendingItem ?? null;
 
   return (
     <div className="oc-home-root" data-testid="mobile-task-home">
@@ -298,7 +293,16 @@ export function WorkspaceHomeView({
                 )}
               </div>
 
-              {recentSpaces.length === 0 ? (
+              {recentSpaces === undefined ? (
+                <p className="oc-muted oc-mt-3">{t('shell.homeSpacesLoading')}</p>
+              ) : recentSpaces === null ? (
+                <div className="oc-alert-warn oc-mt-3" role="alert">
+                  <p>{t('shell.homeSpacesError')}</p>
+                  <button type="button" className="oc-btn" onClick={onRetryPending}>
+                    {t('shell.homePendingRetry')}
+                  </button>
+                </div>
+              ) : recentSpaces.length === 0 ? (
                 <p className="oc-muted oc-mt-3">{t('shell.mobileSpacesEmpty')}</p>
               ) : (
                 <div className="oc-warm-list oc-mt-3">

@@ -38,11 +38,24 @@
    - 修订记录只追加不改写旧行，纠错修订（`correction`）通过 `invalidatesRevision` 标记旧版并继承前序 `supersedesRevision`；回滚预览明确声明 `permissionsRestored: false`，绝不复活已撤销的 Agent 权限。
 4. **Owner 专属操作边界**：`memory.review`、`memory.space.manage`、`memory.purge` 与宿主系统管理能力严禁向 Agent 或受限测试主体开放。
 
-## 3. 共享合成样例清单（12 份，全部由 `OwnCore.Verifier --suite contracts` 严格反序列化校验）
+### 待确认只读查询
+
+工作台导航使用 `GET /api/memory/proposals/pending-count`，仅返回 `count`。首页使用 `GET /api/memory/proposals/pending-summary`，在同一数据库快照中返回数量及第一条可见提议的 `statement`、`submittedByPrincipalId` 和 `spaceId`。空队列返回 `{"count":0,"first":null}`。显示名仍按空间与身份信息消歧。
+
+两者均要求 Owner 和 `memory.review`，先按 Host 资源范围收窄，只统计 `pending`，按提交时间和提议 ID 升序选取首条。可选单个 `spaceId`，超出授权范围返回 403，重复、非法值或其他参数返回 422。两者都不签发、消费或清理票据。打开审核界面时重新获取 `GET /api/memory/proposals?status=pending`，风险判断、完整审阅、确认及过期复核仍以正式审核接口为准。
+
+用已构建的 Release Host、工作台 `dist` 和本机 Chromium 运行以下回归。脚本自建隔离实例和合成数据，可用 `OWNCORE_BROWSER_BIN` 指定浏览器。
+
+- `node scripts/tests/test-workspace-pending-browse.mjs` 在桌面和手机视口按首页、文件、记忆、首页、文件、静置的顺序浏览。可加 `--baseline-root <已构建的旧版源码根目录>` 对照两个版本。统计提议相关请求、全部 API 请求、浏览器解码后的响应体字节（`decodedBodySize`）及只读查询 `review_confirm_tickets` 得到的新增行数。仅最后的静置使用两秒观察窗。
+- `node scripts/tests/test-workspace-pending.mjs` 检查加载、失败重试、迟到响应、切换身份、关闭模块和正式审核后的计数。两个脚本均支持 `--screenshots-dir <输出目录>`。
+
+## 3. 共享合成样例清单（由 `OwnCore.Verifier --suite contracts` 严格反序列化校验）
 
 | 文件名 | 场景说明 |
 |---|---|
 | [memory-proposal-create-request.valid.json](memory-proposal-create-request.valid.json) | Agent A 基于合成消息 S1 提交候选提议请求（强类型 `spc_`、`factKey`、`single`、默认 `owner_only` 来源） |
+| [memory-proposal-pending-count.v1.json](memory-proposal-pending-count.v1.json) | 待确认角标，只含数量 |
+| [memory-proposal-pending-summary.v1.json](memory-proposal-pending-summary.v1.json) | 首页只读摘要，含数量和首条预览 |
 | [memory-proposal-create-response.valid.json](memory-proposal-create-response.valid.json) | 共享空间默认人工审核返回 `201 Created`（`prop_`、`status: "pending"`、`riskLevel: "normal"`） |
 | [memory-proposal-approve-request.valid.json](memory-proposal-approve-request.valid.json) | Owner 审核确认提议请求（分离审核人编辑、结论独立性 `owner_standalone_conclusion` 与原文策略 `owner_only`） |
 | [memory-proposal-approve-response.valid.json](memory-proposal-approve-response.valid.json) | Owner 审核确认成功响应（签发权威 `mem_`、`revision: 1`、`verificationState: "owner_confirmed"`） |

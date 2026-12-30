@@ -1252,13 +1252,13 @@ if (!browserBin) {
       );
       assert.equal(realCount, '1', '首页待审卡片必须真实展示服务端返回的 1 条待审核');
 
-      // 注入一次 /api/memory/proposals?status=pending 失败，切到关于页再切回首页触发重新拉取
+      // 只拦截首页待审摘要。关于页的角标和正式审核列表仍走各自的真实接口。
       await browser.evaluate(`(() => {
         const orig = window.fetch.bind(window);
         window.__origFetchForPendingTest = orig;
         window.fetch = (input, init) => {
           const url = typeof input === 'string' ? input : (input && input.url) || '';
-          if (url.includes('/api/memory/proposals') && url.includes('status=pending')) {
+          if (new URL(url, location.href).pathname === '/api/memory/proposals/pending-summary') {
             return Promise.resolve(new Response(
               JSON.stringify({ errorCode: 'UPSTREAM_READ_FAILED', message: 'Simulated proposals failure' }),
               { status: 500, headers: { 'Content-Type': 'application/json' } }

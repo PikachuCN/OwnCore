@@ -9,7 +9,6 @@ import {
   HOST_BUILTIN_ROUTES,
   matchesModuleRoute,
   REGISTERED_WORKSPACE_MODULES,
-  type WorkspaceModuleOverviewSnapshot,
 } from './moduleRegistry';
 import { useNavigationIntent } from './navigationIntents';
 import {
@@ -18,10 +17,10 @@ import {
   resolvePendingCountBadgeState,
   resolveWorkspaceDisplayName,
   resolveWorkspaceMonogram,
-  type PendingCountState,
   type WorkspaceNavNode,
 } from './navigationTree';
 import { WorkspaceHomeView } from './WorkspaceHomeView';
+import { useWorkspaceOverview } from './useWorkspaceOverview';
 import {
   ChevronIcon,
   HamburgerIcon,
@@ -75,14 +74,7 @@ export function AppShell(): React.JSX.Element {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // R12-02：全局唯一权威待审计数状态机（idle / loading / ready / error，带代次防迟到响应覆盖，失败绝不冒充 0）
-  const [memoryPendingState, setMemoryPendingState] = useState<PendingCountState>({
-    status: 'idle',
-  });
-  const [memorySnapshot, setMemorySnapshot] = useState<WorkspaceModuleOverviewSnapshot | null>(
-    null,
-  );
-  const pendingReqGenRef = useRef(0);
+  const [memoryAccessEpoch, setMemoryAccessEpoch] = useState(0);
 
   // R12-01：按实时视口层级严格隔离桌面侧栏收起态与窄平板抽屉开关
   const [viewportTier, setViewportTier] = useState<ViewportTier>(() => detectViewportTier());
@@ -283,96 +275,22 @@ export function AppShell(): React.JSX.Element {
     };
   }, [allVisibleRoutes, locale, mergeScopeMessages]);
 
-  // R12-02：统一带代次防竞态的全局待审计数与首页快照刷新器（审批/否决/手动刷新/撤权均即时同步左栏、顶栏、底栏与页内徽章）
-  const refreshGlobalPendingState = useCallback(
-    (knownCount?: number) => {
-      const gen = ++pendingReqGenRef.current;
-
-      if (!capabilities || logoutState !== 'idle') {
-        setMemoryPendingState({ status: 'idle' });
-        setMemorySnapshot(null);
-        return;
-      }
-
-      const memoryMod = visibleModules.find((m) => m.moduleId === 'memory');
-      const canReviewMem = Boolean(
-        memoryMod && capabilities.grantedCapabilities.includes('memory.review'),
-      );
-      const canReadMem = Boolean(
-        memoryMod && capabilities.grantedCapabilities.includes('memory.read'),
-      );
-
-      if (!memoryMod || (!canReviewMem && !canReadMem)) {
-        setMemoryPendingState({ status: 'idle' });
-        setMemorySnapshot(null);
-        return;
-      }
-
-      if (typeof knownCount === 'number' && canReviewMem) {
-        setMemoryPendingState({ status: 'ready', count: knownCount });
-      } else if (canReviewMem) {
-        setMemoryPendingState((prev) =>
-          prev.status === 'ready' && activeRoute !== '/' ? prev : { status: 'loading' },
-        );
-      }
-
-      if (activeRoute === '/' && memoryMod.overviewEntry?.loadOverviewSnapshot) {
-        void memoryMod.overviewEntry
-          .loadOverviewSnapshot(capabilities)
-          .then((snap) => {
-            if (gen !== pendingReqGenRef.current) {
-              return;
-            }
-            setMemorySnapshot(snap);
-            if (canReviewMem && snap.pendingCount !== null) {
-              setMemoryPendingState({ status: 'ready', count: snap.pendingCount });
-            }
-          })
-          .catch((err: unknown) => {
-            if (gen !== pendingReqGenRef.current) {
-              return;
-            }
-            const detail =
-              err instanceof OwnCoreApiError
-                ? `${err.errorCode} (${err.status})`
-                : err instanceof Error
-                  ? err.message
-                  : String(err);
-            if (canReviewMem) {
-              setMemoryPendingState({ status: 'error', message: detail });
-            }
-          });
-      } else if (typeof knownCount !== 'number' && canReviewMem && memoryMod.overviewEntry?.loadPendingCount) {
-        void memoryMod.overviewEntry
-          .loadPendingCount(capabilities)
-          .then((count) => {
-            if (gen !== pendingReqGenRef.current) {
-              return;
-            }
-            if (count !== null) {
-              setMemoryPendingState({ status: 'ready', count });
-            }
-          })
-          .catch((err: unknown) => {
-            if (gen !== pendingReqGenRef.current) {
-              return;
-            }
-            const detail =
-              err instanceof OwnCoreApiError
-                ? `${err.errorCode} (${err.status})`
-                : err instanceof Error
-                  ? err.message
-                  : String(err);
-            setMemoryPendingState({ status: 'error', message: detail });
-          });
-      }
-    },
-    [capabilities, logoutState, visibleModules, activeRoute],
+  const memoryModule = visibleModules.find((item) => item.moduleId === 'memory');
+  const handleAccessChange = useCallback((next: SystemCapabilitiesResponse | null) => {
+    apiClient.clearClientState();
+    clearIntent();
+    setMemoryAccessEpoch((epoch) => epoch + 1);
+    setCapabilities(next);
+  }, [clearIntent]);
+  const {
+    snapshot: memorySnapshot,
+    refresh: refreshGlobalPendingState,
+  } = useWorkspaceOverview(
+    memoryModule?.overviewEntry,
+    logoutState === 'idle' ? capabilities : null,
+    activeRoute,
+    handleAccessChange,
   );
-
-  useEffect(() => {
-    refreshGlobalPendingState();
-  }, [refreshGlobalPendingState]);
 
   const unlocked = Boolean(capabilities) && logoutState === 'idle';
   const spaceName = useMemo(
@@ -415,14 +333,11 @@ export function AppShell(): React.JSX.Element {
     [capabilities],
   );
 
-  const canReadMemory = Boolean(
-    capabilities?.enabledModules.includes('memory') && grantedCapSet.has('memory.read'),
-  );
-  const canReviewMemory = Boolean(
-    capabilities?.enabledModules.includes('memory') && grantedCapSet.has('memory.review'),
-  );
+  const canReadMemory = Boolean(memoryModule);
+  const canReviewMemory = canReadMemory && grantedCapSet.has('memory.review');
   const canManageIdentities = grantedCapSet.has('system.identities.manage');
 
+  const memoryPendingState = memorySnapshot.pending;
   const pendingBadge = useMemo(
     () => resolvePendingCountBadgeState(memoryPendingState),
     [memoryPendingState],
@@ -496,12 +411,9 @@ export function AppShell(): React.JSX.Element {
   }
 
   async function handleLogout(): Promise<void> {
-    pendingReqGenRef.current += 1;
     setLogoutState('logging_out');
     setLogoutErrorDetail(null);
     clearIntent();
-    setMemoryPendingState({ status: 'idle' });
-    setMemorySnapshot(null);
     setDrawerOpen(false);
     setManualExpandOverrides({});
 
@@ -1007,7 +919,6 @@ export function AppShell(): React.JSX.Element {
               capabilities={capabilities}
               spaceName={spaceName}
               allVisibleRoutes={allVisibleRoutes}
-              memoryPendingState={memoryPendingState}
               memorySnapshot={memorySnapshot}
               onRetryPending={() => refreshGlobalPendingState()}
               onNavigate={(next) => navigate(next)}
@@ -1024,6 +935,7 @@ export function AppShell(): React.JSX.Element {
               }
             >
               <LazyRoutePage
+                key={activeRouteItem?.moduleId === 'memory' ? memoryAccessEpoch : undefined}
                 capabilities={capabilities}
                 shellPendingState={memoryPendingState}
                 onPendingCountChanged={refreshGlobalPendingState}

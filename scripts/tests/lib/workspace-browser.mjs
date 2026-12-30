@@ -64,7 +64,7 @@ async function waitForHealth(baseUrl, timeoutMs = 20_000) {
 }
 
 function startHostProcess({ instanceDir, port, secretFile, enableFts, developerMode = true, enableStorage,
-  hostDll = hostDllPath, syntheticOwnerToken }) {
+  enableMemory = true, hostDll = hostDllPath, workspaceDist = webDistDir, syntheticOwnerToken }) {
   const configPath = path.join(instanceDir, 'owncore.json');
   for (const sub of ['data', 'state', 'attachments', 'backups', 'logs', 'tmp', 'secrets']) {
     fs.mkdirSync(path.join(instanceDir, sub), { recursive: true });
@@ -78,7 +78,7 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
       AttachmentsDirectory: path.join(instanceDir, 'attachments'),
       BackupDirectory: path.join(instanceDir, 'backups'),
       TempDirectory: path.join(instanceDir, 'tmp'),
-      StaticWorkspaceDirectory: webDistDir,
+      StaticWorkspaceDirectory: workspaceDist,
       Network: {
         BindAddress: '127.0.0.1',
         Port: port,
@@ -94,7 +94,7 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
         MinimumLevel: 'Warning',
       },
       Modules: {
-        memory: { Enabled: true, EnableFtsCandidateIndex: enableFts },
+        memory: { Enabled: enableMemory, EnableFtsCandidateIndex: enableFts },
         ...(enableStorage === undefined ? {} : { storage: { Enabled: enableStorage } }),
       },
     },

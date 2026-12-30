@@ -38,19 +38,31 @@ export interface WorkspaceOverviewHighlightItem {
   readonly icon?: WorkspaceNavIconId;
 }
 
+type PendingHighlight = Pick<WorkspaceOverviewHighlightItem, 'title' | 'subtitle'>;
+
 export interface WorkspaceModuleOverviewSnapshot {
-  readonly pendingCount: number | null;
-  readonly topPendingItem?: WorkspaceOverviewHighlightItem | null;
-  readonly recentItems?: readonly WorkspaceOverviewHighlightItem[];
+  readonly pending: PendingCountState;
+  readonly topPendingItem?: PendingHighlight | null;
+  // undefined 表示正在加载，null 表示读取失败，空列表只用于已确认的空结果。
+  readonly recentItems?: readonly WorkspaceOverviewHighlightItem[] | null;
+}
+
+export interface WorkspaceOverviewLoad {
+  readonly pending: Promise<{ count: number; first: PendingHighlight | null } | null>;
+  readonly recentItems: Promise<readonly WorkspaceOverviewHighlightItem[] | null>;
 }
 
 export interface WorkspaceOverviewEntry {
   readonly descriptionKey: string;
   readonly quickLinks: readonly WorkspaceOverviewQuickLink[];
-  readonly loadPendingCount?: (capabilities: SystemCapabilitiesResponse) => Promise<number | null>;
-  readonly loadOverviewSnapshot?: (
+  readonly loadPendingCount?: (
     capabilities: SystemCapabilitiesResponse,
-  ) => Promise<WorkspaceModuleOverviewSnapshot>;
+    signal: AbortSignal,
+  ) => Promise<number | null>;
+  readonly loadOverview?: (
+    capabilities: SystemCapabilitiesResponse,
+    signal: AbortSignal,
+  ) => WorkspaceOverviewLoad;
 }
 
 /**

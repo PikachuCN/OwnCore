@@ -68,6 +68,8 @@ export const SHELL_MESSAGES: Record<LocaleCode, Record<string, string>> = {
     'shell.openIdentities': '访问与安全管理',
     'shell.identitiesOverviewDesc': '管理全局 Agent 身份、多设备独立钥匙签发/轮换/秒级撤销与宿主资源上限。',
     'shell.homeSpacesHeading': '已建立的记忆空间',
+    'shell.homeSpacesLoading': '正在加载记忆空间…',
+    'shell.homeSpacesError': '暂时无法读取记忆空间。',
     'shell.homeSpacesManageLink': '空间与授权',
     'shell.homeSpacesScopeHint': '记忆空间仅治理记忆结论与摘录可见性；撤销授权后助理立即不可见，原记录仍在主人视角保留。',
     'shell.homeContextHeading': '当前会话边界',
@@ -199,6 +201,8 @@ export const SHELL_MESSAGES: Record<LocaleCode, Record<string, string>> = {
     'shell.identitiesOverviewDesc':
       'Manage global Agent identities, per-device keys, instant revocation, and Host resource scopes.',
     'shell.homeSpacesHeading': 'Active Memory Spaces',
+    'shell.homeSpacesLoading': 'Loading memory spaces…',
+    'shell.homeSpacesError': 'Unable to load memory spaces.',
     'shell.homeSpacesManageLink': 'Spaces & Grants',
     'shell.homeSpacesScopeHint': 'Memory spaces govern memory conclusions and source excerpts only; revoking access hides items from that Agent without deleting Owner records.',
     'shell.homeContextHeading': 'Session Boundary',

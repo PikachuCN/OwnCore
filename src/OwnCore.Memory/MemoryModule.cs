@@ -58,6 +58,7 @@ public sealed class MemoryModule
         services.AddSingleton<MemoryOwnerItemService>();
         services.AddSingleton<MemoryItemLifecycleService>();
         services.AddSingleton<MemoryProposalService>();
+        services.AddSingleton(sp => new MemoryPendingQueryService(sp.GetRequiredService<IMemoryRepository>()));
         services.AddSingleton<MemoryReviewTicketService>();
         services.AddSingleton<MemoryReviewService>();
         services.AddSingleton<MemoryRecallService>();
