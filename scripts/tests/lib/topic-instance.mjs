@@ -25,8 +25,9 @@ export async function withTopicInstance(options, run) {
   let host;
   const instance = {
     instanceDir, credential, ledger,
-    async restart() {
+    async restart(whileStopped) {
       await host?.stop();
+      if (whileStopped) await whileStopped();
       const port = await findFreePort();
       host = startHostProcess({ instanceDir, port, secretFile, ...options });
       this.url = 'http://127.0.0.1:' + port;

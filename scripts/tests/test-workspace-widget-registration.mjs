@@ -15,7 +15,7 @@ try {
   server = await startIsolatedWorkspaceTestHarness({
     repoRoot, outDir: path.join(root, 'dist'),
     capabilities: {
-      principalKind: 'Owner', enabledModules: ['weather'], disabledModules: [], activeFeatures: ['forecast'],
+      principalId: 'owner:primary', principalKind: 'Owner', enabledModules: ['weather'], disabledModules: [], activeFeatures: ['forecast'],
       grantedCapabilities: ['system.capabilities.read', 'weather.open', 'weather.read'],
     },
   });

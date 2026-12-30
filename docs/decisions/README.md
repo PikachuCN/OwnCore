@@ -14,3 +14,4 @@
 | [ADR-010](ADR-010-host-resource-scope-calibration-and-memory-contract-alignment.md) | 宿主三态资源范围校准、扩大确认门禁、V1→V2 零扩大迁移与记忆契约预对齐 | 已批准 |
 | [ADR-011](ADR-011-workspace-resource-explorer-and-memory-folder-title-contract-proposal.md) | 工作台通用资源浏览器（Resource Explorer）边界与记忆持久子目录/展示标题最小契约提案 | 前端基础边界已实施；后端持久目录与标题契约提案待审 |
 | [ADR-012](ADR-012-original-file-versions.md) | 原件的稳定身份、不可变版本与一致备份 | 已实施，待复审 |
+| [ADR-013](ADR-013-workspace-layout-preferences.md) | 工作台布局的偏好归属、并发和恢复 | 已实施，待复审 |

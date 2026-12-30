@@ -88,7 +88,7 @@ export function WidgetLibrary({ desktop, close, focus }: {
         )}
         <h3 className="oc-subsection-title">{t('shell.widgetAdd')}</h3>
         {[...desktop.types.values()].sort((a, b) => (a.defaultOrder ?? 0) - (b.defaultOrder ?? 0)).map(type => (
-          <button type="button" className="oc-library-row" key={type.typeId} data-add={type.typeId} onClick={() => {
+          <button type="button" className="oc-library-row" disabled={desktop.full} key={type.typeId} data-add={type.typeId} onClick={() => {
             const id = desktop.add(type.typeId);
             close();
             focus(id);
@@ -99,6 +99,7 @@ export function WidgetLibrary({ desktop, close, focus }: {
             <strong>＋ {t('shell.widgetAddOne')}</strong>
           </button>
         ))}
+        {desktop.full && <p className="oc-muted" role="status">{t('shell.layoutCapacity')}</p>}
         {desktop.restricted && <p className="oc-muted" data-testid="widgets-denied">{t('shell.widgetRestricted')}</p>}
         {desktop.disabled && <p className="oc-muted" data-testid="widgets-disabled">{t('shell.widgetDisabled')}</p>}
       </div>

@@ -5,7 +5,7 @@
  * 覆盖：
  * 1. 视觉基准与防越界静态守卫：
  *    - 强制唯一暖白松绿 Token（#fcfbf7 / #f2efe7 / #323e38 / #32604e / #dce6da）
- *    - 严禁暖黄色备选皮肤、皮肤切换器、皮肤市场
+ *    - 默认暖白松绿，仅允许随包审阅的本地主题，禁止暖黄备选、动态安装和市场
  *    - 严禁硬编码设计稿模拟业务样例（拾光小筑、家庭 NAS、书房电脑、旅行手记、海边的傍晚.jpg、传照片、收文件等）
  * 2. 空间显示名安全回退契约（resolveWorkspaceDisplayName）：
  *    - 未解锁态不暴露私人自定义空间名
@@ -483,7 +483,7 @@ async function launchCdpBrowser(browserBin, userDataDir) {
 console.log('=== OwnCore TASK-0012 暖白松绿工作台、多层导航与四端响应式回归套件 ===');
 
 // --- 1. 静态视觉基准与零越界样例守卫 ---
-await test('视觉基准与零越界守卫：强制暖白松绿 Token，无暖黄色皮肤切换，无设计稿模拟样例写入源码', () => {
+await test('默认暖白松绿，仅注册随包主题，不含暖黄备选、市场或硬编码业务样例', async () => {
   const tokensCss = fs.readFileSync(tokensCssPath, 'utf8').toLowerCase();
   assert.ok(tokensCss.includes('#fcfbf7'), 'tokens.css 必须以暖白 #fcfbf7 作为主背景基准');
   assert.ok(tokensCss.includes('#f2efe7'), 'tokens.css 必须以 #f2efe7 作为侧栏背景基准');
@@ -493,6 +493,19 @@ await test('视觉基准与零越界守卫：强制暖白松绿 Token，无暖�
 
   const shellCss = fs.readFileSync(shellCssPath, 'utf8');
   assert.ok(!shellCss.includes('theme-warm-yellow') && !tokensCss.includes('warm-yellow'), '严禁保留暖黄色备选皮肤');
+
+  const themeDir = path.join(wsSrcDir, 'shell', 'themes');
+  const { themes, resolveTheme } = await import(pathToFileURL(path.join(themeDir, 'catalog.ts')).href);
+  assert.deepEqual(themes.map(t => [t.id, t.version]), [['pine', 1], ['tide', 1]]);
+  assert.equal(resolveTheme('unknown').id, 'pine');
+  for (const file of collectSourceFiles(themeDir, ['.ts', '.tsx', '.css', '.svg'])) {
+    const skin = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(skin, /@import|<script|dangerouslySetInnerHTML|\b(?:fetch|eval|import)\s*\(|\b(?:src|href)\s*=/i);
+    for (const [, url] of skin.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/ig)) {
+      assert.match(url, /^\.\/[a-z0-9-]+\.svg$/i);
+      assert.ok(fs.existsSync(path.join(themeDir, url)));
+    }
+  }
 
   const forbiddenSampleLiterals = [
     '拾光小筑',
@@ -520,8 +533,8 @@ await test('视觉基准与零越界守卫：强制暖白松绿 Token，无暖�
       );
     }
     assert.ok(
-      !content.includes('skinMarket') && !content.includes('themeSwitcher'),
-      `源码 ${path.relative(repoRoot, file)} 严禁在本轮引入皮肤切换器或皮肤市场`,
+      !content.includes('skinMarket') && !content.includes('warm-yellow'),
+      `源码 ${path.relative(repoRoot, file)} 不允许引入皮肤市场或暖黄备选`,
     );
   }
 });

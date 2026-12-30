@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "expectedRevision": "0000000000000000000000000000000000000000000000000000000000000000",
+  "items": [
+    {"id": "default-shell.welcome", "typeId": "shell.welcome", "version": 1, "width": 4, "height": 1, "hidden": false},
+    {"id": "default-shell.actions", "typeId": "shell.actions", "version": 1, "width": 4, "height": 1, "hidden": false},
+    {"id": "default-memory.pending", "typeId": "memory.pending", "version": 1, "width": 2, "height": 2, "hidden": false},
+    {"id": "default-storage.recent-imports", "typeId": "storage.recent-imports", "version": 1, "width": 2, "height": 2, "hidden": false, "choiceId": "3"},
+    {"id": "default-memory.spaces", "typeId": "memory.spaces", "version": 1, "width": 2, "height": 2, "hidden": false},
+    {"id": "default-shell.session", "typeId": "shell.session", "version": 1, "width": 1, "height": 2, "hidden": true},
+    {"id": "default-host-identities.security", "typeId": "host-identities.security", "version": 1, "width": 1, "height": 2, "hidden": false},
+    {"id": "instance-9ec08ac9-8303-49d2-b5b1-763acd828aa7", "typeId": "shell.shortcut", "version": 1, "width": 1, "height": 1, "hidden": false, "choiceId": "memory.record"},
+    {"id": "instance-9ec08ac9-8303-49d2-b5b1-763acd828aa8", "typeId": "shell.shortcut", "version": 1, "width": 2, "height": 1, "hidden": false, "choiceId": "storage.files"}
+  ],
+  "repair": false
+}

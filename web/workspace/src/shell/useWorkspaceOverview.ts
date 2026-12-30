@@ -1,5 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, OwnCoreApiError } from './apiClient';
+import { useDesktop, type HomeRegistry } from './home/useDesktop';
+import type { LayoutTier } from './home/layoutProfiles';
 import type { SystemCapabilitiesResponse } from './contracts';
 import type {
   BeginPendingCountUpdate,
@@ -97,12 +99,13 @@ function useHomePreview(
 
 // 一次路由访问只运行一个注册装载器。结果与回调都绑定本次访问，回到同一路径也不能复用旧预览。
 export function useWorkspaceOverview(
-  entry: WorkspaceOverviewEntry | undefined,
-  capabilities: SystemCapabilitiesResponse | null,
+  registry: HomeRegistry,
+  viewport: LayoutTier,
   route: string,
   onAccessChange: (next: SystemCapabilitiesResponse | null) => void,
-  overviewTypes: string,
 ) {
+  const capabilities = registry.access;
+  const entry = registry.provider?.overviewEntry;
   const scope = useMemo(() => Symbol(), [entry, capabilities, route]);
   const [result, setResult] = useState<{
     scope: symbol;
@@ -232,6 +235,9 @@ export function useWorkspaceOverview(
 
   const current = result?.scope === scope ? result.snapshot : entry && capabilities ? loading : idle;
   const visit = result?.scope === scope ? result.visit : undefined;
-  const { snapshot, retryPreview } = useHomePreview(visit, capabilities, entry?.loadOverview, overviewTypes);
-  return { snapshot: visit && entry?.loadOverview ? snapshot : current, visit, refresh, retryPreview, beginPendingCountUpdate };
+  const desktop = useDesktop(registry, visit, route === '/', viewport);
+  const { snapshot, retryPreview } = useHomePreview(
+    desktop.ready ? visit : undefined, capabilities, entry?.loadOverview, desktop.overviewTypes,
+  );
+  return { snapshot: desktop.ready && entry?.loadOverview ? snapshot : current, desktop, visit, refresh, retryPreview, beginPendingCountUpdate };
 }

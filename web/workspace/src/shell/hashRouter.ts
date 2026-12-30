@@ -99,19 +99,16 @@ export function useHashRoute(): {
       if (!options?.force && shouldBlockRouteNavigation(routeRef.current, normalized)) {
         return;
       }
+      // A hash assignment can synchronously fire popstate and then hashchange.
+      // Mark the approved route first so a single click only asks once. Browser
+      // Back/Forward and manually entered hashes still go through the guard.
+      routeRef.current = normalized;
       const targetHash = formatHashFromRoute(normalized);
       if (window.location.hash !== targetHash) {
-        if (options?.replace) {
-          window.history.replaceState(null, '', targetHash);
-          routeRef.current = normalized;
-          setRoute(normalized);
-        } else {
-          window.location.hash = targetHash;
-        }
-      } else {
-        routeRef.current = normalized;
-        setRoute(normalized);
+        if (options?.replace) window.history.replaceState(null, '', targetHash);
+        else window.location.hash = targetHash;
       }
+      setRoute(normalized);
     },
     [],
   );

@@ -39,6 +39,7 @@ async function runGridBrowser(app, browser, unlock, read) {
   const { send, evaluate, setViewport, setInputValue, clickTestId: click, saveScreenshot, pressKey } = browser;
   const { ready, wait, gone, frames, board, selected, settings, change, library, add, tap, drag } = gridControls(browser);
   const captured = name => saveScreenshot(name + '.png');
+  const apply = async () => { await click('widget-apply'); await wait(id('widget-edit')); };
   const home = async () => {
     await wait(id('overview-card'));
     await wait(id('home-spaces-card') + ' .oc-space-link');
@@ -174,7 +175,7 @@ async function runGridBrowser(app, browser, unlock, read) {
   await change(extra, 'remove');
   await gone(extra);
   await countRows(imports, 3);
-  await click('widget-apply');
+  await apply();
   const applied = await board();
   await ready('document.activeElement === ' + one(id('widget-edit')), 'focus after apply');
   assert.equal(applied.length, original.length + 2);
@@ -193,7 +194,7 @@ async function runGridBrowser(app, browser, unlock, read) {
   assert.deepEqual(await board(), applied);
   await click('widget-edit');
   await change(second, 'remove');
-  await click('widget-apply');
+  await apply();
   await gone(second);
   await wait(first);
   assert.deepEqual((await history()).items, items);
@@ -233,10 +234,10 @@ async function runGridBrowser(app, browser, unlock, read) {
   await grid(1440, 1020, false, 'desktop-en');
   assert.deepEqual(await board(), kept);
   await click('lang-toggle-btn');
-  await click('widget-edit');
   await grid(390, 844, true);
+  await click('widget-edit');
   await drag(widget('shell.welcome') + handle, widget('shell.actions'), true);
-  await click('widget-apply');
+  await apply();
   assert.equal((await board())[0][1], 'shell.actions');
   await click('widget-edit');
   await click('widget-reset');
@@ -244,8 +245,13 @@ async function runGridBrowser(app, browser, unlock, read) {
   assert.equal((await board())[0][1], 'shell.actions');
   await click('widget-edit');
   await click('widget-reset');
-  await click('widget-apply');
+  await apply();
+  assert.equal((await board())[0][1], 'shell.welcome');
   await grid(1440, 1020, false);
+  assert.deepEqual(await board(), kept, 'phone reset must not rewrite desktop');
+  await click('widget-edit');
+  await click('widget-reset');
+  await apply();
   assert.deepEqual(await board(), original);
   assert.equal(read().tickets, initialTickets);
   console.log('[PASS] Touch drag and tap alternatives, 320/390/680/834/844/1000/1440, bilingual, default reset and undo');
@@ -253,38 +259,42 @@ async function runGridBrowser(app, browser, unlock, read) {
   async function customize() {
     await click('widget-edit');
     await add('shell.shortcut');
-    await click('widget-apply');
+    await apply();
     await wait(shortcuts);
   }
   await customize();
+  const saved = await board();
+  await evaluate('window.beforeReload = true');
   await send('Page.reload', { ignoreCache: true });
-  await ready('document.readyState === "complete" && !' + one(shortcuts), 'fresh document');
+  await ready('document.readyState === "complete" && !window.beforeReload', 'fresh document');
   await home();
-  assert.deepEqual(await board(), original);
+  assert.deepEqual(await board(), saved);
   await customize();
+  const repeated = await board();
+  assert.equal(repeated.length, original.length + 2);
   await click('logout-btn');
   await wait(id('unlock-card'));
   await gone('[data-instance]');
   await setInputValue('unlock-credential-input', app.credential);
   await click('unlock-submit-btn');
   await home();
-  assert.deepEqual(await board(), original);
+  assert.deepEqual(await board(), repeated);
   assert.equal(read().tickets, initialTickets);
-  console.log('[PASS] Session-only layout resets on reload and lock/unlock without reloading');
+  console.log('[PASS] Reload and fresh login preserve both independently added shortcuts');
 
   await click('widget-edit');
-  for (const [key] of original) await change('[data-instance="' + key + '"]', 'hide');
-  await click('widget-apply');
+  for (const [key] of repeated) await change('[data-instance="' + key + '"]', 'hide');
+  await apply();
   await gone('[data-instance]');
   await wait(id('logout-btn'));
   await click('widget-edit');
   await library();
-  assert.equal(await evaluate(all('[data-restore]') + '.length'), original.length);
+  assert.equal(await evaluate(all('[data-restore]') + '.length'), repeated.length);
   await selected('[data-restore]');
   await gone(id('widget-library'));
   assert.equal((await board()).length, 1);
   await click('widget-reset');
-  await click('widget-apply');
+  await apply();
   await home();
   assert.deepEqual(await board(), original);
   assert.equal(read().tickets, initialTickets);

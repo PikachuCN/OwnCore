@@ -19,12 +19,12 @@ export function WelcomeWidget({ actions, navigate }: WidgetProps) {
     <section className="oc-hero-banner" data-testid="overview-card">
       <div className="oc-hero-copy oc-desktop-only-block">
         <h2 className="oc-hero-serif-heading">{t(primary?.hero?.titleKey ?? 'shell.widgetWelcome')}</h2>
-        <p className="oc-hero-desc">{t(primary?.hero?.descriptionKey ?? 'shell.widgetHint')}</p>
+        <p className="oc-hero-desc">{t(primary?.hero?.descriptionKey ?? 'shell.widgetWelcomeHint')}</p>
         {primary && <div className="oc-hero-actions">{button(primary, false)}</div>}
       </div>
       <div className="oc-hero-copy oc-mobile-only-block">
         <h2 className="oc-hero-serif-heading">{t(mobile?.mobileHeroLabelKey ? 'shell.mobileHeroTitle' : 'shell.widgetWelcome')}</h2>
-        <p className="oc-hero-desc">{t(mobile?.mobileHeroLabelKey ? 'shell.mobileHeroDesc' : 'shell.widgetHint')}</p>
+        <p className="oc-hero-desc">{t(mobile?.mobileHeroLabelKey ? 'shell.mobileHeroDesc' : 'shell.widgetWelcomeHint')}</p>
         {mobile && <div className="oc-hero-actions">{button(mobile, true)}</div>}
       </div>
       <WorkspaceHeroArtwork />
@@ -36,37 +36,37 @@ export function ActionsWidget({ actions, navigate, pending }: WidgetProps) {
   const { t } = useI18n();
   const main = actions.filter(action => !action.shortcutOnly);
   const tiles = [...main, ...actions.filter(a => a.shortcutOnly)].filter(a => a.mobile).slice(0, 4);
+  const renderAction = (link: WorkspaceOverviewQuickLink, mobile: boolean) => {
+    const count = link.countLabelKey && pending.status === 'ready' ? pending.count : undefined;
+    const error = link.countLabelKey && pending.status === 'error';
+    const label = t(mobile ? link.mobile?.labelKey ?? link.labelKey : link.labelKey);
+    const name = count !== undefined && link.countLabelKey
+      ? t(link.countLabelKey, { count }) : error ? label + ' · ' + t('shell.widget.error') : label;
+    const testId = mobile ? 'mobile-quick-' + (link.mobile?.id ?? link.id)
+      : 'overview-link-' + (link.intent ? link.id : link.routePath.slice(1).replaceAll('/', '-'));
+    return (
+      <button type="button" key={link.id} data-testid={testId} aria-label={name}
+        className={mobile ? 'oc-mobile-quick-tile' : 'oc-action-tile'}
+        onClick={() => navigate(link.routePath, link.intent)}>
+        <span className={mobile ? 'oc-action-icon oc-mobile-quick-icon' : 'oc-action-icon'} data-icon={link.icon}>
+          <WorkspaceNavIcon icon={link.icon} />
+          {(error || (count !== undefined && count > 0)) && (
+            <span aria-hidden="true" className={'oc-action-count' + (mobile ? ' oc-mobile-tile-dot' : '') +
+              (error ? (mobile ? ' oc-mobile-tile-dot-error' : ' oc-action-error') : '')}>{error ? '!' : count}</span>
+          )}
+        </span>
+        <span className={mobile ? 'oc-mobile-quick-label' : 'oc-action-label'}>{label}</span>
+      </button>
+    );
+  };
   return (
     <section className="oc-quick-actions" data-testid="overview-entries-card" aria-label={t('shell.widgetActions')}>
       <h2 className="oc-section-title oc-desktop-only-block">{t('shell.widgetActions')}</h2>
       <div className="oc-action-strip">
-        {main.map(link => (
-          <button type="button" key={link.id}
-            data-testid={'overview-link-' + (link.intent ? link.id : link.routePath.slice(1).replaceAll('/', '-'))}
-            onClick={() => navigate(link.routePath, link.intent)}>
-            <WorkspaceNavIcon icon={link.icon} />
-            {link.countLabelKey && pending.status === 'ready'
-              ? t(link.countLabelKey, { count: pending.count }) : t(link.labelKey)}
-          </button>
-        ))}
+        {main.map(link => renderAction(link, false))}
       </div>
       <div className="oc-mobile-quick-grid oc-mobile-only-grid" data-testid="mobile-task-home">
-        {(tiles.length ? tiles : main).map(link => (
-          <button type="button" key={link.id} className="oc-mobile-quick-tile"
-            data-testid={'mobile-quick-' + (link.mobile?.id ?? link.id)}
-            onClick={() => navigate(link.routePath, link.intent)}>
-            <span className="oc-mobile-quick-icon">
-              <WorkspaceNavIcon icon={link.icon} />
-              {link.countLabelKey && pending.status === 'ready' && pending.count > 0 && (
-                <span className="oc-mobile-tile-dot">{pending.count}</span>
-              )}
-              {link.countLabelKey && pending.status === 'error' && (
-                <span className="oc-mobile-tile-dot oc-mobile-tile-dot-error">!</span>
-              )}
-            </span>
-            <span className="oc-mobile-quick-label">{t(link.mobile?.labelKey ?? link.labelKey)}</span>
-          </button>
-        ))}
+        {(tiles.length ? tiles : main).map(link => renderAction(link, true))}
       </div>
     </section>
   );

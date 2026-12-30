@@ -47,6 +47,13 @@ export async function startIsolatedWorkspaceTestHarness({ repoRoot, outDir, capa
 
   const server = http.createServer((req, res) => {
     const reqPath = (req.url || '/').split('?')[0];
+    if (capabilities && req.method === 'GET' && reqPath === '/api/workspace/layouts/default') {
+      const empty = { revision: '0'.repeat(64), items: null, damaged: false };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ principalId: capabilities.principalId, schemaVersion: 1, desktopId: 'default',
+        desktop: empty, tablet: empty, mobile: empty }));
+      return;
+    }
     if (capabilities && req.method === 'GET' && reqPath === '/api/system/capabilities') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(capabilities));

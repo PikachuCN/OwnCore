@@ -10,6 +10,7 @@ using OwnCore.Host.Configuration;
 using OwnCore.Host.Logging;
 using OwnCore.Host.Operations;
 using OwnCore.Host.Orchestration;
+using OwnCore.Host.Workspace;
 using OwnCore.Hosting.Modules;
 using OwnCore.Hosting.Storage;
 using OwnCore.Storage.Sqlite;
@@ -2976,6 +2977,8 @@ public sealed class HostIdentityExportParticipant : IModuleExportParticipant
         {
             throw new InvalidOperationException("host-identity export is missing required enabled owner:primary identity.");
         }
+
+        WorkspaceLayoutStore.ValidatePortableMetadata(doc, seenPrincipals);
     }
 }
 

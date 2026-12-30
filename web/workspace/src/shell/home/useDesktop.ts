@@ -1,4 +1,9 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { apiClient, OwnCoreApiError } from '../apiClient';
+import { registerRouteNavigationBlocker } from '../hashRouter';
+import { useI18n } from '../i18n';
+import type { HomeVisit } from '../useWorkspaceOverview';
+import { checkProfiles, createInstanceId, maxItems, projectProfile, type LayoutProfiles, type LayoutTier } from './layoutProfiles';
 import type { SystemCapabilitiesResponse } from '../contracts';
 import {
   HOST_BUILTIN_ROUTES, matchesModuleRoute,
@@ -52,50 +57,161 @@ function homeRegistry(
     mod.widgets?.length && !access?.enabledModules.includes(mod.moduleId));
   const restricted = modules.some(mod => access?.enabledModules.includes(mod.moduleId) &&
     mod.widgets?.some(widget => !types.has(widget.typeId)));
-  return { types, actions, defaults, provider, disabled, restricted };
+  return { types, actions, defaults, provider, disabled, restricted, access };
 }
 
-interface LayoutState {
-  readonly applied: Desktop;
-  readonly draft?: Desktop;
-}
-
-// The in-memory board belongs to one verified access context. Never project an
-// old board into a different principal or credential, even for a single render.
-export function useDesktop(
+export function useHomeRegistry(
   access: SystemCapabilitiesResponse | null,
   modules: readonly WorkspaceModuleRegistration[],
   routes: readonly WorkspaceModuleRegistration[],
-  home: boolean,
 ) {
-  const registry = useMemo(() => homeRegistry(access, modules, routes), [access, modules, routes]);
-  const { defaults, types, provider } = registry;
-  const sequence = useRef(0);
-  const [state, setState] = useState<LayoutState & { registry: typeof registry }>({ registry, applied: defaults });
-  const { applied, draft } = state.registry === registry ? state : { applied: defaults };
-  useLayoutEffect(() => {
-    if (state.registry !== registry || (!home && draft)) setState({ registry, applied });
-  }, [registry, state.registry, home, applied, draft]);
+  return useMemo(() => homeRegistry(access, modules, routes), [access, modules, routes]);
+}
 
-  const board = draft ?? applied;
+interface Draft {
+  readonly tier: LayoutTier;
+  readonly board: Desktop;
+  readonly dirty: boolean;
+  readonly status?: 'saving' | 'error' | 'conflict' | 'capacity';
+}
+
+interface LayoutState {
+  readonly registry: ReturnType<typeof homeRegistry>;
+  readonly visit: HomeVisit;
+  readonly profiles?: LayoutProfiles;
+  readonly draft?: Draft;
+}
+
+function useUnsavedGuard(active: boolean, saving: boolean) {
+  const { t } = useI18n();
+  useLayoutEffect(() => {
+    if (!active) return;
+    const block = registerRouteNavigationBlocker(() => saving || !window.confirm(t('shell.layoutDiscard')));
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      block();
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [active, saving, t]);
+}
+
+// Only a verified visit may mount or load widgets. On a visibility recheck
+// keep the draft (and its original revision) only for the same access context.
+export function useDesktop(
+  registry: ReturnType<typeof homeRegistry>, visit: HomeVisit | undefined, home: boolean, viewport: LayoutTier,
+) {
+  const { defaults, types, provider, access } = registry;
+  const [state, setState] = useState<LayoutState>();
+  const write = useRef<AbortController | null>(null);
+  const layout = home && state?.registry === registry ? state : undefined;
+  const draft = layout?.draft;
+  const current = visit && (layout?.visit === visit || draft) ? layout : undefined;
+  const profiles = current?.profiles;
+  const saving = draft?.status === 'saving';
+  const tier = draft?.tier ?? viewport;
+  const path = '/api/workspace/layouts/' + defaults.desktopId;
+
+  useUnsavedGuard(!!draft?.dirty || saving, saving);
+  useLayoutEffect(() => () => {
+    write.current?.abort();
+    write.current = null;
+    setState(undefined);
+  }, [registry, home]);
+
+  useLayoutEffect(() => {
+    if (!access || !visit || !home || current) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([visit.signal, controller.signal]);
+    void apiClient.requestJson<LayoutProfiles>(path, { method: 'GET', signal })
+      .then(result => {
+        if (signal.aborted) return;
+        const data = checkProfiles(result, access.principalId, defaults.desktopId, types);
+        setState({ registry, visit, profiles: data });
+      })
+      .catch(async error => {
+        if (signal.aborted) return;
+        if (error instanceof OwnCoreApiError && error.status === 401) {
+          visit.lock();
+          return;
+        }
+        try { await visit.verify(signal); } catch { /* Stay closed until retry. */ }
+        if (!signal.aborted) setState({ registry, visit });
+      });
+    return () => controller.abort();
+  }, [registry, access, home, visit, current, path, defaults, types]);
+
+  const board = useMemo(() => {
+    if (!profiles) return { desktopId: defaults.desktopId, items: [] };
+    return draft?.board ?? projectProfile(profiles, viewport, defaults);
+  }, [profiles, draft, viewport, defaults]);
   const visible = new Set(board.items.filter(item => !item.hidden).map(item => item.typeId));
-  const overviewTypes = home ? (provider?.widgets ?? []).map(w => w.typeId).filter(id => visible.has(id)).join(',') : '';
-  const setDraft = (next?: Desktop) => setState({ registry, applied, draft: next });
+  const overviewTypes = (provider?.widgets ?? []).map(w => w.typeId).filter(id => visible.has(id)).join(',');
+
+  function update(next: Desktop) {
+    if (!current || !draft || write.current) return;
+    setState({ ...current, draft: { tier, board: next, dirty: true,
+      status: draft.status === 'conflict' ? 'conflict' : undefined } });
+  }
+
+  async function apply() {
+    if (!current || !access || !profiles || !visit || !draft || write.current || draft.status === 'conflict') return false;
+    const { revision, damaged } = profiles[tier];
+    const controller = new AbortController();
+    write.current = controller;
+    setState({ ...current, draft: { ...draft, status: 'saving' } });
+    try {
+      const result = await apiClient.requestJson<LayoutProfiles>(path + '/' + tier, {
+        method: 'PUT', signal: controller.signal,
+        body: { schemaVersion: 1, expectedRevision: revision, items: board.items, repair: damaged },
+      });
+      if (controller.signal.aborted) return false;
+      const saved = checkProfiles(result, access.principalId, defaults.desktopId, types);
+      if (saved[tier].revision === revision || saved[tier].damaged || !saved[tier].items) throw new Error('Unconfirmed write');
+      setState({ registry, visit, profiles: saved });
+      return true;
+    } catch (error) {
+      if (controller.signal.aborted) return false;
+      const failure = error instanceof OwnCoreApiError ? error : undefined;
+      if (failure?.status === 401) visit.lock();
+      if (failure?.status === 403 || failure?.status === 409) {
+        try { await visit.verify(controller.signal); } catch { /* No unverified retry. */ }
+      }
+      if (controller.signal.aborted) return false;
+      const status = failure?.errorCode === 'LAYOUT_CAPACITY' ? 'capacity'
+        : failure?.status === 409 ? 'conflict' : 'error';
+      setState({ ...current, draft: { ...draft, status } });
+      return false;
+    } finally {
+      if (write.current === controller) write.current = null;
+    }
+  }
+
   return {
-    ...registry, board, overviewTypes, editing: !!draft,
-    start: () => setDraft(applied),
-    cancel: () => setDraft(),
-    reset: () => setDraft(defaults),
-    apply: () => setState({ registry, applied: board }),
+    ...registry, board, overviewTypes, editing: !!draft, tier, saving, status: draft?.status,
+    ready: !!profiles, loadFailed: !!current && !profiles, damaged: profiles?.[tier].damaged,
+    full: board.items.length >= maxItems,
+    start: () => {
+      if (current && profiles) setState({ ...current, draft: { tier, board, dirty: false } });
+    },
+    cancel: () => {
+      if (!write.current) setState(draft?.status === 'conflict' ? undefined : current && { ...current, draft: undefined });
+    },
+    reset: () => update(defaults),
+    apply,
     add: (typeId: string) => {
-      const id = 'instance-' + ++sequence.current;
-      if (draft) setDraft(editDesktop(draft, types, { kind: 'add', id, typeId }));
+      const id = createInstanceId();
+      if (draft && board.items.length < maxItems) update(editDesktop(board, types, { kind: 'add', id, typeId }));
       return id;
     },
     edit: (edit: DesktopEdit) => {
-      if (draft) setDraft(editDesktop(draft, types, edit));
+      if (draft) update(editDesktop(board, types, edit));
     },
   };
 }
 
+export type HomeRegistry = ReturnType<typeof useHomeRegistry>;
 export type HomeDesktop = ReturnType<typeof useDesktop>;

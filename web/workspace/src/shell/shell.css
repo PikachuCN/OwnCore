@@ -132,10 +132,10 @@
 .oc-space-monogram {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
+  border-radius: var(--oc-control-radius);
   background: var(--oc-accent);
-  color: #fcfbf7;
-  font-family: var(--oc-font-serif);
+  color: var(--oc-on-accent);
+  font-family: var(--oc-title-font);
   font-size: 1.02rem;
   font-weight: 600;
   display: inline-flex;
@@ -146,7 +146,7 @@
 }
 
 .oc-space-name {
-  font-family: var(--oc-font-serif);
+  font-family: var(--oc-title-font);
   font-size: 1.16rem;
   font-weight: 700;
   color: var(--oc-ink-strong);
@@ -219,16 +219,17 @@
 .oc-nav-row {
   display: flex;
   align-items: center;
-  border-radius: 11px;
+  border-radius: var(--oc-control-radius);
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .oc-nav-row:hover {
-  background: rgba(50, 96, 78, 0.07);
+  background: var(--oc-control-hover);
 }
 
 .oc-nav-row-active {
-  background: var(--oc-accent-soft);
+  background: var(--oc-selected-bg);
+  box-shadow: var(--oc-selected-mark);
 }
 
 .oc-nav-row-active:hover {
@@ -366,7 +367,7 @@
   height: var(--oc-topbar-height);
   padding: 0 var(--oc-space-6);
   border-bottom: 1px solid var(--oc-divider-color);
-  background: rgba(252, 251, 247, 0.92);
+  background: color-mix(in srgb, var(--oc-bg) 94%, transparent);
   backdrop-filter: blur(8px);
   position: sticky;
   top: 0;
@@ -480,6 +481,7 @@
 }
 
 .oc-main {
+  background-image: var(--oc-wallpaper);
   flex: 1;
   width: 100%;
   max-width: var(--oc-width-workspace);
@@ -555,18 +557,18 @@
 
 .oc-page-serif-title {
   margin: 0;
-  font-family: var(--oc-font-serif);
+  font-family: var(--oc-title-font);
   font-size: 1.72rem;
-  font-weight: 700;
+  font-weight: var(--oc-title-weight);
   color: var(--oc-ink-strong);
-  letter-spacing: 0.01em;
+  letter-spacing: var(--oc-title-spacing);
   line-height: 1.3;
 }
 
 .oc-hero-banner {
   position: relative;
   background: var(--oc-hero-bg);
-  border-radius: var(--oc-radius-lg);
+  border-radius: var(--oc-card-radius);
   padding: 24px 28px;
   min-height: 132px;
   display: flex;
@@ -583,9 +585,10 @@
 
 .oc-hero-serif-heading {
   margin: 0 0 6px 0;
-  font-family: var(--oc-font-serif);
+  font-family: var(--oc-title-font);
   font-size: 1.42rem;
-  font-weight: 700;
+  font-weight: var(--oc-title-weight);
+  letter-spacing: var(--oc-title-spacing);
   color: var(--oc-ink-strong);
   line-height: 1.35;
 }
@@ -667,7 +670,7 @@
 .oc-warm-row-icon {
   width: 40px;
   height: 40px;
-  border-radius: 12px;
+  border-radius: var(--oc-icon-radius);
   background: var(--oc-accent-soft);
   color: var(--oc-accent);
   display: inline-flex;
@@ -762,11 +765,11 @@
 
 /* --- 5. 统一卡片、按钮、表单、标签与多栏工作区组件 --- */
 .oc-card {
-  background: var(--oc-surface);
-  border: 1px solid var(--oc-border);
-  border-radius: var(--oc-radius-lg);
+  background: var(--oc-card-surface);
+  border: var(--oc-card-edge);
+  border-radius: var(--oc-card-radius);
   padding: var(--oc-space-5);
-  box-shadow: var(--oc-shadow-md);
+  box-shadow: var(--oc-card-shadow);
   min-width: 0;
 }
 
@@ -798,7 +801,8 @@
 .oc-section-title {
   margin: 0 0 6px 0;
   font-size: 1.04rem;
-  font-weight: 600;
+  font-weight: var(--oc-heading-weight);
+  letter-spacing: var(--oc-heading-spacing);
   color: var(--oc-ink-strong);
 }
 
@@ -832,10 +836,10 @@
   border: 1px solid var(--oc-border-strong);
   background: var(--oc-surface);
   color: var(--oc-ink);
-  border-radius: var(--oc-radius-sm);
+  border-radius: var(--oc-control-radius);
   padding: 8px 15px;
   font-size: 0.88rem;
-  font-weight: 500;
+  font-weight: var(--oc-control-weight);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -845,14 +849,15 @@
 }
 
 .oc-btn:hover {
-  background: var(--oc-surface-subtle);
+  background: var(--oc-control-hover);
   border-color: var(--oc-ink-muted);
 }
 
 .oc-btn-primary {
   background: var(--oc-accent);
   border-color: var(--oc-accent);
-  color: #ffffff;
+  color: var(--oc-on-accent);
+  box-shadow: var(--oc-control-shadow);
 }
 
 .oc-btn-primary:hover {
@@ -861,7 +866,7 @@
 }
 
 .oc-btn-pill {
-  border-radius: 999px;
+  border-radius: var(--oc-primary-radius);
   padding: 9px 20px;
 }
 
@@ -876,8 +881,11 @@
   border-color: var(--oc-danger);
 }
 
-.oc-btn:disabled {
-  opacity: 0.56;
+.oc-btn:disabled, .oc-library-row:disabled, .oc-widget-tools button:disabled {
+  background: var(--oc-disabled-bg);
+  color: var(--oc-disabled-ink);
+  border: 1px dashed var(--oc-border-strong);
+  box-shadow: none;
   cursor: not-allowed;
 }
 
@@ -998,8 +1006,8 @@
 .oc-identity-row:focus-visible,
 .oc-mobile-tab:focus-visible,
 .oc-mobile-quick-tile:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px rgba(50, 96, 78, 0.24);
+  outline: var(--oc-focus-width) solid var(--oc-focus);
+  outline-offset: 2px;
 }
 
 /* WS-05 统一原生表单控件（下拉、输入框、单选、复选、按钮与技术详情折叠框） */
@@ -1930,6 +1938,22 @@ select.oc-input:disabled {
 
   .oc-mobile-brand-btn {
     display: inline-flex;
+    min-height: 44px;
+  }
+
+  .oc-topbar-left { container-type: inline-size; }
+  @container (max-width: 124px) {
+    .oc-mobile-brand-btn .oc-space-name { display: none; }
+  }
+  .oc-topbar-tools { gap: 2px; }
+  .oc-topbar-tools .oc-tool-btn {
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding-inline: 6px;
+  }
+  @media (max-width: 369px) {
+    .oc-search-tool span { display: none; }
   }
 
   .oc-mobile-only-block {
@@ -1942,6 +1966,7 @@ select.oc-input:disabled {
 
   .oc-topbar {
     height: 54px;
+    gap: 6px;
     padding: 0 var(--oc-space-4);
   }
 
@@ -1974,7 +1999,7 @@ select.oc-input:disabled {
     height: 100px;
   }
 
-  /* 手机独立四宫格触控入口（严格还原 414.png 圆角松绿灰底图标块） */
+  /* 手机保留独立的四宫格触控入口。 */
   .oc-mobile-only-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1995,55 +2020,15 @@ select.oc-input:disabled {
     color: var(--oc-ink);
   }
 
-  .oc-mobile-quick-icon {
-    position: relative;
-    width: 48px;
-    height: 48px;
-    border-radius: 14px;
-    background: var(--oc-accent-soft);
-    color: var(--oc-accent);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    transition: transform 0.12s ease, background-color 0.14s ease;
-  }
-
-  .oc-mobile-quick-tile:active .oc-mobile-quick-icon {
-    transform: scale(0.96);
-    background: var(--oc-accent-soft-hover);
-  }
-
-  .oc-mobile-tile-dot {
-    position: absolute;
-    top: -4px;
-    right: -4px;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    border-radius: 999px;
-    background: var(--oc-accent);
-    color: #ffffff;
-    font-size: 0.7rem;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .oc-mobile-tile-dot-error {
-    background: var(--oc-warn);
-  }
-
   .oc-mobile-quick-label {
     font-size: 0.82rem;
     font-weight: 500;
-    color: var(--oc-ink);
+    color: var(--oc-launcher-ink);
     white-space: nowrap;
   }
 
   .oc-card {
     padding: 18px 16px;
-    border-radius: 16px;
   }
 
   .oc-form-grid-2,
@@ -2102,7 +2087,7 @@ select.oc-input:disabled {
     bottom: 0;
     height: var(--oc-mobile-tabbar-height);
     padding: 0 8px env(safe-area-inset-bottom, 0px);
-    background: rgba(252, 251, 247, 0.97);
+    background: color-mix(in srgb, var(--oc-bg) 97%, transparent);
     backdrop-filter: blur(10px);
     border-top: 1px solid var(--oc-border);
     z-index: 40;
@@ -2113,21 +2098,23 @@ select.oc-input:disabled {
     border: none;
     background: transparent;
     color: var(--oc-ink-secondary);
-    font-size: 0.88rem;
+    font-size: clamp(.75rem, 3.5vw, .88rem);
     font-weight: 500;
-    padding: 8px 6px;
-    border-radius: 10px;
+    padding: 6px 2px;
+    border-radius: var(--oc-control-radius);
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 4px;
-    min-width: 0;
-    flex: 1;
+    min-width: 44px;
+    min-height: 44px;
+    flex: 1 1 auto;
   }
 
   .oc-mobile-tab-active {
     color: var(--oc-accent);
+    background: var(--oc-selected-bg);
     font-weight: 700;
   }
 

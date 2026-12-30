@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { SystemCapabilitiesResponse } from './contracts';
 import { useI18n } from './i18n';
 import type { WorkspaceModuleOverviewSnapshot } from './moduleRegistry';
 import type { HomeVisit } from './useWorkspaceOverview';
 import { WorkspaceNavIcon } from './WorkspaceIcons';
+import { ThemePicker } from './themes/ThemeProvider';
 import type { HomeDesktop } from './home/useDesktop';
 import type { WidgetProps } from './home/widgetRegistry';
 import { placeWidgets, type DesktopEdit } from './home/layout';
@@ -34,7 +35,12 @@ export function WorkspaceHomeView({
   const { board, editing, types, actions, provider } = desktop;
   const [library, setLibrary] = useState(false);
   const [settings, setSettings] = useState<string>();
-  const [announcement, setAnnouncement] = useState<{ key: string; position?: number }>();
+  const [announcement, setAnnouncement] = useState<{ key: string; position?: number; tier?: string }>();
+  useEffect(() => {
+    if (!announcement || editing) return;
+    const timer = window.setTimeout(() => setAnnouncement(undefined), 4000);
+    return () => window.clearTimeout(timer);
+  }, [announcement, editing]);
   const selected = board.items.find(item => item.id === settings);
   const hidden = board.items.filter(item => item.hidden).length;
   const boxes = placeWidgets(board, types, columns);
@@ -63,34 +69,55 @@ export function WorkspaceHomeView({
     }
   }
 
-  function finish(apply: boolean) {
-    if (apply) desktop.apply();
-    else desktop.cancel();
-    setAnnouncement({ key: apply ? 'shell.widgetApplied' : 'shell.widgetCanceled' });
+  async function finish(apply: boolean) {
+    if (apply) {
+      if (!await desktop.apply()) return;
+    } else desktop.cancel();
+    setAnnouncement({ key: apply ? 'shell.widgetApplied' : 'shell.widgetCanceled', tier: desktop.tier });
     focusControl('widget-edit');
   }
 
+  if (!desktop.ready) {
+    const denied = !visit && snapshot.pending.status === 'error';
+    return (
+      <div className="oc-home-root">
+        <h1 className="oc-page-serif-title">{spaceName}</h1>
+        {denied || desktop.loadFailed ? (
+          <div role="alert" className="oc-alert-warn" data-testid="layout-unavailable">
+            {t(denied ? 'shell.widgetAccessError' : 'shell.layoutReadError')}
+            <button type="button" className="oc-btn" onClick={refresh}>{t('shell.homePendingRetry')}</button>
+          </div>
+        ) : <p role="status" className="oc-muted">{t('shell.widget.loading')}</p>}
+      </div>
+    );
+  }
+
+  const conflict = desktop.status === 'conflict';
+  const error = desktop.status === 'error' || desktop.status === 'capacity';
+  const tierLabel = t('shell.layoutTier.' + desktop.tier);
   return (
     <div className="oc-home-root">
       <div className={'oc-home-heading' + (editing ? ' oc-home-editing' : '')}>
         <h1 className="oc-page-serif-title">{spaceName}</h1>
         {editing ? (
           <div className="oc-edit-actions">
-            <button type="button" className="oc-btn" data-testid="widget-open-library" onClick={() => setLibrary(true)}>
+            <button type="button" className="oc-btn" disabled={desktop.saving} data-testid="widget-open-library" onClick={() => setLibrary(true)}>
               ＋ {t('shell.widgetLibrary')}{hidden > 0 && <span className="oc-pill">{hidden}</span>}
             </button>
-            <button type="button" className="oc-text-link-btn" data-testid="widget-reset" onClick={desktop.reset}>
+            <button type="button" className="oc-text-link-btn" disabled={desktop.saving} data-testid="widget-reset" onClick={desktop.reset}>
               {t('shell.widgetReset')}
             </button>
-            <button type="button" className="oc-btn" data-testid="widget-cancel" onClick={() => finish(false)}>
+            <button type="button" className="oc-btn" disabled={desktop.saving} data-testid="widget-cancel" onClick={() => void finish(false)}>
               {t('shell.widgetCancel')}
             </button>
-            <button type="button" className="oc-btn oc-btn-primary" data-testid="widget-apply" onClick={() => finish(true)}>
-              {t('shell.widgetApply')}
+            <button type="button" className="oc-btn oc-btn-primary" disabled={desktop.saving || conflict}
+              data-testid="widget-apply" onClick={() => void finish(true)}>
+              {t(desktop.saving ? 'shell.layoutSaving' : 'shell.widgetApply')}
             </button>
           </div>
         ) : (
           <div className="oc-home-controls">
+            <ThemePicker />
             <button type="button" className="oc-text-link-btn" data-testid="widget-refresh"
               title={t('shell.widgetRefresh')} aria-label={t('shell.widgetRefresh')} onClick={refresh}>
               <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor"
@@ -104,31 +131,47 @@ export function WorkspaceHomeView({
               setAnnouncement(undefined);
               focusControl('widget-open-library');
             }}>
-              <WorkspaceNavIcon icon="apps" />{t('shell.widgetEdit')}
+              <WorkspaceNavIcon icon="apps" />{t(desktop.damaged ? 'shell.layoutRepair' : 'shell.widgetEdit')}
             </button>
           </div>
         )}
+        {conflict && (
+          <div className="oc-alert-warn oc-layout-feedback" role="alert" data-testid="layout-conflict">
+            <span>{t('shell.layoutConflict')}</span>
+            <button type="button" className="oc-btn" data-testid="layout-reload" onClick={() => void finish(false)}>
+              {t('shell.layoutReload')}
+            </button>
+          </div>
+        )}
+        {error && <div className="oc-alert-warn oc-layout-feedback" role="alert" data-testid="layout-save-error">
+          {t(desktop.status === 'capacity' ? 'shell.layoutCapacity' : 'shell.layoutSaveError')}
+        </div>}
       </div>
 
-      {editing && <p className="oc-editor-note">{t('shell.widgetGuide')} {t('shell.widgetHint')}</p>}
-      <div aria-live="polite" className={!editing && announcement ? 'oc-editor-note' : 'sr-only'}>
-        {announcement && t(announcement.key, { position: announcement.position ?? '' })}
+      {desktop.damaged && <p className="oc-alert-warn" role="alert" data-testid="layout-damaged">
+        {t('shell.layoutDamaged', { tier: tierLabel })}
+      </p>}
+      {editing && <div className="oc-editor-guide">
+        <p className="oc-editor-note">
+          <strong>{t('shell.widgetHint', { tier: tierLabel })}</strong> {t('shell.widgetGuide')}
+        </p>
+        <ThemePicker />
+      </div>}
+      <div aria-live="polite" className={!editing && announcement ? 'oc-layout-notice' : 'sr-only'}>
+        {announcement && t(announcement.key, {
+          position: announcement.position ?? '', tier: announcement.tier ? t('shell.layoutTier.' + announcement.tier) : '',
+        })}
       </div>
-      {!visit && snapshot.pending.status === 'error' && (
-        <div role="alert" className="oc-alert-warn">
-          {t('shell.widgetAccessError')}
-          <button type="button" className="oc-btn" onClick={refresh}>{t('shell.homePendingRetry')}</button>
-        </div>
-      )}
       {boxes.length === 0 && (
         <div className="oc-card text-center">
           <p className="oc-muted">{t('shell.widgetEmpty')}</p>
-          <button type="button" className="oc-btn" onClick={() => { if (!editing) desktop.start(); setLibrary(true); }}>
+          <button type="button" className="oc-btn" disabled={desktop.saving} onClick={() => { if (!editing) desktop.start(); setLibrary(true); }}>
             {t('shell.widgetLibrary')}
           </button>
         </div>
       )}
       <div ref={grid} className="oc-widget-grid" data-testid="widget-grid" data-columns={columns}
+        data-layout-tier={desktop.tier} inert={desktop.saving} aria-busy={desktop.saving}
         data-editing={editing} style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }} {...handlers}>
         {boxes.map((box, index) => {
           const type = types.get(box.typeId)!;

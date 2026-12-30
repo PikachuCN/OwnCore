@@ -22,8 +22,10 @@ import {
   type WorkspaceNavNode,
 } from './navigationTree';
 import { WorkspaceHomeView } from './WorkspaceHomeView';
-import { useDesktop } from './home/useDesktop';
+import { useHomeRegistry } from './home/useDesktop';
+import type { LayoutTier } from './home/layoutProfiles';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
+import { WorkspaceThemeProvider } from './themes/ThemeProvider';
 import {
   ChevronIcon,
   HamburgerIcon,
@@ -33,7 +35,7 @@ import {
 } from './WorkspaceIcons';
 
 type LogoutState = 'idle' | 'logging_out' | 'failed';
-type ViewportTier = 'desktop' | 'tablet' | 'mobile';
+type ViewportTier = LayoutTier;
 
 function detectViewportTier(): ViewportTier {
   if (typeof window === 'undefined') {
@@ -281,7 +283,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
   }, [allVisibleRoutes, locale, mergeScopeMessages]);
 
   const sessionAccess = logoutState === 'idle' ? capabilities : null;
-  const desktop = useDesktop(sessionAccess, modules, allVisibleRoutes, activeRoute === '/');
+  const registry = useHomeRegistry(sessionAccess, modules, allVisibleRoutes);
   const handleAccessChange = useCallback((next: SystemCapabilitiesResponse | null) => {
     apiClient.clearClientState();
     clearIntent();
@@ -290,16 +292,16 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
   }, [clearIntent]);
   const {
     snapshot,
+    desktop,
     visit,
     retryPreview,
     refresh: refreshGlobalPendingState,
     beginPendingCountUpdate,
   } = useWorkspaceOverview(
-    desktop.provider?.overviewEntry,
-    sessionAccess,
+    registry,
+    viewportTier,
     activeRoute,
     handleAccessChange,
-    desktop.overviewTypes,
   );
 
   const unlocked = Boolean(capabilities) && logoutState === 'idle';
@@ -679,15 +681,9 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
     .filter(Boolean)
     .join(' ');
 
-  return (
-    <div
-      className={
-        isDesktopCollapsed
-          ? 'oc-workbench oc-workbench-sidebar-collapsed'
-          : 'oc-workbench'
-      }
-      data-viewport-tier={viewportTier}
-    >
+  const shell = (
+    <div className={isDesktopCollapsed ? 'oc-workbench oc-workbench-sidebar-collapsed' : 'oc-workbench'}
+      data-viewport-tier={viewportTier}>
       {/* 仅在窄平板层级且抽屉开启时渲染固定遮罩，杜绝宽屏占用 Grid 列 */}
       {isTabletDrawerOpen && (
         <div
@@ -814,6 +810,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
             <button
               type="button"
               className="oc-mobile-brand-btn"
+              aria-label={spaceName}
               onClick={() => navigate('/')}
             >
               <span className="oc-space-monogram">{spaceMonogram}</span>
@@ -877,7 +874,8 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
             {search && (
               <button
                 type="button"
-                className="oc-tool-btn"
+                className="oc-tool-btn oc-search-tool"
+                aria-label={t('shell.searchTool')}
                 data-testid="topbar-search-btn"
                 onClick={() => openAction(search)}
               >
@@ -1034,4 +1032,5 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
       </nav>
     </div>
   );
+  return <WorkspaceThemeProvider key={accessEpoch}>{shell}</WorkspaceThemeProvider>;
 }

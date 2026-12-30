@@ -199,8 +199,10 @@ async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) 
 
   let nextId = 1;
   const pending = new Map();
+  let onDialog;
   ws.addEventListener('message', (evt) => {
     const msg = JSON.parse(typeof evt.data === 'string' ? evt.data : evt.data.toString('utf8'));
+    if (msg.method === 'Page.javascriptDialogOpening') onDialog?.(msg.params.type);
     if (msg.id && pending.has(msg.id)) {
       const entry = pending.get(msg.id);
       pending.delete(msg.id);
@@ -279,6 +281,21 @@ async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) 
     await evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
   }
 
+  function answerConfirm(accept) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        onDialog = undefined;
+        reject(new Error('Expected a confirmation dialog'));
+      }, 5000);
+      onDialog = type => {
+        clearTimeout(timer);
+        onDialog = undefined;
+        if (type !== 'confirm') return reject(new Error('Unexpected dialog type'));
+        send('Page.handleJavaScriptDialog', { accept }).then(resolve, reject);
+      };
+    });
+  }
+
   async function clickTestId(testId) {
     const ok = await evaluate(`(() => {
       const el = document.querySelector('[data-testid=${JSON.stringify(testId)}]');
@@ -320,13 +337,20 @@ async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) 
   }
 
   async function pressKey(key, code = key, windowsVirtualKeyCode = 0) {
+    const text = key === 'Enter' ? '\r' : key === ' ' ? ' ' : undefined;
     await send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
+      type: text ? 'rawKeyDown' : 'keyDown',
       key,
       code,
       windowsVirtualKeyCode,
       nativeVirtualKeyCode: windowsVirtualKeyCode,
     });
+    if (text) {
+      await send('Input.dispatchKeyEvent', {
+        type: 'char', key, code, text, unmodifiedText: text,
+        windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode,
+      });
+    }
     await send('Input.dispatchKeyEvent', {
       type: 'keyUp',
       key,
@@ -366,6 +390,7 @@ async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) 
     evaluate,
     waitFor,
     setViewport,
+    answerConfirm,
     clickTestId,
     doubleClickTestId,
     setInputValue,

@@ -1,6 +1,6 @@
-/* OwnCore Workspace Design Tokens — 唯一视觉基准：暖白松绿（Warm White & Pine Green）
+/* OwnCore Workspace Design Tokens — 默认与缺省值：暖白松绿（Warm White & Pine Green）
  * 暖白 #fcfbf7 · 侧栏 #f2efe7 · 正文 #323e38 · 松绿 #32604e · 选中 #dce6da
- * 零外部字体 CDN、零暖黄色备选皮肤、零皮肤切换器
+ * 只用本机字体和随包资源。主题覆盖视觉角色，不得覆盖下面的布局尺寸。
  */
 :root {
   /* 核心画布与层级表面 */
@@ -24,8 +24,8 @@
   /* 文字色阶 */
   --oc-ink: #323e38;
   --oc-ink-strong: #232e29;
-  --oc-ink-secondary: #5d6a62;
-  --oc-ink-muted: #838f87;
+  --oc-ink-secondary: #4e5e54;
+  --oc-ink-muted: #58685e;
 
   /* 主强调色：松绿与柔和鼠尾草选中态 */
   --oc-accent: #32604e;
@@ -43,7 +43,7 @@
   --oc-danger: #9e3d37;
   --oc-danger-soft: #f7e5e3;
   --oc-neutral-pill-bg: #efefea;
-  --oc-neutral-pill-ink: #6d7670;
+  --oc-neutral-pill-ink: #526158;
 
   /* 字体族：标题衬线传递书房温馨感，正文无衬线清晰耐读 */
   --oc-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -69,6 +69,48 @@
   --oc-shadow-sm: 0 1px 3px rgba(36, 48, 42, 0.04);
   --oc-shadow-md: 0 6px 22px rgba(36, 48, 42, 0.045);
   --oc-shadow-drawer: 0 18px 44px rgba(28, 38, 33, 0.16);
+
+  /* 工作台主题 v1。下游组件消费角色，不依赖具体皮肤名称。 */
+  --oc-wallpaper: none;
+  --oc-title-font: var(--oc-font-serif);
+  --oc-title-weight: 700;
+  --oc-title-spacing: .01em;
+  --oc-heading-weight: 600;
+  --oc-heading-spacing: normal;
+  --oc-card-surface: var(--oc-surface);
+  --oc-card-radius: var(--oc-radius-lg);
+  --oc-card-edge: 1px solid var(--oc-border);
+  --oc-card-shadow: var(--oc-shadow-md);
+  --oc-control-radius: var(--oc-radius-sm);
+  --oc-primary-radius: 999px;
+  --oc-control-shadow: none;
+  --oc-control-weight: 500;
+  --oc-control-hover: var(--oc-surface-subtle);
+  --oc-selected-bg: var(--oc-accent-soft);
+  --oc-selected-mark: none;
+  --oc-disabled-bg: var(--oc-surface-subtle);
+  --oc-disabled-ink: var(--oc-ink-secondary);
+  --oc-focus: var(--oc-accent-active);
+  --oc-focus-width: 2px;
+  --oc-on-accent: #fff;
+  --oc-launcher-surface: var(--oc-card-surface);
+  --oc-launcher-ink: var(--oc-ink-strong);
+  --oc-launcher-hover: var(--oc-surface-sage);
+  --oc-launcher-active: var(--oc-accent-soft);
+  --oc-icon-radius: 14px;
+  --oc-icon-shadow: inset 0 1px 0 #ffffff80, 0 2px 3px #2649340c;
+  --oc-icon-bg: #deeee4;
+  --oc-icon-ink: #275d46;
+  --oc-book-bg: #e3edf6;
+  --oc-book-ink: #365e83;
+  --oc-inbox-bg: #f8e6dd;
+  --oc-inbox-ink: #8a4028;
+  --oc-folder-bg: #dcefed;
+  --oc-folder-ink: #226363;
+  --oc-shield-bg: #ece7f4;
+  --oc-shield-ink: #654b81;
+  --oc-count-bg: var(--oc-accent);
+  --oc-count-ink: var(--oc-on-accent);
 
   /* 布局尺寸变量 */
   --oc-sidebar-width: 244px;

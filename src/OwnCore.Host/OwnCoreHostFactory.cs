@@ -10,6 +10,7 @@ using OwnCore.Host.Logging;
 using OwnCore.Host.Operations;
 using OwnCore.Host.Orchestration;
 using OwnCore.Host.Security;
+using OwnCore.Host.Workspace;
 using OwnCore.Hosting.Modules;
 using OwnCore.Hosting.Security;
 using OwnCore.Hosting.Storage;
@@ -156,6 +157,7 @@ public static class OwnCoreHostFactory
                 Path.Combine(options.ResolveStateDirectory(), HostIdentityConstants.AuthDatabaseFileName),
                 new WritePauseGate()));
         builder.Services.AddSingleton<HostIdentityStore>();
+        builder.Services.AddSingleton<WorkspaceLayoutStore>();
         builder.Services.AddSingleton<IHostCalendarTimezoneProvider>(sp => sp.GetRequiredService<HostIdentityStore>());
         builder.Services.AddSingleton<HostAuthStore>();
         builder.Services.AddSingleton<HostIdentityAndCredentialService>();
@@ -308,6 +310,7 @@ public static class OwnCoreHostFactory
         // 5. 挂载系统/认证端点、宿主身份与凭据端点以及已启用模块的业务端点
         app.MapSystemAndAuthEndpoints();
         app.MapHostIdentityEndpoints();
+        app.MapWorkspaceLayoutEndpoints();
         foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
         {
             if (enabledModule is IHttpEndpointModule httpModule)

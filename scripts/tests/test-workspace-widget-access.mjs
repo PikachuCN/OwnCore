@@ -16,17 +16,21 @@ const summary = review + '/pending-summary';
 const count = review + '/pending-count';
 const labels = '/api/memory/spaces';
 const identities = '/api/host/identities';
+const layout = '/api/workspace/layouts/default';
 
 // Intercept only delivery of real loopback responses. Store path counters, never response bodies or headers.
 function install() {
   const original = window.fetch.bind(window);
   const probe = window.widgetProbe = { calls: [], gates: {}, watch: false, leaked: false };
   new MutationObserver(() => {
-    if (probe.watch && document.querySelector('[data-testid=recent-import-row],.oc-pending-highlight')) probe.leaked = true;
+    if (probe.watch && document.querySelector('[data-testid=recent-import-row],.oc-pending-highlight,[data-widget="shell.shortcut"]')) {
+      probe.leaked = true;
+    }
   }).observe(document, { childList: true, subtree: true });
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
-    if (init?.method !== 'GET' || !url.pathname.startsWith('/api/')) return original(input, init);
+    const saving = init?.method === 'PUT' && url.pathname.startsWith('/api/workspace/layouts/');
+    if (!saving && (init?.method !== 'GET' || !url.pathname.startsWith('/api/'))) return original(input, init);
     probe.calls.push(url.pathname);
     const key = url.pathname;
     const gate = probe.gates[key];
@@ -72,6 +76,7 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, unlock, read })
   const { send, clickTestId: click, evaluate, saveScreenshot } = browser;
   const { calls, clear, hold, ready, wait, gone, add, selected, change, library, frames } = await observe(browser);
   const homeReady = () => wait(id('home-pending-card') + '[data-pending-state=ready]');
+  const apply = async () => { await click('widget-apply'); await wait(id('widget-edit')); };
   const files = async () => { await click('nav-storage'); await wait(id('storage-empty')); };
   const batch = async name => expectStatus(app.owner, 'POST', batches,
     { items: [{ originalName: name + '.txt', byteLength: 9 }] });
@@ -96,13 +101,13 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, unlock, read })
   await change(another, 'remove');
   await change(extra, 'hide');
   await change(imports, 'remove');
-  await click('widget-apply');
+  await apply();
   await gone(imports);
   await batch('续篇');
   await click('widget-edit');
   await library();
   await selected('[data-restore]');
-  await click('widget-apply');
+  await apply();
   await ready(all(id('recent-import-row')) + '.length === 2', 'fresh two batches');
   await slow.release();
   assert.equal(await evaluate(all(id('recent-import-row')) + '.length'), 2);
@@ -174,7 +179,7 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, unlock, read })
   await wait('.oc-mobile-tile-dot');
   assert.equal(await calls(batches), importReads, 'hiding other types must not refresh Storage');
   await change(imports, 'hide');
-  await click('widget-apply');
+  await apply();
   await gone(pending);
   await gone(spaces);
   await gone(imports);
@@ -190,7 +195,7 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, unlock, read })
   assert.equal(read().tickets, 0);
   await click('widget-edit');
   await click('widget-reset');
-  await click('widget-apply');
+  await apply();
   await homeReady();
   await wait(id('recent-import-row'));
   console.log('[PASS] Hidden previews and names not read on return, independent read-only badge and default restore');
@@ -203,8 +208,8 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, unlock, read })
   const issued = await expectStatus(app.owner, 'POST', identities + '/' + principalId + '/credentials',
     { label: 'reader', capabilityCeiling: grants }, 201);
   await click('widget-edit');
-  await add('shell.shortcut');
-  await click('widget-apply');
+  const ownerShortcut = await add('shell.shortcut');
+  await apply();
   await files();
   const prior = await hold(batches);
   await click('nav-home');
@@ -242,12 +247,12 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, unlock, read })
     await click('nav-home');
     await homeReady();
     await wait(id('recent-import-row'));
-    await gone(widget('shell.shortcut'));
+    await wait(ownerShortcut);
   } finally {
     await send('Target.closeTarget', { targetId: background.targetId });
   }
   assert.equal(read().tickets, 0);
-  console.log('[PASS] Foreground permission recheck, late owner data discarded, Agent filtered, separate default layouts');
+  console.log('[PASS] Foreground recheck, stale owner data discarded, separate Agent board and exact owner shortcut restored');
 
   await files();
   for (let i = 0; i < 29; i++) await batch('测试批次' + i);
@@ -262,6 +267,47 @@ await withPendingBrowser({}, screenshots, async ({ app, browser, unlock, read })
   assert.deepEqual(await evaluate('widgetProbe.calls.filter(p => p.startsWith("/api/storage/"))'), [batches]);
   assert.equal(read().tickets, 0);
   console.log('[PASS] With 31 imports, one read of page one, no details, no files, no further pages');
+
+  const oldLayout = await hold(layout);
+  await click('widget-refresh');
+  await oldLayout.held();
+  await gone(ownerShortcut);
+  await evaluate('widgetProbe.watch = true');
+  await send('Network.setExtraHTTPHeaders', { headers: { Authorization: 'Bearer ' + issued.plainTextTokenOnce } });
+  const away = await send('Target.createTarget', { url: 'about:blank' });
+  try {
+    await ready('document.hidden', 'rechecking after old layout request');
+    await clear();
+    await send('Page.bringToFront');
+    await ready('document.querySelector(".oc-compact-kv-row .oc-pill")?.textContent === "Agent"', 'agent board');
+    await oldLayout.release();
+    await gone(ownerShortcut);
+    assert.equal(await evaluate('widgetProbe.leaked'), false);
+    for (const path of [batches, identities, review, summary, count]) assert.equal(await calls(path), 0, path);
+    await evaluate('widgetProbe.watch = false');
+    await send('Network.setExtraHTTPHeaders', { headers: {} });
+    await click('widget-refresh');
+    await wait(ownerShortcut);
+    await homeReady();
+  } finally {
+    await send('Target.closeTarget', { targetId: away.targetId });
+  }
+  const written = await hold(layout + '/desktop');
+  await click('widget-edit');
+  const extraSession = await add('shell.session');
+  await click('widget-apply');
+  await written.held();
+  await wait(id('widget-apply') + ':disabled');
+  await click('logout-btn');
+  await wait(id('unlock-card'));
+  await evaluate('widgetProbe.watch = true');
+  await written.release();
+  await gone(ownerShortcut);
+  await gone(extraSession);
+  await gone(id('widget-grid'));
+  assert.equal(await evaluate('widgetProbe.leaked'), false);
+  assert.equal(read().tickets, 0);
+  console.log('[PASS] Late layout read after owner change and committed write response after logout both stay hidden');
 });
 
 for (const [enableMemory, enableStorage] of [[false, true], [true, false], [false, false]]) {

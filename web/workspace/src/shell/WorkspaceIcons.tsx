@@ -1,5 +1,8 @@
 import React from 'react';
 import type { WorkspaceNavIconId } from './navigationTree';
+import { resolveGlyph } from './themes/catalog';
+import { useVisualTheme } from './themes/ThemeProvider';
+import { HarbourArtwork } from './themes/HarbourArtwork';
 
 export function WorkspaceNavIcon({
   icon,
@@ -21,28 +24,24 @@ export function WorkspaceNavIcon({
     'aria-hidden': true,
   };
 
+  const glyph = resolveGlyph(useVisualTheme(), icon);
+  if (glyph) {
+    return (
+      <svg {...common} viewBox="0 0 24 24" strokeWidth={1.8}>
+        {glyph.tint && <path d={glyph.tint} fill="currentColor" fillOpacity=".18" stroke="none" />}
+        <path d={glyph.path} fill={glyph.solid ? 'currentColor' : 'none'} fillRule="evenodd"
+          stroke={glyph.solid ? 'none' : 'currentColor'} />
+      </svg>
+    );
+  }
+
   switch (icon) {
-    case 'write': return <PenNoteIcon />;
     case 'search': return <SearchIcon />;
     case 'home':
       return (
         <svg {...common}>
           <path d="M3.5 9.2L10 3.8l6.5 5.4" />
           <path d="M5.5 8.5v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-7" />
-        </svg>
-      );
-    case 'inbox':
-      return (
-        <svg {...common}>
-          <rect x="3.5" y="3.5" width="13" height="13" rx="2.5" />
-          <path d="M7 10.2l2.1 2.1L13.4 8" />
-        </svg>
-      );
-    case 'memory':
-      return (
-        <svg {...common}>
-          <circle cx="10" cy="10" r="6.5" />
-          <circle cx="10" cy="10" r="3.4" />
         </svg>
       );
     case 'agents':
@@ -52,25 +51,11 @@ export function WorkspaceNavIcon({
           <path d="M4.8 15.8c1-2.6 3-3.8 5.2-3.8s4.2 1.2 5.2 3.8" />
         </svg>
       );
-    case 'files':
-      return (
-        <svg {...common}>
-          <rect x="4" y="3.5" width="12" height="13" rx="2" />
-          <path d="M7 7.5h6M7 10.5h6M7 13.5h4" />
-        </svg>
-      );
     case 'datacenter':
       return (
         <svg {...common}>
           <rect x="3.5" y="4" width="13" height="12" rx="2" />
           <path d="M3.5 8h13M3.5 12h13M8 4v12" />
-        </svg>
-      );
-    case 'shield':
-      return (
-        <svg {...common}>
-          <path d="M10 3.3l5.5 2.1v4.4c0 3.6-2.3 5.9-5.5 7-3.2-1.1-5.5-3.4-5.5-7V5.4L10 3.3z" />
-          <path d="M7.7 10l1.6 1.6 3.1-3.2" />
         </svg>
       );
     case 'info':
@@ -137,25 +122,6 @@ export function SearchIcon(): React.JSX.Element {
   );
 }
 
-export function PenNoteIcon(): React.JSX.Element {
-  return (
-    <svg
-      width="20"
-      height="20"
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.55"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M12.8 4.2l3 3-7.9 7.9-3.6.7.7-3.6 7.8-8z" />
-      <path d="M11.3 5.7l3 3" />
-    </svg>
-  );
-}
-
 export function ChevronIcon({ expanded }: { readonly expanded: boolean }): React.JSX.Element {
   return (
     <svg
@@ -175,18 +141,19 @@ export function ChevronIcon({ expanded }: { readonly expanded: boolean }): React
   );
 }
 
-/**
- * 暖白松绿标志性山丘暖阳小屋插画（零外部图片依赖，纯内联矢量还原参考设计稿的安静温馨书房感）。
- */
+/** Local artwork follows the visual theme, with the default illustration as fallback. */
 export function WorkspaceHeroArtwork({
   compact = false,
 }: {
   readonly compact?: boolean;
 }): React.JSX.Element {
+  const theme = useVisualTheme();
+  if (theme.illustration === 'harbour') return <HarbourArtwork />;
   return (
     <svg
       className={compact ? 'oc-hero-art oc-hero-art-compact' : 'oc-hero-art'}
       viewBox="0 0 280 132"
+      preserveAspectRatio="xMaxYMax meet"
       fill="none"
       aria-hidden="true"
     >
