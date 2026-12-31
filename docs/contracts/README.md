@@ -4,7 +4,9 @@
 
 > **架构换代说明**：依据 [ADR-009](../decisions/ADR-009-multi-agent-memory-contracts-and-core-isolation.md)，原基座阶段的 9 份旧块编辑与博客预投影样例（`memory-entry-*` 4 份、`memory-projection-*` 2 份、`blog-preview-*` 3 份）已正式退役或由以下多 Agent 记忆 v2 契约替代，不保留双轨兼容。
 
-## 私有 Markdown 草稿 v1
+## 私有 Markdown 草稿 v1 与文章管理 v2
+
+[文章管理 v2](blog-library.v2.json) 包含分页查询、分类内新建、独立属性、批量追加、词条改名、选版与导出样例。工作台按页读取，旧的无分页列表仅兼容 v1 客户端。见 [HTTP 操作与并发条件](../blog-drafts.md)。
 
 [历史摘要响应](blog-revisions.v1.json)按修订号从大到小返回最多 50 条。指定新文章 ID 的 POST 同样使用草稿写入体和版本 0。已存在的本人 ID 返回 409，外部归属返回 404。
 
@@ -16,6 +18,7 @@
 
 | 类型 | 归属程序集 | 格式规范 | 合法正则 | 用途说明 |
 |---|---|---|---|---|
+| `categoryId` | `OwnCore.Blog` | `cat_` + 非零 GUID 的 N 格式 | `^cat_[0-9a-f]{32}$` | 文章分类的稳定标识 |
 | `articleId` | `OwnCore.Blog` | `art_` + 非零 GUID 的 N 格式 | `^art_[0-9a-f]{32}$` | 同一篇文章的稳定标识 |
 | `MemoryId` | `OwnCore.Memory.Contracts` | `mem_` + 32 位小写十六进制（UUIDv7） | `^mem_[0-9a-f]{32}$` | 原子记忆项稳定标识 |
 | `SpaceId` | `OwnCore.Memory.Contracts` | `spc_` + 32 位小写十六进制（UUIDv7） | `^spc_[0-9a-f]{32}$` | 记忆空间稳定标识（`owner_private` / `agent_private` / `shared`） |
