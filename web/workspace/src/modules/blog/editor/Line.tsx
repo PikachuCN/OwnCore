@@ -38,10 +38,13 @@ export function Line({ index, body, label, hint, onEdit }: Props) {
   useLayoutEffect(() => {
     const field = ref.current!;
     if (composing.current || rendered.current === body) return;
-    const caret = selectionIn(field, index);
+    // Reading the live selection can flush layout. Newly mounted or inactive
+    // lines have no caret to restore, so paint them without any selection reads.
+    const caret = rendered.current !== undefined && document.activeElement === field
+      ? selectionIn(field, index) : undefined;
     paint(field, body);
     rendered.current = body;
-    if (caret && document.activeElement === field) place(field, caret);
+    if (caret) place(field, caret);
   }, [index, body]);
 
   function accept(field: HTMLElement) {

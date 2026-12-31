@@ -4,7 +4,6 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  container-type: inline-size;
 }
 .writing-top, .writing-nav, .writing-modes, .writing-undo, .writing-actions, .writing-format, .writing-code-head {
   display: flex;
@@ -48,10 +47,10 @@
 .writing-modes svg { width: 16px; height: 16px; }
 .writing-scroll { flex: 1 1 0; overflow: auto; scroll-padding-block: 12px 50px; min-height: 180px; }
 .writing-paper {
-  --writing-inset: clamp(62px, 9cqw, 84px);
+  --writing-inset: clamp(62px, var(--writing-width) * .09, 84px);
   max-width: 890px;
   margin-inline: auto;
-  padding: clamp(24px, 4cqw, 48px) clamp(22px, 7cqw, 68px) 34px var(--writing-inset);
+  padding: clamp(24px, var(--writing-width) * .04, 48px) clamp(22px, var(--writing-width) * .07, 68px) 34px var(--writing-inset);
   display: flex;
   flex-direction: column;
   min-height: 100%;
@@ -73,7 +72,7 @@
   overflow-wrap: anywhere;
 }
 .blog-title {
-  font: var(--oc-title-weight) clamp(1.55rem, 4cqw, 2.15rem)/1.45 var(--oc-title-font);
+  font: var(--oc-title-weight) clamp(1.55rem, var(--writing-width) * .04, 2.15rem)/1.45 var(--oc-title-font);
   letter-spacing: var(--oc-title-spacing);
   color: var(--oc-ink-strong);
   padding-bottom: 18px;
@@ -207,13 +206,13 @@
 .writing-format input { padding: 5px; border: 1px solid var(--oc-border); border-radius: 5px; font-size: 1rem; width: min(250px, 47vw); }
 .writing-format [role=alert] { width: 100%; color: var(--oc-danger); padding: 6px; }
 
-@container (max-width: 760px) {
+.writing-page[data-compact] {
   .blog-controls span { display: none; }
   .writing-top { gap: 8px; padding: 8px; }
   .writing-nav { gap: 5px; }
   .writing-modes > button:not(.oc-btn, .oc-text-link-btn) { padding-inline: 6px; }
 }
-@container (max-width: 620px) {
+.writing-page[data-narrow] {
   .writing-nav { width: 100%; justify-content: space-between; }
   .writing-modes > button:not(.oc-btn, .oc-text-link-btn) { padding-inline: 9px; }
   .blog-tools { order: -1; }
@@ -228,7 +227,7 @@
   .writing-code, .writing-raw { padding: 10px; }
   .writing-quote { padding: 6px 12px; }
 }
-@container (max-width: 360px) {
+.writing-page[data-tiny] {
   .writing-modes svg { display: none; }
   .writing-top { gap: 6px; }
   .blog-status { font-size: .72rem; }

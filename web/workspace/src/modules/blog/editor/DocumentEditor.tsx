@@ -32,6 +32,25 @@ export function DocumentEditor({ initial, locale, readOnly, autoFocus, onChange,
   const source = useRef<HTMLTextAreaElement>(null);
   const positions = useRef<Record<Mode, number>>({ blocks: 0, source: 0, preview: 0 });
 
+  // A size query around the editable subtree can cause a full style pass for
+  // every character. Only update the responsive rules when the width changes.
+  useLayoutEffect(() => {
+    const page = root.current!;
+    let previous = 0;
+    function resize(width: number) {
+      if (!width || width === previous) return;
+      previous = width;
+      page.style.setProperty('--writing-width', width + 'px');
+      page.toggleAttribute('data-compact', width <= 760);
+      page.toggleAttribute('data-narrow', width <= 620);
+      page.toggleAttribute('data-tiny', width <= 360);
+    }
+    resize(page.clientWidth);
+    const observer = new ResizeObserver(entries => resize(entries[0]!.contentRect.width));
+    observer.observe(page);
+    return () => observer.disconnect();
+  }, [root]);
+
   useLayoutEffect(() => { onBusy(composing || command); }, [onBusy, composing, command]);
   useLayoutEffect(() => {
     if (!scroll.current) return;

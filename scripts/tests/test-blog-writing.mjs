@@ -540,9 +540,16 @@ async function longDraft(app, ui) {
   const body = Array.from({ length: 720 }, (_, i) => i === 360 ? '[^notes]: 附记' :
     '河边手记 ' + i + '　' + '午后的河面泛着微光。'.repeat(12)).join('\r\n\r\n');
   const { articleId } = await expectStatus(app.owner, 'POST', api, { title: '长篇札记', markdown: body, expectedRevision: 0 }, 201);
+  await ui.send('Performance.enable');
   await ui.unlock('/blog');
   await saved(ui, 1);
   assert.equal(await total(ui), 720);
+  // A selection read after painting each row can force one layout per paragraph.
+  // Count layouts instead of relying on the test machine's speed.
+  const { metrics } = await ui.send('Performance.getMetrics');
+  const layouts = metrics.find(item => item.name === 'LayoutCount')?.value;
+  assert.ok(Number.isInteger(layouts) && layouts < (await total(ui)) / 4, 'Initial layout must be batched');
+  await ui.send('Performance.disable');
   await focus(ui, 350, 2);
   await ui.read(`window.mid = ${field(350)}; mid.scrollIntoView({ block: "center" }); true`);
   const inserted = '岸上有三棵大树';
@@ -583,7 +590,8 @@ async function longDraft(app, ui) {
   const ratio = (await position()) / await ui.read('document.querySelector(".writing-scroll").scrollHeight');
   assert.ok(ratio > 0.45 && ratio < 0.55, 'The raw block opens at the selected passage, not the top');
   assert.equal((await get(app, articleId)).revision, 3);
-  pass('720 paragraphs with CRLF preserved across continuous middle typing, source, preview and return (' + ms + ' ms including CDP)');
+  pass('720 paragraphs with CRLF preserved across continuous middle typing, source, preview and return (' +
+    layouts + ' layouts through first display, ' + ms + ' ms typing including CDP)');
 }
 
 await withTopicInstance(all, async app => {
