@@ -3,8 +3,8 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
+using OwnCore.Blog;
 using OwnCore.Host.Orchestration;
-using OwnCore.Hosting.Security;
 
 namespace OwnCore.Verifier.Suites;
 
@@ -40,7 +40,7 @@ internal static partial class BlogSuite
             agentId = await MemoryC2Step2Tests.CreateAgentAsync(owner, display, "writer", caps, "unrestricted_by_host", null);
             var token = await MemoryC2Step2Tests.IssueAgentTokenAsync(owner, agentId, "署名", caps, null);
             using var agent = MemoryC2Step2Tests.CreateBearerClient(owner.BaseAddress!, token);
-            var directory = services.GetRequiredService<IHostPrincipalNames>();
+            var directory = services.GetRequiredService<IBlogAuthorDirectory>();
             ctx.AssertTrue((await directory.ListVisibleAsync(default)).Count == 0, "脱离受信任请求上下文不得读取主体名单");
             var choices = (await JsonAsync(owner.GetAsync(authors))).EnumerateArray().ToArray();
             var author = choices.Single(c => Text(c, "kind") == "agent");

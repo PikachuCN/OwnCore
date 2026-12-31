@@ -11,6 +11,12 @@ interface Props {
   testId?: string;
 }
 
+// datetime-local also accepts years with more than four digits. Keep a bad
+// entry editable without letting it become a calendar cursor.
+function calendarDay(wall: string) {
+  return /^(?!0000)\d{4}-\d{2}-\d{2}T/.test(wall) ? wall.slice(0, 10) : '';
+}
+
 /** Optional UTC instant edited as local calendar date and time, without losing untouched precision. */
 export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, label, locale, disabled, testId = 'date-time' }: Props) {
   const zh = locale === 'zh-CN';
@@ -24,7 +30,8 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
   const [invalidValue, setInvalidValue] = useState('');
   const wall = invalid ? invalidValue : localDateTime(value);
   const today = localDay(new Date());
-  const selected = wall.slice(0, 10);
+  const selected = calendarDay(wall);
+  const time = wall.split('T')[1]?.slice(0, 5) || '12:00';
   const current = cursor || selected || today;
   const first = current.slice(0, 8) + '01';
   const firstDay = new Date(first + 'T12:00');
@@ -57,7 +64,7 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
   }
   function pick(day: string) {
     setCursor(day);
-    commit(day + 'T' + (wall.slice(11) || '12:00'));
+    commit(day + 'T' + time);
   }
   function close() {
     setOpen(false);
@@ -88,7 +95,7 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
         id={description + '-input'} data-testid={testId} disabled={disabled} aria-describedby={description}
         aria-invalid={invalid} value={wall} onChange={e => {
           const local = e.currentTarget.value;
-          if (local) setCursor(local.slice(0, 10));
+          setCursor(calendarDay(local));
           commit(local, !e.currentTarget.validity.valid);
         }} />
       <button type="button" ref={trigger} className="oc-btn" data-testid={testId + '-calendar'} disabled={disabled}
@@ -128,7 +135,7 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
       <div className="oc-calendar-bar">
         <button type="button" onClick={() => pick(today)}>{zh ? '今天' : 'Today'}</button>
         <input type="time" className="oc-input" aria-label={zh ? '时分' : 'Time'} data-testid={testId + '-time'}
-          value={wall.slice(11) || '12:00'} onChange={e => {
+          value={time} onChange={e => {
             if (e.target.value) commit((selected || current) + 'T' + e.target.value);
           }} />
         <button type="button" onClick={close}>{zh ? '完成' : 'Done'}</button>

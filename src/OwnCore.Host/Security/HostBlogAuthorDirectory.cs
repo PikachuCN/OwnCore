@@ -1,18 +1,19 @@
+using OwnCore.Blog;
 using OwnCore.Core.Security;
 using OwnCore.Hosting.Security;
 using OwnCore.Hosting.Storage;
 
 namespace OwnCore.Host.Security;
 
-internal sealed class HostPrincipalNames(IHttpContextAccessor requests,
-    IModuleSqlExecutor<HostIdentityStorageMarker> db) : IHostPrincipalNames
+internal sealed class HostBlogAuthorDirectory(IHttpContextAccessor requests,
+    IModuleSqlExecutor<HostIdentityStorageMarker> db) : IBlogAuthorDirectory
 {
-    public Task<IReadOnlyList<PrincipalName>> ListVisibleAsync(CancellationToken ct)
+    public Task<IReadOnlyList<BlogAuthorName>> ListVisibleAsync(CancellationToken ct)
     {
         if (requests.HttpContext is not { } http ||
             !HttpContextAccessReader.TryGetAccessContext(http, out var access) || access is null ||
             access.Principal.Kind != PrincipalKind.Owner || !access.Scope.AllowAllOwnedByPrincipal)
-            return Task.FromResult<IReadOnlyList<PrincipalName>>([]);
+            return Task.FromResult<IReadOnlyList<BlogAuthorName>>([]);
 
         return db.QueryAsync("""
             SELECT principal_id,principal_kind,display_name FROM identities
@@ -21,6 +22,6 @@ internal sealed class HostPrincipalNames(IHttpContextAccessor requests,
             ORDER BY CASE WHEN principal_kind='Owner' THEN 0 ELSE 1 END, display_name,principal_id
             """, [new("@owner", access.Principal.PrincipalId),
                 new("@manage", access.HasCapability(SystemCapabilities.IdentitiesManage))],
-            row => new PrincipalName(row.GetString(0), Enum.Parse<PrincipalKind>(row.GetString(1)), row.GetString(2)), ct);
+            row => new BlogAuthorName(row.GetString(0), Enum.Parse<PrincipalKind>(row.GetString(1)), row.GetString(2)), ct);
     }
 }

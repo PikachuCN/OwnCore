@@ -159,8 +159,6 @@ public static class OwnCoreHostFactory
                 Path.Combine(options.ResolveStateDirectory(), HostIdentityConstants.AuthDatabaseFileName),
                 new WritePauseGate()));
         builder.Services.AddSingleton<HostIdentityStore>();
-        builder.Services.AddHttpContextAccessor();
-        builder.Services.AddSingleton<IHostPrincipalNames, HostPrincipalNames>();
         builder.Services.AddSingleton<WorkspaceLayoutStore>();
         builder.Services.AddSingleton<IHostCalendarTimezoneProvider>(sp => sp.GetRequiredService<HostIdentityStore>());
         builder.Services.AddSingleton<HostAuthStore>();
@@ -235,6 +233,12 @@ public static class OwnCoreHostFactory
 
         // 4. 仅对启用模块执行强类型库绑定、启动前迁移注册与业务服务注册（禁用模块彻底零激活、零建库、零迁移）
         ModuleStorageBinder.BindEnabledModules(builder.Services, modulePlan, options.DataDirectory, writePauseGate);
+
+        if (modulePlan.EnabledModulesInOrder.Any(m => m is BlogModule))
+        {
+            builder.Services.AddHttpContextAccessor();
+            builder.Services.AddSingleton<IBlogAuthorDirectory, HostBlogAuthorDirectory>();
+        }
 
         if (modulePlan.EnabledModulesInOrder.Any(m => m is StorageModule))
         {

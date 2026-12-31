@@ -136,6 +136,8 @@ internal static partial class BlogSuite
                 && trusted.OwnerAutoGrantedCapabilities.Contains(c.Name) == enabled
                 && !trusted.AgentGrantableCapabilities.Contains(c.Name)),
             "Blog 无其他业务依赖，读写只在启用时授予主人");
+        ctx.AssertTrue((services.GetService<IBlogAuthorDirectory>() is not null) == enabled,
+            "署名目录仅随博客启用注册，停用和未配置时不提供该服务");
         ctx.AssertTrue((services.GetService<IModuleSqlExecutor<BlogMarker>>() is not null) == enabled
             && !services.GetServices<IHostedService>().Any(s => s.GetType().Assembly == typeof(BlogModule).Assembly)
             && plan.ActiveFeatures.Contains("blog.drafts") == enabled

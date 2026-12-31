@@ -1,6 +1,5 @@
 using System.Text.Json.Serialization;
 using OwnCore.Core.Security;
-using OwnCore.Hosting.Security;
 
 namespace OwnCore.Blog.Domain;
 
@@ -50,7 +49,7 @@ internal interface ILibraryRepository
     Task<LibraryReceipt> BatchAsync(string owner, BatchChange change, DateTimeOffset now, CancellationToken ct);
 }
 
-internal sealed partial class LibraryService(ILibraryRepository library, TimeProvider clock, IHostPrincipalNames names)
+internal sealed partial class LibraryService(ILibraryRepository library, TimeProvider clock, IBlogAuthorDirectory names)
 {
     private static string Reader(AccessContext access) => DraftAccess.Require(access, DraftAccess.Read);
     private static string Writer(AccessContext access)
