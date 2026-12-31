@@ -30,6 +30,8 @@ internal static partial class BlogSuite
             await AccessAndContractsAsync(ctx, root);
             await WritingAsync(ctx, root);
             await RecoveryAsync(ctx, root);
+            await LibraryAsync(ctx, root);
+            await LibraryEdgesAsync(ctx, root);
             Configuration(ctx, root);
         }
         finally

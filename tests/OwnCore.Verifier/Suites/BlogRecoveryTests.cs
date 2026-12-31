@@ -158,7 +158,28 @@ internal static partial class BlogSuite
         var original = await File.ReadAllTextAsync(path);
         foreach (var (reason, alter) in new (string, Action<JsonNode>)[]
         {
-            ("结构版本", doc => doc["schemaVersion"] = 2),
+            ("结构版本", doc => doc["schemaVersion"] = 99),
+            ("新库降级冒充旧版", doc => doc["schemaVersion"] = 1),
+            ("缺少管理属性", doc => doc.AsObject().Remove("library")),
+            ("缺失属性记录", doc => doc["library"]!["properties"]!.AsArray().RemoveAt(0)),
+            ("伪造目录引用", doc => doc["library"]!["properties"]![0]!["categoryId"] = "cat_" + Guid.NewGuid().ToString("N")),
+            ("非法目录版本", doc => doc["library"]!["treeVersion"] = -1),
+            ("目录自环", doc =>
+            {
+                var id = "cat_" + Guid.NewGuid().ToString("N");
+                doc["library"]!["categories"]!.AsArray().Add(new JsonObject
+                {
+                    ["categoryId"] = id, ["ownerId"] = doc["articles"]![0]!["ownerId"]!.DeepClone(),
+                    ["parentId"] = id, ["name"] = "环"
+                });
+            }),
+            ("重复网址", doc =>
+            {
+                foreach (var p in doc["library"]!["properties"]!.AsArray()) p!["permalink"] = "same/";
+            }),
+            ("重复关键词", doc => doc["library"]!["properties"]![0]!["keywords"] = new JsonArray("春", "春")),
+            ("越界链接", doc => doc["library"]!["properties"]![0]!["permalink"] = "../../file/"),
+            ("伪造选版", doc => doc["library"]!["properties"]![0]!["selection"] = new JsonObject { ["revision"] = 100 }),
             ("归属", doc => doc["articles"]![0]!["ownerId"] = "untrusted"),
             ("重复文章", doc => doc["articles"]!.AsArray().Add(doc["articles"]![0]!.DeepClone())),
             ("缺失版本", doc => doc["revisions"]!.AsArray().RemoveAt(0)),

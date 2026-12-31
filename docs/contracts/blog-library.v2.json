@@ -1,0 +1,62 @@
+{
+  "query": {
+    "page": 1,
+    "pageSize": 20,
+    "search": "",
+    "categoryId": null,
+    "includeDescendants": true,
+    "tag": null,
+    "keyword": null,
+    "status": "all",
+    "sort": "updated",
+    "direction": "desc",
+    "locateId": null
+  },
+  "createCategory": {
+    "action": "create",
+    "expectedCatalogVersion": 0,
+    "categoryId": null,
+    "parentId": null,
+    "name": "随笔"
+  },
+  "createInCategory": {
+    "draft": { "title": "山中来信", "markdown": "第一封信", "expectedRevision": 0 },
+    "folder": { "categoryId": "cat_2cb6d32d20ac4caab65d5760618cea38", "expectedTreeVersion": 1 }
+  },
+  "properties": {
+    "expectedVersion": 1,
+    "expectedTreeVersion": 0,
+    "categoryId": null,
+    "tags": ["记录", "春日"],
+    "keywords": ["山川"],
+    "slug": "spring-notes",
+    "permalink": "field/spring/",
+    "excerpt": "初春：第一行\n第二行",
+    "dateUtc": null
+  },
+  "addTags": {
+    "action": "addTags",
+    "expectedTreeVersion": 3,
+    "categoryId": null,
+    "tags": ["随行"],
+    "items": [
+      { "articleId": "art_0cfe9dd2394548b98ccdf10614651fea", "revision": 1, "version": 1 },
+      { "articleId": "art_8f1e92f199b2441aac4aed6c3639ca88", "revision": 2, "version": 4 }
+    ]
+  },
+  "renameTag": { "kind": "tag", "value": "随行", "replacement": "同行", "expectedCatalogVersion": 8 },
+  "select": { "expectedRevision": 1, "expectedVersion": 2, "selected": true },
+  "export": { "expectedRevision": 1, "expectedVersion": 3, "source": "selection", "replaceHeader": false },
+  "invalid": [
+    { "page": 0 },
+    { "pageSize": 200 },
+    { "search": null },
+    { "direction": "down" },
+    { "locateId": "wrong" },
+    { "tag": " " },
+    { "status": "published" },
+    { "sort": "markdown" },
+    { "ownerId": "other" },
+    { "categoryId": "" }
+  ]
+}

@@ -45,18 +45,22 @@ internal static class DraftEndpoints
     private static Task<IResult> SaveAsync(HttpContext http, DraftService service, string? id) =>
         HandleAsync(http, DraftAccess.Write, async (access, ct) =>
         {
-            if (!http.Request.HasJsonContentType()) throw new DraftError(415, "JSON_REQUIRED");
-            if (http.Request.ContentLength > MaxRequestBytes) throw new DraftError(413, "DRAFT_TOO_LARGE");
-            if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature)
-                feature.MaxRequestBodySize = MaxRequestBytes;
-            var change = await JsonSerializer.DeserializeAsync<DraftWrite>(http.Request.Body, BlogJson.Strict, ct)
-                ?? throw DraftError.Invalid();
+            var change = await BodyAsync<DraftWrite>(http, ct);
             var create = HttpMethods.IsPost(http.Request.Method);
             var receipt = await service.SaveAsync(access, id, create, change, ct);
             return create ? Results.Created($"/api/blog/v1/drafts/{receipt.ArticleId}", receipt) : Results.Ok(receipt);
         });
 
-    private static async Task<IResult> HandleAsync(HttpContext http, string capability,
+    internal static async Task<T> BodyAsync<T>(HttpContext http, CancellationToken ct) where T : class
+    {
+        if (!http.Request.HasJsonContentType()) throw new DraftError(415, "JSON_REQUIRED");
+        if (http.Request.ContentLength > MaxRequestBytes) throw new DraftError(413, "DRAFT_TOO_LARGE");
+        if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature)
+            feature.MaxRequestBodySize = MaxRequestBytes;
+        return await JsonSerializer.DeserializeAsync<T>(http.Request.Body, BlogJson.Strict, ct) ?? throw DraftError.Invalid();
+    }
+
+    internal static async Task<IResult> HandleAsync(HttpContext http, string capability,
         Func<AccessContext, CancellationToken, Task<IResult>> action)
     {
         http.Response.Headers.CacheControl = "no-store";

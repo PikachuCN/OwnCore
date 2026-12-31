@@ -120,7 +120,13 @@ internal static partial class BlogSuite
             (HttpMethod.Get, Plugins), (HttpMethod.Get, Drafts), (HttpMethod.Get, url),
             (HttpMethod.Get, url + "/revisions/1"), (HttpMethod.Get, url + "/revisions"),
             (HttpMethod.Get, url + "/revisions/before/8"), (HttpMethod.Post, url),
-            (HttpMethod.Post, Drafts), (HttpMethod.Put, url) })
+            (HttpMethod.Post, Drafts), (HttpMethod.Put, url),
+            (HttpMethod.Post, Library + "/query"), (HttpMethod.Get, Library + "/catalog"),
+            (HttpMethod.Post, Library + "/categories"), (HttpMethod.Post, Library + "/terms"),
+            (HttpMethod.Post, Library + "/batch"), (HttpMethod.Get, Library + "/articles/invalid"),
+            (HttpMethod.Post, Library + "/articles/invalid"), (HttpMethod.Put, Library + "/articles/invalid"),
+            (HttpMethod.Put, Library + "/articles/invalid/selection"),
+            (HttpMethod.Post, Library + "/articles/invalid/export") })
         {
             foreach (var client in new[] { anonymous, agent })
             {
@@ -156,6 +162,11 @@ internal static partial class BlogSuite
         await JsonAsync(browser.SendAsync(unlock));
         using var noCsrf = await browser.PostAsJsonAsync(Drafts, Change(0, "无防伪凭证", "不得保存"));
         ctx.AssertEqual(HttpStatusCode.Forbidden, noCsrf.StatusCode, "Cookie 写入必须带有效防伪令牌");
+        foreach (var route in new[] { "/query", "/batch", "/articles/" + "art_" + Guid.NewGuid().ToString("N") + "/export" })
+        {
+            using var denied = await browser.PostAsJsonAsync(Library + route, new { });
+            ctx.AssertEqual(HttpStatusCode.Forbidden, denied.StatusCode, "文章管理 POST 在解析业务参数前要求会话防伪凭证");
+        }
         using var noCreate = await browser.PostAsJsonAsync(Drafts + "/art_" + Guid.NewGuid().ToString("N"),
             Change(0, "无防伪凭证", "不得新建"));
         ctx.AssertEqual(HttpStatusCode.Forbidden, noCreate.StatusCode, "指定新文章 ID 也必须带有效防伪令牌");

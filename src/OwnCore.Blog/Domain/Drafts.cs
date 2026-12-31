@@ -3,6 +3,8 @@ using OwnCore.Core.Security;
 namespace OwnCore.Blog.Domain;
 
 internal sealed record DraftWrite(string Title, string Markdown, int ExpectedRevision);
+internal sealed record InitialCategory(string CategoryId, long ExpectedTreeVersion);
+internal sealed record FiledDraft(DraftWrite Draft, InitialCategory Folder);
 internal sealed record DraftSummary(string ArticleId, int Revision, string Title, DateTimeOffset SavedAtUtc);
 internal sealed record Draft(string ArticleId, int Revision, string Title, string Markdown, DateTimeOffset SavedAtUtc);
 internal sealed record DraftReceipt(string ArticleId, int Revision, DateTimeOffset SavedAtUtc);
@@ -12,7 +14,8 @@ internal interface IDraftRepository
     Task<IReadOnlyList<DraftSummary>> ListAsync(string owner, CancellationToken ct);
     Task<IReadOnlyList<DraftSummary>> HistoryAsync(string owner, string id, int? before, CancellationToken ct);
     Task<Draft?> ReadAsync(string owner, string id, int? revision, CancellationToken ct);
-    Task<DraftReceipt> AppendAsync(string owner, string id, DraftWrite change, DateTimeOffset now, CancellationToken ct);
+    Task<DraftReceipt> AppendAsync(string owner, string id, DraftWrite change, DateTimeOffset now, CancellationToken ct,
+        InitialCategory? folder);
 }
 
 internal sealed class DraftError(int status, string code) : Exception(code)
@@ -75,14 +78,21 @@ internal sealed class DraftService(IDraftRepository drafts, TimeProvider clock)
         return page.Count == 0 ? throw DraftError.Missing() : page;
     }
 
-    public Task<DraftReceipt> SaveAsync(AccessContext access, string? id, bool create, DraftWrite change, CancellationToken ct)
+    public Task<DraftReceipt> SaveAsync(AccessContext access, string? id, bool create, DraftWrite change, CancellationToken ct,
+        InitialCategory? folder = null)
     {
         var owner = DraftAccess.Require(access, DraftAccess.Write);
+        if (folder is not null)
+        {
+            DraftAccess.Require(access, DraftAccess.Read);
+            if (!create || folder.CategoryId is null || !LibraryRules.ValidCategory(folder.CategoryId)
+                || folder.ExpectedTreeVersion < 0) throw DraftError.Invalid();
+        }
         if (!DraftRules.ValidContent(change.Title, change.Markdown)
             || (id is not null && !DraftRules.ValidId(id))
             || (create ? change.ExpectedRevision != 0 : id is null || change.ExpectedRevision is <= 0 or int.MaxValue))
             throw DraftError.Invalid();
 
-        return drafts.AppendAsync(owner, id ?? DraftRules.NewId(), change, clock.GetUtcNow(), ct);
+        return drafts.AppendAsync(owner, id ?? DraftRules.NewId(), change, clock.GetUtcNow(), ct, folder);
     }
 }

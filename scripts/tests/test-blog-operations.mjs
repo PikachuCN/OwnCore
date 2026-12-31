@@ -22,6 +22,8 @@ const old = values['baseline-host'] && path.resolve(values['baseline-host']);
 const parent = path.join(repoRoot, 'instances/test');
 const root = createMarkedTempDir(parent, 'blog-ops');
 const api = '/api/blog/v1/drafts';
+const library = '/api/blog/v2/library';
+const properties = id => library + '/articles/' + id;
 const logs = { log() {}, logError: console.error };
 
 async function serve(instanceDir, opts, run) {
@@ -87,13 +89,34 @@ async function exercise() {
   const first = { title: '初稿', markdown: '# 航线\r\n\n  ' + randomUUID(), expectedRevision: 0 };
   const second = { title: '复稿', markdown: '🌊\n' + randomUUID(), expectedRevision: 1 };
   const other = { title: '另一篇', markdown: '独立的内容', expectedRevision: 0 };
-  let a, b;
+  let a, b, catalog, saved, edition;
   await serve(isolated, settings, async owner => {
     a = (await expectStatus(owner, 'POST', api, first, 201)).articleId;
     b = (await expectStatus(owner, 'POST', api, other, 201)).articleId;
+    const folder = await expectStatus(owner, 'POST', library + '/categories', {
+      expectedCatalogVersion: (await expectStatus(owner, 'GET', library + '/catalog')).version,
+      action: 'create', name: '手记', parentId: null, categoryId: null,
+    });
+    await expectStatus(owner, 'PUT', properties(a), {
+      expectedVersion: 1, expectedTreeVersion: 1, categoryId: folder.categoryId, tags: ['札记'], keywords: ['深蓝'],
+      slug: 'voyage', permalink: 'voyage/', excerpt: '海边', dateUtc: null,
+    });
+    await expectStatus(owner, 'PUT', properties(a) + '/selection', {
+      expectedVersion: 2, expectedRevision: 1, selected: true,
+    });
     await expectStatus(owner, 'PUT', api + '/' + a, second);
+    saved = await expectStatus(owner, 'GET', properties(a));
+    catalog = await expectStatus(owner, 'GET', library + '/catalog');
+    edition = await expectStatus(owner, 'POST', properties(a) + '/export', {
+      expectedVersion: 3, expectedRevision: 1, source: 'selection', replaceHeader: false,
+    });
   });
   const check = async owner => {
+    assert.deepEqual(await expectStatus(owner, 'GET', properties(a)), saved);
+    assert.deepEqual(await expectStatus(owner, 'GET', library + '/catalog'), catalog);
+    assert.deepEqual(await expectStatus(owner, 'POST', properties(a) + '/export', {
+      expectedVersion: 3, expectedRevision: 1, source: 'selection', replaceHeader: false,
+    }), edition);
     for (const [id, version, draft] of [[a, 1, first], [a, 2, second], [b, 1, other]]) {
       const row = await expectStatus(owner, 'GET', `${api}/${id}/revisions/${version}`);
       assert.deepEqual([row.articleId, row.revision, row.title, row.markdown], [id, version, draft.title, draft.markdown]);
@@ -290,10 +313,28 @@ async function writingUpgrade() {
   });
   const original = structuredClone(articles);
   const before = await backup(instance, 'writing-before', old);
+  // A disabled, pre-library database must remain v1 even when backed up by the new host.
+  const sleeping = await restore(before, 'v1-dormant', 'snapshot', old);
+  const database = path.join(sleeping, 'data/blog/blog.db');
+  const dbBytes = fs.readFileSync(database);
+  await serve(sleeping, { enableBlog: false, enableStorage: false }, async owner => {
+    await expectStatus(owner, 'GET', library + '/catalog', undefined, 404);
+  });
+  const dormant = await backup(sleeping, 'v1-disabled');
+  assert.deepEqual(fs.readFileSync(database), dbBytes);
+  const exportFile = path.join(dormant.backupDir, 'export/blog.export.json');
+  assert.equal(JSON.parse(fs.readFileSync(exportFile, 'utf8')).schemaVersion, 1);
+  console.log('[PASS] Disabled v1 database exported without migration, unchanged bytes and no v2 route');
   const config = path.join(instance, 'owncore.json');
   const bytes = fs.readFileSync(config);
   await serve(instance, { keepConfig: true }, async client => {
     await verify(client, original);
+    for (const [id, history] of original) {
+      const p = await expectStatus(client, 'GET', properties(id));
+      assert.deepEqual([p.version, p.categoryId, p.selectedRevision, p.tags, p.keywords, p.dateUtc], [1, null, null, [], [], null]);
+      assert.equal(p.createdAtUtc, history[0].savedAtUtc);
+      assert.equal(p.updatedAtUtc, history[1].savedAtUtc);
+    }
     const [id, rows] = [...articles.entries()].find(([, revisions]) => revisions.at(-1).markdown === mixed);
     for (const markdown of [mixed.replace('要修改', '已经修改'), mixed]) {
       await expectStatus(client, 'PUT', api + '/' + id, { title: sameTitle, expectedRevision: rows.length, markdown });
@@ -312,6 +353,8 @@ async function writingUpgrade() {
       for (const source of [before, after])
         fs.renameSync(path.join(source.backupDir, 'db'), path.join(root, 'held-writing-' + source.backupId));
     }
+    const legacy = await restore(before, 'v1-current-' + mode, mode);
+    await serve(legacy, { keepConfig: true }, client => verify(client, original));
     const upgraded = await restore(after, 'writing-new-' + mode, mode);
     await serve(upgraded, { keepConfig: true }, client => verify(client, articles));
     const previous = await restore(before, 'writing-old-' + mode, mode, old);
