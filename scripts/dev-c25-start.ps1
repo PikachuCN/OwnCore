@@ -134,6 +134,11 @@ if ($Reset -and (Test-Path -LiteralPath $instanceRoot)) {
     Remove-Item -LiteralPath $instanceRoot -Recurse -Force
 }
 
+$newDemo = -not (Test-Path -LiteralPath $instanceRoot) -or (@(Get-ChildItem -LiteralPath $instanceRoot -Force).Count -eq 0)
+if (-not $newDemo -and -not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
+    throw "[FAIL] 现有目录缺少体验标记，拒绝接管。"
+}
+
 $dataDir = Join-Path $instanceRoot "data"
 $stateDir = Join-Path $instanceRoot "state"
 $attachmentsDir = Join-Path $instanceRoot "attachments"
@@ -183,7 +188,7 @@ if ([string]::IsNullOrWhiteSpace($ownerCredential)) {
     }
 }
 
-# 写入隔离配置 instances/dev-c25/owncore.json（零密钥、仅回环、启用 memory 和 storage、禁用受限测试令牌）
+# 写入隔离配置 instances/dev-c25/owncore.json（零密钥、仅回环、新实例启用 memory、storage 和 blog、禁用受限测试令牌）
 $configPath = Join-Path $instanceRoot "owncore.json"
 $configObj = [ordered]@{
     OwnCore = [ordered]@{
@@ -222,8 +227,39 @@ $configObj = [ordered]@{
         }
     }
 }
-$configJson = $configObj | ConvertTo-Json -Depth 6
-[System.IO.File]::WriteAllText($configPath, $configJson + "`r`n", $utf8NoBom)
+# 仅首次创建的空实例启用 Blog。旧配置逐字保留，不回填开关、不改模块设置。
+if (Test-Path -LiteralPath $configPath) {
+    $configFile = Get-Item -LiteralPath $configPath -Force
+    if ($configFile.PSIsContainer -or ($configFile.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        throw "[FAIL] 拒绝读取异常的体验配置路径。"
+    }
+    $savedConfig = [System.IO.File]::ReadAllText($configPath, $utf8NoBom) | ConvertFrom-Json
+    if ($savedConfig.OwnCore.InstanceName -cne $configObj.OwnCore.InstanceName) {
+        throw "[FAIL] 配置实例名不符，拒绝接管。"
+    }
+} else {
+    if ($newDemo) {
+        $configObj.OwnCore.Modules["blog"] = [ordered]@{ Enabled = $true }
+    }
+    $configJson = $configObj | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText($configPath, $configJson + "`r`n", $utf8NoBom)
+}
+
+# 体验目录移动与本次端口选择只作用于子进程。继续限制到本机、隔离目录和独立凭据。
+$env:OwnCore__Network__Port = [string]$Port
+$env:OwnCore__Network__BindAddress = "127.0.0.1"
+$env:OwnCore__Network__AllowContainerWildcardBind = "false"
+$env:OwnCore__Security__EnableRestrictedTestTokens = "false"
+$env:OwnCore__Security__OwnerCredentialEnvVar = "OWNCORE_OWNER_CREDENTIAL"
+$env:OwnCore__Security__OwnerApiTokenEnvVar = "OWNCORE_OWNER_API_TOKEN"
+$env:OwnCore__Security__RestrictedTestTokenEnvVar = "OWNCORE_TEST_RESTRICTED_TOKEN"
+$env:OwnCore__DataDirectory = $dataDir
+$env:OwnCore__StateDirectory = $stateDir
+$env:OwnCore__AttachmentsDirectory = $attachmentsDir
+$env:OwnCore__BackupDirectory = $backupsDir
+$env:OwnCore__TempDirectory = $tmpDir
+$env:OwnCore__Logging__LogDirectory = $logsDir
+$env:OwnCore__StaticWorkspaceDirectory = $staticWebDir
 
 $baseUrl = "http://127.0.0.1:$Port"
 Write-Host ""
@@ -232,7 +268,9 @@ Write-Host " OwnCore C2.5 正式工作台本地开发体验实例即将启动"
 Write-Host "========================================================================"
 Write-Host " 访问地址（仅本机回环） : $baseUrl"
 Write-Host " 隔离数据与配置目录     : $instanceRoot"
-Write-Host " 随机 Owner 口令        : $ownerCredential"
+if (-not [Console]::IsOutputRedirected) {
+    Write-Host " 随机 Owner 口令        : $ownerCredential"
+}
 if ($isNewCredential) {
     Write-Host " 口令说明               : 本次首次随机生成，仅存于当前用户可读的 secrets\owner-credential.secret"
 } else {
@@ -249,7 +287,9 @@ $env:OWNCORE_CONFIG_PATH = $configPath
 $env:OWNCORE_OWNER_CREDENTIAL_FILE = $secretFile
 Remove-Item Env:\OWNCORE_OWNER_CREDENTIAL -ErrorAction SilentlyContinue
 Remove-Item Env:\OWNCORE_OWNER_API_TOKEN -ErrorAction SilentlyContinue
+Remove-Item Env:\OWNCORE_OWNER_API_TOKEN_FILE -ErrorAction SilentlyContinue
 Remove-Item Env:\OWNCORE_TEST_RESTRICTED_TOKEN -ErrorAction SilentlyContinue
+Remove-Item Env:\OWNCORE_TEST_RESTRICTED_TOKEN_FILE -ErrorAction SilentlyContinue
 
 if (-not $NoBrowser) {
     Start-Job -ScriptBlock {

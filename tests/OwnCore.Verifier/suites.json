@@ -11,5 +11,6 @@
   { "name": "memory-task0018", "type": "MemoryTask0018ContentLifecycleSuite" },
   { "name": "memory-task0019", "type": "MemoryTask0019FolderIconSuite" },
   { "name": "memory-task0020", "type": "MemoryTopicSuite" },
-  { "name": "storage", "type": "StorageSuite" }
+  { "name": "storage", "type": "StorageSuite" },
+  { "name": "blog", "type": "BlogSuite" }
 ]

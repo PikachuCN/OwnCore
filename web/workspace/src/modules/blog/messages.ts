@@ -1,0 +1,38 @@
+const zh = {
+  title: '我的博客', drafts: '草稿', newDraft: '新建草稿', edit: '编辑草稿', back: '返回草稿',
+  private: '仅自己可见', manual: '手动保存', placeholder: '文章标题', body: '正文',
+  begin: '用 Markdown 记录你的想法…', save: '保存草稿', saving: '保存中…', unsaved: '尚未保存',
+  saved: '已保存', revision: '修订', chars: '字符', read: '正在读取草稿…', retry: '重试',
+  search: '查找标题', filterEmpty: '没有匹配的标题', empty: '还没有草稿', select: '选择一篇草稿',
+  start: '给第一篇文章起个标题，写下来，再手动保存。', choose: '从左侧选取草稿，或开始写新文章。',
+  leave: '草稿还有未保存的修改。放弃修改并离开？', older: '已保存的版本有更新。你的输入仍保留在这里。',
+  compare: '对照新版', compareTitle: '对照两个版本', mine: '我的输入', latest: '已保存的新版',
+  useLatest: '采用新版', keep: '继续编辑', copy: '另存为新稿', close: '关闭对照',
+  replace: '将用已保存的新版替换此窗口的输入，确定继续？',
+  loadError: '无法读取草稿，请重试。', saveError: '未能确认保存。输入已保留，请检查连接及已保存版本。',
+  titleRequired: '保存前请填写文章标题。', titleLength: '标题最多 200 个字符，部分符号按两个字符计算。',
+  bodyLength: '正文超过 262144 个字符。输入已保留，请缩短或分篇保存。',
+  invalid: '请输入有效的单行标题，检查正文长度和特殊字符。', missing: '无法找到这篇草稿。',
+  readOnly: '只读', refresh: '刷新列表', waiting: '正在读取新版…', pickNew: '新草稿',
+};
+
+export const text = {
+  'zh-CN': zh,
+  'en-US': {
+    title: 'My blog', drafts: 'Drafts', newDraft: 'New draft', edit: 'Edit draft', back: 'Drafts',
+    private: 'Only you', manual: 'Manual save', placeholder: 'Article title', body: 'Body',
+    begin: 'Start writing in Markdown…', save: 'Save draft', saving: 'Saving…', unsaved: 'Unsaved',
+    saved: 'Saved', revision: 'Revision', chars: 'characters', read: 'Loading drafts…', retry: 'Retry',
+    search: 'Find a title', filterEmpty: 'No matching titles', empty: 'No drafts yet', select: 'Choose a draft',
+    start: 'Give your first article a title, start writing and save when you’re ready.', choose: 'Select a draft or start a new one.',
+    leave: 'This draft has unsaved changes. Discard them and leave?', older: 'A newer revision is available. Your edits are still here.',
+    compare: 'Compare', compareTitle: 'Compare revisions', mine: 'Your edits', latest: 'Latest saved version',
+    useLatest: 'Use latest', keep: 'Keep editing', copy: 'Save as new', close: 'Close comparison',
+    replace: 'Replace your edits in this window with the latest saved revision?',
+    loadError: 'Could not load drafts. Please retry.', saveError: 'Save not confirmed. Your input is still here. Check the connection and saved version.',
+    titleRequired: 'Enter a title to save this draft.', titleLength: 'Use up to 200 characters. Some symbols count as two.',
+    bodyLength: 'The body exceeds 262,144 characters. All your text is here. Shorten it or split it into drafts.',
+    invalid: 'Check the single-line title, length and special characters.', missing: 'This draft could not be found.',
+    readOnly: 'Read only', refresh: 'Refresh drafts', waiting: 'Loading new revision…', pickNew: 'New draft',
+  } satisfies typeof zh,
+};

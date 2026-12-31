@@ -3,6 +3,10 @@ import { storageNavigation } from '../../shell/navigationTree';
 
 export const storageModuleRegistration: WorkspaceModuleRegistration = {
   ...storageNavigation,
+  pluginInfo: {
+    'zh-CN': { name: '文件', description: '保存文件原件，按目录浏览并查看每一次导入的版本。' },
+    'en-US': { name: 'Files', description: 'Keep original files, browse folders and inspect imported versions.' },
+  },
   widthTier: 'workspace',
   mobileTab: { id: 'files', labelKey: 'storage.navLabel' },
   loadMessages: async (locale) => ({
@@ -19,6 +23,7 @@ export const storageModuleRegistration: WorkspaceModuleRegistration = {
   },
   widgets: [{
     typeId: 'storage.recent-imports', titleKey: 'storage.recent', icon: 'files',
+    description: { 'zh-CN': '查看最近导入的文件批次和处理状态。', 'en-US': 'Check recent file imports and their status.' },
     version: 1, defaultOrder: 40, tabletMaxWidth: 1, widths: [2, 3, 4], heights: [2, 3],
     defaultSize: { width: 2, height: 2 },
     choices: [

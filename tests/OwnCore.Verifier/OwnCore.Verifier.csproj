@@ -12,6 +12,7 @@
     <ProjectReference Include="..\..\src\OwnCore.Memory\OwnCore.Memory.csproj" />
     <ProjectReference Include="..\..\src\OwnCore.Storage.Contracts\OwnCore.Storage.Contracts.csproj" />
     <ProjectReference Include="..\..\src\OwnCore.Storage\OwnCore.Storage.csproj" />
+    <ProjectReference Include="..\..\src\OwnCore.Blog\OwnCore.Blog.csproj" />
     <ProjectReference Include="..\..\src\OwnCore.Host\OwnCore.Host.csproj" />
   </ItemGroup>
 </Project>

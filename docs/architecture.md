@@ -1,6 +1,6 @@
 # OwnCore Architecture
 
-OwnCore is designed as an owner-controlled modular monolith with strict separation between core primitives, hosting integration, persistence adapters, domain contracts, business modules, and the standalone frontend workspace. Per [ADR-009](decisions/ADR-009-multi-agent-memory-contracts-and-core-isolation.md), `OwnCore.Memory` is the independent multi-Agent long-term memory system, `OwnCore.Core` remains free of business prefixes and business capabilities, and `OwnCore.Blog` is deferred to a later independent stage.
+OwnCore is designed as an owner-controlled modular monolith with strict separation between core primitives, hosting integration, persistence adapters, domain contracts, business modules, and the standalone frontend workspace. Per [ADR-009](decisions/ADR-009-multi-agent-memory-contracts-and-core-isolation.md), `OwnCore.Memory` is the independent multi-Agent long-term memory system, `OwnCore.Core` remains free of business prefixes and business capabilities, and [`OwnCore.Blog`](blog-drafts.md) stores private Markdown drafts in an independent module database. [ADR-014](decisions/ADR-014-bundled-blog-and-plugin-directory.md) describes the bundled application and the read-only plugin directory.
 
 [原始文件与版本](storage-originals.md)由可独立启停的 `OwnCore.Storage` 负责。`OwnCore.Storage.Sqlite` 只提供数据库适配。文件能力、ID 和版本规则不进入 Core，Memory 不依赖文件模块的实现。详见 [ADR-012](decisions/ADR-012-original-file-versions.md)。
 
@@ -137,4 +137,4 @@ stateDiagram-v2
   1. **C0 (Done)**: `ADR-009`, Core de-businessification, `TrustedCapabilityCatalog`, `OwnCore.Memory.Contracts` v2, 12 strict fixtures, and Verifier guard upgrades.
   2. **C1 (Current)**: Host portable identity store (`data/host-identity/host-identity.db`) + isolated non-portable multi-credential store (`state/host-auth.db`), real-time capability & resource intersection auth (`AgentBearerScheme`, no Cookie fallback), Owner-only Identities & Credentials UI (`#/identities`), zero-dependency Hash router, `loadMessages(locale)`, responsive layout tokens, and B04 logout-failure safety curtain.
   3. **C2–C2.5 (Next)**: `OwnCore.Memory` core storage/recall/bitemporal engine and early interactive walkthrough.
-  4. **Later Stages (Separately Authorized)**: Advanced governance & purge-ledger recovery (`C3`), full workspace & isolated Windows demo package (`C4`), external harness governance (`M09`), and independent Markdown-managed `OwnCore.Blog` (Stage D).
+  4. **Later Stages (Separately Authorized)**: Advanced governance & purge-ledger recovery (`C3`), full workspace & isolated Windows demo package (`C4`), external harness governance (`M09`), and independently installable applications.

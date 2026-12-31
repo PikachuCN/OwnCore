@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration.CommandLine;
 using Microsoft.Extensions.Configuration.EnvironmentVariables;
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.FileProviders;
+using OwnCore.Blog;
 using OwnCore.Host.Configuration;
 using OwnCore.Host.Endpoints;
 using OwnCore.Host.Logging;
@@ -50,7 +51,8 @@ public static class OwnCoreHostFactory
         new IOwnCoreModuleDescriptorProvider[]
         {
             new MemoryModule(),
-            new StorageModule()
+            new StorageModule(),
+            new BlogModule(OwnCoreAuthConstants.OwnerPrincipalId)
         };
 
     public static WebApplication CreateApplication(string[] args, OwnCoreHostOverrides? overrides = null)
@@ -311,6 +313,7 @@ public static class OwnCoreHostFactory
         app.MapSystemAndAuthEndpoints();
         app.MapHostIdentityEndpoints();
         app.MapWorkspaceLayoutEndpoints();
+        app.MapPluginDirectory();
         foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
         {
             if (enabledModule is IHttpEndpointModule httpModule)

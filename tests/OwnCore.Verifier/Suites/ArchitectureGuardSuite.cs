@@ -8,6 +8,7 @@ using OwnCore.Core.Security;
 using OwnCore.Host;
 using OwnCore.Hosting.Security;
 using OwnCore.Hosting.Storage;
+using OwnCore.Blog;
 using OwnCore.Memory;
 using OwnCore.Memory.Contracts;
 using OwnCore.Storage;
@@ -188,6 +189,12 @@ public static class ArchitectureGuardSuite
             && (!a.Name.StartsWith("OwnCore.", StringComparison.OrdinalIgnoreCase)
                 || a.Name is "OwnCore.Core" or "OwnCore.Hosting" or "OwnCore.Storage.Contracts")),
             "原件业务模块不依赖宿主实现、SQLite 驱动、数据库基础设施或其他业务模块");
+        var blogAssembly = typeof(BlogModule).Assembly;
+        ctx.AssertTrue(blogAssembly.GetReferencedAssemblies().All(a =>
+            !a.Name!.Contains("Sqlite", StringComparison.OrdinalIgnoreCase)
+            && (!a.Name.StartsWith("OwnCore.", StringComparison.OrdinalIgnoreCase)
+                || a.Name is "OwnCore.Core" or "OwnCore.Hosting")),
+            "Blog 编译后只通过 Core / Hosting 接入，零跨业务模块、宿主实现或驱动引用");
         var contentPorts = new[] { typeof(IModuleContentStore<>), typeof(IStagedContent), typeof(IContentSnapshotParticipant) };
         ctx.AssertTrue(new[] { typeof(string), typeof(FileSystemInfo), typeof(DbConnection), typeof(FileStream) }
             .All(bad => FindForbiddenTypeLeaks(contentPorts, bad).Count == 0),
@@ -207,6 +214,11 @@ public static class ArchitectureGuardSuite
         CheckDomain("OwnCore.Memory", memoryDomainAndServiceTypes);
         CheckDomain("OwnCore.Storage", storageAssembly.GetTypes()
             .Where(t => t.Namespace?.StartsWith("OwnCore.Storage.Domain", StringComparison.Ordinal) == true).ToArray());
+
+        var blogDomain = blogAssembly.GetTypes()
+            .Where(t => t.Namespace?.StartsWith("OwnCore.Blog.Domain", StringComparison.Ordinal) == true).ToArray();
+        ctx.AssertTrue(blogDomain.Length > 0, "Blog 领域层必须实际参与守卫");
+        CheckDomain("OwnCore.Blog", blogDomain);
 
         void CheckDomain(string module, Type[] domainTypes)
         {
@@ -382,6 +394,65 @@ public static class ArchitectureGuardSuite
         return false;
     }
 
+    // 按 Host 的实际 ProjectReference 闭包检查当前多阶段构建的还原输入。
+    // 后续的 COPY src/ 无法补救已经跳过的工程，也不能把其他阶段中的 COPY 算进去。
+    private static void CheckDockerRestoreInputs(string root, string dockerfile, List<string> violations)
+    {
+        const string host = "src/OwnCore.Host/OwnCore.Host.csproj";
+        var copied = new HashSet<string>(StringComparer.Ordinal);
+        var restore = false;
+        foreach (var raw in dockerfile.Split('\n'))
+        {
+            var fields = raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length < 2) continue;
+            if (fields[0] == "FROM") copied.Clear();
+            if (fields is ["RUN", "dotnet", "restore", host, ..])
+            {
+                restore = true;
+                break;
+            }
+            if (fields[0] != "COPY" || fields.Length < 3) continue;
+            foreach (var source in fields[1..^1])
+            {
+                var dir = fields[^1].TrimEnd('/');
+                var name = source.TrimEnd('/');
+                var parent = name.Contains('/') ? name[..name.LastIndexOf('/')] : ".";
+                if (dir == name || dir == parent) copied.Add(name);
+            }
+        }
+
+        if (!restore)
+        {
+            violations.Add("DockerHostRestoreMissing");
+            return;
+        }
+
+        void Require(string path)
+        {
+            if (!copied.Any(prefix => prefix == "." || prefix == path || path.StartsWith(prefix + "/", StringComparison.Ordinal)))
+                violations.Add("DockerRestoreMissingInput:" + path);
+        }
+
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        void Visit(string project)
+        {
+            var relative = Path.GetRelativePath(root, project).Replace('\\', '/');
+            if (!relative.StartsWith("src/", StringComparison.Ordinal) || !visited.Add(relative)) return;
+            Require(relative);
+            Require(relative[..(relative.LastIndexOf('/') + 1)] + "packages.lock.json");
+            if (!File.Exists(project)) return;
+            foreach (var reference in XDocument.Load(project).Descendants("ProjectReference"))
+            {
+                if (reference.Attribute("Include")?.Value is { } include)
+                    Visit(Path.GetFullPath(include.Replace('\\', '/'), Path.GetDirectoryName(project)!));
+            }
+        }
+
+        Require("global.json");
+        Require("Directory.Build.props");
+        Visit(Path.GetFullPath(Path.Combine(root, host)));
+    }
+
     public static List<string> InspectWorkspaceDependencies(
         string rootDir,
         bool checkBusinessProjects,
@@ -414,6 +485,7 @@ public static class ArchitectureGuardSuite
         if (File.Exists(dockerfilePath))
         {
             var dockerText = File.ReadAllText(dockerfilePath);
+            CheckDockerRestoreInputs(rootDir, dockerText, violations);
             if (DemoLauncherReferenceRegex.IsMatch(dockerText))
             {
                 violations.Add("ProductionForbiddenDemoLauncherRef:Dockerfile");
@@ -440,7 +512,7 @@ public static class ArchitectureGuardSuite
             }
         }
 
-        // 明确区分尚不存在的业务工程：报 NOT RUN，绝不记为 PASS
+        // 已接入的 Blog 工程由独立套件实测，缺失工程直接阻断。
         if (checkBusinessProjects && reporter is not null)
         {
             if (!Directory.Exists(Path.Combine(rootDir, "src", "OwnCore.Memory")))
@@ -448,10 +520,8 @@ public static class ArchitectureGuardSuite
                 reporter.RecordNotRun("src/OwnCore.Memory", "Memory 业务工程尚未创建（计划于 C2 接入守卫实测）");
             }
 
-            if (!Directory.Exists(Path.Combine(rootDir, "src", "OwnCore.Blog")))
-            {
-                reporter.RecordNotRun("src/OwnCore.Blog", "独立 Blog 工程按 ADR-009 后置至后续阶段，尚未创建");
-            }
+            if (!File.Exists(Path.Combine(rootDir, "src", "OwnCore.Blog", "OwnCore.Blog.csproj")))
+                violations.Add("MissingBusinessProject:OwnCore.Blog");
         }
 
         // 2. 前端模块化边界与 localStorage 守卫
@@ -649,12 +719,12 @@ public static class ArchitectureGuardSuite
 
         if (isBusinessModule)
         {
-            if (projName == "OwnCore.Storage")
+            if (projName is "OwnCore.Storage" or "OwnCore.Blog")
             {
                 foreach (var path in EnumerateSourceCsFiles(projDir))
                 {
                     if (Regex.IsMatch(File.ReadAllText(path), @"\b(?:File|Directory|Path)\s*\.\s*[A-Z]|\b(?:FileInfo|DirectoryInfo|FileStream|DbConnection)\b|\bATTACH\s+DATABASE\b"))
-                        violations.Add("StorageModuleRawFileOrDatabaseAccess:" + Path.GetFileName(path));
+                        violations.Add(projName["OwnCore.".Length..] + "ModuleRawFileOrDatabaseAccess:" + Path.GetFileName(path));
                 }
             }
             foreach (var r in projRefs)
@@ -785,10 +855,20 @@ public static class ArchitectureGuardSuite
                 <Project Sdk="Microsoft.NET.Sdk.Web">
                   <ItemGroup>
                     <ProjectReference Include="..\OwnCore.DemoLauncher\OwnCore.DemoLauncher.csproj" />
+                    <ProjectReference Include="..\OwnCore.Blog\OwnCore.Blog.csproj" />
                   </ItemGroup>
                 </Project>
                 """);
-            WriteSample(tempDir, "Dockerfile", "COPY src/OwnCore.DemoLauncher/OwnCore.DemoLauncher.csproj src/OwnCore.DemoLauncher/\n");
+            WriteSample(tempDir, "Dockerfile", """
+                FROM base AS ignored
+                COPY src/OwnCore.Blog/OwnCore.Blog.csproj src/OwnCore.Blog/
+                FROM base AS build
+                COPY src/OwnCore.DemoLauncher/OwnCore.DemoLauncher.csproj src/OwnCore.DemoLauncher/
+                COPY src/OwnCore.Host/OwnCore.Host.csproj src/OwnCore.Host/
+                RUN dotnet restore src/OwnCore.Host/OwnCore.Host.csproj --locked-mode
+                COPY src/OwnCore.Blog/packages.lock.json src/OwnCore.Blog/
+                COPY src/ src/
+                """);
 
             // 负向样例 3：业务模块越界引用其他模块实现、Host、Sqlite 与未批准 NuGet 包
             WriteSample(tempDir, "src/OwnCore.Blog/OwnCore.Blog.csproj", """
@@ -840,6 +920,7 @@ public static class ArchitectureGuardSuite
                 </Project>
                 """);
             WriteSample(tempDir, "src/OwnCore.Storage/OwnCore.Storage.csproj", """<Project Sdk="Microsoft.NET.Sdk" />""");
+            WriteSample(tempDir, "src/OwnCore.Blog/UnsafePath.cs", "class Reader { string Load(string p) => File.ReadAllText(p); }");
             WriteSample(tempDir, "src/OwnCore.Storage/UnsafePath.cs", "class Reader { string Load(string p) => File.ReadAllText(p); }");
             // 负向样例 4：Storage.Sqlite 缺少 PrivateAssets=compile 且源码使用完全限定名 Microsoft.AspNetCore
             WriteSample(tempDir, "src/OwnCore.Storage.Sqlite/OwnCore.Storage.Sqlite.csproj", """
@@ -914,6 +995,8 @@ public static class ArchitectureGuardSuite
 
             ctx.AssertTrue(detected.Any(v => v.StartsWith("CoreForbiddenBusinessLiteral:", StringComparison.Ordinal)),
                 "负向自证 8a：拦截 OwnCore.Core 源码重新硬编码 memory.* 能力或 mem_/prv_ 业务前缀");
+            ctx.AssertTrue(detected.Contains("BlogModuleRawFileOrDatabaseAccess:UnsafePath.cs"),
+                "负向自证：拦截 Blog 绕开强类型执行器读取任意路径");
             ctx.AssertTrue(detected.Contains("StorageContractsForbiddenDependency:OwnCore.Storage.Contracts")
                 && detected.Contains("StorageModuleRawFileOrDatabaseAccess:UnsafePath.cs"),
                 "负向自证拦截原件契约反向依赖与原件模块直接访问文件系统");
@@ -923,6 +1006,10 @@ public static class ArchitectureGuardSuite
                 detected.Contains("ProductionForbiddenDemoLauncherRef:OwnCore.Host.csproj")
                 && detected.Contains("ProductionForbiddenDemoLauncherRef:Dockerfile"),
                 "负向自证 8c：拦截生产 Host 工程与 Dockerfile 引用 OwnCore.DemoLauncher");
+            ctx.AssertTrue(detected.Contains("DockerRestoreMissingInput:src/OwnCore.Blog/OwnCore.Blog.csproj")
+                && detected.Contains("DockerRestoreMissingInput:src/OwnCore.Blog/packages.lock.json")
+                && !detected.Contains("DockerRestoreMissingInput:src/OwnCore.Host/OwnCore.Host.csproj"),
+                "还原前必须在同一构建阶段提供宿主引用的工程与锁文件");
 
             ctx.AssertTrue(detected.Any(v => v.StartsWith("SqliteMissingPrivateAssetsCompile:", StringComparison.Ordinal)),
                 "负向自证 9：拦截 Storage.Sqlite 漏写 PrivateAssets=compile");

@@ -39,6 +39,7 @@ internal static class SuiteCatalog
         Register(PersistenceAndMigrationSuite.RunAsync);
         Register(SqliteRealSuite.RunAsync);
         Register(StorageSuite.RunAsync);
+        Register(BlogSuite.RunAsync);
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "all" };
         var suites = new List<VerifierSuite>();

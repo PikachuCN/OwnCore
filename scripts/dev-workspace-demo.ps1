@@ -489,8 +489,42 @@ $configObj = [ordered]@{
         }
     }
 }
-$configJson = $configObj | ConvertTo-Json -Depth 6
-[System.IO.File]::WriteAllText($configPath, $configJson + "`r`n", $utf8NoBom)
+$useMemorySamples = $true
+# 仅首次创建的空实例启用 Blog。旧配置逐字保留，不回填开关、不改模块设置。
+if (Test-Path -LiteralPath $configPath) {
+    $configFile = Get-Item -LiteralPath $configPath -Force
+    if ($configFile.PSIsContainer -or ($configFile.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        throw "[FAIL] 拒绝读取异常的体验配置路径。"
+    }
+    $savedConfig = [System.IO.File]::ReadAllText($configPath, $utf8NoBom) | ConvertFrom-Json
+    # 只使用 Blog 的现有配置不依赖记忆样本。不要续写、删除或标记未完成的记忆初始化。
+    $useMemorySamples = [string]$savedConfig.OwnCore.Modules.memory.Enabled -ieq "true"
+    if ($savedConfig.OwnCore.InstanceName -cne $configObj.OwnCore.InstanceName) {
+        throw "[FAIL] 配置实例名不符，拒绝接管。"
+    }
+} else {
+    if ($newDemo) {
+        $configObj.OwnCore.Modules["blog"] = [ordered]@{ Enabled = $true }
+    }
+    $configJson = $configObj | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText($configPath, $configJson + "`r`n", $utf8NoBom)
+}
+
+# 体验目录移动与本次端口选择只作用于子进程。继续限制到本机、隔离目录和独立凭据。
+$env:OwnCore__Network__Port = [string]$Port
+$env:OwnCore__Network__BindAddress = "127.0.0.1"
+$env:OwnCore__Network__AllowContainerWildcardBind = "false"
+$env:OwnCore__Security__EnableRestrictedTestTokens = "false"
+$env:OwnCore__Security__OwnerCredentialEnvVar = "OWNCORE_OWNER_CREDENTIAL"
+$env:OwnCore__Security__OwnerApiTokenEnvVar = "OWNCORE_OWNER_API_TOKEN"
+$env:OwnCore__Security__RestrictedTestTokenEnvVar = "OWNCORE_TEST_RESTRICTED_TOKEN"
+$env:OwnCore__DataDirectory = $dataDir
+$env:OwnCore__StateDirectory = $stateDir
+$env:OwnCore__AttachmentsDirectory = $attachmentsDir
+$env:OwnCore__BackupDirectory = $backupsDir
+$env:OwnCore__TempDirectory = $tmpDir
+$env:OwnCore__Logging__LogDirectory = $logsDir
+$env:OwnCore__StaticWorkspaceDirectory = $staticWebDir
 
 $activeLockStream = $null
 $lockAcquireFailed = $false
@@ -532,6 +566,7 @@ try {
     if ((-not (Test-Path -LiteralPath $receipt)) -and (-not (Test-Path -LiteralPath $seedStateFile))) {
         $seedCompleted = $true
     }
+    $shouldSeed = $useMemorySamples -and (-not $seedCompleted)
     $baseUrl = "http://127.0.0.1:$Port"
     Write-Host ""
     Write-Host "========================================================================"
@@ -542,7 +577,7 @@ try {
     if ((-not $SeedAndVerifyExit) -and (-not [Console]::IsOutputRedirected)) {
         Write-Host " 本实例随机 Owner 口令  : $ownerCredential"
     }
-    if ($seedCompleted) {
+    if (-not $shouldSeed) {
         Write-Host " 已有实例原样保留，不再填入样本。"
     } else {
         Write-Host " 新实例使用 Mock V3，初始 100 条当前记忆、10 条历史、10 条待审。中断续传沿用原版本。"
@@ -556,7 +591,9 @@ try {
     $env:OWNCORE_OWNER_CREDENTIAL_FILE = $secretFile
     Remove-Item Env:\OWNCORE_OWNER_CREDENTIAL -ErrorAction SilentlyContinue
     Remove-Item Env:\OWNCORE_OWNER_API_TOKEN -ErrorAction SilentlyContinue
+    Remove-Item Env:\OWNCORE_OWNER_API_TOKEN_FILE -ErrorAction SilentlyContinue
     Remove-Item Env:\OWNCORE_TEST_RESTRICTED_TOKEN -ErrorAction SilentlyContinue
+    Remove-Item Env:\OWNCORE_TEST_RESTRICTED_TOKEN_FILE -ErrorAction SilentlyContinue
 
     if ($SeedAndVerifyExit) {
         $hostProc = Start-Process -FilePath "dotnet" -ArgumentList @("`"$hostDll`"") -PassThru -WindowStyle Hidden
@@ -580,7 +617,7 @@ try {
                 throw "等待 OwnCore.Host 健康检查超时：$baseUrl"
             }
 
-            if (-not $seedCompleted) {
+            if ($shouldSeed) {
                 & node $seedScript --base-url $baseUrl --secret-file $secretFile
                 if ($LASTEXITCODE -ne 0) {
                     exit $LASTEXITCODE
@@ -613,7 +650,7 @@ try {
             Start-Sleep -Milliseconds 200
         }
 
-        if ($healthy -and (-not $seedCompleted)) {
+        if ($healthy -and $shouldSeed) {
             Write-Host "=== 首次启动（或续传恢复）：正在预填工作台示例数据 ==="
             & node $seedScript --base-url $baseUrl --secret-file $secretFile
             if ($LASTEXITCODE -ne 0) {

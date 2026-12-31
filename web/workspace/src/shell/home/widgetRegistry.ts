@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react';
-import type { SystemCapabilitiesResponse } from '../contracts';
+import type { LocaleCode, SystemCapabilitiesResponse } from '../contracts';
 import type { WorkspaceModuleOverviewSnapshot, WorkspaceOverviewQuickLink } from '../moduleRegistry';
 import type { WorkspaceNavigationIntent } from '../navigationIntents';
 import { meetsRequirements, type PendingCountState, type WorkspaceNavIconId } from '../navigationTree.ts';
@@ -32,6 +32,7 @@ export interface WidgetSize {
 export interface WidgetDefinition {
   readonly typeId: string;
   readonly titleKey: string;
+  readonly description?: Readonly<Record<LocaleCode, string>>;
   readonly icon?: WorkspaceNavIconId;
   readonly version: number;
   readonly defaultOrder?: number;

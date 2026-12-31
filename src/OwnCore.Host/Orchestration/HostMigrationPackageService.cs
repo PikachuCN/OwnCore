@@ -792,7 +792,7 @@ public sealed class HostMigrationPackageService
 
         // 硬安全边界：物理磁盘与清单均严禁包含 state/ 或 host-auth.db（含 -wal/-shm/-journal 与导出文件）
         ContentBackup.CheckManifest(manifest);
-        AssertPackageContainsZeroHostAuthArtifacts(fullPkgDir, manifest);
+        ValidatePackageInventory(fullPkgDir, manifest);
         ContentBackup.CheckPackageFiles(fullPkgDir, manifest);
 
         // 逐项校验路径安全与 SHA-256
@@ -1486,10 +1486,31 @@ public sealed class HostMigrationPackageService
         }
     }
 
-    private static void AssertPackageContainsZeroHostAuthArtifacts(string fullPkgDir, MigrationPackageManifest manifest)
+    private static void ValidatePackageInventory(string fullPkgDir, MigrationPackageManifest manifest)
     {
+        // 清单中的模块、校验表和包内文件必须相互对应。纯 JSON 恢复可移走 db 目录，
+        // 但不允许借此隐去其他模块，或把其他库的导出冒充本模块。
+        var moduleFiles = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var module in manifest.Modules)
+        {
+            var db = module.DatabaseExisted ? $"db/{module.ModuleId}.db" : null;
+            var json = module.DatabaseExisted && manifest.JsonRestoreCapable ? $"export/{module.ModuleId}.export.json" : null;
+            if (module.SnapshotRelativePath != db || module.ExportRelativePath != json)
+                throw new InvalidOperationException("Snapshot or export does not match its module.");
+            if (db is not null) moduleFiles.Add(db);
+            if (json is not null) moduleFiles.Add(json);
+        }
+
+        void CheckModuleFile(string relative)
+        {
+            if ((relative.StartsWith("db/", StringComparison.OrdinalIgnoreCase)
+                 || relative.StartsWith("export/", StringComparison.OrdinalIgnoreCase)) && !moduleFiles.Contains(relative))
+                throw new InvalidOperationException("Unclaimed database or export in migration package.");
+        }
+
         foreach (var relPath in manifest.FilesSha256.Keys)
         {
+            CheckModuleFile(relPath);
             if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(relPath))
             {
                 throw new InvalidOperationException(
@@ -1520,6 +1541,9 @@ public sealed class HostMigrationPackageService
         foreach (var diskFile in ContentBackup.FilesWithoutLinks(fullPkgDir))
         {
             var rel = Path.GetRelativePath(fullPkgDir, diskFile).Replace('\\', '/');
+            // SQLite 只读校验可能留下旁文件，归属已登记的快照，恢复时不复制。
+            var sidecar = rel.EndsWith(".db-shm", StringComparison.Ordinal) || rel.EndsWith(".db-wal", StringComparison.Ordinal);
+            CheckModuleFile(sidecar ? rel[..^4] : rel);
             if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(rel))
             {
                 throw new InvalidOperationException(

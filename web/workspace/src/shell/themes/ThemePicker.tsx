@@ -2,7 +2,7 @@ import { useContext } from 'react';
 import { useI18n } from '../i18n';
 import { WorkspaceHeroArtwork, WorkspaceNavIcon } from '../WorkspaceIcons';
 import { WorkspaceSelect } from '../ui/WorkspaceSelect';
-import { themes } from './catalog';
+import { themes, type WorkspaceTheme } from './catalog';
 import { ThemeContext } from './ThemeProvider';
 
 function PaletteIcon() {
@@ -17,6 +17,19 @@ function PaletteIcon() {
   );
 }
 
+export function ThemePreview({ theme }: { readonly theme: WorkspaceTheme }) {
+  const { select } = useContext(ThemeContext);
+  return (
+    <ThemeContext.Provider value={{ theme, select }}>
+      <span className="oc-theme-preview" data-theme={theme.id} aria-hidden="true">
+        <WorkspaceHeroArtwork />
+        <span className="oc-theme-sample-icon"><WorkspaceNavIcon icon="write" /></span>
+        <span className="oc-theme-swatches"><span /><span /><span /></span>
+      </span>
+    </ThemeContext.Provider>
+  );
+}
+
 export function ThemePicker() {
   const { theme, select } = useContext(ThemeContext);
   const { t } = useI18n();
@@ -27,15 +40,7 @@ export function ThemePicker() {
         value: option.id,
         label: t(option.labelKey),
         description: option.descriptionKey && t(option.descriptionKey),
-        leading: (
-          <ThemeContext.Provider value={{ theme: option, select }}>
-            <span className="oc-theme-preview" data-theme={option.id}>
-              <WorkspaceHeroArtwork />
-              <span className="oc-theme-sample-icon"><WorkspaceNavIcon icon="write" /></span>
-              <span className="oc-theme-swatches"><span /><span /><span /></span>
-            </span>
-          </ThemeContext.Provider>
-        ),
+        leading: <ThemePreview theme={option} />,
       }))} />
   );
 }

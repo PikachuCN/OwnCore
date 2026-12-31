@@ -326,7 +326,7 @@ public static class HostMaintenanceCli
     {
         if (args.Length == 0)
         {
-            Console.Error.WriteLine("[FAIL] Missing --ops-maintenance subcommand: cold-backup | verify-db | validate-json-export | import-json | restore-snapshot");
+            Console.Error.WriteLine("[FAIL] Missing --ops-maintenance subcommand: cold-backup | verify-db | validate-json-export | list-importers | import-json | restore-snapshot");
             return 2;
         }
 
@@ -343,6 +343,12 @@ public static class HostMaintenanceCli
                     return await RunValidateJsonExportAsync(map, ct).ConfigureAwait(false);
                 case "cold-backup":
                     return await RunColdBackupAsync(map, ct).ConfigureAwait(false);
+                case "list-importers":
+                    // 仅列出本程序实际具备的离线导入器，不打开实例或执行模块注册。
+                    var ids = OwnCoreHostFactory.CreateDefaultModules().OfType<ICleanStoreImportModule>()
+                        .Select(module => module.Descriptor.ModuleId).Prepend(HostIdentityConstants.ModuleId);
+                    Console.WriteLine(JsonSerializer.Serialize(new { ok = true, moduleIds = ids }, JsonOptions));
+                    return 0;
                 case "restore-snapshot":
                 case "import-json":
                     return await RunRestoreAsync(map, sub, ct).ConfigureAwait(false);

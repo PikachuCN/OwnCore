@@ -1,10 +1,11 @@
 import type React from 'react';
+import { blogModuleRegistration } from '../modules/blog/registration';
 import { storageModuleRegistration } from '../modules/storage/registration';
 import { memoryModuleRegistration } from '../modules/memory/registration';
 import type { LocaleCode, SystemCapabilitiesResponse } from './contracts';
 import type { WidgetDefinition } from './home/widgetRegistry';
 import type { WorkspaceNavigationIntent } from './navigationIntents';
-import { meetsRequirements } from './navigationTree';
+import { meetsRequirements, pluginNavigation } from './navigationTree';
 import { loadHostIdentitiesMessages } from './identities/messages';
 import type {
   PendingCountState,
@@ -22,6 +23,12 @@ export type BeginPendingCountUpdate = () => ((count: number) => void) | undefine
 
 export interface WorkspacePageProps {
   readonly capabilities?: SystemCapabilitiesResponse;
+  readonly onAccessDenied?: () => void;
+  readonly directory?: {
+    readonly modules: readonly WorkspaceModuleRegistration[];
+    readonly routes: readonly WorkspaceModuleRegistration[];
+    readonly widgets: ReadonlyMap<string, WidgetDefinition>;
+  };
   readonly shellPendingState?: PendingCountState;
   readonly onPendingCountChanged?: () => void;
   readonly beginPendingCountUpdate?: BeginPendingCountUpdate;
@@ -99,6 +106,9 @@ export interface WorkspaceModuleRegistration extends WorkspaceNavModuleDescripto
   readonly icon?: WorkspaceNavIconId;
   readonly navChildren?: readonly WorkspaceNavChildDeclaration[];
   readonly widthTier?: WorkspaceWidthTier;
+  readonly serviceId?: string;
+  readonly settingsEntry?: WorkspaceOverviewQuickLink;
+  readonly pluginInfo?: Record<LocaleCode, { readonly name: string; readonly description: string }>;
   readonly requiredFeatures: readonly string[];
   readonly requiredCapabilities: readonly string[];
   readonly loadMessages: (locale: LocaleCode) => Promise<Record<string, string>>;
@@ -115,6 +125,7 @@ export interface WorkspaceModuleRegistration extends WorkspaceNavModuleDescripto
 export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
   {
     moduleId: 'host-identities',
+    serviceId: 'host-identity',
     navLabelKey: 'shell.navAccessSecurity',
     routePath: '/settings/access',
     legacyRouteAliases: ['/identities'],
@@ -128,6 +139,7 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
     loadPage: () => import('./identities/IdentitiesPage'),
     widgets: [{
       typeId: 'host-identities.security', titleKey: 'shell.navAccessSecurity', icon: 'shield',
+      description: { 'zh-CN': '从桌面进入身份与凭据设置。', 'en-US': 'Open identity and credential settings from your desktop.' },
       version: 1, defaultOrder: 70, widths: [1, 2, 3, 4], heights: [2, 3],
       defaultSize: { width: 1, height: 2 },
       load: async () => (await import('./home/ShellWidgets')).SecurityWidget,
@@ -146,6 +158,12 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
         },
       ],
     },
+  },
+  {
+    ...pluginNavigation,
+    widthTier: 'workspace',
+    loadMessages: async () => ({}),
+    loadPage: () => import('./plugins/PluginDirectoryPage'),
   },
   {
     moduleId: 'host-about',
@@ -168,6 +186,7 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
 export const REGISTERED_WORKSPACE_MODULES: readonly WorkspaceModuleRegistration[] = [
   memoryModuleRegistration,
   storageModuleRegistration,
+  blogModuleRegistration,
 ];
 
 function pathMatchesPrefix(prefix: string, currentRoute: string): boolean {

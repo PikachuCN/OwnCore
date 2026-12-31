@@ -1,7 +1,8 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, OwnCoreApiError } from './apiClient';
 import type { SystemCapabilitiesResponse } from './contracts';
-import { useHashRoute } from './hashRouter';
+import { OwnerPage, notifySessionEnd } from './OwnerPage';
+import { shouldBlockRouteNavigation, useHashRoute } from './hashRouter';
 import { useI18n } from './i18n';
 import {
   getVisibleHostRoutes,
@@ -304,6 +305,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
     handleAccessChange,
   );
 
+  const lockOwnerPage = useCallback(() => handleAccessChange(null), [handleAccessChange]);
   const unlocked = Boolean(capabilities) && logoutState === 'idle';
   const spaceName = useMemo(
     () =>
@@ -410,6 +412,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
   }
 
   async function handleLogout(): Promise<void> {
+    if (activeRouteItem?.ownerOnly && shouldBlockRouteNavigation(activeRoute, '/')) return;
     setLogoutState('logging_out');
     setLogoutErrorDetail(null);
     clearIntent();
@@ -418,6 +421,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
 
     try {
       await apiClient.logout();
+      notifySessionEnd();
       setCapabilities(null);
       setLogoutState('idle');
       setLogoutErrorDetail(null);
@@ -901,7 +905,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
               onClick={() => void handleLogout()}
             >
               <span className="oc-desktop-tablet-inline">
-                {t('shell.ownerRoleShort')} · {t('shell.logout')}
+                {capabilities.principalKind === 'Owner' ? t('shell.ownerRoleShort') : capabilities.principalKind} · {t('shell.logout')}
               </span>
               <span className="oc-mobile-inline">{t('shell.logoutShort')}</span>
             </button>
@@ -909,6 +913,15 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
         </header>
 
         <main className="oc-main">
+          {viewportTier === 'mobile' && isSettingsActive && visibleHostRoutes.length > 1 && (
+            <nav className="oc-settings-links" aria-label={t('shell.navSpaceSettings')}>
+              {visibleHostRoutes.map(route => (
+                <button key={route.moduleId} type="button" data-testid={`settings-tab-${route.moduleId}`}
+                  aria-current={route === activeRouteItem ? 'page' : undefined}
+                  onClick={() => navigate(route.routePath)}>{t(route.navLabelKey)}</button>
+              ))}
+            </nav>
+          )}
           {activeRoute === '/' ? (
             <WorkspaceHomeView
               key={accessEpoch}
@@ -935,13 +948,19 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
                 </section>
               }
             >
-              <LazyRoutePage
+              {activeRouteItem?.ownerOnly ? (
+                <OwnerPage key={accessEpoch} capabilities={capabilities} onAccessChange={handleAccessChange}>
+                  <LazyRoutePage capabilities={capabilities} onAccessDenied={lockOwnerPage}
+                    directory={activeRouteItem.moduleId === 'host-plugins'
+                      ? { modules, routes: allVisibleRoutes, widgets: registry.types } : undefined} />
+                </OwnerPage>
+              ) : <LazyRoutePage
                 key={accessEpoch}
                 capabilities={capabilities}
                 shellPendingState={memoryPendingState}
                 onPendingCountChanged={refreshGlobalPendingState}
                 beginPendingCountUpdate={beginPendingCountUpdate}
-              />
+              />}
             </Suspense>
           ) : (
             <section className="oc-card" data-testid="route-not-found-card">

@@ -4,7 +4,7 @@
 #   Part A：原样生产 Host 镜像经 compose.yaml 编排验收（127.0.0.1 端口绑定、宿主机 HTTP、禁公网外发、
 #           活机一致性备份端点、合成 SQLite 数据/附件/备份/旧日志在 restart / force-recreate / down 前后真实读回核验、
 #           重建后旧会话 Cookie 401 与只读日志目录 Fail-Closed 负例）
-#   Part B：同 SHA Release OwnCore.Verifier.dll 在目标容器镜像内断网运行完整 sqlite-real + ops-migration + storage 套件
+#   Part B：同 SHA Release OwnCore.Verifier.dll 在目标容器镜像内断网运行完整 sqlite-real + ops-migration + storage + blog 套件
 #           （严禁 unset 镜像内 OwnCore__* 环境变量，严禁缺 DLL 时宣称 PASS）
 set -euo pipefail
 
@@ -696,11 +696,14 @@ docker run --rm --network none \
     cp /verify-src/OwnCore.sln /verify-src/global.json /verify-run/
     mkdir -p /verify-run/docs/contracts
     cp /verify-src/docs/contracts/storage-original-version-reference.v1.json /verify-run/docs/contracts/
+    cp /verify-src/docs/contracts/blog-draft-write.v1.json /verify-src/docs/contracts/blog-draft-write.invalid.v1.json \
+      /verify-src/docs/contracts/plugin-directory.v1.json /verify-run/docs/contracts/
     cd /verify-run
     dotnet /verify-src/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll --suite sqlite-real
     dotnet /verify-src/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll --suite ops-migration
     dotnet /verify-src/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll --suite storage
+    dotnet /verify-src/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll --suite blog
   '
 CURRENT_STAGE="done"
-echo "[PASS] 容器内断网执行同 SHA Verifier (sqlite-real + ops-migration + storage) 在原样镜像环境下全部 PASS"
+echo "[PASS] 容器内断网执行同 SHA Verifier (sqlite-real + ops-migration + storage + blog) 在原样镜像环境下全部 PASS"
 echo "=== OwnCore Linux Docker Compose 全链路验收全部 PASS ==="

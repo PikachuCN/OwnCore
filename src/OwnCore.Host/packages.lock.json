@@ -47,6 +47,13 @@
           "SQLitePCLRaw.core": "2.1.13"
         }
       },
+      "owncore.blog": {
+        "type": "Project",
+        "dependencies": {
+          "OwnCore.Core": "[1.0.0, )",
+          "OwnCore.Hosting": "[1.0.0, )"
+        }
+      },
       "owncore.core": {
         "type": "Project"
       },

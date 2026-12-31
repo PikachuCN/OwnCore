@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 
 const SAFE_ROUTE_PATTERN = /^\/(?:[a-z0-9_-]+(?:\/[a-z0-9_-]+)*)?$/;
 
@@ -16,7 +16,7 @@ export function registerRouteNavigationBlocker(blocker: RouteNavigationBlocker):
   };
 }
 
-function shouldBlockRouteNavigation(currentRoute: string, nextRoute: string): boolean {
+export function shouldBlockRouteNavigation(currentRoute: string, nextRoute: string): boolean {
   if (currentRoute === nextRoute || activeNavigationBlockers.size === 0) {
     return false;
   }
@@ -56,62 +56,57 @@ export function formatHashFromRoute(routePath: string): string {
   return `#${normalized}`;
 }
 
-export function useHashRoute(): {
-  readonly route: string;
-  readonly navigate: (
-    nextRoute: string,
-    options?: { readonly replace?: boolean; readonly force?: boolean },
-  ) => void;
-} {
-  const [route, setRoute] = useState<string>(() => parseHashRoute(window.location.hash));
-  const routeRef = useRef<string>(route);
-  routeRef.current = route;
+// A route belongs to the document. All subscribers (shell, business pages and
+// dialogs) observe the same decision, including synchronous popstate events.
+const subscribers = new Set<() => void>();
+let current: string | undefined;
+const snapshot = () => current ?? parseHashRoute(window.location.hash);
 
-  useEffect(() => {
-    const syncFromWindow = () => {
-      const next = parseHashRoute(window.location.hash);
-      const current = routeRef.current;
-      if (shouldBlockRouteNavigation(current, next)) {
-        const currentHash = formatHashFromRoute(current);
-        if (window.location.hash !== currentHash) {
-          window.history.replaceState(null, '', currentHash);
-        }
-        return;
-      }
-      routeRef.current = next;
-      setRoute(next);
-    };
+function notify() {
+  for (const listener of subscribers) listener();
+}
 
+function syncFromWindow() {
+  const next = parseHashRoute(window.location.hash);
+  const previous = snapshot();
+  if (next === previous) return;
+  if (shouldBlockRouteNavigation(previous, next)) {
+    window.history.replaceState(null, '', formatHashFromRoute(previous));
+    return;
+  }
+  current = next;
+  notify();
+}
+
+function subscribe(listener: () => void) {
+  if (!subscribers.size) {
+    current = parseHashRoute(window.location.hash);
     window.addEventListener('hashchange', syncFromWindow);
     window.addEventListener('popstate', syncFromWindow);
-    return () => {
+  }
+  subscribers.add(listener);
+  return () => {
+    subscribers.delete(listener);
+    if (!subscribers.size) {
       window.removeEventListener('hashchange', syncFromWindow);
       window.removeEventListener('popstate', syncFromWindow);
-    };
-  }, []);
+      current = undefined;
+    }
+  };
+}
 
-  const navigate = useCallback(
-    (
-      nextRoute: string,
-      options?: { readonly replace?: boolean; readonly force?: boolean },
-    ) => {
-      const normalized = parseHashRoute(nextRoute);
-      if (!options?.force && shouldBlockRouteNavigation(routeRef.current, normalized)) {
-        return;
-      }
-      // A hash assignment can synchronously fire popstate and then hashchange.
-      // Mark the approved route first so a single click only asks once. Browser
-      // Back/Forward and manually entered hashes still go through the guard.
-      routeRef.current = normalized;
-      const targetHash = formatHashFromRoute(normalized);
-      if (window.location.hash !== targetHash) {
-        if (options?.replace) window.history.replaceState(null, '', targetHash);
-        else window.location.hash = targetHash;
-      }
-      setRoute(normalized);
-    },
-    [],
-  );
+function navigate(nextRoute: string, options?: { readonly replace?: boolean; readonly force?: boolean }) {
+  const next = parseHashRoute(nextRoute);
+  if (!options?.force && shouldBlockRouteNavigation(snapshot(), next)) return;
+  current = next;
+  const hash = formatHashFromRoute(next);
+  if (window.location.hash !== hash) {
+    if (options?.replace) window.history.replaceState(null, '', hash);
+    else window.location.hash = hash;
+  }
+  notify();
+}
 
-  return { route, navigate };
+export function useHashRoute() {
+  return { route: useSyncExternalStore(subscribe, snapshot), navigate };
 }

@@ -6,6 +6,10 @@ OwnCore 是一个由所有者完全控制的个人数字中枢，基于 **.NET 1
 
 [文件与版本](docs/storage-originals.md)支持主人在本地导入、整理、下载原件，按版本核对并把旧版恢复成新版本。正式实例按需启用。可用 [Windows 开发体验指南](docs/c25-dev-experience.md)中的虚构资料离线试用。
 
+新建 Windows 开发体验实例后，打开 **应用 → 我的博客** 即可撰写[私有 Markdown 草稿](docs/blog-drafts.md)。博客可在记忆、文件业务模块和 AI 都关闭时独立使用。已有实例需明确启用并重启。
+
+**空间设置 → 插件管理** 可按类型查看系统核心、官方模块、扩展应用、外观主题与桌面组件，查看依赖和版本，进入已有设置。详见[插件边界](docs/plugins-and-distributed.md)。
+
 ## 核心架构原则
 
 - **核心足够小**：`OwnCore.Core` 保持纯 `.NET 10` 内核，零 ASP.NET Core Web、零数据库驱动、零关系数据库抽象、零业务 ID 前缀与零硬编码业务能力常量。
@@ -20,6 +24,7 @@ OwnCore 是一个由所有者完全控制的个人数字中枢，基于 **.NET 1
 - `src/OwnCore.Memory.Contracts/`：多 Agent 记忆 v2 强类型标识（`mem_`/`spc_`/`prop_`/`src_`/`gnt_`/`prg_`）、`MemoryCapabilities`、空间与来源正交授权策略、内部受控 `MemoryAccessDecision` / `AuthorizedRecallEnvelope` 与共享 DTO。
 - `src/OwnCore.Storage/` 管理原件目录、资源、版本和导入批次，`src/OwnCore.Storage.Contracts/` 只提供稳定的资源与版本引用。
 - `src/OwnCore.Storage.Sqlite/`：唯一直接引用 `Microsoft.Data.Sqlite` 的单库持久化适配器（`PrivateAssets="compile"`，编译产物 IL 零 `Microsoft.AspNetCore.*` 引用）。
+- `src/OwnCore.Blog/` 随包编译，独立管理私有 Markdown 草稿、修订及双路恢复。
 - `src/OwnCore.Host/`：唯一组合根、按已启用模块冻结的 `TrustedCapabilityCatalog`、内置 Cookie/Antiforgery/受限测试令牌认证、跨模块停写一致性备份编排、同源 SPA 静态托管。
 - `tests/OwnCore.Verifier/`：零第三方测试框架 NuGet 的控制台架构守卫与真实运行验收程序。
 - `web/workspace/`：`React + TypeScript (strict) + Vite + pnpm + 原生 CSS Tokens` 独立静态 SPA 工作台。

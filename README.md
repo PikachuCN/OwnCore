@@ -19,6 +19,7 @@ OwnCore is an owner-controlled personal digital hub built as a modular monolith 
 | `src/OwnCore.Hosting/` | Interface-segregated (ISP) hosting contracts, `Hosting.Storage` controlled SQL executor/migration/export ports, and trusted access context issuer |
 | `src/OwnCore.Memory.Contracts/` | Multi-Agent Memory v2 strong-typed identifiers (`mem_`/`spc_`/`prop_`/`src_`/`gnt_`/`prg_`), `MemoryCapabilities`, space/source authorization policy, `MemoryAccessDecision` / `AuthorizedRecallEnvelope`, and shared DTOs |
 | `src/OwnCore.Storage.Sqlite/` | Sole project directly referencing `Microsoft.Data.Sqlite` (`PrivateAssets="compile"`, zero `Microsoft.AspNetCore.*` IL references) |
+| `src/OwnCore.Blog/` | Bundled private Markdown drafts, owner-scoped revision history and snapshot / JSON recovery |
 | `src/OwnCore.Host/` | Sole composition root, enabled-module `TrustedCapabilityCatalog`, built-in Cookie + Antiforgery + restricted test token auth, consistent backup orchestrator, and same-origin SPA static hosting |
 | `tests/OwnCore.Verifier/` | Zero-external-test-framework verification runner (architecture guard with negative fixtures, contract checks, real SQLite, and real Kestrel HTTP auth) |
 | `web/workspace/` | Standalone `React + TypeScript (strict) + Vite + pnpm` modular static SPA served same-origin by `OwnCore.Host` |
@@ -40,7 +41,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-docker.ps1
 
 - **Foundation Baseline (`v0.1.0` candidate)**: Core contracts, ISP hosting layer, isolated SQLite adapter, Host auth/security baseline, modular SPA workspace shell, multi-stage `Dockerfile` (`aspnet:10.0-noble`), and executable Verifier suites are implemented and verified locally.
 - **Stage C / C0 (Contract Cutover & Core Isolation)**: `ADR-009` supersedes legacy block/preview contracts; `OwnCore.Core` contains zero business prefixes or capabilities; `OwnCore.Host` freezes capabilities dynamically per enabled module; `OwnCore.Memory.Contracts` v2 and 12 strict JSON fixtures are verified locally.
-- **Upcoming Stage C Batches**: Host identity & multi-credential management (`C1`), `OwnCore.Memory` core storage/recall/bitemporal implementation (`C2`), and early workspace walkthrough (`C2.5`). Independent `OwnCore.Blog` is deferred to a later stage.
+- **Private drafts** are available in Apps → My blog. The bundled Blog module works with Memory, Files and AI disabled. New Windows demo instances enable it. Existing installations opt in through `OwnCore.Modules.blog.Enabled` and a restart.
+- **Settings → Plugins** groups the host identity service, official modules, bundled applications, themes and registered widget types. It shows live registration details and links to existing settings. See the [draft and recovery guide](docs/blog-drafts.md).
 
 ## Documentation
 

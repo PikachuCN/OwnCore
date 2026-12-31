@@ -1155,8 +1155,29 @@ export async function verifyBackupPackage(backupDir, { requireDataFiles = true, 
       errors.push(`备份清单包含禁止迁移的本机凭据或状态文件：${rel}`);
     }
   }
+  const hostManifest = manifestKind !== 'ops-backup-manifest.json';
+  const moduleFiles = new Set();
+  if ((hostManifest || manifest.modules != null) && !Array.isArray(manifest.modules)) {
+    return { ok: false, errors: ['备份模块清单格式错误。'], manifest, manifestKind };
+  }
   if (Array.isArray(manifest.modules)) {
+    const ids = new Set();
     for (const mod of manifest.modules) {
+      if (typeof mod?.moduleId !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(mod.moduleId) || ids.has(mod.moduleId)) {
+        return { ok: false, errors: ['备份模块标识无效或重复。'], manifest, manifestKind };
+      }
+      ids.add(mod.moduleId);
+      if (hostManifest) {
+        // 即使只从 JSON 恢复，也不能忽略清单仍列出的其他库、导出或错配的模块。
+        const db = mod.databaseExisted ? `db/${mod.moduleId}.db` : null;
+        const json = mod.databaseExisted && jsonCapable ? `export/${mod.moduleId}.export.json` : null;
+        if (typeof mod.databaseExisted !== 'boolean' || typeof mod.enabled !== 'boolean'
+          || (mod.snapshotRelativePath ?? null) !== db || (mod.exportRelativePath ?? null) !== json) {
+          errors.push('模块状态与快照或导出路径不匹配。');
+        }
+        if (db) moduleFiles.add(db);
+        if (json) moduleFiles.add(json);
+      }
       if (
         isForbiddenHostAuthPath(mod.moduleId)
         || isForbiddenHostAuthPath(mod.snapshotRelativePath)
@@ -1166,7 +1187,15 @@ export async function verifyBackupPackage(backupDir, { requireDataFiles = true, 
       }
     }
   }
-  for (const diskRel of listRelativeFilesRecursive(fullDir)) {
+  const diskFiles = listRelativeFilesRecursive(fullDir);
+  if (hostManifest) {
+    const unclaimed = rel => /^(?:db|export)\//i.test(rel) && !moduleFiles.has(rel);
+    // 只读打开 SQLite 快照可能留下旁文件。仅按真实主库归属检查，不将其用作恢复输入。
+    if (Object.keys(filesMap).some(unclaimed) || diskFiles.some(rel => unclaimed(rel.replace(/\.db-(?:shm|wal)$/, '.db')))) {
+      errors.push('备份存在未归属到模块的快照或导出文件。');
+    }
+  }
+  for (const diskRel of diskFiles) {
     if (isForbiddenHostAuthPath(diskRel)) {
       errors.push(`备份包物理目录包含禁止迁移的本机凭据或状态文件：${diskRel}`);
     }
@@ -1257,6 +1286,26 @@ export async function verifyBackupPackage(backupDir, { requireDataFiles = true, 
   };
 }
 
+function supportsBuiltinRestore(repoRoot, host, modules) {
+  const probe = runCommand('dotnet', [host, '--ops-maintenance', 'list-importers'], { cwd: repoRoot, allowFailure: true });
+  if (probe.status === 0) {
+    const catalog = parseJsonFromStdout(probe.stdout);
+    return catalog?.ok === true && Array.isArray(catalog.moduleIds)
+      && new Set(catalog.moduleIds).size === catalog.moduleIds.length
+      && modules.every(m => catalog.moduleIds.includes(m.moduleId));
+  }
+  // 旧版没有发现命令（用法错误返回 2）。仅接受当时随包的模块，且逐项检查所选程序的实际依赖。
+  // 必须继续由该程序执行恢复并校验回执，不能用当前程序替换旧版。
+  if (probe.status !== 2 || path.basename(host) !== 'OwnCore.Host.dll') return false;
+  const deps = JSON.parse(fs.readFileSync(path.join(path.dirname(host), 'OwnCore.Host.deps.json'), 'utf8'));
+  const target = deps.targets[deps.runtimeTarget.name];
+  const entry = Object.values(target).find(item => item.runtime?.['OwnCore.Host.dll']);
+  const legacy = new Map([['memory', 'OwnCore.Memory'], ['storage', 'OwnCore.Storage']]);
+  return modules.every(({ moduleId }) => moduleId === 'host-identity'
+    || (legacy.has(moduleId) && entry?.dependencies?.[legacy.get(moduleId)]
+      && fs.existsSync(path.join(path.dirname(host), legacy.get(moduleId) + '.dll'))));
+}
+
 /**
  * 一键恢复（snapshot / json-export 双独立路径）：
  * - 在创建/写入目标目录之前先完成全部清单、能力模式与 SHA-256 校验；
@@ -1311,24 +1360,31 @@ export async function runRestore({
   }
 
   const modulesWithDb = (check.manifest.modules || []).filter((m) => m.databaseExisted);
-  const externalModulesWithDb = modulesWithDb.filter((m) => m.moduleId !== 'host-identity');
-  const builtinHostIdentityOnly = modulesWithDb.length > 0 && externalModulesWithDb.length === 0;
   const hasOriginals = (check.manifest.modules || []).some((m) => m.moduleId === 'storage' && (m.databaseExisted || m.enabled))
     || Object.keys(check.manifest.filesSha256).some((key) =>
       key === 'db/storage.db' || key === 'export/storage.export.json' || key.startsWith('attachments/storage/'))
     || check.manifest.attachments?.some((a) => a.relativePath?.startsWith('storage/'))
     || ['attachments/storage', 'db/storage.db', 'export/storage.export.json'].some((key) => fs.existsSync(path.join(fullBackupDir, key)));
-  if (!hasOriginals && mode === 'json-export' && externalModulesWithDb.length > 0 && !jsonImporterDll && !runtimeHooks?.runJsonImport) {
-    logError(
-      '[FAIL] json-export 恢复拒绝空转：备份包包含需要重建的模块库，必须提供真实模块 JSON 导入器（--json-importer-dll <path>），绝不通过复制到 inbox 冒充导入成功！'
-    );
-    return { exitCode: EXIT_CODES.FAIL, missingJsonImporter: true };
+  // 真实 Host 包的快照也由宿主净化。保留通用旧式快照和显式外部导入器的独立路径。
+  const useHost = hasOriginals || (mode === 'json-export'
+    ? check.manifest.modules.length > 0 && !jsonImporterDll && !runtimeHooks?.runJsonImport
+    : check.manifestKind !== 'ops-backup-manifest.json' && modulesWithDb.some(m => m.moduleId === 'host-identity'));
+  const host = useHost && (hostDllPath ? path.resolve(hostDllPath) : resolveHostDllPath(repoRoot));
+  if (useHost && (!host || !fs.existsSync(host))) {
+    logError('[BLOCKED] 缺少可执行离线恢复的 OwnCore.Host.dll。');
+    return { exitCode: EXIT_CODES.BLOCKED };
   }
-  if (mode === 'json-export' && builtinHostIdentityOnly && !jsonImporterDll && !runtimeHooks?.runJsonImport) {
-    const builtinHostDll = resolveHostDllPath(repoRoot, hostDllPath);
-    if (!builtinHostDll || !fs.existsSync(builtinHostDll)) {
-      logError('[BLOCKED] 缺少已编译 OwnCore.Host.dll，无法执行内置 host-identity 纯 JSON 导入恢复。');
-      return { exitCode: EXIT_CODES.BLOCKED };
+  // 快照不调用 JSON 导入器。显式提供的外部实例验证器可为扩展快照做业务读回，
+  // 仍须执行宿主净化、完整性检查和下方的强制读回，不能替代 JSON 导入器。
+  const externalSnapshotVerification = mode === 'snapshot' && (verifyRestoredDll || runtimeHooks?.verifyRestoredInstance);
+  if (useHost && !externalSnapshotVerification && check.manifest.modules?.some(m => m.moduleId !== 'host-identity')) {
+    let supported = false;
+    try {
+      supported = supportsBuiltinRestore(repoRoot, host, check.manifest.modules);
+    } catch { /* 发现命令或程序依赖清单不可用时拒绝，不能回退到直接复制。 */ }
+    if (!supported) {
+      logError('[FAIL] 当前 Host 无法确认全部模块的恢复能力。请核对程序与备份版本。');
+      return { exitCode: EXIT_CODES.FAIL, missingJsonImporter: mode === 'json-export' };
     }
   }
 
@@ -1368,17 +1424,17 @@ export async function runRestore({
   let verificationInfo = null;
 
   try {
-    if (hasOriginals) {
-      // 有原件时必须用宿主核对冻结元数据和实际内容，不能只复制 SQLite 后标记成功。
-      const host = resolveHostDllPath(repoRoot, hostDllPath);
-      if (!host || !fs.existsSync(host)) throw new Error('缺少可核验原件的 OwnCore.Host.dll。');
+    if (useHost) {
       const restore = runCommand('dotnet', [host, '--ops-maintenance',
         mode === 'snapshot' ? 'restore-snapshot' : 'import-json',
         '--backup-dir', fullBackupDir, '--target-dir', fullTargetDir, '--target-instance', targetInstanceName],
         { cwd: repoRoot, allowFailure: true });
-      if (restore.status !== 0) throw new Error('原件及元数据恢复校验失败。请核对源备份与宿主版本。');
+      if (restore.status !== 0) throw new Error('宿主恢复校验失败。请核对源备份与宿主版本。');
       const receipt = parseJsonFromStdout(restore.stdout);
-      if (!receipt.ok || receipt.copiedAnyDb !== (mode === 'snapshot')
+      if (!receipt.ok || receipt.packageId !== backupId
+          || receipt.restoreMode !== (mode === 'snapshot' ? 'snapshot-only' : 'canonical-json-only')
+          || receipt.copiedAnyDb !== (mode === 'snapshot' && modulesWithDb.length > 0)
+          || receipt.restoredDisabledModuleCount !== modulesWithDb.filter(m => !m.enabled).length
           || receipt.restoredModuleCount !== modulesWithDb.length
           || receipt.restoredAttachmentCount !== check.manifest.attachments.length) {
         throw new Error('恢复回执与模块、附件清单不一致。');
@@ -1400,36 +1456,12 @@ export async function runRestore({
         restoredModuleCount = importRes.restoredModuleCount ?? modulesWithDb.length;
         restoredFiles = (importRes.restoredAttachmentCount ?? 0) + restoredModuleCount + 1;
       } else if (modulesWithDb.length > 0) {
-        const useBuiltinHostImport = !jsonImporterDll && builtinHostIdentityOnly;
-        const importerDll = useBuiltinHostImport
-          ? resolveHostDllPath(repoRoot, hostDllPath)
-          : path.resolve(jsonImporterDll);
+        const importerDll = path.resolve(jsonImporterDll);
         if (!importerDll || !fs.existsSync(importerDll)) {
           throw new Error(`指定的 JSON 导入器程序集不存在：${importerDll}`);
         }
-        const impCliArgs = useBuiltinHostImport
-          ? [
-              importerDll,
-              '--ops-maintenance',
-              'import-json',
-              '--backup-dir',
-              fullBackupDir,
-              '--target-dir',
-              fullTargetDir,
-              '--target-instance',
-              targetInstanceName,
-            ]
-          : [
-              importerDll,
-              '--ops-fixture-cli',
-              'import-json',
-              '--backup-dir',
-              fullBackupDir,
-              '--target-dir',
-              fullTargetDir,
-              '--target-instance',
-              targetInstanceName,
-            ];
+        const impCliArgs = [importerDll, '--ops-fixture-cli', 'import-json', '--backup-dir', fullBackupDir,
+          '--target-dir', fullTargetDir, '--target-instance', targetInstanceName];
         const impRes = runCommand(
           'dotnet',
           impCliArgs,
@@ -1522,7 +1554,7 @@ export async function runRestore({
       }
     }
 
-    if (hasOriginals || mode === 'json-export') {
+    if (useHost || mode === 'json-export') {
       // 即便由宿主管理原件恢复，也需核验所有目标 SQLite 物理库均存在且通过只读 PRAGMA integrity_check
       for (const mod of modulesWithDb) {
         const rebuiltDb = path.join(fullTargetDir, 'data', mod.moduleId, `${mod.moduleId}.db`);

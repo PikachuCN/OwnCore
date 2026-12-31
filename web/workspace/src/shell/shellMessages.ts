@@ -89,6 +89,7 @@ export const SHELL_MESSAGES: Record<LocaleCode, Record<string, string>> = {
     'shell.sectionManagement': '管理',
     'shell.navSpaceSettings': '空间设置',
     'shell.navAccessSecurity': '访问与安全',
+    'shell.navPlugins': '插件管理',
     'shell.navAboutSpace': '关于与空间信息',
     'shell.identitiesNav': '访问与安全',
 
@@ -285,6 +286,7 @@ export const SHELL_MESSAGES: Record<LocaleCode, Record<string, string>> = {
     'shell.sectionManagement': 'Management',
     'shell.navSpaceSettings': 'Space Settings',
     'shell.navAccessSecurity': 'Access & Security',
+    'shell.navPlugins': 'Plugins',
     'shell.navAboutSpace': 'About & Space Info',
     'shell.identitiesNav': 'Access & Security',
 

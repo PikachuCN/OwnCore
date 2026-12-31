@@ -2141,3 +2141,28 @@ select.oc-input:disabled {
     background: var(--oc-warn);
   }
 }
+
+.oc-settings-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: var(--oc-space-4);
+  border-bottom: 1px solid var(--oc-divider-color);
+}
+
+.oc-settings-links button {
+  border: 0;
+  background: none;
+  padding: 8px;
+  min-height: 44px;
+  font-size: .85rem;
+  color: var(--oc-ink-secondary);
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+
+.oc-settings-links [aria-current] {
+  color: var(--oc-accent);
+  border-bottom-color: currentColor;
+  font-weight: 600;
+}

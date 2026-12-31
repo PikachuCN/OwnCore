@@ -1,0 +1,79 @@
+using OwnCore.Core.Security;
+
+namespace OwnCore.Blog.Domain;
+
+internal sealed record DraftWrite(string Title, string Markdown, int ExpectedRevision);
+internal sealed record DraftSummary(string ArticleId, int Revision, string Title, DateTimeOffset SavedAtUtc);
+internal sealed record Draft(string ArticleId, int Revision, string Title, string Markdown, DateTimeOffset SavedAtUtc);
+internal sealed record DraftReceipt(string ArticleId, int Revision, DateTimeOffset SavedAtUtc);
+
+internal interface IDraftRepository
+{
+    Task<IReadOnlyList<DraftSummary>> ListAsync(string owner, CancellationToken ct);
+    Task<Draft?> ReadAsync(string owner, string id, int? revision, CancellationToken ct);
+    Task<DraftReceipt> AppendAsync(string owner, string id, DraftWrite change, DateTimeOffset now, CancellationToken ct);
+}
+
+internal sealed class DraftError(int status, string code) : Exception(code)
+{
+    public int Status { get; } = status;
+    public string Code { get; } = code;
+    public static DraftError Invalid() => new(422, "INVALID_DRAFT");
+    public static DraftError Missing() => new(404, "DRAFT_NOT_FOUND");
+    public static DraftError Conflict() => new(409, "REVISION_CONFLICT");
+}
+
+internal static class DraftAccess
+{
+    public const string Read = "blog.draft.read";
+    public const string Write = "blog.draft.write";
+
+    public static string Require(AccessContext access, string capability)
+    {
+        if (access.Principal.Kind != PrincipalKind.Owner || !access.Scope.AllowAllOwnedByPrincipal
+            || !access.HasCapability(capability)) throw new DraftError(403, "BLOG_FORBIDDEN");
+        return access.Principal.PrincipalId;
+    }
+}
+
+internal static class DraftRules
+{
+    public const int MaxTitleLength = 200;
+    public const int MaxMarkdownLength = 262144;
+
+    public static string NewId() => "art_" + Guid.NewGuid().ToString("N");
+
+    public static bool ValidId(string? id) =>
+        id is { Length: 36 } && id.StartsWith("art_", StringComparison.Ordinal)
+        && Guid.TryParseExact(id.AsSpan(4), "N", out var value) && value != Guid.Empty
+        && id == "art_" + value.ToString("N");
+
+    public static bool ValidContent(string? title, string? markdown) =>
+        !string.IsNullOrWhiteSpace(title) && title.Length <= MaxTitleLength
+        && !title.Any(char.IsControl) && !title.Contains('\u2028') && !title.Contains('\u2029')
+        && markdown is { Length: <= MaxMarkdownLength } && !markdown.Contains('\0');
+}
+
+internal sealed class DraftService(IDraftRepository drafts, TimeProvider clock)
+{
+    public Task<IReadOnlyList<DraftSummary>> ListAsync(AccessContext access, CancellationToken ct) =>
+        drafts.ListAsync(DraftAccess.Require(access, DraftAccess.Read), ct);
+
+    public async Task<Draft> ReadAsync(AccessContext access, string id, int? revision, CancellationToken ct)
+    {
+        var owner = DraftAccess.Require(access, DraftAccess.Read);
+        if (!DraftRules.ValidId(id) || revision is <= 0) throw DraftError.Invalid();
+        return await drafts.ReadAsync(owner, id, revision, ct) ?? throw DraftError.Missing();
+    }
+
+    public Task<DraftReceipt> SaveAsync(AccessContext access, string? id, DraftWrite change, CancellationToken ct)
+    {
+        var owner = DraftAccess.Require(access, DraftAccess.Write);
+        if (!DraftRules.ValidContent(change.Title, change.Markdown)
+            || (id is null ? change.ExpectedRevision != 0
+                : !DraftRules.ValidId(id) || change.ExpectedRevision is <= 0 or int.MaxValue))
+            throw DraftError.Invalid();
+
+        return drafts.AppendAsync(owner, id ?? DraftRules.NewId(), change, clock.GetUtcNow(), ct);
+    }
+}

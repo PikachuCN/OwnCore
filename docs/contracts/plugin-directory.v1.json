@@ -1,0 +1,33 @@
+{
+  "hostVersion": "1.0.0.0",
+  "identityServiceId": "host-identity",
+  "modules": [
+    {
+      "id": "blog",
+      "type": "application",
+      "source": "bundled",
+      "enabled": true,
+      "version": "1.0.0",
+      "contractVersion": "1.0",
+      "dependencies": []
+    },
+    {
+      "id": "memory",
+      "type": "official",
+      "source": "bundled",
+      "enabled": true,
+      "version": "0.5.0",
+      "contractVersion": "1.0",
+      "dependencies": []
+    },
+    {
+      "id": "storage",
+      "type": "official",
+      "source": "bundled",
+      "enabled": true,
+      "version": "1.0.0",
+      "contractVersion": "1.0",
+      "dependencies": []
+    }
+  ]
+}

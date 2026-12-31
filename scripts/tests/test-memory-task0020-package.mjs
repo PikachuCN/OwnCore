@@ -59,6 +59,8 @@ async function checkPublishedWorkspace(unpacked, instanceDir, initial, screensho
   delete env.OWNCORE_OWNER_CREDENTIAL;
   delete env.OWNCORE_OWNER_API_TOKEN;
   delete env.OWNCORE_TEST_RESTRICTED_TOKEN;
+  delete env.OWNCORE_OWNER_API_TOKEN_FILE;
+  delete env.OWNCORE_TEST_RESTRICTED_TOKEN_FILE;
   const host = spawn('dotnet', [path.join(unpacked, 'host/OwnCore.Host.dll')], {
     cwd: unpacked, windowsHide: true, env, stdio: 'ignore',
   });
@@ -101,7 +103,7 @@ try {
       }
     }
   }
-  for (const f of ['host/OwnCore.Host.dll', 'host/OwnCore.Storage.dll', 'host/OwnCore.Storage.Contracts.dll',
+  for (const f of ['host/OwnCore.Host.dll', 'host/OwnCore.Blog.dll', 'host/OwnCore.Storage.dll', 'host/OwnCore.Storage.Contracts.dll',
     '示例文件/2026-12-31/河湾手记.txt', '示例文件/2026-12-31/修订/河湾手记.txt',
     '示例文件/2026-12-31/试音信号.wav', '示例文件/2026-12-31/色点样张.png', '示例文件/2026-12-31/器材清单.rtf',
     'host/wwwroot/index.html', 'scripts/core/demo/seed-v3.mjs',
@@ -112,17 +114,34 @@ try {
 
   const demo = path.join(unpacked, 'instances/dev-workspace-demo');
   const ledger = path.join(demo, 'state/demo-seed-state.json');
-  async function launch() {
-    const port = await findFreePort();
+  const configFile = path.join(demo, 'owncore.json');
+  const blogDb = path.join(demo, 'data/blog/blog.db');
+  async function launch(blogOnly = false) {
+    const before = fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : null;
+    let port = await findFreePort();
+    while (before && port === JSON.parse(before).OwnCore.Network.Port) port = await findFreePort();
     const result = runCommand('cmd.exe', ['/d', '/c', manifest.defaultStartupEntry, '-NoBrowser',
-      '-Port', String(port), '-SeedAndVerifyExit'], { cwd: unpacked, allowFailure: true, timeoutMs: 120_000 });
+      '-Port', String(port), '-SeedAndVerifyExit'], {
+      cwd: unpacked, allowFailure: true, timeoutMs: 120_000,
+      env: { ...process.env, OWNCORE_OWNER_API_TOKEN_FILE: path.join(temp, 'unused-api-token'),
+        OWNCORE_TEST_RESTRICTED_TOKEN_FILE: path.join(temp, 'unused-restricted-token') },
+    });
     assert.equal(result.status, 0, 'Startup wrapper failed with status ' + result.status);
     assert.ok(!/oc-demo-[a-f0-9]{32,}/i.test(result.stdout + result.stderr), 'Unexpected credential output');
-    const config = JSON.parse(fs.readFileSync(path.join(demo, 'owncore.json'), 'utf8')).OwnCore;
+    const current = fs.readFileSync(configFile, 'utf8');
+    const config = JSON.parse(current).OwnCore;
     assert.equal(config.Network.BindAddress, '127.0.0.1');
-    assert.equal(config.Network.Port, port);
+    assert.ok(result.stdout.includes('127.0.0.1:' + port), 'The startup probe must use the requested port');
+    if (before === null) {
+      assert.equal(config.Network.Port, port);
+      assert.equal(config.Modules.blog.Enabled, true);
+      assert.ok(fs.existsSync(blogDb), 'New packaged instance must activate Blog');
+    } else {
+      assert.ok(current === before, 'An alternate launch port must not rewrite the saved configuration');
+    }
     assert.equal(config.DeveloperMode, true);
-    assert.equal(config.Modules.storage.Enabled, true);
+    assert.equal(config.Modules.storage.Enabled, !blogOnly);
+    assert.equal(config.Modules.memory.Enabled, !blogOnly);
     const state = JSON.parse(fs.readFileSync(ledger, 'utf8'));
     assert.equal(state.status, 'completed');
     assert.equal(state.datasetVersion, 'v3');
@@ -134,6 +153,32 @@ try {
   }
   const initial = await launch();
   assert.deepEqual(await launch(), initial);
+  const fresh = fs.readFileSync(configFile, 'utf8');
+  const legacy = JSON.parse(fresh);
+  delete legacy.OwnCore.Modules.blog;
+  legacy.OwnCore.Security.SessionLifetimeMinutes = 93;
+  legacy.OwnCore.Modules.memory.EnableFtsCandidateIndex = false;
+  const original = await sha256File(blogDb);
+  for (const setting of [undefined, { Enabled: false }]) {
+    if (setting) legacy.OwnCore.Modules.blog = setting;
+    fs.writeFileSync(configFile, JSON.stringify(legacy, null, 4));
+    assert.deepEqual(await launch(), initial);
+    assert.equal(await sha256File(blogDb), original, 'Dormant draft database must not change');
+  }
+  const single = JSON.parse(fresh);
+  const dormant = new Map();
+  for (const id of ['memory', 'storage']) {
+    single.OwnCore.Modules[id].Enabled = false;
+    const db = path.join(demo, 'data', id, id + '.db');
+    dormant.set(db, await sha256File(db));
+  }
+  fs.writeFileSync(configFile, JSON.stringify(single));
+  assert.deepEqual(await launch(true), initial);
+  for (const [db, digest] of dormant) assert.equal(await sha256File(db), digest, 'Disabled modules must remain dormant');
+  console.log('[PASS] Blog-only wrapper preserved dormant Memory and Storage databases, ignored external token files');
+  fs.writeFileSync(configFile, fresh);
+  assert.deepEqual(await launch(), initial);
+  console.log('[PASS] Alternate ports, absent and disabled Blog, preserved module and security settings, exact dormant database');
   console.log('[PASS] Windows wrapper started twice in an empty path containing spaces and Chinese, V3 ledger unchanged');
   if (values['screenshots-dir']) {
     await checkPublishedWorkspace(unpacked, demo, initial, values['screenshots-dir']);

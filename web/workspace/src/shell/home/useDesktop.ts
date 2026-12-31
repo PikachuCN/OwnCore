@@ -17,11 +17,13 @@ function shellWidgets(actions: readonly WorkspaceOverviewQuickLink[]): WidgetDef
   const widgets: WidgetDefinition[] = [
     {
       typeId: 'shell.welcome', titleKey: 'shell.widgetWelcome', icon: 'home', version: 1,
+      description: { 'zh-CN': '工作台欢迎横幅和当前可用的主入口。', 'en-US': 'Workspace greeting and the primary available action.' },
       defaultOrder: 10, widths: [2, 3, 4], heights: [1, 2], defaultSize: { width: 4, height: 1 },
       load: async () => (await import('./ShellWidgets')).WelcomeWidget,
     },
     {
       typeId: 'shell.session', titleKey: 'shell.homeContextHeading', icon: 'info', version: 1,
+      description: { 'zh-CN': '查看当前身份类型、启用的模块和能力数量。', 'en-US': 'See the current principal type, enabled modules and capability count.' },
       defaultOrder: 60, widths: [1, 2, 3, 4], heights: [2, 3], defaultSize: { width: 1, height: 2 },
       load: async () => (await import('./ShellWidgets')).SessionWidget,
     },
@@ -29,11 +31,13 @@ function shellWidgets(actions: readonly WorkspaceOverviewQuickLink[]): WidgetDef
   if (actions.length) widgets.push(
     {
       typeId: 'shell.actions', titleKey: 'shell.widgetActions', icon: 'apps', version: 1,
+      description: { 'zh-CN': '集中显示可用操作与待确认数量。', 'en-US': 'Shows available actions and pending counts.' },
       defaultOrder: 20, widths: [2, 3, 4], heights: [1, 2], defaultSize: { width: 4, height: 1 },
       load: async () => (await import('./ShellWidgets')).ActionsWidget,
     },
     {
       typeId: 'shell.shortcut', titleKey: 'shell.widgetShortcut', icon: 'pin', version: 1,
+      description: { 'zh-CN': '把一项可用操作固定到桌面，支持添加多个快捷入口。', 'en-US': 'Pin an available action to your desktop. You can add more than one.' },
       widths: [1, 2, 3, 4], heights: [1, 2], defaultSize: { width: 1, height: 1 },
       choices: actions.map(({ id, labelKey }) => ({ id, labelKey })),
       load: async () => (await import('./ShellWidgets')).ShortcutWidget,

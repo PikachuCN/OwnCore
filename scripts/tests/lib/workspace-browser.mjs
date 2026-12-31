@@ -64,7 +64,7 @@ async function waitForHealth(baseUrl, timeoutMs = 20_000) {
 }
 
 function startHostProcess({ instanceDir, port, secretFile, enableFts, developerMode = true, enableStorage,
-  enableMemory = true, hostDll = hostDllPath, workspaceDist = webDistDir, syntheticOwnerToken }) {
+  enableMemory = true, enableBlog, keepConfig = false, hostDll = hostDllPath, workspaceDist = webDistDir, syntheticOwnerToken }) {
   const configPath = path.join(instanceDir, 'owncore.json');
   for (const sub of ['data', 'state', 'attachments', 'backups', 'logs', 'tmp', 'secrets']) {
     fs.mkdirSync(path.join(instanceDir, sub), { recursive: true });
@@ -96,10 +96,12 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
       Modules: {
         memory: { Enabled: enableMemory, EnableFtsCandidateIndex: enableFts },
         ...(enableStorage === undefined ? {} : { storage: { Enabled: enableStorage } }),
+        ...(enableBlog === undefined ? {} : { blog: { Enabled: enableBlog } }),
       },
     },
   };
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+  if (keepConfig) assert.ok(fs.existsSync(configPath), 'Expected an existing configuration');
+  else fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 
   const env = {
     ...process.env,
@@ -108,8 +110,15 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
     DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     DOTNET_NOLOGO: '1',
   };
+  if (keepConfig) {
+    env.OwnCore__Network__Port = String(port);
+    env.OwnCore__Network__BindAddress = '127.0.0.1';
+    env.OwnCore__StaticWorkspaceDirectory = workspaceDist;
+  }
   delete env.OWNCORE_OWNER_CREDENTIAL;
   delete env.OWNCORE_OWNER_API_TOKEN;
+  delete env.OWNCORE_OWNER_API_TOKEN_FILE;
+  delete env.OWNCORE_TEST_RESTRICTED_TOKEN_FILE;
   if (syntheticOwnerToken) env.OWNCORE_OWNER_API_TOKEN = syntheticOwnerToken;
   delete env.OWNCORE_TEST_RESTRICTED_TOKEN;
 

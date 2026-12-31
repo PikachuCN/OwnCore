@@ -1,0 +1,10 @@
+[
+  { "title": "缺少期望版本", "markdown": "正文" },
+  { "title": "  ", "markdown": "正文", "expectedRevision": 0 },
+  { "title": "不能更改归属", "markdown": "正文", "expectedRevision": 0, "ownerId": "another" },
+  { "title": "无效版本", "markdown": "正文", "expectedRevision": -1 },
+  { "title": "非文本", "markdown": null, "expectedRevision": 0 },
+  { "title": "换行\n标题", "markdown": "正文", "expectedRevision": 0 },
+  { "title": "非法字符", "markdown": "前\u0000后", "expectedRevision": 0 },
+  { "title": "未知字段", "markdown": "正文", "expectedRevision": 0, "published": true }
+]
