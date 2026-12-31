@@ -1,4 +1,3 @@
-@layer utilities {
 .blog-library, .blog-content, .blog-form-stack, .blog-panel, .blog-stamps {
   display: flex;
   flex-direction: column;
@@ -193,5 +192,4 @@
   .blog-table .blog-jump { width: 100%; flex-wrap: wrap; }
   .blog-field-pair { grid-template-columns: minmax(0,1fr); }
   .blog-terms input { font-size: 1rem; min-height: 36px; }
-}
 }

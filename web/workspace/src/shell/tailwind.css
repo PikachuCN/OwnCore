@@ -16,6 +16,7 @@
 @import "../modules/blog/blog.css" layer(components);
 @import "./plugins/plugins.css" layer(components);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
+@import "../modules/blog/library/library.css" layer(utilities);
 
 /* 明确工作台模板范围，避免在没有 Git 忽略规则的源码包中扫描依赖和旧构建。 */
 @source "../../index.html";

@@ -1,4 +1,3 @@
-import './library.css';
 import { useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { WorkspaceNavIcon } from '../../../shell/WorkspaceIcons';
 import { ExplorerFolderGridTile, ResourceExplorer } from '../../../shell/ui/ResourceExplorer';
