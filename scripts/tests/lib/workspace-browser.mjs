@@ -1,6 +1,7 @@
 // Shared loopback test host and headless browser for the workspace suites.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -157,19 +158,28 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
 export function createCdpClose(child, ws, commandId) {
   const closed = new Promise(resolve => child.once('close', resolve));
   return async () => {
+    // Some Windows launchers exit after handing off to a separate browser, even
+    // before CDP connects. In that case only the live socket can signal shutdown.
+    const handedOff = child.exitCode != null || child.signalCode != null;
+    if (handedOff && ws.readyState === WebSocket.CLOSED) return;
+    const done = handedOff ? once(ws, 'close', { signal: AbortSignal.timeout(5000) }) : closed;
     // An abrupt parent kill can leave profile files locked on Windows.
-    const fallback = setTimeout(() => child.kill(), 5000);
+    const fallback = handedOff ? undefined : setTimeout(() => child.kill(), 5000);
     try {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ id: commandId, method: 'Browser.close' }));
-      } else {
+      } else if (!handedOff) {
         child.kill();
       }
     } catch {
-      child.kill();
+      if (handedOff) ws.close();
+      else child.kill();
     }
     try {
-      await closed;
+      await done;
+      // The detached Windows browser can still be flushing the temporary profile
+      // when CDP disconnects. Give it a chance to release those file handles.
+      if (handedOff && process.platform === 'win32') await sleep(500);
     } finally {
       clearTimeout(fallback);
       ws.close();
