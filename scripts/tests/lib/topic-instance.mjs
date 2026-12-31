@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createMarkedTempDir, findRepoRoot, runCommand, safeRemoveMarkedTempDir } from '../../core/lib/common.mjs';
+import { createMarkedTempDir, findRepoRoot, runCommand, safeRemoveMarkedTempDirAsync } from '../../core/lib/common.mjs';
 import { createOwnerClient } from '../../core/workspace-synthetic-demo-seed.mjs';
 import { findFreePort, startHostProcess, waitForHealth } from './workspace-browser.mjs';
 
@@ -59,6 +59,6 @@ export async function withTopicInstance(options, run) {
     await run(instance);
   } finally {
     await host?.stop();
-    safeRemoveMarkedTempDir(testBase, instanceDir);
+    await safeRemoveMarkedTempDirAsync(testBase, instanceDir);
   }
 }

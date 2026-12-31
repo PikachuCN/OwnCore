@@ -319,8 +319,7 @@ export function createMarkedTempDir(baseRoot, prefix, { compact = false } = {}) 
   return dirPath;
 }
 
-export function safeRemoveMarkedTempDir(allowedBaseRoot, dirPath) {
-  if (!dirPath) return;
+function checkedTempDir(allowedBaseRoot, dirPath) {
   const fullBase = path.resolve(allowedBaseRoot);
   const fullTarget = path.resolve(dirPath);
   if (fullTarget === fullBase || path.dirname(fullTarget) !== fullBase ||
@@ -332,7 +331,25 @@ export function safeRemoveMarkedTempDir(allowedBaseRoot, dirPath) {
       !/^owner=owncore-devctl$/m.test(fs.readFileSync(markerPath, 'utf8'))) {
     throw new Error(`拒绝删除缺少有效 ${TEMP_MARKER_NAME} 标记的目录：${fullTarget}`);
   }
-  fs.rmSync(fullTarget, { recursive: true, force: true });
+  return fullTarget;
+}
+
+export function safeRemoveMarkedTempDir(allowedBaseRoot, dirPath) {
+  if (!dirPath) return;
+  fs.rmSync(checkedTempDir(allowedBaseRoot, dirPath), { recursive: true, force: true });
+}
+
+// Windows may still hold a browser profile after the debugging socket closes.
+// Keep the ownership marker until every child is gone, even on a permanent lock.
+export async function safeRemoveMarkedTempDirAsync(allowedBaseRoot, dirPath) {
+  if (!dirPath) return;
+  const target = checkedTempDir(allowedBaseRoot, dirPath);
+  for (const name of await fs.promises.readdir(target)) {
+    if (name === TEMP_MARKER_NAME) continue;
+    checkedTempDir(allowedBaseRoot, target);
+    await fs.promises.rm(path.join(target, name), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+  safeRemoveMarkedTempDir(allowedBaseRoot, target);
 }
 
 export function inspectToolchain(repoRoot) {

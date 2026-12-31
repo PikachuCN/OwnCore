@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
+import { createMarkedTempDir, safeRemoveMarkedTempDir, safeRemoveMarkedTempDirAsync } from '../core/lib/common.mjs';
 import { createCdpClose } from './lib/workspace-browser.mjs';
 
 function browser() {
@@ -44,4 +49,30 @@ test('a launcher that exited before CDP connected cannot strand the browser shut
   ws.close();
   await closing;
   assert.equal(done, true);
+});
+
+test('profile cleanup waits for transient Windows locks and refuses unmarked targets', async () => {
+  const root = createMarkedTempDir(os.tmpdir(), 'workspace-browser');
+  try {
+    const instance = createMarkedTempDir(root, 'instance');
+    const profile = path.join(instance, 'profile');
+    fs.mkdirSync(profile);
+    await assert.rejects(safeRemoveMarkedTempDirAsync(root, profile), /越界/);
+    await assert.rejects(safeRemoveMarkedTempDirAsync(instance, profile), /标记/);
+    assert.ok(fs.existsSync(profile));
+
+    // A child process's working directory is locked until it exits on Windows.
+    const child = spawn(process.execPath, ['-e', "process.stdout.write('ready'); setTimeout(() => {}, 400)"],
+      { cwd: profile, stdio: ['ignore', 'pipe', 'ignore'] });
+    const exited = once(child, 'exit');
+    try {
+      await once(child.stdout, 'data');
+      await safeRemoveMarkedTempDirAsync(root, instance);
+      assert.ok(!fs.existsSync(instance));
+    } finally {
+      await exited;
+    }
+  } finally {
+    safeRemoveMarkedTempDir(os.tmpdir(), root);
+  }
 });
