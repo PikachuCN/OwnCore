@@ -10,6 +10,7 @@ internal sealed record DraftReceipt(string ArticleId, int Revision, DateTimeOffs
 internal interface IDraftRepository
 {
     Task<IReadOnlyList<DraftSummary>> ListAsync(string owner, CancellationToken ct);
+    Task<IReadOnlyList<DraftSummary>> HistoryAsync(string owner, string id, int? before, CancellationToken ct);
     Task<Draft?> ReadAsync(string owner, string id, int? revision, CancellationToken ct);
     Task<DraftReceipt> AppendAsync(string owner, string id, DraftWrite change, DateTimeOffset now, CancellationToken ct);
 }
@@ -66,12 +67,20 @@ internal sealed class DraftService(IDraftRepository drafts, TimeProvider clock)
         return await drafts.ReadAsync(owner, id, revision, ct) ?? throw DraftError.Missing();
     }
 
-    public Task<DraftReceipt> SaveAsync(AccessContext access, string? id, DraftWrite change, CancellationToken ct)
+    public async Task<IReadOnlyList<DraftSummary>> HistoryAsync(AccessContext access, string id, int? before, CancellationToken ct)
+    {
+        var owner = DraftAccess.Require(access, DraftAccess.Read);
+        if (!DraftRules.ValidId(id) || before is <= 1) throw DraftError.Invalid();
+        var page = await drafts.HistoryAsync(owner, id, before, ct);
+        return page.Count == 0 ? throw DraftError.Missing() : page;
+    }
+
+    public Task<DraftReceipt> SaveAsync(AccessContext access, string? id, bool create, DraftWrite change, CancellationToken ct)
     {
         var owner = DraftAccess.Require(access, DraftAccess.Write);
         if (!DraftRules.ValidContent(change.Title, change.Markdown)
-            || (id is null ? change.ExpectedRevision != 0
-                : !DraftRules.ValidId(id) || change.ExpectedRevision is <= 0 or int.MaxValue))
+            || (id is not null && !DraftRules.ValidId(id))
+            || (create ? change.ExpectedRevision != 0 : id is null || change.ExpectedRevision is <= 0 or int.MaxValue))
             throw DraftError.Invalid();
 
         return drafts.AppendAsync(owner, id ?? DraftRules.NewId(), change, clock.GetUtcNow(), ct);

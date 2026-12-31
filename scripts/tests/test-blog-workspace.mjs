@@ -5,113 +5,11 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
 import { expectStatus, withTopicInstance } from './lib/topic-instance.mjs';
-import { findBrowserBinary, launchCdpBrowser } from './lib/workspace-browser.mjs';
+import { all, api, desktop, id, layout, pass, phone, plugins, session } from './lib/blog-browser.mjs';
 
-const { values } = parseArgs({ options: { 'package-root': { type: 'string' }, 'screenshots-dir': { type: 'string' } } });
-const pkg = values['package-root'];
-const host = pkg ? {
-  hostDll: path.resolve(pkg, 'host/OwnCore.Host.dll'), workspaceDist: path.resolve(pkg, 'host/wwwroot'),
-} : {};
-const screenshots = values['screenshots-dir'];
-if (screenshots) fs.mkdirSync(screenshots, { recursive: true });
-const binary = findBrowserBinary();
-assert.ok(binary, '[BLOCKED] Set OWNCORE_BROWSER_BIN to run Chromium');
-const desktop = [1440, 980];
-const phone = [390, 844, true];
-const api = '/api/blog/v1/drafts';
-const plugins = '/api/system/v1/plugins';
-const layout = '/api/workspace/layouts/default';
-const id = name => `document.querySelector('[data-testid="${name}"]')`;
-const pass = label => console.log('[PASS]', label);
-const all = { ...host, enableBlog: true, enableMemory: true, enableStorage: true };
 const details = 'plugin-details';
 const link = 'nav-child-/settings/plugins';
-
-// Hold the completion of an actual JSON read, after the response arrives.
-// The test controls delivery timing only. Never synthesize a success or change the response.
-function monitor() {
-  const original = window.fetch.bind(window);
-  const probe = window.probe = { hold: null, writes: 0, conflicts: 0, stale: false };
-  window.fetch = async function(input, init) {
-    const url = new URL(input instanceof Request ? input.url : input, location.href);
-    if (init?.method !== 'GET' && url.pathname.startsWith('/api/')) probe.writes++;
-    const gate = probe.hold?.path === url.pathname ? probe.hold : undefined;
-    const response = await original(input, init);
-    if (response.status === 409 && url.pathname.startsWith('/api/blog/')) probe.conflicts++;
-    if (gate && !gate.entered && response.ok) {
-      const json = response.json.bind(response);
-      response.json = async () => {
-        const result = await json();
-        gate.entered = true;
-        await new Promise(resolve => { gate.release = resolve; });
-        gate.completed = true;
-        return result;
-      };
-    }
-    return response;
-  };
-  new MutationObserver(() => {
-    if (probe.watch && document.querySelector('[data-testid="blog-editor"],[data-testid="plugin-details"]')) probe.stale = true;
-  }).observe(document, { childList: true, subtree: true });
-}
-
-async function session(app, run) {
-  const browser = await launchCdpBrowser(binary, path.join(app.instanceDir, randomUUID()), screenshots);
-  const { send, evaluate: read, clickTestId: click, setInputValue: input, setViewport: size } = browser;
-  const wait = (condition, label) => browser.waitFor('() => ' + condition, label);
-  const shown = name => wait(id(name) + '?.getClientRects().length', name);
-  const gone = name => wait('!' + id(name), 'remove ' + name);
-  const frames = () => read('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
-  const text = name => read(id(name) + '.textContent');
-  const present = name => read('!!' + id(name));
-  const unlock = async (route) => {
-    if (route) await send('Page.navigate', { url: app.url + '/#' + route });
-    await shown('unlock-credential-input');
-    await input('unlock-credential-input', app.credential);
-    await click('unlock-submit-btn');
-    await shown('logout-btn');
-  };
-  const fit = async () => {
-    await frames();
-    assert.equal(await read(`(() => {
-      const els = [document.documentElement, ...document.querySelectorAll(
-        '.oc-main, .plugins-page, .plugins-row, .blog-page, .blog-editor, .blog-markdown, [role=dialog]')];
-      return els.every(el => el.scrollWidth <= el.clientWidth + 1);
-    })()`), true, 'No horizontal overflow');
-    assert.equal(await read(`Array.from(document.querySelectorAll('.oc-mobile-tab')).every(el => {
-      const r = el.getBoundingClientRect();
-      if (!r.width) return true;
-      const range = document.createRange();
-      range.selectNodeContents(el.firstElementChild);
-      const label = range.getBoundingClientRect();
-      return r.width >= 44 && r.height >= 44 && label.left >= r.left - 1 && label.right <= r.right + 1;
-    })`), true, 'Tab label and touch target fit');
-  };
-  const capture = async name => {
-    await fit();
-    await browser.saveScreenshot(name + '.png');
-  };
-  const tap = async name => {
-    await shown(name);
-    const point = await read(`(() => {
-      const node = ${id(name)};
-      node.scrollIntoView({ block: 'center', behavior: 'instant' });
-      const r = node.getBoundingClientRect();
-      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-    })()`);
-    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
-    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  };
-  try {
-    await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + monitor + ')()' });
-    await size(...desktop);
-    await run({ ...browser, click, input, read, size, shown, gone, present, text, fit, wait, frames, unlock, capture, tap });
-  } finally {
-    await browser.close();
-  }
-}
 
 async function directory(app, ui) {
   const { read, click, shown, gone, text, present, input, wait, size, tap, capture, pressKey } = ui;
@@ -233,10 +131,19 @@ const extra = '# 第一次扦插\n\n玻璃瓶里长出了两条细白的根。  
 const saved = (ui, revision) => ui.wait(
   id('blog-revision') + '?.textContent.startsWith("修订 ' + revision + ' ") && ' + id('blog-status') + '?.dataset.dirty === "false"',
   'saved revision ' + revision);
-const exact = (ui, name, value) => ui.wait(id(name) + '?.value === ' + JSON.stringify(value), 'exact ' + name);
+async function source(ui) {
+  await ui.shown('blog-mode-source');
+  if (!await ui.present('blog-markdown')) await ui.click('blog-mode-source');
+  await ui.shown('blog-markdown');
+}
+async function exact(ui, name, value) {
+  if (name === 'blog-markdown') await source(ui);
+  await ui.wait(id(name) + '?.value === ' + JSON.stringify(value), 'exact ' + name);
+}
 async function saveNew(ui, name, markdown) {
   await ui.click('blog-new');
   await ui.shown('blog-title');
+  await source(ui);
   await ui.input('blog-markdown', markdown);
   assert.equal(await ui.read(id('blog-save') + '.disabled'), true);
   await ui.shown('blog-issue');
@@ -361,6 +268,7 @@ async function drafts(app, ui) {
   await ui.unlock();
   await click('nav-blog');
   await shown('blog-editor');
+  await source(ui);
   await input('blog-markdown', '仅此标签的未保存内容');
   await send('Runtime.evaluate', { expression: 'window.peer = open("/#/settings/plugins", "_blank"); true', userGesture: true });
   await wait(`window.peer?.document.querySelector('[data-testid="plugins-page"]')`, 'second tab, same authenticated browser');
@@ -418,6 +326,7 @@ async function isolated(app) {
     await ui.wait(id('blog-list') + '.textContent.includes("还没有草稿")', 'phone empty');
     await ui.tap('blog-new');
     await ui.shown('blog-title');
+    await source(ui);
     await ui.input('blog-title', second);
     await ui.input('blog-markdown', extra);
     await ui.tap('blog-save');

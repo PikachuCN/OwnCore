@@ -1,8 +1,11 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../shell/i18n';
 import type { WorkspacePageProps } from '../../shell/moduleRegistry';
 import { WorkspaceNavIcon } from '../../shell/WorkspaceIcons';
 import { WorkspaceModal } from '../../shell/ui/WorkspaceModal';
+import { DocumentEditor } from './editor/DocumentEditor';
+import { Icon } from './editor/Icon';
+import { Compare, History } from './History';
 import { text } from './messages';
 import { useDrafts } from './useDrafts';
 
@@ -26,24 +29,36 @@ export default function BlogPage({ capabilities, onAccessDenied }: WorkspacePage
   const book = useDrafts(canWrite, onAccessDenied);
   const { list, editor, dirty, saving, conflict, compare, loading, failure } = book;
   const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  const title = useRef<HTMLInputElement>(null);
+  const [focus, setFocus] = useState(false);
   const currentId = editor?.base?.articleId;
   const creating = Boolean(editor && !editor.base);
-  useEffect(() => {
-    if (creating) title.current?.focus();
-  }, [creating]);
+  const characters = useMemo(() => {
+    const source = editor?.markdown ?? '';
+    return source.length - (source.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g)?.length ?? 0);
+  }, [editor?.markdown]);
   const issue = book.issue ?? failure;
   const filtered = list?.filter(row => row.title.toLowerCase().includes(book.filter.trim().toLowerCase()));
   const newButton = canWrite && <button type="button" className="oc-btn oc-btn-primary oc-btn-pill"
     disabled={!list || saving || (creating && !dirty)} data-testid="blog-new" onClick={book.create}>
     <span aria-hidden="true">＋</span>{c.newDraft}
   </button>;
-  const status = saving ? c.saving : dirty ? c.unsaved : editor?.base ? c.saved : c.pickNew;
+  const status = saving ? c.saving : failure ? c.failed : conflict ? c.changed
+    : dirty ? c.unsaved : editor?.base ? c.saved : c.pickNew;
+  const focused = focus && !!editor;
 
-  return <div className="oc-page-stack blog-page" data-testid="blog-page" data-editing={!!editor}>
+  useEffect(() => {
+    if (!focused || book.history || compare) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) setFocus(false);
+    };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [focused, book.history, compare]);
+
+  return <div className="oc-page-stack blog-page" data-testid="blog-page" data-editing={!!editor} data-focus={focused}>
     <header className="oc-page-heading-row blog-header">
       <div><h1 className="oc-page-serif-title">{c.title}</h1>
-        <p className="oc-muted">{c.private} · {canWrite ? c.manual : c.readOnly}</p>
+        <p className="oc-muted">{c.private} · {canWrite ? c.auto : c.readOnly}</p>
       </div>
       {newButton}
     </header>
@@ -85,54 +100,61 @@ export default function BlogPage({ capabilities, onAccessDenied }: WorkspacePage
             <p className="oc-muted">{list?.length ? c.choose : canWrite ? c.start : c.readOnly}</p>
           </div>)}
         {editor && <form className="blog-editor" data-testid="blog-editor" autoComplete="off"
-          onSubmit={e => { e.preventDefault(); void book.save(); }}
-          onKeyDown={e => {
-            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void book.save();
+          onSubmit={event => { event.preventDefault(); void book.save(); }}
+          onKeyDown={event => {
+            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+              event.preventDefault();
+              if (!event.nativeEvent.isComposing && !compare) void book.save();
             }
           }}>
-          <div className="blog-tools">
-            <button type="button" className="oc-text-link-btn blog-return" data-testid="blog-back"
-              onClick={book.back} disabled={saving}>‹ {c.back}</button>
-            <span className="blog-status" data-dirty={dirty} role="status" data-testid="blog-status">{status}</span>
-            {canWrite && <button type="submit" className="oc-btn oc-btn-primary" data-testid="blog-save"
-              disabled={conflict ? saving || !!loading : !book.canSave}>{conflict ? c.compare : saving ? c.saving : c.save}</button>}
-          </div>
-          {conflict && <div className="blog-conflict" role="alert" data-testid="blog-conflict">
-            <span>{loading === 'compare' ? c.waiting : c.older}</span>
-            <button type="button" className="oc-btn" disabled={!book.canSave}
-              data-testid="blog-copy" onClick={() => void book.save(true)}>{c.copy}</button>
-          </div>}
-          {issue && <p className="blog-error" id="blog-issue" role="alert" data-testid="blog-issue">{c[issue]}</p>}
-          <input ref={title} className="blog-title" type="text"
-            aria-describedby={issue && 'blog-issue'} aria-required="true"
-            data-testid="blog-title" value={editor.title} placeholder={c.placeholder} aria-label={c.placeholder}
-            onChange={event => book.edit({ title: event.target.value })} readOnly={!canWrite || saving}
-            spellCheck={false} autoComplete="off" />
-          <textarea className="blog-markdown" value={editor.markdown} data-testid="blog-markdown"
-            aria-describedby={issue && 'blog-issue'} placeholder={c.begin} aria-label={'Markdown ' + c.body}
-            readOnly={!canWrite || saving} onChange={event => book.edit({ markdown: event.target.value })}
-            spellCheck={false} autoComplete="off" autoCorrect="off" />
+          <DocumentEditor key={book.session} initial={editor} locale={locale} readOnly={!canWrite}
+            autoFocus={creating} onBusy={book.setPaused} onChange={book.edit}
+            tools={<div className="blog-tools">
+              <button type="button" className="oc-text-link-btn blog-return" data-testid="blog-back"
+                onClick={() => { setFocus(false); book.back(); }} disabled={saving}>‹ {c.back}</button>
+              <span className="blog-status" data-dirty={dirty || !!failure || conflict} role="status" data-testid="blog-status">{status}</span>
+              <div className="blog-controls">
+                {editor.base && <button type="button" data-testid="blog-history" disabled={saving || !!loading}
+                  title={c.history} aria-label={c.history} onClick={() => book.setHistory(true)}>
+                  <Icon name="history" /><span>{c.history}</span>
+                </button>}
+                <button type="button" data-testid="blog-focus" aria-pressed={focused} title={focused ? c.exit : c.focus}
+                  aria-label={focused ? c.exit : c.focus} onClick={() => setFocus(!focus)}>
+                  <Icon name={focused ? 'exit' : 'focus'} /><span>{focused ? c.exit : c.focus}</span>
+                </button>
+              </div>
+              {canWrite && <button type="submit" className="oc-btn oc-btn-primary" data-testid="blog-save"
+                title="Ctrl+S / ⌘S" disabled={conflict && !book.uncertain ? saving || !!loading : !book.canSave}>
+                {saving ? c.saving : failure === 'saveError' ? c.retrySave : conflict ? c.compare : c.save}
+              </button>}
+            </div>}
+            notice={<>
+              {conflict && <div className="blog-conflict" role="alert" data-testid="blog-conflict">
+                <span>{loading === 'compare' ? c.waiting : c.older}</span>
+                <button type="button" className="oc-btn" disabled={!book.canSave} data-testid="blog-copy"
+                  onClick={() => void book.save(true)}>{c.copy}</button>
+              </div>}
+              {issue && <p className="blog-error" id="blog-issue" role="alert" data-testid="blog-issue">{c[issue]}</p>}
+            </>} />
           <footer className="blog-foot">
-            <span>Markdown · {Array.from(editor.markdown).length} {c.chars}</span>
+            <span>Markdown · {characters} {c.chars}</span>
             {editor.base && <span data-testid="blog-revision">{c.revision} {editor.base.revision} · <time
               dateTime={editor.base.savedAtUtc}>{date.format(new Date(editor.base.savedAtUtc))}</time></span>}
           </footer>
         </form>}
       </section>
     </div>
+    {book.history && editor?.base && <History editor={editor} canWrite={canWrite}
+      blocked={dirty || book.uncertain || conflict || saving} close={() => book.setHistory(false)}
+      restore={book.restore} revoke={book.revoke} />}
     <WorkspaceModal open={!!(editor && compare)} title={c.compareTitle} subtitle={c.older} testId="blog-compare"
       isDirty={false} size="wide-form" onClose={book.closeCompare} mobileFullscreen
       labels={{ closeAriaLabel: c.close }} footer={({ requestCancel }) => <>
         <button className="oc-btn" data-testid="blog-keep" onClick={requestCancel}>{c.keep}</button>
         <button className="oc-btn oc-btn-primary" data-testid="blog-adopt" onClick={book.adopt}>{c.useLatest}</button>
       </>}>
-      {compare && editor && <div className="blog-columns">
-        <section data-testid="blog-local"><h3>{c.mine}</h3><strong>{editor.title}</strong><pre>{editor.markdown}</pre></section>
-        <section data-testid="blog-remote"><h3>{c.latest} · {c.revision} {compare.revision}</h3>
-          <strong>{compare.title}</strong><pre>{compare.markdown}</pre></section>
-      </div>}
+      {compare && editor && <Compare editor={editor} other={compare} local={c.mine}
+        remote={c.latest + ' · ' + c.revision + ' ' + compare.revision} />}
     </WorkspaceModal>
   </div>;
 }

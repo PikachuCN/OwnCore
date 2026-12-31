@@ -16,3 +16,4 @@
 | [ADR-012](ADR-012-original-file-versions.md) | 原件的稳定身份、不可变版本与一致备份 | 已实施，待复审 |
 | [ADR-013](ADR-013-workspace-layout-preferences.md) | 工作台布局的偏好归属、并发和恢复 | 已实施，待复审 |
 | [ADR-014](ADR-014-bundled-blog-and-plugin-directory.md) | 随包博客的独立私稿、统一插件目录与生命周期边界 | 已实施，待复审 |
+| [ADR-015](ADR-015-portable-blog-editing.md) | 可移植的 Markdown 块编辑、私有预览、自动保存与历史恢复 | 已实施，待复审 |

@@ -81,9 +81,12 @@ internal static partial class BlogSuite
                 "UPDATE articles SET owner_id=@owner WHERE article_id=@id", [new("@owner", "other"), new("@id", id)], ct));
             using var alien = await owner.GetAsync(url);
             using var history = await owner.GetAsync(url + "/revisions/1");
+            using var summaries = await owner.GetAsync(url + "/revisions");
+            using var createAgain = await owner.PostAsJsonAsync(url, Change(0, "无权", "不得创建"));
             using var edit = await owner.PutAsJsonAsync(url, Change(2, "无权", "不得追加"));
             var hidden = await JsonAsync(owner.GetAsync(Drafts));
             ctx.AssertTrue(alien.StatusCode == HttpStatusCode.NotFound && history.StatusCode == HttpStatusCode.NotFound
+                && summaries.StatusCode == HttpStatusCode.NotFound && createAgain.StatusCode == HttpStatusCode.NotFound
                 && edit.StatusCode == HttpStatusCode.NotFound && hidden.GetProperty("items").GetArrayLength() == 0
                 && Convert.ToInt32(await db.ExecuteScalarAsync("SELECT COUNT(*) FROM revisions", [])) == 2,
                 "不同归属与不存在一致，无权请求未产生修订");
@@ -115,7 +118,9 @@ internal static partial class BlogSuite
         using var agent = MemoryC2Step2Tests.CreateBearerClient(owner.BaseAddress!, token);
         foreach (var (method, path) in new[] {
             (HttpMethod.Get, Plugins), (HttpMethod.Get, Drafts), (HttpMethod.Get, url),
-            (HttpMethod.Get, url + "/revisions/1"), (HttpMethod.Post, Drafts), (HttpMethod.Put, url) })
+            (HttpMethod.Get, url + "/revisions/1"), (HttpMethod.Get, url + "/revisions"),
+            (HttpMethod.Get, url + "/revisions/before/8"), (HttpMethod.Post, url),
+            (HttpMethod.Post, Drafts), (HttpMethod.Put, url) })
         {
             foreach (var client in new[] { anonymous, agent })
             {
@@ -151,5 +156,8 @@ internal static partial class BlogSuite
         await JsonAsync(browser.SendAsync(unlock));
         using var noCsrf = await browser.PostAsJsonAsync(Drafts, Change(0, "无防伪凭证", "不得保存"));
         ctx.AssertEqual(HttpStatusCode.Forbidden, noCsrf.StatusCode, "Cookie 写入必须带有效防伪令牌");
+        using var noCreate = await browser.PostAsJsonAsync(Drafts + "/art_" + Guid.NewGuid().ToString("N"),
+            Change(0, "无防伪凭证", "不得新建"));
+        ctx.AssertEqual(HttpStatusCode.Forbidden, noCreate.StatusCode, "指定新文章 ID 也必须带有效防伪令牌");
     }
 }

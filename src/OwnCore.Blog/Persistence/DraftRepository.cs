@@ -13,14 +13,25 @@ internal sealed class DraftRepository(IModuleSqlExecutor<BlogMarker> db) : IDraf
     internal static Draft ReadDraft(IDataRecord r) =>
         new(r.GetString(0), r.GetInt32(1), r.GetString(2), r.GetString(3), Timestamp(r, 4));
 
+    private static DraftSummary ReadSummary(IDataRecord r) =>
+        new(r.GetString(0), r.GetInt32(1), r.GetString(2), Timestamp(r, 3));
+
     public Task<IReadOnlyList<DraftSummary>> ListAsync(string owner, CancellationToken ct) =>
         db.QueryAsync("""
             SELECT r.article_id, r.revision, r.title, r.saved_utc
             FROM articles a INNER JOIN revisions r ON r.article_id=a.article_id AND r.revision=a.revision
             WHERE a.owner_id=@owner
             ORDER BY r.saved_utc DESC, a.article_id
-            """, [new("@owner", owner)],
-            r => new DraftSummary(r.GetString(0), r.GetInt32(1), r.GetString(2), Timestamp(r, 3)), ct);
+            """, [new("@owner", owner)], ReadSummary, ct);
+
+    public Task<IReadOnlyList<DraftSummary>> HistoryAsync(string owner, string id, int? before, CancellationToken ct) =>
+        db.QueryAsync("""
+            SELECT r.article_id, r.revision, r.title, r.saved_utc
+            FROM articles a INNER JOIN revisions r ON r.article_id=a.article_id
+            WHERE a.owner_id=@owner AND a.article_id=@id AND r.revision<=a.revision
+              AND (@before IS NULL OR r.revision<@before)
+            ORDER BY r.revision DESC LIMIT 50
+            """, [new("@owner", owner), new("@id", id), new("@before", before)], ReadSummary, ct);
 
     public async Task<Draft?> ReadAsync(string owner, string id, int? revision, CancellationToken ct) =>
         (await db.QueryAsync("""
@@ -33,12 +44,17 @@ internal sealed class DraftRepository(IModuleSqlExecutor<BlogMarker> db) : IDraf
         db.ExecuteInTransactionAsync(async (tx, token) =>
         {
             // 同一写事务中比较归属和旧版本、推进指针并追加正文。任何一步失败都不留半条修订。
-            if (change.ExpectedRevision == 0)
-                await InsertArticleAsync(tx, id, owner, 1, token);
-            else if (await tx.ExecuteNonQueryAsync("""
-                UPDATE articles SET revision=revision+1
-                WHERE article_id=@id AND owner_id=@owner AND revision=@expected
-                """, [new("@id", id), new("@owner", owner), new("@expected", change.ExpectedRevision)], token) != 1)
+            // 首次请求即使丢了回执，也只能用同一标识新建一次。冲突时绝不转成更新。
+            var changed = change.ExpectedRevision == 0
+                ? await tx.ExecuteNonQueryAsync("""
+                    INSERT INTO articles(article_id,owner_id,revision) VALUES(@id,@owner,1)
+                    ON CONFLICT(article_id) DO NOTHING
+                    """, [new("@id", id), new("@owner", owner)], token)
+                : await tx.ExecuteNonQueryAsync("""
+                    UPDATE articles SET revision=revision+1
+                    WHERE article_id=@id AND owner_id=@owner AND revision=@expected
+                    """, [new("@id", id), new("@owner", owner), new("@expected", change.ExpectedRevision)], token);
+            if (changed != 1)
             {
                 var visible = await tx.ExecuteScalarAsync(
                     "SELECT 1 FROM articles WHERE article_id=@id AND owner_id=@owner",

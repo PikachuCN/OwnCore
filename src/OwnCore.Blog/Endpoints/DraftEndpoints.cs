@@ -24,16 +24,23 @@ internal static class DraftEndpoints
         group.MapGet("/{id}", (HttpContext http, DraftService service, string id) =>
             HandleAsync(http, DraftAccess.Read, async (access, ct) =>
                 Results.Ok(await service.ReadAsync(access, id, null, ct))));
+        group.MapGet("/{id}/revisions", (HttpContext http, DraftService service, string id) =>
+            HandleAsync(http, DraftAccess.Read, async (access, ct) =>
+                Results.Ok(new { items = await service.HistoryAsync(access, id, null, ct) })));
+        group.MapGet("/{id}/revisions/before/{number}", (HttpContext http, DraftService service, string id, string number) =>
+            HandleAsync(http, DraftAccess.Read, async (access, ct) =>
+                Results.Ok(new { items = await service.HistoryAsync(access, id, Revision(number), ct) })));
         group.MapGet("/{id}/revisions/{number}", (HttpContext http, DraftService service, string id, string number) =>
             HandleAsync(http, DraftAccess.Read, async (access, ct) =>
-            {
-                if (number.StartsWith('0') || !int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var revision))
-                    throw DraftError.Invalid();
-                return Results.Ok(await service.ReadAsync(access, id, revision, ct));
-            }));
+                Results.Ok(await service.ReadAsync(access, id, Revision(number), ct))));
         group.MapPost("", (HttpContext http, DraftService service) => SaveAsync(http, service, null));
+        group.MapPost("/{id}", (HttpContext http, DraftService service, string id) => SaveAsync(http, service, id));
         group.MapPut("/{id}", (HttpContext http, DraftService service, string id) => SaveAsync(http, service, id));
     }
+
+    private static int Revision(string number) =>
+        !number.StartsWith('0') && int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var revision)
+            ? revision : throw DraftError.Invalid();
 
     private static Task<IResult> SaveAsync(HttpContext http, DraftService service, string? id) =>
         HandleAsync(http, DraftAccess.Write, async (access, ct) =>
@@ -44,8 +51,9 @@ internal static class DraftEndpoints
                 feature.MaxRequestBodySize = MaxRequestBytes;
             var change = await JsonSerializer.DeserializeAsync<DraftWrite>(http.Request.Body, BlogJson.Strict, ct)
                 ?? throw DraftError.Invalid();
-            var receipt = await service.SaveAsync(access, id, change, ct);
-            return id is null ? Results.Created($"/api/blog/v1/drafts/{receipt.ArticleId}", receipt) : Results.Ok(receipt);
+            var create = HttpMethods.IsPost(http.Request.Method);
+            var receipt = await service.SaveAsync(access, id, create, change, ct);
+            return create ? Results.Created($"/api/blog/v1/drafts/{receipt.ArticleId}", receipt) : Results.Ok(receipt);
         });
 
     private static async Task<IResult> HandleAsync(HttpContext http, string capability,

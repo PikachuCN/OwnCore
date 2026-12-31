@@ -28,6 +28,7 @@ internal static partial class BlogSuite
         {
             await LifecycleAsync(ctx, root);
             await AccessAndContractsAsync(ctx, root);
+            await WritingAsync(ctx, root);
             await RecoveryAsync(ctx, root);
             Configuration(ctx, root);
         }

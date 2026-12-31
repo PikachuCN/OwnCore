@@ -19,7 +19,7 @@ OwnCore is an owner-controlled personal digital hub built as a modular monolith 
 | `src/OwnCore.Hosting/` | Interface-segregated (ISP) hosting contracts, `Hosting.Storage` controlled SQL executor/migration/export ports, and trusted access context issuer |
 | `src/OwnCore.Memory.Contracts/` | Multi-Agent Memory v2 strong-typed identifiers (`mem_`/`spc_`/`prop_`/`src_`/`gnt_`/`prg_`), `MemoryCapabilities`, space/source authorization policy, `MemoryAccessDecision` / `AuthorizedRecallEnvelope`, and shared DTOs |
 | `src/OwnCore.Storage.Sqlite/` | Sole project directly referencing `Microsoft.Data.Sqlite` (`PrivateAssets="compile"`, zero `Microsoft.AspNetCore.*` IL references) |
-| `src/OwnCore.Blog/` | Bundled private Markdown drafts, owner-scoped revision history and snapshot / JSON recovery |
+| `src/OwnCore.Blog/` | [Private Markdown drafts](docs/blog-drafts.md) with block editing, autosave, owner-only revision history and snapshot / JSON recovery |
 | `src/OwnCore.Host/` | Sole composition root, enabled-module `TrustedCapabilityCatalog`, built-in Cookie + Antiforgery + restricted test token auth, consistent backup orchestrator, and same-origin SPA static hosting |
 | `tests/OwnCore.Verifier/` | Zero-external-test-framework verification runner (architecture guard with negative fixtures, contract checks, real SQLite, and real Kestrel HTTP auth) |
 | `web/workspace/` | Standalone `React + TypeScript (strict) + Vite + pnpm` modular static SPA served same-origin by `OwnCore.Host` |

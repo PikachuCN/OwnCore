@@ -19,7 +19,7 @@ public sealed class BlogMarker : IModuleStorageMarker
 public sealed class BlogModule(string ownerPrincipalId) : IModuleStorageDeclaration<BlogMarker>, IStorageMigrationModule,
     IServiceRegistrarModule, IHttpEndpointModule, IMaintenanceExportModule, ICleanStoreImportModule<BlogMarker>
 {
-    public ModuleDescriptor Descriptor { get; } = new(BlogMarker.ModuleId, "1.0.0", "1.0",
+    public ModuleDescriptor Descriptor { get; } = new(BlogMarker.ModuleId, "1.1.0", "1.0",
         declaredFeatures: ["blog.drafts"],
         declaredCapabilities: [
             new(DraftAccess.Read, ownerAutoGrant: true, agentGrantable: false),

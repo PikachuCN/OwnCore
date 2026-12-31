@@ -10,8 +10,12 @@ import { runBackup, runRestore } from '../core/lib/ops.mjs';
 import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import { findFreePort, startHostProcess, waitForHealth } from './lib/workspace-browser.mjs';
 import { expectStatus } from './lib/topic-instance.mjs';
+import { mixed, other, title as sameTitle } from './lib/blog-fixtures.mjs';
 
-const { values } = parseArgs({ options: { host: { type: 'string' }, 'baseline-host': { type: 'string' } } });
+const { values } = parseArgs({ options: {
+  host: { type: 'string' }, 'baseline-host': { type: 'string' }, 'writing-upgrade': { type: 'boolean' },
+} });
+if (values['writing-upgrade'] && !values['baseline-host']) throw new Error('A previous Blog host is required');
 const repoRoot = findRepoRoot();
 const current = path.resolve(values.host ?? 'src/OwnCore.Host/bin/Release/net10.0/OwnCore.Host.dll');
 const old = values['baseline-host'] && path.resolve(values['baseline-host']);
@@ -261,8 +265,64 @@ async function upgrade() {
   }
 }
 
+async function writingUpgrade() {
+  const instance = path.join(root, '旧版同名私稿');
+  const articles = new Map();
+  const read = (client, id, n) => expectStatus(client, 'GET', api + '/' + id + '/revisions/' + n);
+  async function verify(client, expected) {
+    const list = await expectStatus(client, 'GET', api);
+    assert.equal(list.items.length, expected.size);
+    for (const [id, rows] of expected) {
+      assert.deepEqual(await expectStatus(client, 'GET', api + '/' + id), rows.at(-1));
+      for (const row of rows) assert.deepEqual(await read(client, id, row.revision), row);
+    }
+  }
+  await serve(instance, { hostDll: old, enableBlog: true, enableStorage: false }, async client => {
+    for (const markdown of [mixed, other]) {
+      const { articleId } = await expectStatus(client, 'POST', api,
+        { title: sameTitle, expectedRevision: 0, markdown: '早期稿\n' + markdown }, 201);
+      await expectStatus(client, 'PUT', api + '/' + articleId, { title: sameTitle, expectedRevision: 1, markdown });
+      const rows = [await read(client, articleId, 1), await read(client, articleId, 2)];
+      assert.equal(rows[1].markdown, markdown);
+      articles.set(articleId, rows);
+    }
+    assert.equal(articles.size, 2);
+  });
+  const original = structuredClone(articles);
+  const before = await backup(instance, 'writing-before', old);
+  const config = path.join(instance, 'owncore.json');
+  const bytes = fs.readFileSync(config);
+  await serve(instance, { keepConfig: true }, async client => {
+    await verify(client, original);
+    const [id, rows] = [...articles.entries()].find(([, revisions]) => revisions.at(-1).markdown === mixed);
+    for (const markdown of [mixed.replace('要修改', '已经修改'), mixed]) {
+      await expectStatus(client, 'PUT', api + '/' + id, { title: sameTitle, expectedRevision: rows.length, markdown });
+      const row = await read(client, id, rows.length + 1);
+      assert.equal(row.markdown, markdown);
+      rows.push(row);
+    }
+    await verify(client, articles);
+    const page = await expectStatus(client, 'GET', api + '/' + id + '/revisions');
+    assert.deepEqual(page.items.map(r => r.revision), [4, 3, 2, 1]);
+  });
+  assert.deepEqual(fs.readFileSync(config), bytes);
+  const after = await backup(instance, 'writing-after');
+  for (const mode of ['snapshot', 'json-export']) {
+    if (mode === 'json-export') {
+      for (const source of [before, after])
+        fs.renameSync(path.join(source.backupDir, 'db'), path.join(root, 'held-writing-' + source.backupId));
+    }
+    const upgraded = await restore(after, 'writing-new-' + mode, mode);
+    await serve(upgraded, { keepConfig: true }, client => verify(client, articles));
+    const previous = await restore(before, 'writing-old-' + mode, mode, old);
+    await serve(previous, { keepConfig: true, hostDll: old }, client => verify(client, original));
+    console.log('[PASS] ' + mode + ' old Blog (4 revisions) and upgraded Blog (6 revisions) restored separately, same titles, IDs, timestamps and Markdown intact');
+  }
+}
+
 try {
   await exercise();
+  if (values['writing-upgrade']) await writingUpgrade();
   if (old) await upgrade();
   else console.log('[NOT RUN] Upgrade and rollback need --baseline-host');
 } finally {

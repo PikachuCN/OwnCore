@@ -1,0 +1,242 @@
+.writing-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+}
+.writing-top, .writing-nav, .writing-modes, .writing-undo, .writing-actions, .writing-format, .writing-code-head {
+  display: flex;
+  align-items: center;
+}
+.writing-top {
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding: 11px 15px;
+  border-bottom: 1px solid var(--oc-divider-color);
+}
+.writing-nav { gap: 10px; }
+.writing-modes { background: var(--oc-surface-subtle); border-radius: var(--oc-control-radius); padding: 3px; gap: 2px; }
+:is(.writing-page, .writing-float, .writing-modes) button:not(.oc-btn, .oc-text-link-btn) {
+  font-family: var(--oc-font-sans);
+  color: var(--oc-ink-secondary);
+  background: none;
+  cursor: pointer;
+  border: none;
+  border-radius: var(--oc-control-radius);
+  padding: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  line-height: 1.35;
+}
+:is(.writing-page, .writing-float, .writing-modes) button:not(.oc-btn, .oc-text-link-btn):disabled {
+  opacity: .38;
+  cursor: default;
+}
+:is(.writing-page, .writing-float, .writing-modes) button:not(.oc-btn, .oc-text-link-btn):enabled:hover,
+.writing-float button[aria-selected=true]:not(.oc-btn, .oc-text-link-btn) { color: var(--oc-accent-active); background: var(--oc-control-hover); }
+.writing-modes > button:not(.oc-btn, .oc-text-link-btn) { font-size: .85rem; padding: 7px 10px; }
+.writing-modes > button[aria-pressed=true]:not(.oc-btn, .oc-text-link-btn) {
+  color: var(--oc-accent-active);
+  font-weight: 600;
+  background: var(--oc-surface);
+  box-shadow: var(--oc-shadow-sm);
+}
+.writing-modes svg { width: 16px; height: 16px; }
+.writing-scroll { flex: 1 1 0; overflow: auto; scroll-padding-block: 12px 50px; min-height: 180px; }
+.writing-paper {
+  --writing-inset: clamp(62px, 9cqw, 84px);
+  max-width: 890px;
+  margin-inline: auto;
+  padding: clamp(24px, 4cqw, 48px) clamp(22px, 7cqw, 68px) 34px var(--writing-inset);
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  box-sizing: border-box;
+}
+.blog-title, .blog-markdown, .writing-code textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  color: var(--oc-ink);
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  resize: none;
+  outline: none;
+  box-shadow: none;
+  overflow-wrap: anywhere;
+}
+.blog-title {
+  font: var(--oc-title-weight) clamp(1.55rem, 4cqw, 2.15rem)/1.45 var(--oc-title-font);
+  letter-spacing: var(--oc-title-spacing);
+  color: var(--oc-ink-strong);
+  padding-bottom: 18px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--oc-divider-color);
+}
+.blog-title:focus { border-color: var(--oc-accent-border); }
+.blog-title::placeholder, .blog-markdown::placeholder, .writing-code textarea::placeholder { color: var(--oc-ink-muted); opacity: .75; }
+.writing-body { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.blog-markdown {
+  flex: 1;
+  min-height: 300px;
+  font: 1rem/1.85 var(--oc-font-mono);
+  tab-size: 4;
+  field-sizing: content;
+}
+.writing-warning { margin: 8px 16px 0; font-size: .85rem; color: var(--oc-warn); }
+.writing-canvas, .writing-reading { color: var(--oc-ink); font: 1.04rem/1.9 var(--oc-font-sans); overflow-wrap: anywhere; }
+.writing-row { position: relative; padding-block: 4px; }
+.writing-row:is([data-block=h1], [data-block=h2], [data-block=h3]):not(:first-child) { padding-top: 15px; }
+.writing-row:is([data-block=bullet], [data-block=ordered]) { padding-block: 1px; }
+.writing-row[data-drop=true] { box-shadow: 0 -2px var(--oc-accent); background: var(--oc-accent-soft); }
+.writing-content { position: relative; min-width: 0; }
+.writing-line { min-height: 1lh; white-space: pre-wrap; outline: none; cursor: text; caret-color: var(--oc-accent); }
+.writing-line[data-empty=true]::before {
+  content: attr(data-hint);
+  color: var(--oc-ink-muted);
+  opacity: .75;
+  pointer-events: none;
+  position: absolute;
+  font: 400 .96rem/1.9 var(--oc-font-sans);
+}
+.writing-row:not(:first-child) .writing-line:not(:focus)::before { display: none; }
+.writing-handles {
+  position: absolute;
+  right: calc(100% + 5px);
+  display: flex;
+  pointer-events: auto;
+  transition: opacity .12s;
+  opacity: 0;
+}
+.writing-row:hover .writing-handles, .writing-row:focus-within .writing-handles,
+.writing-row[data-current=true] .writing-handles, .writing-row:only-of-type .writing-handles { opacity: 1; }
+.writing-handles button:not(.oc-btn, .oc-text-link-btn) { width: 26px; height: 32px; padding: 2px; color: var(--oc-ink-muted); }
+.writing-handles button[draggable=true]:not(.oc-btn, .oc-text-link-btn) { cursor: grab; }
+.writing-h1, .writing-h2, .writing-h3, .writing-h4, .writing-h5, .writing-h6 {
+  font-family: var(--oc-title-font);
+  line-height: 1.55;
+  color: var(--oc-ink-strong);
+  font-weight: var(--oc-title-weight);
+}
+.writing-h1 { font-size: 1.68em; }
+.writing-h2 { font-size: 1.38em; }
+.writing-h3 { font-size: 1.17em; }
+.writing-bullet, .writing-ordered { display: flex; align-items: baseline; }
+.writing-marker { min-width: 1.5em; color: var(--oc-accent); font-weight: 600; padding-right: 5px; }
+.writing-bullet .writing-line, .writing-ordered .writing-line { flex: 1; }
+.writing-quote {
+  border-inline-start: 3px solid var(--oc-accent-border);
+  background: var(--oc-surface-sage);
+  padding: 9px 16px;
+  border-radius: 0 var(--oc-radius-xs) var(--oc-radius-xs) 0;
+  color: var(--oc-ink-secondary);
+}
+.writing-raw, .writing-code {
+  font: .91rem/1.7 var(--oc-font-mono);
+  padding: 12px 16px;
+  background: var(--oc-surface-warm);
+  border-radius: var(--oc-control-radius);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+.writing-code textarea { font: inherit; field-sizing: content; min-height: 2lh; max-height: 48dvh; tab-size: 4; display: block; }
+.writing-code-head { justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.writing-code-head span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.writing-code-head, .writing-code-head button, .writing-raw-link { font: .78rem var(--oc-font-sans); color: var(--oc-ink-muted); }
+.writing-code-head button { flex: none; }
+.writing-raw { border: 1px dashed var(--oc-border-strong); }
+.writing-raw pre { margin: 4px 0; font: inherit; white-space: pre-wrap; }
+.writing-raw-link:not(.oc-btn, .oc-text-link-btn) { color: var(--oc-accent); }
+.writing-divider hr, hr.writing-divider { border: 0; border-top: 1px solid var(--oc-border-strong); margin: 16px 0; }
+.writing-link { color: var(--oc-accent); text-decoration: underline; text-underline-offset: .2em; }
+.writing-bold { font-weight: 700; }
+.writing-italic { font-style: italic; }
+.writing-append:not(.oc-btn, .oc-text-link-btn) { margin: 8px 0 0 -8px; font-size: .84rem; opacity: .72; }
+.writing-reading > * { margin: 0 0 .8em; white-space: pre-wrap; }
+.writing-reading :is(h1,h2,h3,h4,h5,h6):not(:first-child) { margin-top: 1.2em; margin-bottom: .5em; }
+.writing-reading .writing-list { padding-inline-start: 1.6em; }
+.writing-list li::marker { color: var(--oc-accent); }
+.writing-line code, .writing-reading :not(pre) > code { background: var(--oc-surface-subtle); border-radius: 4px; padding: 1px 4px; font: .9em var(--oc-font-mono); }
+
+.writing-float {
+  position: fixed;
+  z-index: 80;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  padding: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--oc-ink);
+  background: var(--oc-surface);
+  border: 1px solid var(--oc-border);
+  border-radius: var(--oc-radius-md);
+  box-shadow: var(--oc-shadow-drawer);
+  font: .9rem/1.4 var(--oc-font-sans);
+}
+.writing-caption { color: var(--oc-ink-muted); font-size: .78rem; padding: 7px 10px; }
+.writing-commands { width: 206px; }
+.writing-commands button:not(.oc-btn, .oc-text-link-btn) {
+  display: flex;
+  width: 100%;
+  font-size: .91rem;
+  padding-block: 5px;
+  justify-content: start;
+  gap: 12px;
+}
+.writing-commands button span {
+  width: 32px;
+  line-height: 26px;
+  font: 600 .87rem/26px var(--oc-font-sans);
+  border: 1px solid var(--oc-border);
+  background: var(--oc-surface);
+  border-radius: var(--oc-radius-xs);
+  color: var(--oc-accent);
+}
+.writing-actions { justify-content: space-around; min-width: 160px; border-bottom: 1px solid var(--oc-divider-color); padding-block: 2px; }
+.writing-actions button, .writing-format button { min-width: 40px; min-height: 36px; }
+.writing-format { flex-wrap: wrap; gap: 2px; }
+.writing-format b, .writing-format i { font-family: var(--oc-font-serif); font-size: 1.12rem; }
+.writing-format input { padding: 5px; border: 1px solid var(--oc-border); border-radius: 5px; font-size: 1rem; width: min(250px, 47vw); }
+.writing-format [role=alert] { width: 100%; color: var(--oc-danger); padding: 6px; }
+
+@container (max-width: 760px) {
+  .blog-controls span { display: none; }
+  .writing-top { gap: 8px; padding: 8px; }
+  .writing-nav { gap: 5px; }
+  .writing-modes > button:not(.oc-btn, .oc-text-link-btn) { padding-inline: 6px; }
+}
+@container (max-width: 620px) {
+  .writing-nav { width: 100%; justify-content: space-between; }
+  .writing-modes > button:not(.oc-btn, .oc-text-link-btn) { padding-inline: 9px; }
+  .blog-tools { order: -1; }
+  .writing-paper { padding: 16px; }
+  .writing-canvas { padding-inline-start: 30px; }
+  .writing-handles { right: calc(100% + 2px); flex-direction: column; opacity: 1; }
+  .writing-handles button:not(.oc-btn, .oc-text-link-btn) { width: 42px; height: 40px; }
+  .writing-handles button:first-child:not(.oc-btn, .oc-text-link-btn) { display: none; }
+  .writing-row { min-height: 40px; }
+  .writing-canvas { font-size: 1rem; }
+  .writing-undo > button, .blog-controls button { min-width: 34px; min-height: 38px; }
+  .writing-code, .writing-raw { padding: 10px; }
+  .writing-quote { padding: 6px 12px; }
+}
+@container (max-width: 360px) {
+  .writing-modes svg { display: none; }
+  .writing-top { gap: 6px; }
+  .blog-status { font-size: .72rem; }
+}
+@media (pointer: coarse) {
+  .writing-handles { opacity: 1; }
+  .writing-actions button, .writing-format button, .writing-commands button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .writing-handles { transition: none; }
+}

@@ -6,6 +6,8 @@
 
 ## 私有 Markdown 草稿 v1
 
+[历史摘要响应](blog-revisions.v1.json)按修订号从大到小返回最多 50 条。指定新文章 ID 的 POST 同样使用草稿写入体和版本 0。已存在的本人 ID 返回 409，外部归属返回 404。
+
 [插件目录响应](plugin-directory.v1.json)展示三个随包模块均启用时的宿主契约。版本和状态由当前进程提供，前端另接本地主题与组件。授权失败时只能返回错误码。
 
 [有效新建请求](blog-draft-write.v1.json)和[拒绝样例](blog-draft-write.invalid.v1.json)由 `OwnCore.Verifier --suite blog` 通过真实 HTTP 请求验证。每次写入以 `expectedRevision` 做并发检查，冲突返回 409，列表和保存回执均不含正文。旧版 Blog 预览契约已退役。详见[端点与格式](../blog-drafts.md)。
