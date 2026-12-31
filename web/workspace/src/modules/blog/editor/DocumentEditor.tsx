@@ -114,7 +114,7 @@ export function DocumentEditor({ initial, locale, readOnly, autoFocus, onChange,
     <div className="writing-scroll" ref={scroll}>
       <div className="writing-paper">
         {mode === 'preview' ? <h1 className="blog-title">{frame.title || c.title}</h1> :
-          <input className="blog-title" type="text" data-field={titleIndex} aria-required="true" data-testid="blog-title"
+          <input className="blog-title" type="text" data-field={titleIndex} data-testid="blog-title"
             value={frame.title} placeholder={c.title} aria-label={c.title} autoFocus={autoFocus} readOnly={readOnly}
             onChange={event => commit({ ...frame, title: event.target.value }, at(titleIndex,
               Math.min(frame.title.length, event.target.selectionStart ?? 0)), undefined, 'title')}

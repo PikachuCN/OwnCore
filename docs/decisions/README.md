@@ -18,3 +18,4 @@
 | [ADR-014](ADR-014-bundled-blog-and-plugin-directory.md) | 随包博客的独立私稿、统一插件目录与生命周期边界 | 已实施，待复审 |
 | [ADR-015](ADR-015-portable-blog-editing.md) | 可移植的 Markdown 块编辑、私有预览、自动保存与历史恢复 | 已实施，待复审 |
 | [ADR-016](ADR-016-blog-library.md) | 文章管理与正文修订分离、选版、归档和单篇导出 | 已实施，待复审 |
+| [ADR-017](ADR-017-blog-working-drafts.md) | 工作稿、永久正文版本与署名快照 | 已实施，待复审 |

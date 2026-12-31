@@ -10,6 +10,8 @@ internal static class LibraryEndpoints
 {
     public static void Map(IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapGet("/api/blog/v3/authors", (HttpContext h, LibraryService s) =>
+            HandleAsync(h, DraftAccess.Read, async (a, ct) => Results.Ok(await s.AuthorsAsync(a, ct))));
         var group = endpoints.MapGroup("/api/blog/v2/library");
         // Keep search text and export options out of URLs and access logs.
         group.MapPost("/query", (HttpContext h, LibraryService s) =>

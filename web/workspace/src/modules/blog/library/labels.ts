@@ -16,6 +16,8 @@ export function problem(code: string, t: Translate): string {
       return t('文章或目录已有更新，本次操作未生效。请刷新后重新核对。', 'An article or category changed. Nothing was applied. Refresh and review.');
     case 'DUPLICATE_NAME':
       return t('同层分类名或同一篇文章中的词条重复，请换一个名称。', 'Duplicate sibling category or repeated term in an article. Choose another name.');
+    case 'AUTHOR_UNAVAILABLE':
+      return t('署名对象已更改或停用，请重新打开属性核对。', 'This name changed or is no longer available. Reopen properties to check.');
     case 'ADDRESS_TAKEN':
       return t('其他文章或候选版本已使用此 Slug 或固定链接。', 'Another post or selected revision already uses this slug or permalink.');
     case 'CATEGORY_NOT_FOUND': return t('分类已移除，请切换目录。', 'This category was removed. Choose another folder.');

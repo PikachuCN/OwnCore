@@ -26,7 +26,7 @@ internal sealed partial class LibraryRepository(IModuleSqlExecutor<BlogMarker> d
         // and locating. The ranked set contains IDs and positions only, never Markdown.
         var order = query.Sort switch
         {
-            "created" => "f.saved_utc",
+            "created" => "r.created_utc",
             "title" => "r.title COLLATE NOCASE",
             "revision" => "a.revision",
             "updated" => Updated,
@@ -42,8 +42,7 @@ internal sealed partial class LibraryRepository(IModuleSqlExecutor<BlogMarker> d
             ), ranked AS (
                 SELECT a.article_id, ROW_NUMBER() OVER (ORDER BY {order} {direction},a.article_id) AS pos
                 FROM articles a
-                JOIN revisions r ON r.article_id=a.article_id AND r.revision=a.revision
-                JOIN revisions f ON f.article_id=a.article_id AND f.revision=1
+                JOIN working_drafts r ON r.article_id=a.article_id
                 WHERE a.owner_id=@owner
                   AND (@category IS NULL OR (@category='uncategorized' AND a.category_id IS NULL)
                        OR a.category_id IN (SELECT id FROM scope))
@@ -61,12 +60,11 @@ internal sealed partial class LibraryRepository(IModuleSqlExecutor<BlogMarker> d
             SELECT b.total,b.page,b.located,{Version},
                    (@category IS NULL OR @category='uncategorized' OR EXISTS (SELECT 1 FROM scope)),
                    a.article_id,r.title,a.revision,a.property_version,a.category_id,a.tags,
-                   f.saved_utc,{Updated},json_extract(a.selection,'$.revision')
+                   r.created_utc,{Updated},json_extract(a.selection,'$.revision'),a.work_version
             FROM bounds b
             LEFT JOIN ranked p ON p.pos>(b.page-1)*@size AND p.pos<=b.page*@size
             LEFT JOIN articles a ON a.article_id=p.article_id AND a.owner_id=@owner
-            LEFT JOIN revisions r ON r.article_id=p.article_id AND r.revision=a.revision
-            LEFT JOIN revisions f ON f.article_id=p.article_id AND f.revision=1
+            LEFT JOIN working_drafts r ON r.article_id=p.article_id
             ORDER BY p.pos
             """;
         var page = 1;
@@ -87,7 +85,7 @@ internal sealed partial class LibraryRepository(IModuleSqlExecutor<BlogMarker> d
             if (!row.GetBoolean(4)) throw MissingCategory();
             return row.IsDBNull(5) ? null : new LibraryRow(row.GetString(5), row.GetString(6), row.GetInt32(7),
                 row.GetInt32(8), Optional(row, 9), Decode<string[]>(row.GetString(10)), Timestamp(row, 11),
-                Timestamp(row, 12), row.IsDBNull(13) ? null : row.GetInt32(13));
+                Timestamp(row, 12), row.IsDBNull(13) ? null : row.GetInt32(13), row.GetInt32(14));
         }, ct);
         return new(page, query.PageSize, total, located, version, rows.OfType<LibraryRow>().ToArray());
     }
@@ -101,17 +99,17 @@ internal sealed partial class LibraryRepository(IModuleSqlExecutor<BlogMarker> d
         int total = 0, uncategorized = 0;
         // Aggregate facets only. No article identifiers, titles, excerpts or history in the sidebar.
         await db.QueryAsync($"""
-            SELECT 'state',NULL,NULL,NULL,COUNT(*),COUNT(*)-COUNT(category_id),{Version},{Tree}
+            SELECT 'state',NULL,NULL,NULL,COUNT(*),COUNT(*)-COUNT(category_id),{Version},{Tree},NULL
             FROM articles WHERE owner_id=@owner
             UNION ALL
-            SELECT 'category',c.category_id,c.parent_id,c.name,COUNT(a.article_id),NULL,NULL,NULL
+            SELECT 'category',c.category_id,c.parent_id,c.name,COUNT(a.article_id),NULL,NULL,NULL,c.icon
             FROM categories c LEFT JOIN articles a ON a.category_id=c.category_id AND a.owner_id=@owner
             WHERE c.owner_id=@owner GROUP BY c.category_id
             UNION ALL
-            SELECT 'tag',NULL,NULL,t.value,COUNT(*),NULL,NULL,NULL
+            SELECT 'tag',NULL,NULL,t.value,COUNT(*),NULL,NULL,NULL,NULL
             FROM articles a,json_each(a.tags) t WHERE a.owner_id=@owner GROUP BY t.value
             UNION ALL
-            SELECT 'keyword',NULL,NULL,t.value,COUNT(*),NULL,NULL,NULL
+            SELECT 'keyword',NULL,NULL,t.value,COUNT(*),NULL,NULL,NULL,NULL
             FROM articles a,json_each(a.keywords) t WHERE a.owner_id=@owner GROUP BY t.value
             ORDER BY 4
             """, [new("@owner", owner)], row =>
@@ -125,7 +123,7 @@ internal sealed partial class LibraryRepository(IModuleSqlExecutor<BlogMarker> d
                     version = row.GetInt64(6);
                     tree = row.GetInt64(7);
                     break;
-                case "category": categories.Add(new(row.GetString(1), Optional(row, 2), row.GetString(3), count)); break;
+                case "category": categories.Add(new(row.GetString(1), Optional(row, 2), row.GetString(3), count, Optional(row, 8))); break;
                 case "tag": tags.Add(new(row.GetString(3), count)); break;
                 case "keyword": keywords.Add(new(row.GetString(3), count)); break;
             }

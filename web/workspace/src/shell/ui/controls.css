@@ -1,0 +1,106 @@
+.oc-date { min-width: 0; }
+.oc-date-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.oc-date-row .oc-input { flex: 1 1 155px; min-width: 0; max-width: 100%; padding-inline: 7px; font-size: .84rem; }
+.oc-date-row input::-webkit-calendar-picker-indicator { display: none; }
+.oc-date .oc-date-row .oc-btn { padding: 8px; min-width: 38px; min-height: 40px; }
+.oc-date small { color: var(--oc-ink-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.oc-date [role=alert] { color: var(--oc-danger); }
+.oc-calendar {
+  padding: 8px;
+  border: 1px solid var(--oc-border);
+  border-radius: var(--oc-control-radius);
+  background: var(--oc-surface);
+  color: var(--oc-ink);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+.oc-calendar-bar { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; }
+.oc-calendar-bar .oc-input { width: auto; max-width: 100%; min-width: 0; padding-inline: 6px; font: inherit; }
+.oc-calendar-grid { margin-block: 6px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; }
+.oc-calendar button {
+  font: inherit;
+  font-size: .86rem;
+  cursor: pointer;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  border: none;
+  border-radius: var(--oc-radius-sm);
+}
+.oc-calendar-bar button { min-width: 36px; color: var(--oc-accent); font-weight: 600; }
+.oc-calendar-bar:first-child button { font-size: 1.4rem; }
+.oc-calendar button[aria-current=date] { box-shadow: inset 0 0 0 1px var(--oc-accent-border); }
+.oc-calendar button:hover { background: var(--oc-control-hover); }
+.oc-calendar button[aria-pressed=true] { background: var(--oc-accent); color: var(--oc-surface); font-weight: 600; }
+.oc-calendar button:focus-visible, .oc-more:focus-visible, .oc-menu button:focus-visible {
+  outline: var(--oc-focus-width) solid var(--oc-focus);
+  outline-offset: -2px;
+}
+@media (pointer: coarse), (max-width: 679px) {
+  .oc-calendar button, .oc-date-row button { min-height: 42px; touch-action: manipulation; }
+}
+
+.oc-more {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: 30px;
+  min-height: 30px;
+  color: var(--oc-ink-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--oc-radius-sm);
+  font: 600 1.1rem/1 var(--oc-font-sans);
+  padding: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.oc-more:hover, .oc-more[aria-expanded=true] { color: var(--oc-accent); background: var(--oc-accent-soft); }
+.oc-menu {
+  position: fixed;
+  z-index: 95;
+  overflow: auto;
+  overscroll-behavior: contain;
+  width: 13.5rem;
+  padding: 5px;
+  border: var(--oc-card-edge);
+  border-radius: var(--oc-radius-md);
+  box-shadow: var(--oc-card-shadow), var(--oc-shadow-drawer);
+  background: var(--oc-card-surface);
+  color: var(--oc-ink-strong);
+  font: 500 .9rem/1.4 var(--oc-font-sans);
+}
+.oc-menu-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--oc-divider);
+  margin-bottom: 4px;
+  font-size: .8rem;
+  color: var(--oc-ink-muted);
+}
+.oc-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 36px;
+  color: inherit;
+  font: inherit;
+  border: 0;
+  border-radius: var(--oc-radius-sm);
+  padding: 6px 10px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.oc-menu kbd { font: inherit; font-size: .78rem; color: var(--oc-ink-muted); }
+.oc-menu button[data-danger=true] { color: var(--oc-danger); }
+.oc-menu button:disabled { opacity: .5; cursor: default; }
+.oc-menu button:enabled:hover, .oc-menu button:focus-visible { background: var(--oc-accent-soft); }
+@media (pointer: coarse), (max-width: 679px) {
+  .oc-menu button, .oc-more { min-height: 44px; min-width: 44px; }
+}

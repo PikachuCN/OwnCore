@@ -5,6 +5,7 @@ import { Icon } from './Icon';
 import type { Labels } from './labels';
 import type { Command } from './markdown';
 import type { Caret } from './operations';
+import { place } from './selection';
 
 interface FloatProps {
   anchor: HTMLElement;
@@ -64,6 +65,7 @@ export interface Palette {
   anchor: HTMLElement;
   active: number;
   query: string;
+  caret?: Caret;
 }
 
 const symbols: Record<Command, string> = {
@@ -93,7 +95,12 @@ export function CommandMenu({ menu, c, raw, last, pick, close }: {
   return <Floating anchor={menu.anchor} close={close}>
     <div ref={list} role="group" aria-label={actions ? c.more : c.add} data-testid="writing-menu"
       onKeyDown={event => {
-        if (event.key === 'Escape') { event.preventDefault(); close(); menu.anchor.focus(); }
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          close();
+          if (menu.caret) place(menu.anchor, menu.caret); else menu.anchor.focus();
+        }
         if (event.key === 'Tab') close();
         if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
         const buttons = Array.from(list.current!.querySelectorAll<HTMLButtonElement>('button:enabled'));

@@ -698,6 +698,7 @@ docker run --rm --network none \
     cp /verify-src/docs/contracts/storage-original-version-reference.v1.json /verify-run/docs/contracts/
     cp /verify-src/docs/contracts/blog-draft-write.v1.json /verify-src/docs/contracts/blog-draft-write.invalid.v1.json \
       /verify-src/docs/contracts/blog-revisions.v1.json /verify-src/docs/contracts/blog-library.v2.json \
+      /verify-src/docs/contracts/blog-working-draft.v3.json \
       /verify-src/docs/contracts/plugin-directory.v1.json /verify-run/docs/contracts/
     cd /verify-run
     dotnet /verify-src/tests/OwnCore.Verifier/bin/Release/net10.0/OwnCore.Verifier.dll --suite sqlite-real

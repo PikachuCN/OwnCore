@@ -8,6 +8,8 @@ import {
   type WorkspaceSortOption,
 } from './dataListModel';
 
+import type { WorkspaceItemEvents } from './WorkspaceContextMenu';
+
 export interface WorkspaceListCellContext {
   readonly rowKey: string;
   readonly isSelected: boolean;
@@ -51,6 +53,7 @@ export interface WorkspaceDataListProps<TItem> {
   readonly getRowTestId?: (item: TItem, rowKey: string) => string;
   readonly columns: readonly WorkspaceListColumn<TItem>[];
   readonly selectedRowKey?: string | null;
+  readonly rowEvents?: (item: TItem) => WorkspaceItemEvents | undefined;
   readonly onSelectRow?: (item: TItem, rowKey: string) => void;
   readonly loading?: boolean;
   readonly loadError?: string | null;
@@ -109,6 +112,7 @@ export function WorkspaceDataList<TItem>({
   columns,
   selectedRowKey = null,
   onSelectRow,
+  rowEvents,
   loading = false,
   loadError = null,
   onRetryLoad,
@@ -278,6 +282,7 @@ export function WorkspaceDataList<TItem>({
             return (
               <article
                 key={rowKey}
+                {...rowEvents?.(item)}
                 data-testid={rowTestId}
                 data-row-key={rowKey}
                 className={[
@@ -421,6 +426,7 @@ export function WorkspaceDataList<TItem>({
                 return (
                   <tr
                     key={rowKey}
+                    {...rowEvents?.(item)}
                     data-testid={rowTestId}
                     data-row-key={rowKey}
                     className={[

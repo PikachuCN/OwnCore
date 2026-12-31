@@ -1,0 +1,13 @@
+{
+  "auto": { "expectedWorkVersion": 0, "title": "", "markdown": "先写正文。\r\n", "folder": null },
+  "manual": { "expectedWorkVersion": 1, "title": "渡口", "markdown": "先写正文。\r\n", "folder": null },
+  "receipt": {
+    "articleId": "art_d1e58f5216634a59a2bb250976197c3f",
+    "workVersion": 2,
+    "revision": 1,
+    "hasUnversionedChanges": false,
+    "savedAtUtc": "2027-01-01T01:02:03+00:00"
+  },
+  "author": { "kind": "custom", "displayName": "小舟", "principalId": null },
+  "icon": { "action": "icon", "expectedCatalogVersion": 5, "categoryId": "cat_62672ced472840edaea3ccea5a66ee26", "parentId": null, "name": null, "icon": "folder-study" }
+}

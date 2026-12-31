@@ -1,3 +1,5 @@
+import { useLayoutEffect } from 'react';
+import { useWorkspaceContextMenu } from '../../../shell/ui/WorkspaceContextMenu';
 import { WorkspaceCheckbox } from '../../../shell/ui/WorkspaceCheckbox';
 import { WorkspaceDataList, type WorkspaceListColumn } from '../../../shell/ui/WorkspaceDataList';
 import type { ArticleRow } from './api';
@@ -7,13 +9,18 @@ import type { useLibrary } from './useLibrary';
 
 interface Props {
   store: ReturnType<typeof useLibrary>; tree: ReturnType<typeof hierarchy>; canWrite: boolean;
-  edit: (id: string) => void; settings: (row: ArticleRow) => void;
+  edit: (id: string) => void; settings: (row: ArticleRow, focusExport?: boolean) => void;
+  manage: (row: ArticleRow, operation: 'move' | 'addTags') => void;
+  cancelOpen: () => void;
 }
 
-export function ArticleTable({ store, tree, canWrite, edit, settings }: Props) {
+export function ArticleTable({ store, tree, canWrite, edit, settings, manage, cancelOpen }: Props) {
   const { t, locale } = useWords();
   const { query, change, loading, page, selection, check, error, refresh } = store;
   const rows = page?.items ?? [];
+  const menu = useWorkspaceContextMenu<ArticleRow>(page);
+  useLayoutEffect(() => { if (menu.open) cancelOpen(); }, [menu.open, cancelOpen]);
+  const title = (row: ArticleRow) => row.title.trim() ? row.title : t('未命名文章', 'Untitled post');
   const checkedHere = rows.filter(row => selection.has(row.articleId)).length;
   const allChecked = rows.length > 0 && checkedHere === rows.length;
   const last = Math.max(1, Math.ceil((page?.total ?? 0) / query.pageSize));
@@ -28,10 +35,10 @@ export function ArticleTable({ store, tree, canWrite, edit, settings }: Props) {
     { key: 'title', sortKey: 'title', title: t('标题', 'Title'), headerClassName: 'blog-col-title', renderCell: row =>
       <div className="blog-title-row">
         {canWrite && <WorkspaceCheckbox checked={selection.has(row.articleId)} testId={'pick-' + row.articleId}
-          label={t('选择 ', 'Select ') + row.title} labelClassName="sr-only"
+          label={t('选择 ', 'Select ') + title(row)} labelClassName="sr-only"
           disabled={selection.size >= 1000 && !selection.has(row.articleId)} onChange={checked => check([row], checked)} />}
         <button type="button" className="blog-title-link" data-testid="blog-item" data-article-id={row.articleId}
-          title={row.title} onClick={() => edit(row.articleId)}>{row.title}</button>
+          title={title(row)} onClick={() => edit(row.articleId)}>{title(row)}</button>
       </div> },
     { key: 'category', title: t('分类', 'Category'), mobileRole: 'meta', headerClassName: 'blog-col-category',
       renderCell: row => <span className="blog-ellipsis" title={tree.paths.get(row.categoryId ?? '') ?? tree.none}>
@@ -47,16 +54,28 @@ export function ArticleTable({ store, tree, canWrite, edit, settings }: Props) {
       renderCell: row => <time dateTime={row.updatedAtUtc} title={t('创建于 ', 'Created ') + format.format(new Date(row.createdAtUtc))}>
         {format.format(new Date(row.updatedAtUtc))}</time> },
     { key: 'revision', sortKey: 'revision', title: t('修订', 'Rev.'), mobileRole: 'meta', headerClassName: 'blog-col-version',
-      renderCell: row => <span className="blog-rev">r{row.revision}</span> },
+      renderCell: row => <span className="blog-rev">{row.revision ? 'r' + row.revision : '—'}</span> },
     { key: 'actions', title: t('操作', 'Actions'), mobileRole: 'actions', headerClassName: 'blog-col-actions',
       renderCell: row => <div className="blog-list-actions">
         <button type="button" className="oc-text-link-btn" onClick={() => edit(row.articleId)}>{t('编辑', 'Edit')}</button>
         <button type="button" className="oc-text-link-btn" data-testid={'properties-' + row.articleId}
           onClick={() => settings(row)}>{t('属性', 'Properties')}</button>
+        {menu.more(row, t('更多操作 · ', 'More actions · ') + title(row), 'article-more-' + row.articleId)}
       </div> },
   ];
   return <section data-testid="blog-list" className="blog-table" lang={locale} aria-busy={loading}>
-    <WorkspaceDataList testIdPrefix="articles" items={rows} columns={columns} getRowKey={row => row.articleId}
+    {menu.render(row => ({
+      title: title(row), items: [
+        { id: 'edit', label: t('编辑文章', 'Edit post'), run: () => edit(row.articleId) },
+        { id: 'properties', label: t('文章属性', 'Properties'), run: () => settings(row) },
+        ...(canWrite ? [
+          { id: 'move', label: t('移动到分类', 'Move to category'), run: () => manage(row, 'move') },
+          { id: 'tags', label: t('追加标签', 'Add tags'), run: () => manage(row, 'addTags') },
+        ] : []),
+        { id: 'export', label: t('导出 Markdown', 'Export Markdown'), run: () => settings(row, true) },
+      ],
+    }))}
+    <WorkspaceDataList rowEvents={row => menu.events(row)} testIdPrefix="articles" items={rows} columns={columns} getRowKey={row => row.articleId}
       labels={listLabels(t, page?.total ?? 0, store.catalog?.total === 0)} selectedRowKey={store.noticeId}
       loading={loading} loadError={error ? problem(error, t) : null} onRetryLoad={() => refresh()}
       totalCount={page?.total ?? 0} pageIndex={current - 1} pageSize={query.pageSize}

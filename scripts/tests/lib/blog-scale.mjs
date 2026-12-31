@@ -55,7 +55,7 @@ export async function createFixture(app, size) {
     if (selected) await expectStatus(app.owner, 'PUT', meta(articleId) + '/selection',
       { expectedRevision: 1, expectedVersion: 2, selected: true });
     assert.ok(!rows.has(articleId));
-    rows.set(articleId, { articleId, title, markdown, ...properties, selected, revision: 1, version: selected ? 3 : 2 });
+    rows.set(articleId, { articleId, title, markdown, ...properties, selected, revision: 1, workVersion: 1, version: selected ? 3 : 2 });
   }
 
   await app.restart(() => {
@@ -70,6 +70,7 @@ export async function createFixture(app, size) {
       db.exec('BEGIN IMMEDIATE');
       assert.equal(db.prepare('UPDATE revisions SET saved_utc=?').run(tie).changes, size);
       assert.equal(db.prepare('UPDATE articles SET changed_utc=?').run(tie).changes, size);
+      assert.equal(db.prepare('UPDATE working_drafts SET saved_utc=?,created_utc=?').run(tie, tie).changes, size);
       db.exec('COMMIT');
     } finally { db.close(); }
   });
@@ -98,8 +99,8 @@ export async function traverse(app, fixture) {
       for (const row of data.items) {
         assert.ok(!('markdown' in row || 'excerpt' in row || 'keywords' in row || 'ownerId' in row));
         const item = rows.get(row.articleId);
-        assert.deepEqual([row.title, row.tags, row.categoryId, row.revision, row.version, row.selectedRevision],
-          [item.title, item.tags, item.categoryId, item.revision, item.version, item.selected ? 1 : null]);
+        assert.deepEqual([row.title, row.tags, row.categoryId, row.revision, row.version, row.workVersion, row.selectedRevision],
+          [item.title, item.tags, item.categoryId, item.revision, item.version, item.workVersion, item.selected ? 1 : null]);
         ids.push(row.articleId);
       }
     }
@@ -137,20 +138,29 @@ export async function integrity(app, { rows, size }) {
       for (const record of articles) {
         const expected = rows.get(record.article_id);
         modified.set(record.article_id, record.changed_utc);
+        assert.equal(record.work_version, expected.workVersion);
         assert.equal(record.selection, expected.frozen ?? null);
         assert.deepEqual([record.revision, record.property_version, record.category_id, JSON.parse(record.tags),
           JSON.parse(record.keywords), record.slug, record.permalink, record.excerpt, !!record.selection],
         [expected.revision, expected.version, expected.categoryId, expected.tags, expected.keywords, expected.slug,
           expected.permalink, expected.excerpt, expected.selected]);
       }
+      const working = db.prepare('SELECT * FROM working_drafts').all();
+      assert.equal(working.length, size);
+      for (const work of working) {
+        const expected = rows.get(work.article_id);
+        assert.equal(work.title, expected.title);
+        assert.equal(work.markdown, expected.changed ?? expected.markdown);
+        if (work.saved_utc > modified.get(work.article_id)) modified.set(work.article_id, work.saved_utc);
+      }
       for (const version of revisions) {
         const expected = rows.get(version.article_id);
         if (version.revision === expected.revision && version.saved_utc > modified.get(version.article_id))
           modified.set(version.article_id, version.saved_utc);
         assert.equal(version.title, expected.title);
-        assert.equal(version.markdown, version.revision === 1 ? expected.markdown : expected.changed);
+        assert.equal(version.markdown, expected.markdown);
       }
-      pass(size + ' exact articles, metadata and ' + revisions.length + ' revision bodies independently compared, integrity and foreign keys');
+      pass(size + ' exact working drafts, metadata and ' + revisions.length + ' revision bodies independently compared, integrity and foreign keys');
     } finally { db.close(); }
   });
   const ids = new Set();

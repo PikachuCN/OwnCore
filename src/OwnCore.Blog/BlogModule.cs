@@ -19,14 +19,14 @@ public sealed class BlogMarker : IModuleStorageMarker
 public sealed class BlogModule(string ownerPrincipalId) : IModuleStorageDeclaration<BlogMarker>, IStorageMigrationModule,
     IServiceRegistrarModule, IHttpEndpointModule, IMaintenanceExportModule, ICleanStoreImportModule<BlogMarker>
 {
-    public ModuleDescriptor Descriptor { get; } = new(BlogMarker.ModuleId, "1.2.0", "1.0",
+    public ModuleDescriptor Descriptor { get; } = new(BlogMarker.ModuleId, "1.3.0", "1.0",
         declaredFeatures: ["blog.drafts"],
         declaredCapabilities: [
             new(DraftAccess.Read, ownerAutoGrant: true, agentGrantable: false),
             new(DraftAccess.Write, ownerAutoGrant: true, agentGrantable: false)
         ]);
 
-    public IReadOnlyList<IModuleMigration> GetMigrations() => [new BlogMigration(), new LibraryMigration()];
+    public IReadOnlyList<IModuleMigration> GetMigrations() => [new BlogMigration(), new LibraryMigration(), new WorkingDraftMigration()];
 
     public void RegisterServices(IServiceCollection services, IConfiguration moduleConfig)
     {
@@ -45,6 +45,7 @@ public sealed class BlogModule(string ownerPrincipalId) : IModuleStorageDeclarat
     public void MapEndpoints(IEndpointRouteBuilder endpoints)
     {
         DraftEndpoints.Map(endpoints);
+        WorkingDraftEndpoints.Map(endpoints);
         LibraryEndpoints.Map(endpoints);
     }
 

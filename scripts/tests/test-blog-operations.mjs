@@ -14,8 +14,9 @@ import { mixed, other, title as sameTitle } from './lib/blog-fixtures.mjs';
 
 const { values } = parseArgs({ options: {
   host: { type: 'string' }, 'baseline-host': { type: 'string' }, 'writing-upgrade': { type: 'boolean' },
+  'library-upgrade': { type: 'boolean' },
 } });
-if (values['writing-upgrade'] && !values['baseline-host']) throw new Error('A previous Blog host is required');
+if ((values['writing-upgrade'] || values['library-upgrade']) && !values['baseline-host']) throw new Error('A previous Blog host is required');
 const repoRoot = findRepoRoot();
 const current = path.resolve(values.host ?? 'src/OwnCore.Host/bin/Release/net10.0/OwnCore.Host.dll');
 const old = values['baseline-host'] && path.resolve(values['baseline-host']);
@@ -366,6 +367,10 @@ async function writingUpgrade() {
 try {
   await exercise();
   if (values['writing-upgrade']) await writingUpgrade();
+  if (values['library-upgrade']) {
+    const { libraryUpgrade } = await import('./lib/blog-upgrade.mjs');
+    await libraryUpgrade({ root, old, current, serve, backup, restore });
+  }
   if (old) await upgrade();
   else console.log('[NOT RUN] Upgrade and rollback need --baseline-host');
 } finally {

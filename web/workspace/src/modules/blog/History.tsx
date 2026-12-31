@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '../../shell/i18n';
 import { WorkspaceModal } from '../../shell/ui/WorkspaceModal';
 import { differences } from './compare';
-import { denied, historyPage, readDraft, same, type Draft, type Editor, type Summary } from './draftApi';
+import { denied, historyPage, readVersion, same, type Draft, type Editor, type Summary } from './draftApi';
 import { Preview } from './editor/Preview';
 import { text } from './messages';
 
@@ -51,7 +51,7 @@ export function History({ editor, blocked, canWrite, close, restore, revoke }: P
     void historyPage(id, ctrl.signal, before).then(page => {
       if (ctrl.signal.aborted) return;
       setItems(previous => before ? [...previous, ...page] : page);
-      if (!before) setNumber((page[1] ?? page[0])!.revision);
+      if (!before) setNumber((editor.base?.hasUnversionedChanges ? page[0] : page[1] ?? page[0])?.revision);
     }).catch(error => {
       if (ctrl.signal.aborted) return;
       if (denied(error)) revoke();
@@ -65,7 +65,7 @@ export function History({ editor, blocked, canWrite, close, restore, revoke }: P
     const ctrl = new AbortController();
     setReadError(false);
     setRow(undefined);
-    void readDraft(id, ctrl.signal, number).then(version => {
+    void readVersion(id, ctrl.signal, number).then(version => {
       if (!ctrl.signal.aborted) setRow(version);
     }).catch(error => {
       if (ctrl.signal.aborted) return;
@@ -86,9 +86,10 @@ export function History({ editor, blocked, canWrite, close, restore, revoke }: P
     footer={({ requestCancel }) => <>
       <button type="button" className="oc-btn" onClick={requestCancel}>{c.keep}</button>
       {canWrite && <button type="button" data-testid="blog-restore" className="oc-btn oc-btn-primary"
-        disabled={!active || identical || blocked || newer || active.revision >= (editor.base?.revision ?? 0)}
+        disabled={!active || identical || blocked || newer || active.revision > (editor.base?.revision ?? 0)}
         onClick={() => active && restore(active)}>{c.restore}</button>}
     </>}>
+    {!loading && !items.length && !pageError ? <p className="oc-muted" data-testid="blog-no-versions">{c.emptyHistory}</p> :
     <div className="blog-history">
       <nav aria-label={c.history}>
         {items.map((item, i) => <button type="button" key={item.revision} className="blog-row"
@@ -117,6 +118,6 @@ export function History({ editor, blocked, canWrite, close, restore, revoke }: P
               <h2>{active.title}</h2><Preview markdown={active.markdown} empty="" />
             </div>}
       </section>
-    </div>
+    </div>}
   </WorkspaceModal>;
 }

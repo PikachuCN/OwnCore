@@ -4,7 +4,9 @@
 
 > **架构换代说明**：依据 [ADR-009](../decisions/ADR-009-multi-agent-memory-contracts-and-core-isolation.md)，原基座阶段的 9 份旧块编辑与博客预投影样例（`memory-entry-*` 4 份、`memory-projection-*` 2 份、`blog-preview-*` 3 份）已正式退役或由以下多 Agent 记忆 v2 契约替代，不保留双轨兼容。
 
-## 私有 Markdown 草稿 v1 与文章管理 v2
+## 私有正文 v1、文章管理 v2 与工作稿 v3
+
+[工作稿和存版 v3](blog-working-draft.v3.json) 包含原位保稿、手动存版、回执、署名和分类图标样例。工作稿令牌 `workVersion` 与永久正文修订号 `revision`、属性版本 `version` 分开。可查到仅有工作稿的文章，选版与导出只能使用已存的永久版本。
 
 [文章管理 v2](blog-library.v2.json) 包含分页查询、分类内新建、独立属性、批量追加、词条改名、选版与导出样例。工作台按页读取，旧的无分页列表仅兼容 v1 客户端。见 [HTTP 操作与并发条件](../blog-drafts.md)。
 
@@ -12,7 +14,7 @@
 
 [插件目录响应](plugin-directory.v1.json)展示三个随包模块均启用时的宿主契约。版本和状态由当前进程提供，前端另接本地主题与组件。授权失败时只能返回错误码。
 
-[有效新建请求](blog-draft-write.v1.json)和[拒绝样例](blog-draft-write.invalid.v1.json)由 `OwnCore.Verifier --suite blog` 通过真实 HTTP 请求验证。每次写入以 `expectedRevision` 做并发检查，冲突返回 409，列表和保存回执均不含正文。旧版 Blog 预览契约已退役。详见[端点与格式](../blog-drafts.md)。
+[有效新建请求](blog-draft-write.v1.json)和[拒绝样例](blog-draft-write.invalid.v1.json)由 `OwnCore.Verifier --suite blog` 通过真实 HTTP 请求验证。v1 显式存版以 `expectedRevision` 做并发检查，冲突返回 409，列表和保存回执均不含正文。旧版 Blog 预览契约已退役。详见[端点与格式](../blog-drafts.md)。
 
 ## 1. 标识编码规范（统一小写，仅为定位标识、绝非授权凭证）
 

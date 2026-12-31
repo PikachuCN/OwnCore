@@ -159,6 +159,8 @@ public static class OwnCoreHostFactory
                 Path.Combine(options.ResolveStateDirectory(), HostIdentityConstants.AuthDatabaseFileName),
                 new WritePauseGate()));
         builder.Services.AddSingleton<HostIdentityStore>();
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddSingleton<IHostPrincipalNames, HostPrincipalNames>();
         builder.Services.AddSingleton<WorkspaceLayoutStore>();
         builder.Services.AddSingleton<IHostCalendarTimezoneProvider>(sp => sp.GetRequiredService<HostIdentityStore>());
         builder.Services.AddSingleton<HostAuthStore>();

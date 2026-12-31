@@ -52,6 +52,7 @@ function monitor() {
         gate.entered = true;
         await new Promise(resolve => { gate.release = resolve; });
         gate.completed = true;
+        if (gate.dropAfterHold) throw new TypeError('Lost receipt after delay');
         return result;
       };
     }

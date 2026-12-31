@@ -134,7 +134,7 @@ async function properties(ui, app, folder, key, dir) {
   // Delay the live autosave receipt while writing independent properties in the modal.
   await click('blog-mode-source');
   await shown('blog-markdown');
-  await read('probe.hold = { path: ' + JSON.stringify(api + '/' + key) + ' }');
+  await read('probe.hold = { path: ' + JSON.stringify('/api/blog/v3/drafts/' + key) + ' }');
   await input('blog-title', '冬天的码头');
   await input('blog-markdown', '冬日新正文');
   await wait('probe.hold.entered', 'autosave committed before delivery');
@@ -148,6 +148,11 @@ async function properties(ui, app, folder, key, dir) {
   await read('probe.hold.release()');
   await wait('probe.hold.completed && !' + id('settings-protect'), 'receipts reconciled');
   await click('settings-close');
+  const work = await expectStatus(app.owner, 'GET', '/api/blog/v3/drafts/' + key);
+  assert.deepEqual([work.markdown, work.revision, work.hasUnversionedChanges], ['冬日新正文', 1, true]);
+  assert.equal((await draft(app, key)).markdown, original);
+  await click('blog-save');
+  await wait(id('blog-revision') + '?.dataset.revision === "2"', 'manual version after autosave');
   await click('blog-back');
   await ready(ui);
   assert.equal((await draft(app, key)).markdown, '冬日新正文');
@@ -339,15 +344,22 @@ async function restoreText(ui, app, key) {
   await ui.shown('blog-version');
   await ui.wait('!' + id('blog-restore') + '.disabled', 'can restore a saved revision');
   await Promise.all([ui.answerConfirm(true), ui.click('blog-restore')]);
-  await ui.wait(id('blog-revision') + '?.textContent.startsWith("修订 3 ")', 'history appended');
+  await ui.wait(id('blog-status') + '?.textContent === "已恢复到工作稿"', 'working copy restored');
+  const restored = await metadata(app, key);
+  assert.deepEqual(restored, { ...before, workVersion: before.workVersion + 1,
+    hasUnversionedChanges: true, updatedAtUtc: restored.updatedAtUtc });
+  assert.equal((await draft(app, key)).markdown, '冬日新正文');
+  await ui.click('blog-save');
+  await ui.wait(id('blog-revision') + '?.dataset.revision === "3"', 'manual version after restore');
   const after = await metadata(app, key);
-  assert.deepEqual(after, { ...before, revision: 3, updatedAtUtc: after.updatedAtUtc });
+  assert.deepEqual(after, { ...before, revision: 3, workVersion: before.workVersion + 2,
+    versionTitle: title, updatedAtUtc: after.updatedAtUtc });
   assert.equal((await draft(app, key, 3)).markdown, original);
   assert.equal((await draft(app, key, 2)).markdown, '冬日新正文');
   assert.equal((await draft(app, key, 1)).markdown, original);
   await ui.click('blog-back');
   await ready(ui);
-  pass('Restoring an old body appends a revision, retaining the live property version and selected edition');
+  pass('Restore first changes the working draft, then a manual save appends a revision with live properties and selection intact');
 }
 
 async function writingInFolder(ui, app, categoryId) {
@@ -400,9 +412,9 @@ await withTopicInstance(options, async app => {
     assert.ok(await ui.present('blog-library'), 'My blog opens the article manager');
     await ui.shown('blog-item');
     assert.ok(!await ui.present('blog-editor'));
-    assert.ok(!await ui.read('performance.getEntriesByType("resource").some(r => new URL(r.name).pathname.startsWith("' + api + '"))'));
+    assert.ok(!await ui.read('performance.getEntriesByType("resource").some(r => new URL(r.name).pathname.includes("/drafts"))'));
     pass('Library first, no full v1 list or body read before opening');
-    await ui.read('probe.hold = { path: ' + JSON.stringify(api + '/' + key) + ' }');
+    await ui.read('probe.hold = { path: ' + JSON.stringify('/api/blog/v3/drafts/' + key) + ' }');
     await ui.read('document.querySelector(\'[data-article-id="' + key + '"]\').click()');
     await ui.wait('probe.hold.entered', 'article body response held');
     await ui.input('blog-filter', '异题');

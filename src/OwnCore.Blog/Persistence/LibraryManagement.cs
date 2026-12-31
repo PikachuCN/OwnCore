@@ -31,6 +31,12 @@ internal sealed partial class LibraryRepository
                     INSERT INTO categories(category_id,owner_id,parent_id,name) VALUES(@id,@owner,@parent,@name)
                     """, [new("@id", id), new("@owner", owner), new("@parent", change.ParentId), new("@name", change.Name)], token);
             }
+            else if (change.Action == "icon")
+            {
+                // Icon changes have no effect on exported paths or article property versions.
+                if (await tx.ExecuteNonQueryAsync("UPDATE categories SET icon=@icon WHERE owner_id=@owner AND category_id=@id",
+                    [new("@icon", change.Icon), new("@owner", owner), new("@id", id)], token) != 1) throw MissingCategory();
+            }
             else
             {
                 var remove = change.Action is "merge" or "remove";
@@ -98,11 +104,13 @@ internal sealed partial class LibraryRepository
             foreach (var item in change.Items)
             {
                 var current = (await tx.QueryAsync("""
-                    SELECT revision,property_version,category_id,tags FROM articles WHERE owner_id=@owner AND article_id=@id
+                    SELECT revision,property_version,category_id,tags,work_version FROM articles WHERE owner_id=@owner AND article_id=@id
                     """, [new("@owner", owner), new("@id", item.ArticleId)], r =>
-                        new { Revision = r.GetInt32(0), Version = r.GetInt32(1), Category = Optional(r, 2), Tags = Decode<string[]>(r.GetString(3)) },
+                        new { Revision = r.GetInt32(0), Version = r.GetInt32(1), Category = Optional(r, 2),
+                            Tags = Decode<string[]>(r.GetString(3)), WorkVersion = r.GetInt32(4) },
                     token)).SingleOrDefault() ?? throw DraftError.Missing();
-                if (current.Revision != item.Revision || current.Version != item.Version) throw LibraryRules.Stale();
+                if (current.Revision != item.Revision || current.Version != item.Version
+                    || current.WorkVersion != (item.WorkVersion ?? item.Revision)) throw LibraryRules.Stale();
                 if (change.Action == "move")
                 {
                     if (current.Category == change.CategoryId) continue;

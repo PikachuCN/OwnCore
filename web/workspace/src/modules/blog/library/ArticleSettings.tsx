@@ -1,20 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { AuthorField } from './AuthorField';
+import { WorkspaceDateTimePicker } from '../../../shell/ui/WorkspaceDateTimePicker';
 import { WorkspaceFormSplitLayout } from '../../../shell/ui/WorkspaceFormSplitLayout';
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
-import { library, libraryError, type Catalog, type Fields, type Properties } from './api';
+import { library, libraryError, type Author, type Catalog, type Fields, type Properties } from './api';
 import { Choice, Terms, invalidTerms, useOperation, withPending } from './Controls';
 import { modalLabels, problem, useWords } from './labels';
-import { downloadFile, fieldsOf, hierarchy, localDate } from './model';
+import { downloadFile, fieldsOf, hierarchy } from './model';
 
 interface Props {
-  id: string; title: string; revision: number; blocked: boolean; canWrite: boolean;
+  focusExport?: boolean;
+  id: string; title: string; revision: number; workVersion: number; blocked: boolean; canWrite: boolean;
   close: (changed: boolean) => void; revoke: () => void;
 }
 
-export function ArticleSettings({ id, title, revision, blocked, canWrite, close, revoke }: Props) {
+export function ArticleSettings({ focusExport, id, title, revision, workVersion, blocked, canWrite, close, revoke }: Props) {
   const { t, locale } = useWords();
   const [catalog, setCatalog] = useState<Catalog>();
   const [base, setBase] = useState<Properties>();
+  const [authors, setAuthors] = useState<Author[]>([]);
+  const [invalidDate, setInvalidDate] = useState(false);
+  const exportPanel = useRef<HTMLElement>(null);
   const [form, setForm] = useState<Fields>();
   const [tag, setTag] = useState('');
   const [keyword, setKeyword] = useState('');
@@ -24,32 +30,44 @@ export function ArticleSettings({ id, title, revision, blocked, canWrite, close,
   const [loadError, setLoadError] = useState('');
   const [source, setSource] = useState<'draft' | 'selection'>('draft');
   const { run, busy, error, setError } = useOperation(revoke);
-  const dirty = Boolean(tag.trim() || keyword.trim() || (base && JSON.stringify(fieldsOf(base)) !== JSON.stringify(form)));
+  const dirty = Boolean(invalidDate || tag.trim() || keyword.trim() || (base && JSON.stringify(fieldsOf(base)) !== JSON.stringify(form)));
   const disabled = busy || !canWrite;
-  const mismatch = base && base.revision !== revision;
-  const invalid = form && (invalidTerms(withPending(form.tags, tag)) || invalidTerms(withPending(form.keywords, keyword)));
+  const mismatch = base && (base.revision !== revision || base.workVersion !== workVersion);
+  const invalid = invalidDate || form && ((form.author?.kind === 'custom' && !form.author.displayName.trim())
+    || invalidTerms(withPending(form.tags, tag)) || invalidTerms(withPending(form.keywords, keyword)));
   const date = (value: string) => new Date(value).toLocaleString(locale);
   const tree = catalog && hierarchy(catalog, t);
-  const mayUse = base && !blocked && !mismatch && !dirty && !busy;
+  const mayUse = base && base.revision > 0 && !blocked && !mismatch && !dirty && !busy;
+
+  useEffect(() => {
+    if (!focusExport || !base) return;
+    const frame = requestAnimationFrame(() => {
+      exportPanel.current?.focus({ preventScroll: true });
+      exportPanel.current?.scrollIntoView({ block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusExport, !!base]);
 
   useEffect(() => {
     const task = new AbortController();
     const signal = task.signal;
     async function load() {
       try {
-        const [meta, current] = await Promise.all([library.catalog(signal), library.detail(id, signal)]);
+        const [meta, current, names] = await Promise.all([
+          library.catalog(signal), library.detail(id, signal), canWrite ? library.authors(signal) : [],
+        ]);
         if (signal.aborted) return;
         if (current.articleId !== id || meta.treeVersion !== current.treeVersion ||
           (current.categoryId && !meta.categories.some(c => c.categoryId === current.categoryId))) {
           setLoadError('LIBRARY_CONFLICT');
           return;
         }
-        setCatalog(meta); setBase(current); setForm(fieldsOf(current));
+        setAuthors(names); setCatalog(meta); setBase(current); setForm(fieldsOf(current));
       } catch (e) { if (!signal.aborted) setLoadError(libraryError(e, revoke)); }
     }
     void load();
     return () => task.abort();
-  }, [id, refresh, revoke]);
+  }, [id, refresh, revoke, canWrite]);
 
   function patch(changes: Partial<Fields>) {
     if (form) setForm({ ...form, ...changes });
@@ -62,7 +80,8 @@ export function ArticleSettings({ id, title, revision, blocked, canWrite, close,
   }
   function save() {
     if (!base || !form || !dirty || disabled || invalid) return;
-    const fields = { ...form, tags: withPending(form.tags, tag), keywords: withPending(form.keywords, keyword) };
+    const author = form.author?.kind === 'custom' ? { ...form.author, displayName: form.author.displayName.trim() } : form.author;
+    const fields = { ...form, author, tags: withPending(form.tags, tag), keywords: withPending(form.keywords, keyword) };
     setNotice('');
     void run(signal => library.update(base, fields, signal), next => accept(next, t('文章属性已保存。', 'Properties saved.')));
   }
@@ -102,11 +121,18 @@ export function ArticleSettings({ id, title, revision, blocked, canWrite, close,
         }}>
         <WorkspaceFormSplitLayout testId="article-fields-layout" topBanner={<>
           {(blocked || mismatch) && <p className="blog-warning" role="alert" data-testid="settings-protect">
-            {mismatch ? t('编辑器与已保存修订不同。请重新打开文章后选版或导出。', 'Saved revision changed. Reopen the post before selecting or exporting.')
+            {mismatch ? t('文章内容已更新。请重新打开文章后选版或导出。', 'Post content changed. Reopen the post before selecting or exporting.')
               : t('正文尚未保存或有冲突，请先保存或处理冲突再选版和导出。', 'Save your text or resolve conflicts before selecting or exporting.')}</p>}
+          {!base.revision ? <p className="blog-notice" data-testid="settings-no-version">
+            {t('目前只有工作稿。请先在编辑器中保存版本，再选版或导出。', 'Only a working draft exists. Save a version in the editor to select or export it.')}
+          </p> : base.hasUnversionedChanges && <p className="blog-warning" data-testid="settings-diverged">
+            {t('工作稿与已存版本不同。选版和导出不包含工作稿的新输入。', 'The working draft differs. Its changes are excluded from selection and export.')}
+            {' '}{t('版本', 'Version')} {base.revision} · {base.versionTitle}
+          </p>}
           {error && !header && <p className="blog-warning" role="alert" data-testid="settings-error">{problem(error, t)}</p>}
           {notice && <p role="status" className="blog-notice" data-testid="settings-notice">{notice}</p>}
         </>} primary={<>
+          <AuthorField choices={authors} value={form.author} disabled={disabled} onChange={author => patch({ author })} />
           <Choice name="settings-category" label={t('分类', 'Category')} value={form.categoryId ?? ''} disabled={disabled}
             change={v => patch({ categoryId: v || null })} options={[{ value: '', label: tree.none }, ...tree.options]} />
           <Terms name="settings-tags" label={t('标签', 'Tags')} options={catalog.tags} values={form.tags}
@@ -134,25 +160,26 @@ export function ArticleSettings({ id, title, revision, blocked, canWrite, close,
               ? t(`候选修订 ${base.selectedRevision} · 属性 v${base.selectedVersion}`, `Selected r${base.selectedRevision} · properties v${base.selectedVersion}`)
               : t('私有草稿', 'Private draft')}</strong>
             <p className="blog-help">{t('选版会固定当时的正文和属性。之后的自动保存不影响候选版本。当前没有部署。', 'A selection freezes the text and properties. Later saves leave it intact. No deployment.')}</p>
-            <label className="oc-field"><span className="oc-field-label">{t('计划发布日期（本地时间，可留空）', 'Intended date (local, optional)')}</span>
-              <input className="oc-input" type="datetime-local" min="0001-01-01T00:00" max="9999-12-31T23:59" disabled={disabled} data-testid="settings-date"
-                value={localDate(form.dateUtc)} onChange={e => {
-                  if (e.target.validity.valid) patch({ dateUtc: e.target.value ? new Date(e.target.value).toISOString() : null });
-                }} /></label>
-            {canWrite && <div className="blog-inline">
+            <WorkspaceDateTimePicker label={t('文章发布时间（可留空）', 'Publication date and time (optional)')} locale={locale}
+              testId="settings-date" value={form.dateUtc} onChange={dateUtc => patch({ dateUtc })} disabled={disabled}
+              onInvalidChange={setInvalidDate} />
+            <p className="blog-help">{t('按本地时区显示，保存为 UTC。仅作文章信息，不会定时发布。',
+              'Shown in local time and saved in UTC. This does not schedule publication.')}</p>
+            {canWrite && base.revision > 0 && <div className="blog-inline">
               <button className="oc-btn" type="button" disabled={!mayUse} data-testid="settings-select" onClick={() => select(true)}>
-                {t(`选定当前修订 ${base.revision}`, `Select revision ${base.revision}`)}</button>
+                {t(`选定已存版本 ${base.revision}`, `Select revision ${base.revision}`)}</button>
               {base.selectedRevision && <button className="oc-text-link-btn" type="button" disabled={!mayUse} data-testid="settings-unselect"
                 onClick={() => select(false)}>{t('取消选版', 'Clear selection')}</button>}
             </div>}
           </section>
-          <section className="blog-panel">
+          <section className="blog-panel" ref={exportPanel} tabIndex={-1}>
             <h3>{t('导出 Markdown', 'Export Markdown')}</h3>
             <p className="blog-help">{dirty ? t('请先保存属性。', 'Save properties first.') :
               t('仅导出指定已存版本。文件标注 published: false。', 'Only the saved version is exported, with published: false.')}</p>
             <div className="blog-inline">
               <button className="oc-btn" type="button" disabled={!mayUse} data-testid="settings-export" onClick={() => download('draft')}>
-                {t(`当前稿 r${base.revision} · v${base.version}`, `Draft r${base.revision} · v${base.version}`)} .md</button>
+                {base.revision ? t(`版本 ${base.revision} · 属性 v${base.version}`, `Version ${base.revision} · v${base.version}`) + ' .md'
+                    : t('尚未存版', 'No saved version')}</button>
               {base.selectedRevision && <button className="oc-btn" type="button" disabled={!mayUse} data-testid="settings-export-selection"
                 onClick={() => download('selection')}>{t('候选稿', 'Selection')} r{base.selectedRevision} .md</button>}
             </div>

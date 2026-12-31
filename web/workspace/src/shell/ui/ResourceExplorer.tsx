@@ -20,6 +20,8 @@ import {
   type WorkspaceTreeViewLabels,
 } from './WorkspaceTreeView.tsx';
 
+import type { WorkspaceItemEvents } from './WorkspaceContextMenu';
+
 export interface ResourceExplorerLabels {
   readonly backLabel: string;
   readonly forwardLabel: string;
@@ -66,6 +68,8 @@ export interface ResourceExplorerProps {
   readonly onToggleTreeCollapsed: () => void;
   readonly onResizeTreeWidth?: (nextWidthPx: number) => void;
   readonly onToggleTreeExpand: (nodeKey: string) => void;
+  readonly nodeEvents?: (node: ExplorerNodeDescriptor) => WorkspaceItemEvents | undefined;
+  readonly renderNodeTrailingAction?: (node: ExplorerNodeDescriptor) => React.ReactNode;
   readonly onRetryBranch?: (nodeKey: string) => void;
   readonly onNavigateLocation: (targetKey: string) => void;
   readonly onGoBack: () => void;
@@ -148,6 +152,7 @@ export function ExplorerFolderGridTile({
   openLabel,
   context,
   extraActions,
+  events,
   countTestId,
 }: {
   readonly folder: ExplorerNodeDescriptor;
@@ -160,6 +165,7 @@ export function ExplorerFolderGridTile({
   readonly openLabel: string;
   readonly context: FolderTileRenderContext;
   readonly extraActions?: React.ReactNode;
+  readonly events?: WorkspaceItemEvents;
 }): React.JSX.Element {
   const countState = folder.itemCount?.kind === 'known' ? 'known' : 'unknown';
   const countLabel = formatTrustedCountBadge(folder.itemCount, locale, countUnitZh, countUnitEn);
@@ -188,7 +194,11 @@ export function ExplorerFolderGridTile({
       onTouchStart={(e) => context.onTouchStart?.(e)}
       onClick={(e) => context.onSingleClick(e)}
       onDoubleClick={(e) => context.onDoubleClick(e)}
-      onKeyDown={(e) => context.onKeyDown(e)}
+      onContextMenu={events?.onContextMenu}
+      onKeyDown={e => {
+        events?.onKeyDown(e);
+        if (!e.defaultPrevented) context.onKeyDown(e);
+      }}
       className={[
         'group flex cursor-pointer select-none flex-col justify-between gap-3 rounded-oc-lg border p-3.5 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent',
         context.isSelected
@@ -437,6 +447,8 @@ export function ResourceExplorer({
   onResizeTreeWidth,
   onToggleTreeExpand,
   onRetryBranch,
+  nodeEvents,
+  renderNodeTrailingAction,
   onNavigateLocation,
   onGoBack,
   onGoForward,
@@ -816,6 +828,8 @@ export function ResourceExplorer({
                     setTabletTreeOpen(false);
                   }}
                   onRetryBranch={onRetryBranch}
+                  nodeEvents={nodeEvents}
+                  renderNodeTrailingAction={renderNodeTrailingAction}
                   labels={labels.treeLabels}
                 />
               </div>
@@ -866,6 +880,8 @@ export function ResourceExplorer({
                   onToggleExpand={onToggleTreeExpand}
                   onSelectLocation={onNavigateLocation}
                   onRetryBranch={onRetryBranch}
+                  nodeEvents={nodeEvents}
+                  renderNodeTrailingAction={renderNodeTrailingAction}
                   labels={labels.treeLabels}
                 />
               </div>

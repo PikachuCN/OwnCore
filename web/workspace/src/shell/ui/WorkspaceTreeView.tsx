@@ -1,3 +1,4 @@
+import type { WorkspaceItemEvents } from './WorkspaceContextMenu';
 import React, { useMemo, useRef } from 'react';
 import {
   formatTrustedCountBadge,
@@ -27,6 +28,7 @@ export interface WorkspaceTreeViewProps {
   readonly onToggleExpand: (nodeKey: string) => void;
   readonly onSelectLocation: (nodeKey: string) => void;
   readonly onRetryBranch?: (nodeKey: string) => void;
+  readonly nodeEvents?: (node: ExplorerNodeDescriptor) => WorkspaceItemEvents | undefined;
   readonly renderNodeTrailingAction?: (node: ExplorerNodeDescriptor) => React.ReactNode;
   readonly labels: WorkspaceTreeViewLabels;
 }
@@ -218,6 +220,7 @@ export function WorkspaceTreeView({
   onToggleExpand,
   onSelectLocation,
   onRetryBranch,
+  nodeEvents,
   renderNodeTrailingAction,
   labels,
 }: WorkspaceTreeViewProps): React.JSX.Element {
@@ -335,6 +338,7 @@ export function WorkspaceTreeView({
         className="select-none"
       >
         <div
+          {...nodeEvents?.(node)}
           style={{ paddingLeft: `${Math.min(depth, 8) * 14 + 6}px` }}
           className={[
             'group flex items-center gap-1 rounded-oc-sm py-1 pr-2 transition-colors',

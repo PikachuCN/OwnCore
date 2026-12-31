@@ -88,7 +88,7 @@ export function BlockCanvas({ rows, c, change, editSourceAt, setCommandOpen, com
     if (!menu) return;
     const { index, kind } = menu;
     const row = rows[index]!;
-    const before = point(index);
+    const before = menu.caret ?? point(index);
     const nl = lineBreak(rows, index);
     if (key === 'up' || key === 'down') apply(reposition(rows, before, index + (key === 'up' ? -1 : 1)), before);
     else if (key === 'add') setMenu({ ...menu, kind: 'add' });
@@ -159,6 +159,13 @@ export function BlockCanvas({ rows, c, change, editSourceAt, setCommandOpen, com
     const row = rows[index]!;
     const key = event.key;
     const meta = event.ctrlKey || event.metaKey;
+    if (event.altKey && !meta && (key === 'Insert' || key === 'F10')) {
+      event.preventDefault();
+      setSelection(undefined);
+      setMenu({ kind: key === 'Insert' ? 'add' : 'actions', index, anchor: event.target, active: 0, query: '', caret });
+      return;
+    }
+    if (menu?.kind === 'slash' && key === 'Tab' && event.shiftKey) { close(); return; }
     if (menu?.kind === 'slash' && ['ArrowDown', 'ArrowUp', 'Escape', 'Tab'].includes(key)) {
       event.preventDefault();
       event.stopPropagation();
@@ -238,7 +245,7 @@ export function BlockCanvas({ rows, c, change, editSourceAt, setCommandOpen, com
     onDragOver={event => event.preventDefault()} onDrop={event => event.preventDefault()}>
     {rows.map((row, index) => <BlockRow key={index} row={row} index={index} c={c} actions={actions}
       current={menu?.index === index} over={over === index} single={rows.length === 1} />)}
-    <button type="button" className="writing-append" data-testid="writing-append" aria-label={c.add} onClick={event => {
+    <button type="button" tabIndex={-1} className="writing-append" data-testid="writing-append" aria-label={c.add} onClick={event => {
       setSelection(undefined);
       setMenu({ kind: 'add', anchor: event.currentTarget, index: rows.length - 1, active: 0, query: '' });
     }}><Icon name="plus" />{c.add}</button>

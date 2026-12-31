@@ -11,7 +11,7 @@ export const initialQuery: Query = {
   page: 1, pageSize: 20, search: '', categoryId: null, includeDescendants: true, tag: null, keyword: null,
   status: 'all', sort: 'updated', direction: 'desc', locateId: null,
 };
-export interface Stamp { articleId: string; revision: number; version: number }
+export interface Stamp { articleId: string; revision: number; version: number; workVersion: number }
 export interface ArticleRow extends Stamp {
   title: string; categoryId: string | null; tags: string[]; createdAtUtc: string; updatedAtUtc: string;
   selectedRevision: number | null;
@@ -19,23 +19,25 @@ export interface ArticleRow extends Stamp {
 export interface Page {
   page: number; pageSize: number; total: number; locatedPage: number | null; catalogVersion: number; items: ArticleRow[];
 }
-export interface Category { categoryId: string; name: string; parentId: string | null; count: number }
+export interface Category { categoryId: string; name: string; parentId: string | null; count: number; icon: string | null }
 export interface Term { value: string; count: number }
 export interface Catalog {
   version: number; treeVersion: number; total: number; uncategorized: number;
   categories: Category[]; tags: Term[]; keywords: Term[];
 }
+export interface Author { kind: 'owner' | 'custom' | 'agent'; displayName: string; principalId: string | null }
 export interface Fields {
+  author: Author | null;
   categoryId: string | null; tags: string[]; keywords: string[]; excerpt: string;
   slug: string; permalink: string; dateUtc: string | null;
 }
 export interface Properties extends Fields, Stamp {
   treeVersion: number; createdAtUtc: string; updatedAtUtc: string;
-  selectedRevision: number | null; selectedVersion: number | null;
+  selectedRevision: number | null; selectedVersion: number | null; hasUnversionedChanges: boolean; versionTitle: string | null;
 }
-export type CategoryAction = 'create' | 'rename' | 'move' | 'merge' | 'remove';
+export type CategoryAction = 'create' | 'rename' | 'move' | 'merge' | 'remove' | 'icon';
 interface CategoryChange {
-  action: CategoryAction; expectedCatalogVersion: number; categoryId: string | null; parentId: string | null; name: string | null;
+  action: CategoryAction; expectedCatalogVersion: number; categoryId: string | null; parentId: string | null; name: string | null; icon?: string | null;
 }
 interface TermChange { kind: 'tag' | 'keyword'; value: string; replacement: string | null; expectedCatalogVersion: number }
 interface BatchChange {
@@ -57,6 +59,7 @@ export const library = {
       || new Set(page.items.map(row => row.articleId)).size !== page.items.length) throw new Error('Invalid article page');
     return page;
   },
+  authors: (signal: AbortSignal) => send<Author[]>('/api/blog/v3/authors', 'GET', signal),
   catalog: (signal: AbortSignal) => send<Catalog>(root + '/catalog', 'GET', signal),
   category: (body: CategoryChange, signal: AbortSignal) => send<Receipt>(root + '/categories', 'POST', signal, body),
   term: (body: TermChange, signal: AbortSignal) => send<Receipt>(root + '/terms', 'POST', signal, body),
@@ -64,7 +67,8 @@ export const library = {
   detail: (id: string, signal: AbortSignal) => send<Properties>(article(id), 'GET', signal),
   update: (base: Properties, fields: Fields, signal: AbortSignal) =>
     send<Properties>(article(base.articleId), 'PUT', signal, {
-      ...fields, expectedVersion: base.version, expectedTreeVersion: base.treeVersion,
+      ...fields, author: fields.author ?? { kind: 'none', displayName: '', principalId: null },
+      expectedVersion: base.version, expectedTreeVersion: base.treeVersion,
     }),
   select: (base: Properties, selected: boolean, signal: AbortSignal) =>
     send<Properties>(article(base.articleId) + '/selection', 'PUT', signal, {

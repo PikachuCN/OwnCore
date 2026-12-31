@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json.Serialization;
 using OwnCore.Blog.Domain;
 using OwnCore.Hosting.Storage;
 
@@ -6,25 +7,30 @@ namespace OwnCore.Blog.Persistence;
 
 // Shared by the versioned archive and the live repository. No body in this record.
 internal sealed record StoredProperties(string ArticleId, int Version, string? CategoryId, DateTimeOffset? ChangedUtc,
-    string[] Tags, string[] Keywords, string Slug, string Permalink, string Excerpt, DateTimeOffset? DateUtc, Edition? Selection);
+    string[] Tags, string[] Keywords, string Slug, string Permalink, string Excerpt, DateTimeOffset? DateUtc, Edition? Selection,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Author? Author = null);
 
 internal sealed partial class LibraryRepository
 {
-    internal const string Fields = """
+    internal const string LegacyFields = """
         a.article_id,a.property_version,a.category_id,a.changed_utc,a.tags,a.keywords,
         a.slug,a.permalink,a.excerpt,a.date_utc,a.selection
         """;
+
+    internal const string Fields = LegacyFields + ",a.author";
 
     internal static StoredProperties ReadProperties(IDataRecord row) =>
         new(row.GetString(0), row.GetInt32(1), Optional(row, 2), row.IsDBNull(3) ? null : Timestamp(row, 3),
             Decode<string[]>(row.GetString(4)), Decode<string[]>(row.GetString(5)), row.GetString(6), row.GetString(7),
             row.GetString(8), row.IsDBNull(9) ? null : Timestamp(row, 9),
-            row.IsDBNull(10) ? null : Decode<Edition>(row.GetString(10)));
+            row.IsDBNull(10) ? null : Decode<Edition>(row.GetString(10)),
+            row.IsDBNull(11) ? null : Decode<Author>(row.GetString(11)));
 
-    private sealed record Detail(ArticleProperties Properties, string[] Categories, Edition? Selection)
+    private sealed record Detail(ArticleProperties Properties, string[] Categories, Edition? Selection, DateTimeOffset VersionUpdatedAtUtc)
     {
         public Edition Current() => new(Properties.Revision, Properties.Version, Categories, Properties.Tags,
-            Properties.Keywords, Properties.Slug, Properties.Permalink, Properties.Excerpt, Properties.DateUtc, Properties.UpdatedAtUtc);
+            Properties.Keywords, Properties.Slug, Properties.Permalink, Properties.Excerpt, Properties.DateUtc,
+            VersionUpdatedAtUtc, Properties.Author);
     }
 
     private static readonly string DetailSelect = $"""
@@ -35,13 +41,15 @@ internal sealed partial class LibraryRepository
             SELECT c.category_id,c.parent_id,c.name,p.depth+1 FROM ancestors p JOIN categories c ON p.parent=c.category_id
             WHERE c.owner_id=@owner AND p.depth<{LibraryRules.MaxDepth}
         )
-        SELECT {Fields},a.revision,f.saved_utc,{Updated},{Tree},
-               (SELECT json_group_array(name) FROM (SELECT name FROM ancestors ORDER BY depth DESC))
+        SELECT {Fields},a.revision,r.created_utc,{Updated},{Tree},
+               (SELECT json_group_array(name) FROM (SELECT name FROM ancestors ORDER BY depth DESC)),
+               a.work_version,(v.title IS NULL OR v.title<>r.title OR v.markdown<>r.markdown),v.title,
+               max(COALESCE(v.saved_utc,r.saved_utc),COALESCE(a.changed_utc,v.saved_utc,r.saved_utc))
         """;
 
     private const string DetailFrom = """
-        FROM articles a JOIN revisions r ON r.article_id=a.article_id AND r.revision=a.revision
-        JOIN revisions f ON f.article_id=a.article_id AND f.revision=1
+        FROM articles a JOIN working_drafts r ON r.article_id=a.article_id
+        LEFT JOIN revisions v ON v.article_id=a.article_id AND v.revision=a.revision
         """;
     private const string Owned = "WHERE a.owner_id=@owner AND a.article_id=@id";
     private static readonly string DetailSql = $"{DetailSelect} {DetailFrom} {Owned}";
@@ -49,9 +57,10 @@ internal sealed partial class LibraryRepository
     private static Detail ReadDetail(IDataRecord row)
     {
         var p = ReadProperties(row);
-        return new(new(p.ArticleId, row.GetInt32(11), p.Version, row.GetInt64(14), p.CategoryId, p.Tags, p.Keywords,
-            p.Slug, p.Permalink, p.Excerpt, p.DateUtc, Timestamp(row, 12), Timestamp(row, 13),
-            p.Selection?.Revision, p.Selection?.Version), Decode<string[]>(row.GetString(15)), p.Selection);
+        return new(new(p.ArticleId, row.GetInt32(12), p.Version, row.GetInt64(15), p.CategoryId, p.Tags, p.Keywords,
+            p.Slug, p.Permalink, p.Excerpt, p.DateUtc, Timestamp(row, 13), Timestamp(row, 14),
+            p.Selection?.Revision, p.Selection?.Version, p.Author, row.GetInt32(17), row.GetBoolean(18), Optional(row, 19)),
+            Decode<string[]>(row.GetString(16)), p.Selection, Timestamp(row, 20));
     }
 
     private static Task<IReadOnlyList<Detail>> DetailsAsync(ISqlTransactionSession tx, string owner, string id, CancellationToken ct) =>
@@ -74,12 +83,13 @@ internal sealed partial class LibraryRepository
     {
         var count = await tx.ExecuteNonQueryAsync("""
             UPDATE articles SET property_version=@next,category_id=@category,changed_utc=@time,tags=@tags,
-                keywords=@keywords,slug=@slug,permalink=@permalink,excerpt=@excerpt,date_utc=@date,selection=@selection
+                keywords=@keywords,slug=@slug,permalink=@permalink,excerpt=@excerpt,date_utc=@date,selection=@selection,author=@author
             WHERE owner_id=@owner AND article_id=@id AND property_version=@expected
             """, [new("@id", p.ArticleId), new("@owner", owner), new("@next", p.Version), new("@expected", expected),
                 new("@category", p.CategoryId), new("@time", Utc(p.ChangedUtc)), new("@tags", Json(p.Tags)),
                 new("@keywords", Json(p.Keywords)), new("@slug", p.Slug), new("@permalink", p.Permalink),
-                new("@excerpt", p.Excerpt), new("@date", Utc(p.DateUtc)), new("@selection", p.Selection is null ? null : Json(p.Selection))], ct);
+                new("@excerpt", p.Excerpt), new("@date", Utc(p.DateUtc)),
+                new("@author", p.Author is null ? null : Json(p.Author)), new("@selection", p.Selection is null ? null : Json(p.Selection))], ct);
         if (count != 1) throw LibraryRules.Stale();
     }
 
@@ -92,7 +102,8 @@ internal sealed partial class LibraryRepository
             await CheckAddressAsync(tx, owner, id, change, token);
             // Intentionally independent of a.revision. A concurrent v1 append cannot roll back these fields.
             var next = new StoredProperties(id, checked(change.ExpectedVersion + 1), change.CategoryId, now, change.Tags,
-                change.Keywords, change.Slug, change.Permalink, change.Excerpt, change.DateUtc, current.Selection);
+                change.Keywords, change.Slug, change.Permalink, change.Excerpt, change.DateUtc, current.Selection,
+                change.Author is { Kind: "none" } ? null : change.Author ?? current.Properties.Author);
             await StoreAsync(tx, owner, next, change.ExpectedVersion, token);
             return (await DetailsAsync(tx, owner, id, token)).Single().Properties;
         }, ct);
@@ -141,8 +152,8 @@ internal sealed partial class LibraryRepository
             var detail = ReadDetail(row);
             var edition = request.Source == "selection" ? detail.Selection : detail.Current();
             if (detail.Properties.Version != request.ExpectedVersion || edition?.Revision != request.ExpectedRevision
-                || row.IsDBNull(16)) throw LibraryRules.Stale();
-            var draft = new Draft(id, request.ExpectedRevision, row.GetString(16), row.GetString(17), Timestamp(row, 18));
+                || row.IsDBNull(21)) throw LibraryRules.Stale();
+            var draft = new Draft(id, request.ExpectedRevision, row.GetString(21), row.GetString(22), Timestamp(row, 23));
             return new ExportInput(draft, detail.Properties.CreatedAtUtc, edition);
         }, ct);
         return data.SingleOrDefault() ?? throw DraftError.Missing();

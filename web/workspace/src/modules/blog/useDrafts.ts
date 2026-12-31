@@ -3,7 +3,7 @@ import { registerRouteNavigationBlocker } from '../../shell/hashRouter';
 import { useI18n } from '../../shell/i18n';
 import {
   denied, editDraft, errorIs, folderChanged, newId, readDraft, reconcile, same, validate, writeDraft,
-  type Attempt, type Content, type Draft, type Editor, type InitialCategory,
+  type Attempt, type Content, type Draft, type WorkingDraft, type Editor, type InitialCategory,
 } from './draftApi';
 import { text } from './messages';
 
@@ -18,15 +18,22 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<'saveError' | 'loadError' | 'invalid' | 'missing' | 'folderChanged'>();
   const [conflict, setConflict] = useState(false);
-  const [compare, setCompare] = useState<Draft>();
+  const [compare, setCompare] = useState<WorkingDraft>();
+  const [savedAs, setSavedAs] = useState<'work' | 'version' | 'restore' | 'copy'>();
   const [history, setHistory] = useState(false);
   const [paused, setPaused] = useState(false);
   const request = useRef<AbortController | null>(null);
   const writing = useRef(false);
+  const queued = useRef<Content[]>([]);
+  const queueVersion = useCallback(({ title, markdown }: Content) => {
+    const last = queued.current.at(-1);
+    if (!last || !same(last, { title, markdown })) queued.current.push({ title, markdown });
+  }, []);
   const [uncertain, setUncertain] = useState<Attempt>();
   const dirty = !!editor && !same(editor, editor.base);
-  const issue = editor && dirty ? validate(editor) : undefined;
-  const canSave = canWrite && (dirty || !!uncertain) && !history && !loading && !saving && !paused && !issue;
+  const issue = editor && (dirty || editor.base) ? validate(editor) : undefined;
+  const canWork = canWrite && !history && !loading && !paused && (!issue || issue === 'titleRequired');
+  const canSave = canWork && !issue && (dirty || !!editor?.base?.hasUnversionedChanges || !!uncertain || saving);
 
   const mayLeave = useCallback(() => !writing.current &&
     ((!dirty && !uncertain) || window.confirm(copy.leave)), [copy, dirty, uncertain]);
@@ -48,6 +55,8 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
   // Only an explicit document replacement resets selection, undo history and the editor DOM.
   const select = useCallback((next?: Editor) => {
     setSession(n => n + 1);
+    setSavedAs(undefined);
+    queued.current = [];
     setEditor(next);
     setPaused(false);
     setCompare(undefined);
@@ -107,7 +116,7 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
     try {
       const row = await readDraft(editor.id, signal);
       if (signal.aborted) return;
-      if (row.revision <= (editor.base?.revision ?? 0)) throw new Error('Mismatched revision');
+      if (row.workVersion <= (editor.base?.workVersion ?? 0)) throw new Error('Mismatched working copy');
       setCompare(row);
     } catch (error) {
       if (!signal.aborted) fail(error, 'loadError');
@@ -116,70 +125,109 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
     }
   }, [editor, fail, start]);
 
-  const persist = useCallback(async (snapshot: Editor, asCopy: boolean) => {
+  const persist = useCallback(async (snapshot: Editor, mode: 'work' | 'version' | 'copy' | 'restore') => {
     if (writing.current || !canWrite) return;
-    // An uncertain "save as" always retries the same new ID, never the original article.
-    const duplicating = uncertain?.copy ?? asCopy;
-    const attempt: Attempt = {
-      id: uncertain?.id ?? (duplicating ? newId() : snapshot.id),
-      expectedRevision: duplicating ? 0 : snapshot.base?.revision ?? 0,
-      title: snapshot.title, markdown: snapshot.markdown, copy: duplicating,
-      folder: !duplicating && !snapshot.base ? snapshot.folder : undefined,
-    };
     const signal = start();
     writing.current = true;
     setSaving(true);
-    let sent = false;
-    try {
-      let saved = uncertain && await reconcile(uncertain, signal);
-      if (signal.aborted) return;
-      if (!saved) {
-        if (!duplicating && same(snapshot, snapshot.base)) { setUncertain(undefined); return; }
-        sent = true;
-        saved = await writeDraft(attempt, signal);
-      }
-      if (signal.aborted) return;
-      const row = saved;
+    if (mode === 'version') queueVersion(snapshot);
+    let attempt: Attempt | undefined;
+    let base = snapshot.base;
+    let target = snapshot.id;
+    const accept = (row: WorkingDraft, intent: typeof mode) => {
+      base = row;
+      target = row.articleId;
       setUncertain(undefined);
       setConflict(false);
-      // A receipt advances the base ONLY. Edits (including undo back to the old base)
-      // made during the write remain live and schedule their own subsequent save.
-      setEditor(current => current?.id === snapshot.id ? { ...current, base: row, id: row.articleId, folder: undefined } : current);
+      setSavedAs(intent);
+      // Advance only the base. Never replace text, selection, undo state or ongoing IME input.
+      setEditor(current => current?.id === snapshot.id || current?.id === row.articleId
+        ? { ...current, base: row, id: row.articleId, folder: undefined } : current);
+    };
+    try {
+      if (uncertain) {
+        attempt = uncertain;
+        const head = await reconcile(attempt, signal);
+        if (signal.aborted) return;
+        if (head || attempt.manual || attempt.copy) {
+          const row = head ?? await writeDraft(attempt, signal);
+          if (signal.aborted) return;
+          accept(row, attempt.manual ? 'version' : attempt.copy ? 'copy' : 'work');
+          if (attempt.copy) mode = 'work';
+        } else {
+          // An uncommitted background save can be superseded by newer text.
+          setUncertain(undefined);
+        }
+      }
+
+      // After a lost acknowledgement, drain the manual queue before any
+      // subsequent background save. Each click belongs to its own text.
+      let content: Content = snapshot;
+      const pending = queued.current.shift();
+      if (pending) { content = pending; mode = 'version'; }
+      // Serialize Ctrl+S behind a slow autosave. The click captures its own text,
+      // never whatever happens to be in the editor when the earlier response arrives.
+      for (;;) {
+        const manual = mode === 'version';
+        const duplicate = mode === 'copy';
+        if (duplicate || !same(content, base) || (manual && base?.hasUnversionedChanges)) {
+          attempt = {
+            id: duplicate ? newId() : target, title: content.title, markdown: content.markdown,
+            expectedWorkVersion: duplicate ? 0 : base?.workVersion ?? 0, revision: duplicate ? 0 : base?.revision ?? 0,
+            manual, copy: duplicate, folder: !duplicate && !base ? snapshot.folder : undefined,
+          };
+          const row = await writeDraft(attempt, signal);
+          if (signal.aborted) return;
+          accept(row, mode);
+        }
+        const next = queued.current.shift();
+        if (!next) break;
+        content = next;
+        mode = 'version';
+      }
     } catch (error) {
       if (signal.aborted) return;
-      if (attempt.folder && folderChanged(error)) {
+      if (denied(error) || errorIs(error, 409) || errorIs(error, 422) || errorIs(error, 404))
+        queued.current = [];
+      if (attempt?.folder && folderChanged(error)) {
         setUncertain(undefined);
         setFailure('folderChanged');
       } else if (errorIs(error, 409)) {
         setUncertain(undefined);
         setConflict(true);
       } else {
-        if (sent && !errorIs(error, 422) && !errorIs(error, 404)) setUncertain(attempt);
+        if (attempt && !errorIs(error, 422) && !errorIs(error, 404)) setUncertain(attempt);
         fail(error, 'saveError');
       }
     } finally {
       writing.current = false;
       if (!signal.aborted) setSaving(false);
     }
-  }, [canWrite, start, fail, uncertain]);
+  }, [canWrite, start, fail, uncertain, queueVersion]);
 
-  const save = useCallback((asCopy = false) => {
-    if (!editor || writing.current || loading || history || paused) return;
+  function save(asCopy = false) {
+    if (!editor || loading || history || paused) return;
     if (conflict && !asCopy && !uncertain) return compareLatest();
-    if (canSave) return persist(editor, asCopy);
-  }, [editor, loading, history, paused, conflict, uncertain, compareLatest, canSave, persist]);
+    if (asCopy && canWork && !writing.current) return persist(editor, 'copy');
+    if (!canSave) return;
+    if (writing.current) {
+      queueVersion(editor);
+      return;
+    }
+    return persist(editor, 'version');
+  }
 
   useLayoutEffect(() => {
-    if (!canSave || conflict) return;
+    if (!editor || !canWork || saving || conflict || (!dirty && !uncertain)) return;
+    const auto = () => { void persist(editor, 'work'); };
     if (failure) {
       if (failure !== 'saveError') return;
-      const retry = () => { void save(); };
-      window.addEventListener('online', retry);
-      return () => window.removeEventListener('online', retry);
+      window.addEventListener('online', auto);
+      return () => window.removeEventListener('online', auto);
     }
-    const timer = window.setTimeout(() => void save(), idleMs);
+    const timer = window.setTimeout(auto, idleMs);
     return () => window.clearTimeout(timer);
-  }, [canSave, conflict, failure, save]);
+  }, [editor, canWork, saving, dirty, uncertain, conflict, failure, persist]);
 
   function adopt() {
     if (!compare || writing.current || !window.confirm(copy.replace)) return;
@@ -187,27 +235,28 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
   }
 
   function restore(version: Draft) {
-    if (!canWrite || !editor?.base || !history || dirty || uncertain || conflict || writing.current ||
-      version.articleId !== editor.id || version.revision >= editor.base.revision || same(version, editor.base) ||
+    if (!canWrite || !editor?.base || !history || uncertain || conflict || writing.current ||
+      version.articleId !== editor.id || version.revision > editor.base.revision || same(version, editor) ||
       !window.confirm(copy.confirmRestore.replace('{n}', String(version.revision)))) return;
     const restored = { ...editor, title: version.title, markdown: version.markdown };
     select(restored);
-    void persist(restored, false);
+    void persist(restored, 'restore');
   }
 
   return {
     editor, session, loading, saving, failure, conflict, compare, dirty, issue,
-    canSave, save, adopt, restore, history, setHistory, setPaused, revoke, uncertain: !!uncertain,
+    canSave, canWork, savedAs, save, adopt, restore, history, setHistory, setPaused, revoke, uncertain: !!uncertain,
     closeCompare: () => setCompare(undefined),
     cancelOpen,
+    retry: () => { if (editor && canWork && !saving) void persist(editor, 'work'); },
     open: (id: string) => { if (mayLeave()) void load(id); },
     back: () => leave(),
     create: (folder?: InitialCategory) => { if (canWrite) leave({ id: newId(), title: '', markdown: '', folder }); },
     saveUnfiled: () => {
-      if (!canSave || !editor?.folder || failure !== 'folderChanged') return;
+      if (!canWork || saving || !editor?.folder || failure !== 'folderChanged') return;
       const next = { ...editor, folder: undefined };
       setEditor(next);
-      void persist(next, false);
+      void persist(next, 'work');
     },
     edit: (changes: Content) => {
       if (!canWrite) return;

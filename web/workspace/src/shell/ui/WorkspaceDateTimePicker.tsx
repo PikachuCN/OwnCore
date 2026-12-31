@@ -1,0 +1,138 @@
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { localDateTime, localDay, shiftDay, toUtc } from './localDateTime';
+
+interface Props {
+  value: string | null;
+  onChange: (value: string | null) => void;
+  onInvalidChange?: (invalid: boolean) => void;
+  label: string;
+  locale: 'zh-CN' | 'en-US';
+  disabled?: boolean;
+  testId?: string;
+}
+
+/** Optional UTC instant edited as local calendar date and time, without losing untouched precision. */
+export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, label, locale, disabled, testId = 'date-time' }: Props) {
+  const zh = locale === 'zh-CN';
+  const description = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const grid = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+  const [cursor, setCursor] = useState('');
+  const [invalidValue, setInvalidValue] = useState('');
+  const wall = invalid ? invalidValue : localDateTime(value);
+  const today = localDay(new Date());
+  const selected = wall.slice(0, 10);
+  const current = cursor || selected || today;
+  const first = current.slice(0, 8) + '01';
+  const firstDay = new Date(first + 'T12:00');
+  const last = new Date(firstDay);
+  last.setMonth(last.getMonth() + 1, 0);
+  const firstColumn = (firstDay.getDay() + 6) % 7;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const offset = new Intl.DateTimeFormat('en', { timeZoneName: 'longOffset' }).formatToParts(
+    value ? new Date(value) : new Date()).find(p => p.type === 'timeZoneName')?.value.replace('GMT', 'UTC');
+  useEffect(() => {
+    if (!open) return;
+    if (disabled) { setOpen(false); return; }
+    const outside = (e: PointerEvent) => {
+      if (e.target instanceof Node && !root.current?.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    return () => document.removeEventListener('pointerdown', outside, true);
+  }, [disabled, open]);
+
+  function commit(input: string, badInput = false) {
+    const next = badInput ? undefined : toUtc(input, value);
+    setInvalid(next === undefined);
+    onInvalidChange?.(next === undefined);
+    setInvalidValue(input);
+    if (next !== undefined) onChange(next);
+  }
+  function focusDay(day: string) {
+    setCursor(day);
+    requestAnimationFrame(() => grid.current?.querySelector<HTMLButtonElement>('[data-day="' + day + '"]')?.focus());
+  }
+  function pick(day: string) {
+    setCursor(day);
+    commit(day + 'T' + (wall.slice(11) || '12:00'));
+  }
+  function close() {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+  function key(event: KeyboardEvent, day: string) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const weekday = (new Date(day + 'T12:00').getDay() + 6) % 7;
+    const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: 7, ArrowUp: -7, Home: -weekday, End: 6 - weekday };
+    const months = event.key === 'PageDown' ? 1 : event.key === 'PageUp' ? -1 : 0;
+    if (!months && steps[event.key] === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    focusDay(shiftDay(day, steps[event.key] ?? 0, months * (event.shiftKey ? 12 : 1)));
+  }
+
+  return <div ref={root} className="oc-field oc-date" onBlur={e => {
+    // Keep focus transitions inside the calendar, including a day grid re-render.
+    if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+  }} onKeyDown={e => {
+    if (open && e.key === 'Escape' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+      e.stopPropagation(); e.preventDefault(); close();
+    }
+  }}>
+    <label className="oc-field-label" htmlFor={description + '-input'}>{label}</label>
+    <div className="oc-date-row">
+      <input type="datetime-local" className="oc-input" min="0001-01-01T00:00" max="9999-12-31T23:59"
+        id={description + '-input'} data-testid={testId} disabled={disabled} aria-describedby={description}
+        aria-invalid={invalid} value={wall} onChange={e => {
+          const local = e.currentTarget.value;
+          if (local) setCursor(local.slice(0, 10));
+          commit(local, !e.currentTarget.validity.valid);
+        }} />
+      <button type="button" ref={trigger} className="oc-btn" data-testid={testId + '-calendar'} disabled={disabled}
+        aria-label={zh ? '选择日期和时间' : 'Choose date and time'} aria-expanded={open} aria-haspopup="dialog"
+        aria-controls={open ? description + '-panel' : undefined}
+        onClick={() => {
+          if (open) close();
+          else { setOpen(true); focusDay(selected || today); }
+        }}>
+        <svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="1.7" strokeLinecap="round"><rect x="3" y="5" width="18" height="16" rx="3" />
+          <path d="M3 10h18M8 3v4m8-4v4M8 14h2m4 0h2m-8 3h2" /></svg>
+      </button>
+      <button type="button" className="oc-text-link-btn" disabled={disabled || (!value && !invalid)}
+        data-testid={testId + '-clear'} onClick={() => { commit(''); close(); }}>{zh ? '清空' : 'Clear'}</button>
+    </div>
+    <small id={description}>{zone} · {offset}</small>
+    {invalid && <small role="alert">{zh ? '请检查本地日期与时间，所选时刻可能不存在。' : 'Check the local date and time. This time may not exist.'}</small>}
+    {open && !disabled && <div className="oc-calendar" id={description + '-panel'} role="dialog" aria-label={label}
+      data-testid={testId + '-panel'}>
+      <div className="oc-calendar-bar">
+        <button type="button" aria-label={zh ? '上个月' : 'Previous month'} onClick={() => setCursor(shiftDay(current, 0, -1))}>‹</button>
+        <strong aria-live="polite">{firstDay.toLocaleDateString(locale, { year: 'numeric', month: 'long' })}</strong>
+        <button type="button" aria-label={zh ? '下个月' : 'Next month'} onClick={() => setCursor(shiftDay(current, 0, 1))}>›</button>
+      </div>
+      <div className="oc-calendar-grid" ref={grid} role="group" aria-label={zh ? '日期' : 'Date'}>
+        {(zh ? ['一', '二', '三', '四', '五', '六', '日'] : ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']).map(weekday =>
+          <small key={weekday} aria-hidden="true">{weekday}</small>)}
+        {Array.from({ length: last.getDate() }, (_, i) => {
+          const day = first.slice(0, 8) + String(i + 1).padStart(2, '0');
+          return <button type="button" key={day} data-day={day} tabIndex={day === current ? 0 : -1}
+            style={i === 0 ? { gridColumnStart: firstColumn + 1 } : undefined}
+            aria-label={day} aria-pressed={day === selected} aria-current={day === today ? 'date' : undefined}
+            onKeyDown={e => key(e, day)} onClick={() => pick(day)}>{i + 1}</button>;
+        })}
+      </div>
+      <div className="oc-calendar-bar">
+        <button type="button" onClick={() => pick(today)}>{zh ? '今天' : 'Today'}</button>
+        <input type="time" className="oc-input" aria-label={zh ? '时分' : 'Time'} data-testid={testId + '-time'}
+          value={wall.slice(11) || '12:00'} onChange={e => {
+            if (e.target.value) commit((selected || current) + 'T' + e.target.value);
+          }} />
+        <button type="button" onClick={close}>{zh ? '完成' : 'Done'}</button>
+      </div>
+    </div>}
+  </div>;
+}

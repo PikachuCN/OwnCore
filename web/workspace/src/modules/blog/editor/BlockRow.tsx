@@ -43,9 +43,9 @@ export const BlockRow = memo(function BlockRow({ row, index, c, actions, current
       actions.current.drop(index);
     }}>
     <div className="writing-handles">
-      <button type="button" title={c.add} aria-label={c.add} data-testid="writing-add"
+      <button type="button" tabIndex={-1} title={c.add + ' (Alt+Insert)'} aria-keyshortcuts="Alt+Insert" aria-label={c.add} data-testid="writing-add"
         onClick={event => actions.current.open(index, 'add', event.currentTarget)}><Icon name="plus" /></button>
-      <button type="button" draggable title={c.drag} aria-label={c.more} data-testid="writing-actions"
+      <button type="button" tabIndex={-1} draggable title={c.drag + ' (Alt+F10)'} aria-keyshortcuts="Alt+F10" aria-label={c.more} data-testid="writing-actions"
         onDragStart={event => {
           actions.current.begin(index);
           event.dataTransfer.effectAllowed = 'move';

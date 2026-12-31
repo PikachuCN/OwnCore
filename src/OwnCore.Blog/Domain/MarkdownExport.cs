@@ -19,6 +19,7 @@ internal static class MarkdownExport
         static string Date(DateTimeOffset value) => value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
 
         Scalar("title", draft.Title);
+        if (edition.Author is { } author) Scalar("author", author.DisplayName);
         if (edition.DateUtc is { } date) Scalar("date", Date(date));
         Scalar("created", Date(input.CreatedAtUtc));
         Scalar("updated", Date(edition.UpdatedAtUtc));

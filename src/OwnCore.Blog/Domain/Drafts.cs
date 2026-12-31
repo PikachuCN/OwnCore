@@ -14,6 +14,9 @@ internal interface IDraftRepository
     Task<IReadOnlyList<DraftSummary>> ListAsync(string owner, CancellationToken ct);
     Task<IReadOnlyList<DraftSummary>> HistoryAsync(string owner, string id, int? before, CancellationToken ct);
     Task<Draft?> ReadAsync(string owner, string id, int? revision, CancellationToken ct);
+    Task<WorkingDraft?> ReadWorkingAsync(string owner, string id, CancellationToken ct);
+    Task<WorkingReceipt> WriteAsync(string owner, string id, WorkingChange change, bool saveVersion, DateTimeOffset now,
+        CancellationToken ct);
     Task<DraftReceipt> AppendAsync(string owner, string id, DraftWrite change, DateTimeOffset now, CancellationToken ct,
         InitialCategory? folder);
 }
@@ -52,13 +55,13 @@ internal static class DraftRules
         && Guid.TryParseExact(id.AsSpan(4), "N", out var value) && value != Guid.Empty
         && id == "art_" + value.ToString("N");
 
-    public static bool ValidContent(string? title, string? markdown) =>
-        !string.IsNullOrWhiteSpace(title) && title.Length <= MaxTitleLength
+    public static bool ValidContent(string? title, string? markdown, bool allowUntitled = false) =>
+        title is { Length: <= MaxTitleLength } && (allowUntitled || !string.IsNullOrWhiteSpace(title))
         && !title.Any(char.IsControl) && !title.Contains('\u2028') && !title.Contains('\u2029')
         && markdown is { Length: <= MaxMarkdownLength } && !markdown.Contains('\0');
 }
 
-internal sealed class DraftService(IDraftRepository drafts, TimeProvider clock)
+internal sealed partial class DraftService(IDraftRepository drafts, TimeProvider clock)
 {
     public Task<IReadOnlyList<DraftSummary>> ListAsync(AccessContext access, CancellationToken ct) =>
         drafts.ListAsync(DraftAccess.Require(access, DraftAccess.Read), ct);
@@ -74,8 +77,7 @@ internal sealed class DraftService(IDraftRepository drafts, TimeProvider clock)
     {
         var owner = DraftAccess.Require(access, DraftAccess.Read);
         if (!DraftRules.ValidId(id) || before is <= 1) throw DraftError.Invalid();
-        var page = await drafts.HistoryAsync(owner, id, before, ct);
-        return page.Count == 0 ? throw DraftError.Missing() : page;
+        return await drafts.HistoryAsync(owner, id, before, ct);
     }
 
     public Task<DraftReceipt> SaveAsync(AccessContext access, string? id, bool create, DraftWrite change, CancellationToken ct,

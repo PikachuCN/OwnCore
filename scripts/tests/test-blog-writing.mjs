@@ -10,12 +10,18 @@ import { mixed, other, title } from './lib/blog-fixtures.mjs';
 
 const block = i => `document.querySelectorAll('[data-block]')[${i}]`;
 const field = i => block(i) + '?.querySelector("[contenteditable]")';
+const working = '/api/blog/v3/drafts/';
+const work = (app, key) => expectStatus(app.owner, 'GET', working + key);
+const workSaved = (ui, workVersion, revision) => ui.wait(
+  id('blog-revision') + '?.dataset.workVersion === "' + workVersion + '" && ' +
+  id('blog-revision') + '.dataset.revision === "' + revision + '" && ' +
+  id('blog-status') + '.dataset.dirty === "false"', 'work token ' + workVersion + ' and revision ' + revision);
 const get = (app, key, revision) => expectStatus(app.owner, 'GET',
   api + '/' + key + (revision ? '/revisions/' + revision : ''));
 const exact = (ui, markdown) => ui.wait(id('blog-markdown') + '?.value === ' +
   JSON.stringify(markdown.replace(/\r\n?/g, '\n')), 'exact source view');
 const saved = (ui, revision) => ui.wait(
-  id('blog-revision') + '?.textContent.startsWith("修订 ' + revision + ' ") && ' +
+  id('blog-revision') + '?.dataset.revision === "' + revision + '" && ' +
   id('blog-status') + '?.dataset.dirty === "false"', 'saved revision ' + revision);
 const focus = (ui, i, start = 0, end = start) => ui.read(`(() => {
   const el = ${field(i)};
@@ -58,6 +64,9 @@ await withTopicInstance(options, async app => {
     assert.equal(await ui.read('probe.writes'), writes, 'View changes never write');
     await focus(ui, 1, 0, 1);
     await insert(ui, '已经');
+    await workSaved(ui, 3, 2);
+    assert.equal((await get(app, a.articleId)).markdown, mixed);
+    await ui.click('blog-save');
     await saved(ui, 3);
     assert.equal((await get(app, a.articleId)).markdown, changed);
     await ui.send('Page.reload', { ignoreCache: true });
@@ -79,6 +88,9 @@ await withTopicInstance(options, async app => {
     await Promise.all([ui.answerConfirm(false), ui.click('blog-restore')]);
     assert.equal((await get(app, a.articleId)).revision, 3);
     await Promise.all([ui.answerConfirm(true), ui.click('blog-restore')]);
+    await workSaved(ui, 5, 3);
+    assert.equal((await get(app, a.articleId)).markdown, changed);
+    await ui.click('blog-save');
     await saved(ui, 4);
   });
   await app.restart();
@@ -211,6 +223,7 @@ async function commands(app, ui) {
   assert.ok(raw.startsWith('# 清晨的渡口\n\n[***河岸***](https://example.invalid/river)有雾，灯还亮着。'));
   assert.ok(raw.includes('```\na < b\n```\n\n---\n\n贴入正文'));
   await ui.input('blog-title', '码头散步');
+  assert.equal(await ui.read(id('blog-save') + '.disabled'), false, 'explicit version permitted in source mode');
   await ctrlS(ui);
   await saved(ui, 1);
   await ui.click('blog-mode-blocks');
@@ -227,9 +240,11 @@ async function autosaves(app, ui) {
   await ui.wait(id('blog-list') + '.innerText.includes("还没有草稿")', 'empty list');
   await start(ui);
   await insert(ui, '前后');
-  await unchanged(ui, 0);
+  await workSaved(ui, 1, 0);
   await shown('blog-issue');
-  await read('probe.hold = { save: "POST" }');
+  const key = await read('probe.saves[0].path.split("/").at(-1)');
+  assert.equal((await work(app, key)).markdown, '前后');
+  await read('probe.hold = { save: "PUT" }');
   await input('blog-title', '输入与回执');
   await focus(ui, 0, 1);
   await read(`window.inputNode = ${field(0)}; window.imeEvents = [];
@@ -237,45 +252,50 @@ async function autosaves(app, ui) {
   const compose = text => send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
   await compose('z');
   await compose('zhong');
-  await unchanged(ui, 0);
+  await unchanged(ui, 1);
   await insert(ui, '中');
   await activeAt(ui, 0, 2);
   assert.deepEqual(await read('imeEvents'), ['compositionstart', 'compositionend']);
-  await wait('probe.hold.entered', 'real POST delivered but receipt held');
+  await wait('probe.hold.entered', 'real PUT delivered but receipt held');
   assert.equal(await ui.text('blog-status'), '保存中…');
   const first = (await expectStatus(app.owner, 'GET', api)).items;
-  assert.equal(first.length, 1);
-  const key = first[0].articleId;
-  assert.equal((await get(app, key)).markdown, '前中后');
+  assert.equal(first.length, 0);
+  assert.equal((await work(app, key)).markdown, '前中后');
   await insert(ui, '华');
   await ctrlS(ui);
   await input('blog-title', '输入与回执 · 续写');
   await insert(ui, '文');
   await activeAt(ui, 0, 4);
-  await unchanged(ui, 1);
+  await unchanged(ui, 2);
   assert.equal(await read(id('blog-new') + '.disabled'), true);
   await read('probe.hold.release()');
   await wait('probe.hold.completed', 'first receipt released');
-  await saved(ui, 2);
+  await workSaved(ui, 4, 1);
+  const captured = await get(app, key);
+  assert.deepEqual([captured.title, captured.markdown], ['输入与回执', '前中华后']);
   await activeAt(ui, 0, 4);
   assert.equal(await read('inputNode === document.activeElement'), true);
-  const second = await get(app, key);
+  const second = await work(app, key);
   assert.deepEqual([second.title, second.markdown], ['输入与回执 · 续写', '前中华文后']);
-  assert.deepEqual(await saves(ui), ['POST', 'PUT']);
+  assert.deepEqual(await saves(ui), ['PUT', 'PUT', 'POST', 'PUT']);
   await ctrlS(ui);
-  await unchanged(ui, 2);
+  await workSaved(ui, 5, 2);
+  await ctrlS(ui);
+  await unchanged(ui, 5);
   assert.equal((await expectStatus(app.owner, 'GET', api)).items.length, 1);
-  pass('CDP composition at a mid-line caret, no intermediate write, held real POST, in-flight typing/title, one coalesced PUT, stable DOM and caret');
+  pass('CDP composition, held autosave, queued Ctrl+S commits exact snapshot, later edits remain working-only, stable DOM and caret');
 
   await read('probe.hold = { save: "PUT" }');
   await insert(ui, '新');
   await wait('probe.hold.entered', 'real PUT received');
+  assert.equal((await work(app, key)).markdown, '前中华文新后');
   await hotkey(ui, 'z', 'KeyZ', 90);
   assert.equal(await content(ui, 0), second.markdown);
   await read('probe.hold.release()');
-  await saved(ui, 4);
+  await workSaved(ui, 7, 2);
+  assert.equal((await work(app, key)).markdown, second.markdown);
   assert.equal((await get(app, key)).markdown, second.markdown);
-  assert.equal((await get(app, key, 3)).markdown, '前中华文新后');
+  assert.equal((await get(app, key)).revision, 2);
   pass('Undo to the prior base while a PUT is in flight survives its receipt');
 
   await send('Network.enable');
@@ -287,13 +307,13 @@ async function autosaves(app, ui) {
   await insert(ui, '离线');
   await shown('blog-issue');
   assert.equal(await ui.text('blog-status'), '保存失败');
-  assert.equal((await get(app, key)).revision, 4);
+  assert.equal((await get(app, key)).revision, 2);
   await ui.capture('offline');
   await insert(ui, '补记');
-  await unchanged(ui, 5);
+  await unchanged(ui, 8);
   await network(false);
-  await saved(ui, 5);
-  assert.equal((await get(app, key)).markdown, '离线补记' + second.markdown);
+  await workSaved(ui, 8, 2);
+  assert.equal((await work(app, key)).markdown, '离线补记' + second.markdown);
   pass('Chromium offline failure retained text without a retry loop, reconnect writes only the newest input');
 
   await start(ui);
@@ -312,7 +332,7 @@ async function autosaves(app, ui) {
   const newKey = articles.find(row => row.articleId !== key).articleId;
   assert.equal((await get(app, newKey, 1)).markdown, '回执丢失');
   assert.equal((await get(app, newKey)).markdown, '回执丢失，仍然接着写');
-  assert.deepEqual((await saves(ui)).slice(-2), ['POST', 'PUT']);
+  assert.deepEqual((await saves(ui)).slice(-2), ['POST', 'POST']);
   pass('Lost acknowledgement after actual server commit, same ID read before manual retry, no duplicate draft');
 
   await start(ui);
@@ -324,20 +344,22 @@ async function autosaves(app, ui) {
   assert.equal((await expectStatus(app.owner, 'GET', api)).items.length, 2);
   await insert(ui, '，一篇文章');
   await network(false);
-  await saved(ui, 1);
-  const paths = await read('probe.saves.slice(-2).map(s => s.path)');
+  await workSaved(ui, 2, 1);
+  const paths = await read('probe.saves.slice(-3).map(s => s.path)');
   assert.equal(paths[0], paths[1]);
+  assert.equal(paths[2] + '/versions', paths[1]);
   const list = (await expectStatus(app.owner, 'GET', api)).items;
   assert.equal(list.length, 3);
-  assert.equal((await get(app, list[0].articleId)).markdown, '断网前后，一篇文章');
-  pass('Offline first POST never reached the server, reconnect reuses one ID and stores the newest content once');
+  assert.equal((await get(app, list[0].articleId)).markdown, '断网前后');
+  assert.equal((await work(app, list[0].articleId)).markdown, '断网前后，一篇文章');
+  pass('Offline manual save retried for its original snapshot, later text stays in the same working draft');
   await session(app, async peer => {
     await peer.unlock('/blog');
     await openPost(peer, list[0].articleId);
     await saved(peer, 1);
     await focus(peer, 0);
     await insert(peer, '先保存。');
-    await saved(peer, 2);
+    await workSaved(peer, 3, 1);
     const before = (await saves(ui)).length;
     await focus(ui, 0);
     await insert(ui, '本地。');
@@ -349,13 +371,41 @@ async function autosaves(app, ui) {
     await shown('blog-compare');
     assert.equal(await read(id('blog-local') + '.querySelector("pre").textContent'), '本地。继续。断网前后，一篇文章');
     await Promise.all([ui.answerConfirm(true), click('blog-adopt')]);
-    await saved(ui, 2);
+    await workSaved(ui, 3, 1);
     assert.equal(await content(ui, 0), '先保存。断网前后，一篇文章');
-    assert.equal((await get(app, list[0].articleId)).revision, 2);
+    assert.equal((await get(app, list[0].articleId)).revision, 1);
   });
   pass('Concurrent autosaves stop on one 409, later typing retained until confirmed adoption with no extra revision');
 }
 await withTopicInstance(all, app => session(app, ui => autosaves(app, ui)));
+
+// An ambiguous autosave receipt must not silently drop manual clicks queued behind it.
+await withTopicInstance(all, app => session(app, async ui => {
+  await ui.unlock('/blog');
+  await ui.shown('blog-new');
+  await start(ui);
+  await ui.read('probe.hold = { save: "PUT", dropAfterHold: true }');
+  await ui.input('blog-title', '渡船');
+  await insert(ui, '起稿');
+  await ui.wait('probe.hold.entered', 'initial autosave received');
+  const key = await ui.read('probe.saves[0].path.split("/").at(-1)');
+  await insert(ui, '，第一段');
+  await ctrlS(ui);
+  await ctrlS(ui);
+  await insert(ui, '，第二段');
+  await ui.click('blog-save');
+  await insert(ui, '，继续输入');
+  await ui.read('probe.hold.release()');
+  await ui.shown('blog-retry');
+  assert.equal((await work(app, key)).revision, 0);
+  await ui.click('blog-retry');
+  await workSaved(ui, 4, 2);
+  assert.deepEqual(await saves(ui), ['PUT', 'POST', 'POST', 'PUT']);
+  assert.equal((await get(app, key, 1)).markdown, '起稿，第一段');
+  assert.equal((await get(app, key, 2)).markdown, '起稿，第一段，第二段');
+  assert.equal((await work(app, key)).markdown, '起稿，第一段，第二段，继续输入');
+  pass('Lost delayed autosave receipt, changed manual snapshots saved once each in order, latest edits only in the working draft');
+}));
 
 const essayTitle = '在白露洲，等一班渡船';
 const essay = [
@@ -447,7 +497,7 @@ async function showWriting(ui) {
   await ui.size(320, 680, true);
   await ui.fit();
   await ui.tap('lang-toggle-btn');
-  await ui.wait(id('blog-save') + '.textContent === "Save draft"', 'English');
+  await ui.wait(id('blog-save') + '.textContent === "Save version"', 'English');
   await ui.fit();
   await ui.tap('lang-toggle-btn');
   await ui.size(...desktop);
@@ -457,7 +507,7 @@ async function showWriting(ui) {
 
 async function races(app, ui, ids) {
   const { a, b } = ids;
-  await ui.read(`probe.hold = { path: "${api}/${b}" }`);
+  await ui.read(`probe.hold = { path: "${working}${b}" }`);
   await ui.click('blog-back');
   await ui.shown('blog-item');
   const pick = key => ui.read(`document.querySelector('[data-article-id="${key}"]').click()`);
@@ -471,13 +521,15 @@ async function races(app, ui, ids) {
   await ui.wait('probe.hold.completed', 'superseded response completed');
   await ui.click('blog-history');
   await ui.shown('blog-version');
-  assert.equal(await ui.read(id('blog-restore') + '.disabled'), true);
+  assert.equal(await ui.read(id('blog-restore') + '.disabled'), false);
+  await Promise.all([ui.answerConfirm(false), ui.click('blog-restore')]);
   await unchanged(ui, 0);
   await ui.click('blog-history-dialog-close-btn');
-  await saved(ui, 3);
-  assert.equal((await get(app, a)).markdown, '又是一个雨天。' + revised);
+  await workSaved(ui, 3, 2);
+  assert.equal((await work(app, a)).markdown, '又是一个雨天。' + revised);
+  assert.equal((await get(app, a)).markdown, revised);
   assert.equal((await get(app, b)).revision, 1);
-  pass('Delayed real article read cannot replace an edit after fast switching, unsaved text blocks restoration');
+  pass('Delayed real article read cannot replace an edit after fast switching, cancelled restore preserves unsaved text');
 
   await ui.read(`probe.hold = { path: "${api}/${a}/revisions/2" }`);
   await ui.click('blog-history');
@@ -492,10 +544,10 @@ async function races(app, ui, ids) {
   await session(app, async otherUi => {
     await otherUi.unlock('/blog');
     await openPost(otherUi, a);
-    await saved(otherUi, 3);
+    await workSaved(otherUi, 3, 2);
     await focus(otherUi, 0);
     await insert(otherUi, '另一个窗口的札记。');
-    await saved(otherUi, 4);
+    await workSaved(otherUi, 4, 2);
     await Promise.all([ui.answerConfirm(true), ui.click('blog-restore')]);
     await ui.shown('blog-conflict');
     await unchanged(ui, 2);
@@ -506,14 +558,14 @@ async function races(app, ui, ids) {
     assert.equal(await ui.read(id('blog-local') + '.querySelector("pre").textContent'), essay);
     const remote = '另一个窗口的札记。又是一个雨天。' + revised;
     assert.equal(await ui.read(id('blog-remote') + '.querySelector("pre").textContent'), remote);
-    assert.equal((await get(app, a)).markdown, remote);
+    assert.equal((await work(app, a)).markdown, remote);
     await ui.click('blog-keep');
     await ui.click('blog-copy');
-    await saved(ui, 1);
-    assert.equal((await get(app, a)).revision, 4);
-    const latest = (await expectStatus(app.owner, 'GET', api)).items[0];
-    assert.notEqual(latest.articleId, a);
-    assert.equal((await get(app, latest.articleId)).markdown, essay);
+    await workSaved(ui, 1, 0);
+    assert.equal((await get(app, a)).revision, 2);
+    const copyId = await ui.read('probe.saves.at(-1).path.split("/").at(-1)');
+    assert.notEqual(copyId, a);
+    assert.equal((await work(app, copyId)).markdown, essay);
   });
   pass('Delayed history response ignored, second-window autosave vs confirmed restore returns 409, no retry, comparison and independent copy');
 }
@@ -563,10 +615,10 @@ async function longDraft(app, ui) {
   for (const ch of inserted) await insert(ui, ch);
   await activeAt(ui, 350, 2 + inserted.length);
   const ms = Math.round(performance.now() - startAt);
-  await saved(ui, 2);
+  await workSaved(ui, 2, 1);
   assert.equal(await ui.read('document.activeElement === mid'), true);
   const after = body.replace('河边手记 350', '河边' + inserted + '手记 350');
-  assert.ok((await get(app, articleId)).markdown === after, 'Long draft byte-for-byte outside edit');
+  assert.ok((await work(app, articleId)).markdown === after, 'Long draft byte-for-byte outside edit');
   const position = () => ui.read('document.querySelector(".writing-scroll").scrollTop');
   const originalPosition = await position();
   assert.ok(originalPosition > 1000);
@@ -578,9 +630,9 @@ async function longDraft(app, ui) {
     input.setSelectionRange(3, 3);
   })()`);
   await insert(ui, '首段');
-  await saved(ui, 3);
+  await workSaved(ui, 3, 1);
   const next = after.slice(0, 3) + '首段' + after.slice(3);
-  assert.ok((await get(app, articleId)).markdown === next, 'Mixed text control offsets leave CRLF intact');
+  assert.ok((await work(app, articleId)).markdown === next, 'Mixed text control offsets leave CRLF intact');
   await ui.click('blog-mode-preview');
   await ui.shown('blog-preview');
   await ui.read(id('blog-mode-preview') + '.focus()');
@@ -595,7 +647,7 @@ async function longDraft(app, ui) {
   assert.equal(await ui.read(id('blog-markdown') + '.selectionStart'), next.replaceAll('\r\n', '\n').indexOf('[^notes]'));
   const ratio = (await position()) / await ui.read('document.querySelector(".writing-scroll").scrollHeight');
   assert.ok(ratio > 0.45 && ratio < 0.55, 'The raw block opens at the selected passage, not the top');
-  assert.equal((await get(app, articleId)).revision, 3);
+  assert.equal((await get(app, articleId)).revision, 1);
   pass('720 paragraphs with CRLF preserved across continuous middle typing, source, preview and return (' +
     layouts + ' layouts through first display, ' + ms + ' ms typing including CDP)');
 }
@@ -628,7 +680,7 @@ await withTopicInstance(all, async app => {
     await unchanged(ui, 0);
     pass('Physical mouse-event drag, touch insert and undo without writes, second theme on desktop and phone');
 
-    await ui.read('probe.hold = {save: "PUT"}');
+    await ui.read('probe.hold = {save: "POST"}');
     await focus(ui, 0);
     await insert(ui, '写入后退出');
     await ctrlS(ui);
@@ -686,6 +738,9 @@ async function historyPages(app, ui) {
   await ui.click('blog-history-1');
   await ui.wait(id('blog-version') + '?.querySelector("h2")?.innerText === "第一封信"', 'old title');
   await Promise.all([ui.answerConfirm(true), ui.click('blog-restore')]);
+  await workSaved(ui, 53, 52);
+  assert.equal((await get(app, articleId)).revision, 52);
+  await ui.click('blog-save');
   await saved(ui, 53);
   const restored = await get(app, articleId);
   assert.deepEqual([restored.title, restored.markdown], ['第一封信', '最早的正文\r\n']);
@@ -696,8 +751,8 @@ async function historyPages(app, ui) {
   await ui.wait(id('blog-version') + '?.querySelector("h2")?.innerText === "第一封信"', 'latest revision');
   assert.equal(await ui.read(id('blog-restore') + '.disabled'), true);
   await ui.click('blog-history-dialog-close-btn');
-  await unchanged(ui, 1);
-  pass('Page through 52 revisions, restore both title and body as 53, no-op restore disabled');
+  await unchanged(ui, 2);
+  pass('Page through 52 revisions, restore into working draft then manually save as 53, no-op restore disabled');
 }
 
 async function mixedLineBreaks(app, ui) {
@@ -760,9 +815,9 @@ async function largeSource(app, ui) {
     el.setSelectionRange(0, 3);
   })()`);
   await insert(ui, '节选');
-  await saved(ui, 2);
+  await workSaved(ui, 2, 1);
   await exact(ui, '节选' + markdown.slice(4));
-  assert.ok((await get(app, articleId)).markdown === '节选' + markdown.slice(4));
+  assert.ok((await work(app, articleId)).markdown === '节选' + markdown.slice(4));
   await ui.click('blog-mode-blocks');
   await ui.shown('blog-blocks');
   pass('Visual limit preserves source and preview, returning below the limit never changes mode while typing');

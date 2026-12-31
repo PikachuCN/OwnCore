@@ -32,13 +32,16 @@ function BlogWorkspace({ capabilities, onAccessDenied }: WorkspacePageProps) {
     const source = editor?.markdown ?? '';
     return source.length - (source.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g)?.length ?? 0);
   }, [editor?.markdown]);
-  const issue = book.issue ?? failure;
+  const issue = failure ?? book.issue;
   const newButton = (folder?: InitialCategory) => canWrite && <button type="button" className="oc-btn oc-btn-primary oc-btn-pill"
     disabled={!!loading || saving || (creating && !dirty)} data-testid="blog-new" onClick={() => book.create(folder)}>
     <span aria-hidden="true">＋</span>{c.newDraft}
   </button>;
   const status = saving ? c.saving : failure ? c.failed : conflict ? c.changed
-    : dirty ? c.unsaved : editor?.base ? c.saved : c.pickNew;
+    : dirty ? c.unsaved : !editor?.base ? c.pickNew
+    : book.savedAs === 'restore' ? c.restored : book.savedAs === 'copy' ? c.copied
+    : book.savedAs === 'work' || editor.base.hasUnversionedChanges ? c.saved
+    : c.versionSaved.replace('{n}', String(editor.base.revision));
   const focused = focus && !!editor;
 
   useEffect(() => {
@@ -53,6 +56,22 @@ function BlogWorkspace({ capabilities, onAccessDenied }: WorkspacePageProps) {
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
   }, [focused, book.history, compare, settings]);
+
+  // Switching views can remove the focused element. Keep the shortcut available
+  // on the editor and the document body, but never steal it from another form.
+  useEffect(() => {
+    if (!editor || settings || book.history || compare || revoked) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
+          event.key.toLowerCase() !== 's') return;
+      if (event.target !== document.body && event.target !== document.documentElement &&
+          !(event.target instanceof Element && event.target.closest('.blog-editor'))) return;
+      event.preventDefault();
+      if (!event.isComposing && event.keyCode !== 229 && !event.repeat) void book.save();
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [editor, book.history, book.save, settings, compare, revoked]);
 
   if (revoked) return null;
   return <div className="oc-page-stack blog-page" data-testid="blog-page" data-editing={!!editor} data-focus={focused}>
@@ -69,13 +88,7 @@ function BlogWorkspace({ capabilities, onAccessDenied }: WorkspacePageProps) {
       <div className="blog-desk">
       <section className="oc-card blog-sheet" aria-label={c.edit} data-testid="blog-sheet">
         <form className="blog-editor" data-testid="blog-editor" autoComplete="off"
-          onSubmit={event => { event.preventDefault(); void book.save(); }}
-          onKeyDown={event => {
-            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
-              event.preventDefault();
-              if (!event.nativeEvent.isComposing && !compare) void book.save();
-            }
-          }}>
+          onSubmit={event => event.preventDefault()}>
           <DocumentEditor key={book.session} initial={editor} locale={locale} readOnly={!canWrite}
             autoFocus={creating} onBusy={book.setPaused} onChange={book.edit}
             tools={<div className="blog-tools">
@@ -96,35 +109,38 @@ function BlogWorkspace({ capabilities, onAccessDenied }: WorkspacePageProps) {
                   <Icon name={focused ? 'exit' : 'focus'} /><span>{focused ? c.exit : c.focus}</span>
                 </button>
               </div>
-              {canWrite && <button type="submit" className="oc-btn oc-btn-primary" data-testid="blog-save"
+              {canWrite && <button type="button" onClick={() => void book.save()} className="oc-btn oc-btn-primary" data-testid="blog-save"
                 title="Ctrl+S / ⌘S" disabled={conflict && !book.uncertain ? saving || !!loading : !book.canSave}>
-                {saving ? c.saving : failure === 'saveError' ? c.retrySave : conflict ? c.compare : c.save}
+                {conflict && !book.uncertain ? c.compare : c.save}
               </button>}
             </div>}
             notice={<>
               {conflict && <div className="blog-conflict" role="alert" data-testid="blog-conflict">
                 <span>{loading === 'compare' ? c.waiting : c.older}</span>
-                <button type="button" className="oc-btn" disabled={!book.canSave} data-testid="blog-copy"
+                <button type="button" className="oc-btn" disabled={!book.canWork || saving} data-testid="blog-copy"
                   onClick={() => void book.save(true)}>{c.copy}</button>
               </div>}
-              {issue && <p className="blog-error" id="blog-issue" role="alert" data-testid="blog-issue">{c[issue]}
+              {failure === 'saveError' && book.canWork && <button type="button" className="oc-text-link-btn" disabled={saving}
+                data-testid="blog-retry" onClick={book.retry}>{c.retrySave}</button>}
+              {issue && <p className={issue === 'titleRequired' ? 'oc-muted' : 'blog-error'} id="blog-issue" role="alert" data-testid="blog-issue">{c[issue]}
                 {issue === 'folderChanged' && <button className="oc-btn" type="button" data-testid="blog-save-unfiled"
-                  disabled={!book.canSave} onClick={book.saveUnfiled}>{c.saveUnfiled}</button>}</p>}
+                  disabled={!book.canWork || saving} onClick={book.saveUnfiled}>{c.saveUnfiled}</button>}</p>}
             </>} />
           <footer className="blog-foot">
             <span>Markdown · {characters} {c.chars}</span>
-            {editor.base && <span data-testid="blog-revision">{c.revision} {editor.base.revision} · <time
+            {editor.base && <span data-testid="blog-revision" data-revision={editor.base.revision} data-work-version={editor.base.workVersion}>
+              {editor.base.revision ? c.revision + ' ' + editor.base.revision : c.noVersion} · <time
               dateTime={editor.base.savedAtUtc}>{date.format(new Date(editor.base.savedAtUtc))}</time></span>}
           </footer>
         </form>
       </section>
     </div>
     </>}
-    {settings && editor?.base && <ArticleSettings id={editor.id} title={editor.title} revision={editor.base.revision}
+    {settings && editor?.base && <ArticleSettings id={editor.id} title={editor.title} revision={editor.base.revision} workVersion={editor.base.workVersion}
       blocked={dirty || book.uncertain || conflict || saving} close={() => setSettings(false)}
       canWrite={canWrite} revoke={book.revoke} />}
     {book.history && editor?.base && <History editor={editor} canWrite={canWrite}
-      blocked={dirty || book.uncertain || conflict || saving} close={() => book.setHistory(false)}
+      blocked={book.uncertain || conflict || saving} close={() => book.setHistory(false)}
       restore={book.restore} revoke={book.revoke} />}
     <WorkspaceModal open={!!(editor && compare)} title={c.compareTitle} subtitle={c.older} testId="blog-compare"
       isDirty={false} size="wide-form" onClose={book.closeCompare} mobileFullscreen
@@ -133,7 +149,7 @@ function BlogWorkspace({ capabilities, onAccessDenied }: WorkspacePageProps) {
         <button className="oc-btn oc-btn-primary" data-testid="blog-adopt" onClick={book.adopt}>{c.useLatest}</button>
       </>}>
       {compare && editor && <Compare editor={editor} other={compare} local={c.mine}
-        remote={c.latest + ' · ' + c.revision + ' ' + compare.revision} />}
+        remote={c.latest + ' · ' + date.format(new Date(compare.savedAtUtc))} />}
     </WorkspaceModal>
   </div>;
 }

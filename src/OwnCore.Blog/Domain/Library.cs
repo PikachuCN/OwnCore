@@ -1,36 +1,40 @@
+using System.Text.Json.Serialization;
 using OwnCore.Core.Security;
+using OwnCore.Hosting.Security;
 
 namespace OwnCore.Blog.Domain;
 
 internal sealed record LibraryQuery(int Page, int PageSize, string Search, string? CategoryId,
     bool IncludeDescendants, string? Tag, string? Keyword, string Status, string Sort, string Direction, string? LocateId);
 internal sealed record LibraryRow(string ArticleId, string Title, int Revision, int Version, string? CategoryId,
-    string[] Tags, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc, int? SelectedRevision);
+    string[] Tags, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc, int? SelectedRevision, int WorkVersion);
 internal sealed record LibraryPage(int Page, int PageSize, int Total, int? LocatedPage, long CatalogVersion, LibraryRow[] Items);
 
-internal sealed record Category(string CategoryId, string? ParentId, string Name, int Count);
+internal sealed record Category(string CategoryId, string? ParentId, string Name, int Count, string? Icon = null);
 internal sealed record Term(string Value, int Count);
 internal sealed record Catalog(long Version, long TreeVersion, int Total, int Uncategorized,
     Category[] Categories, Term[] Tags, Term[] Keywords);
 internal sealed record CategoryChange(string Action, long ExpectedCatalogVersion, string? CategoryId,
-    string? ParentId, string? Name);
+    string? ParentId, string? Name, string? Icon = null);
 internal sealed record TermChange(string Kind, string Value, string? Replacement, long ExpectedCatalogVersion);
-internal sealed record BatchItem(string ArticleId, int Revision, int Version);
+internal sealed record BatchItem(string ArticleId, int Revision, int Version, int? WorkVersion = null);
 internal sealed record BatchChange(string Action, long ExpectedTreeVersion, string? CategoryId, string[] Tags, BatchItem[] Items);
 internal sealed record LibraryReceipt(int Affected, string? CategoryId = null);
 
 internal sealed record PropertyChange(int ExpectedVersion, long ExpectedTreeVersion, string? CategoryId,
-    string[] Tags, string[] Keywords, string Slug, string Permalink, string Excerpt, DateTimeOffset? DateUtc);
+    string[] Tags, string[] Keywords, string Slug, string Permalink, string Excerpt, DateTimeOffset? DateUtc, Author? Author = null);
 internal sealed record SelectionChange(int ExpectedRevision, int ExpectedVersion, bool Selected);
 internal sealed record ExportRequest(int ExpectedRevision, int ExpectedVersion, string Source, bool ReplaceHeader);
 internal sealed record MarkdownFile(string FileName, string Content);
 internal sealed record ArticleProperties(string ArticleId, int Revision, int Version, long TreeVersion, string? CategoryId,
     string[] Tags, string[] Keywords, string Slug, string Permalink, string Excerpt, DateTimeOffset? DateUtc,
-    DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc, int? SelectedRevision, int? SelectedVersion);
+    DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc, int? SelectedRevision, int? SelectedVersion, Author? Author, int WorkVersion,
+    bool HasUnversionedChanges, string? VersionTitle);
 
 // The body is referenced by immutable revision. Names and paths belong to the time of selection.
 internal sealed record Edition(int Revision, int Version, string[] Categories, string[] Tags, string[] Keywords,
-    string Slug, string Permalink, string Excerpt, DateTimeOffset? DateUtc, DateTimeOffset UpdatedAtUtc);
+    string Slug, string Permalink, string Excerpt, DateTimeOffset? DateUtc, DateTimeOffset UpdatedAtUtc,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Author? Author = null);
 internal sealed record ExportInput(Draft Draft, DateTimeOffset CreatedAtUtc, Edition Edition);
 
 internal interface ILibraryRepository
@@ -46,7 +50,7 @@ internal interface ILibraryRepository
     Task<LibraryReceipt> BatchAsync(string owner, BatchChange change, DateTimeOffset now, CancellationToken ct);
 }
 
-internal sealed class LibraryService(ILibraryRepository library, TimeProvider clock)
+internal sealed partial class LibraryService(ILibraryRepository library, TimeProvider clock, IHostPrincipalNames names)
 {
     private static string Reader(AccessContext access) => DraftAccess.Require(access, DraftAccess.Read);
     private static string Writer(AccessContext access)
@@ -71,14 +75,15 @@ internal sealed class LibraryService(ILibraryRepository library, TimeProvider cl
         return library.GetAsync(owner, id, ct);
     }
 
-    public Task<ArticleProperties> UpdateAsync(AccessContext access, string id, PropertyChange change, CancellationToken ct)
+    public async Task<ArticleProperties> UpdateAsync(AccessContext access, string id, PropertyChange change, CancellationToken ct)
     {
         var owner = Writer(access);
         if (!DraftRules.ValidId(id) || change.ExpectedVersion < 1 || change.ExpectedTreeVersion < 0
             || !LibraryRules.ValidCategory(change.CategoryId)
             || !LibraryRules.ValidFields(change.Tags, change.Keywords, change.Slug, change.Permalink, change.Excerpt, change.DateUtc))
             throw DraftError.Invalid();
-        return library.UpdateAsync(owner, id, change, clock.GetUtcNow(), ct);
+        await CheckAuthorAsync(access, owner, id, change.Author, ct);
+        return await library.UpdateAsync(owner, id, change, clock.GetUtcNow(), ct);
     }
 
     public Task<ArticleProperties> SelectAsync(AccessContext access, string id, SelectionChange change, CancellationToken ct)

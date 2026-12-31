@@ -69,6 +69,10 @@ internal static partial class BlogSuite
             {
                 using var refused = await owner.PutAsJsonAsync($"{Drafts}/{a}", Change(2, title, "停写"));
                 ctx.AssertEqual(HttpStatusCode.ServiceUnavailable, refused.StatusCode, "备份写栅栏阻断 Blog 追加");
+                using var work = await owner.PutAsJsonAsync(Working + a, Work(2, title, "停写"));
+                using var version = await owner.PostAsJsonAsync(Working + a + "/versions", Work(2, title, "停写"));
+                ctx.AssertTrue(work.StatusCode == HttpStatusCode.ServiceUnavailable &&
+                    version.StatusCode == HttpStatusCode.ServiceUnavailable, "停写期间同时阻断自动保稿和手动存版");
             }
             await Verify(owner, services);
             snapshot = Text(await JsonAsync(owner.PostAsJsonAsync(Backup, new { backupMode = "snapshot-only" })), "packageDirectory");
@@ -160,6 +164,17 @@ internal static partial class BlogSuite
         {
             ("结构版本", doc => doc["schemaVersion"] = 99),
             ("新库降级冒充旧版", doc => doc["schemaVersion"] = 1),
+            ("冒充旧文章库", doc => doc["schemaVersion"] = 2),
+            ("缺少工作稿集", doc => doc.AsObject().Remove("workingDrafts")),
+            ("缺少工作稿", doc => doc["workingDrafts"]!.AsArray().RemoveAt(0)),
+            ("重复工作稿", doc => doc["workingDrafts"]![0] = doc["workingDrafts"]![1]!.DeepClone()),
+            ("非法工作稿令牌", doc => doc["workingDrafts"]![0]!["workVersion"] = 0),
+            ("同令牌伪造工作稿", doc => doc["workingDrafts"]![0]!["markdown"] = "被篡改的工作稿"),
+            ("非法工作稿时间", doc => doc["workingDrafts"]![0]!["savedAtUtc"] = "2027-01-01T00:00:00+09:00"),
+            ("非法署名", doc => doc["library"]!["properties"]![0]!["author"] = new JsonObject
+            {
+                ["kind"] = "agent", ["principalId"] = "owner:primary", ["displayName"] = "冒名"
+            }),
             ("缺少管理属性", doc => doc.AsObject().Remove("library")),
             ("缺失属性记录", doc => doc["library"]!["properties"]!.AsArray().RemoveAt(0)),
             ("伪造目录引用", doc => doc["library"]!["properties"]![0]!["categoryId"] = "cat_" + Guid.NewGuid().ToString("N")),

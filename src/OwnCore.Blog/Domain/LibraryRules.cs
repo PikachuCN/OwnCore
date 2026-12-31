@@ -8,6 +8,9 @@ internal static class LibraryRules
     internal static DraftError Stale() => new(409, "LIBRARY_CONFLICT");
     internal static DraftError Duplicate() => new(409, "DUPLICATE_NAME");
 
+    internal static bool ValidIcon(string? icon) => icon is null or "folder-life" or "folder-family" or "folder-travel"
+        or "folder-work" or "folder-project" or "folder-study" or "folder-health" or "folder-finance" or "folder-media";
+
     internal static bool ValidCategory(string? id) => id is null || id is { Length: 36 } &&
         id.StartsWith("cat_", StringComparison.Ordinal) && Guid.TryParseExact(id.AsSpan(4), "N", out var value)
         && value != Guid.Empty && id == "cat_" + value.ToString("N");
@@ -55,10 +58,11 @@ internal static class LibraryRules
     internal static void Validate(CategoryChange change)
     {
         if (change.ExpectedCatalogVersion < 0 || !ValidCategory(change.CategoryId) || !ValidCategory(change.ParentId)
-            || change.Action is not ("create" or "rename" or "move" or "merge" or "remove")
+            || change.Action is not ("create" or "rename" or "move" or "merge" or "remove" or "icon")
+            || !ValidIcon(change.Icon) || change.Action != "icon" && change.Icon is not null
             || (change.Action == "create") != (change.CategoryId is null)
             || (change.Action is "create" or "rename" ? !ValidName(change.Name) : change.Name is not null)
-            || change.Action is "rename" or "remove" && change.ParentId is not null
+            || change.Action is "rename" or "remove" or "icon" && change.ParentId is not null
             || change.Action == "merge" && change.ParentId is null) throw DraftError.Invalid();
     }
 
@@ -67,7 +71,7 @@ internal static class LibraryRules
         var ids = new HashSet<string>(StringComparer.Ordinal);
         if (change.ExpectedTreeVersion < 0 || change.Items.Length is < 1 or > MaxBatch
             || change.Items.Any(i => i is null || !DraftRules.ValidId(i.ArticleId) || !ids.Add(i.ArticleId)
-                || i.Revision < 1 || i.Version < 1)
+                || i.Revision < 0 || i.Version < 1 || i.WorkVersion is <= 0 || i.Revision == 0 && i.WorkVersion is null)
             || !ValidCategory(change.CategoryId) || !ValidTerms(change.Tags)
             || change.Action is not ("move" or "addTags")
             || (change.Action == "move" ? change.Tags.Length != 0 : change.Tags.Length == 0 || change.CategoryId is not null))

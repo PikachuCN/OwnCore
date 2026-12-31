@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ExplorerFolderIconPicker } from '../../../shell/ui/ExplorerFolderIconPicker';
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
 import { WorkspaceCheckbox } from '../../../shell/ui/WorkspaceCheckbox';
 import { library, type Catalog, type CategoryAction, type Receipt, type Stamp } from './api';
@@ -8,17 +9,25 @@ import { hierarchy } from './model';
 
 export type Management = 'create' | 'category' | 'terms' | 'move' | 'addTags';
 interface Props {
+  initialAction?: CategoryAction; singleTitle?: string;
   kind: Management; catalog: Catalog; location: string | null; items: Stamp[];
   close: () => void; done: (receipt: Receipt, removed: boolean) => void; revoke: () => void;
 }
 
-export function ManagementDialog({ kind, catalog, location, items, close, done, revoke }: Props) {
-  const { t } = useWords();
+export function ManagementDialog({ kind, initialAction, singleTitle, catalog, location, items, close, done, revoke }: Props) {
+  const { t, locale } = useWords();
   const tree = hierarchy(catalog, t);
   const node = tree.nodes.get(location ?? '');
-  const [action, setAction] = useState<CategoryAction>(kind === 'create' ? 'create' : 'rename');
+  const [action, setAction] = useState<CategoryAction>(initialAction ?? (kind === 'create' ? 'create' : 'rename'));
+  const [icon, setIcon] = useState(node?.icon ?? null);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (action !== 'rename' && action !== 'create') return;
+    const frame = requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); });
+    return () => cancelAnimationFrame(frame);
+  }, [action]);
   const [name, setName] = useState(kind === 'category' ? node?.name ?? '' : '');
-  const initial = kind === 'create' ? node?.categoryId : kind === 'category' ? node?.parentId : null;
+  const initial = kind === 'create' ? node?.categoryId : kind === 'category' && initialAction !== 'merge' ? node?.parentId : null;
   const [destination, setDestination] = useState<string | null>(initial ?? null);
   const [tags, setTags] = useState<string[]>([]);
   const [pending, setPending] = useState('');
@@ -44,19 +53,22 @@ export function ManagementDialog({ kind, catalog, location, items, close, done, 
   });
   const titles = {
     create: t('新建分类', 'New category'), category: t('管理当前分类', 'Manage this category'),
-    terms: t('标签与关键词', 'Tags and keywords'), move: t('批量归类', 'Move posts'), addTags: t('批量追加标签', 'Add tags to posts'),
+    terms: t('标签与关键词', 'Tags and keywords'), move: singleTitle ? t('移动文章', 'Move post') : t('批量归类', 'Move posts'),
+    addTags: singleTitle ? t('追加标签', 'Add tags') : t('批量追加标签', 'Add tags to posts'),
   };
   const actions: { value: CategoryAction; label: string }[] = [
-    { value: 'rename', label: t('重命名', 'Rename') }, { value: 'move', label: t('移动', 'Move') },
+    { value: 'rename', label: t('重命名', 'Rename') }, { value: 'icon', label: t('更改图标', 'Change icon') },
+    { value: 'move', label: t('移动', 'Move') },
     { value: 'merge', label: t('合并到', 'Merge into') }, { value: 'remove', label: t('移除', 'Remove') },
   ];
   const text = name.trim();
   const ready = category ? action === 'create' ? !!text : !!node && (
-    action === 'rename' ? !!text && text !== node.name : action === 'move' ? destination !== node.parentId :
+    action === 'icon' ? icon !== node.icon : action === 'rename' ? !!text && text !== node.name : action === 'move' ? destination !== node.parentId :
       action === 'merge' ? !!destination : true)
     : kind === 'terms' ? !!target && (removeTerm || (!!text && text !== term))
       : items.length > 0 && items.length <= 1000 && (kind === 'move' || (add.length > 0 && !invalidTerms(add)));
-  const dirty = (kind === 'category' ? name !== node?.name : name !== '') || !!add.length || destination !== (initial ?? null);
+  const dirty = (kind === 'category' ? name !== node?.name : name !== '') || !!add.length ||
+    (action === 'icon' ? icon !== node?.icon : ['create', 'move', 'merge'].includes(action) && destination !== (initial ?? null));
   const apply = ready && (!confirm || confirmed) && !busy;
   const count = kind === 'terms' ? target?.count ?? 0 : batch ? items.length : tree.counts.get(location ?? '') ?? 0;
 
@@ -66,7 +78,8 @@ export function ManagementDialog({ kind, catalog, location, items, close, done, 
       if (category) return library.category({
         expectedCatalogVersion: catalog.version, action, categoryId: action === 'create' ? null : location,
         name: action === 'create' || action === 'rename' ? text : null,
-        parentId: action === 'rename' || action === 'remove' ? null : destination,
+        parentId: ['rename', 'remove', 'icon'].includes(action) ? null : destination,
+        icon: action === 'icon' ? icon : undefined,
       }, signal);
       if (kind === 'terms') return library.term({
         expectedCatalogVersion: catalog.version, kind: termKind, value: term, replacement: removeTerm ? null : text,
@@ -80,10 +93,10 @@ export function ManagementDialog({ kind, catalog, location, items, close, done, 
   function reset() { setConfirmed(false); setError(''); }
   function renameField(label: string) {
     return <label className="oc-field"><span className="oc-field-label">{label}</span>
-      <input autoComplete="off" className="oc-input" value={name} maxLength={64} required disabled={busy}
+      <input ref={input} autoComplete="off" className="oc-input" value={name} maxLength={64} required disabled={busy}
         data-testid="manage-name" onChange={e => { setName(e.target.value); reset(); }} /></label>;
   }
-  return <WorkspaceModal open title={titles[kind]} isDirty={dirty} isSaving={busy} onClose={close}
+  return <WorkspaceModal open title={titles[kind]} breadcrumb={singleTitle} isDirty={dirty} isSaving={busy} onClose={close}
     labels={modalLabels(t)} testId="blog-manage" mobileFullscreen
     footer={({ requestCancel }) => <>
       <button type="button" className="oc-btn" disabled={busy} data-testid="manage-close" onClick={requestCancel}>{t('取消', 'Cancel')}</button>
@@ -99,6 +112,8 @@ export function ManagementDialog({ kind, catalog, location, items, close, done, 
         <Choice label={t('操作', 'Action')} name="manage-action" value={action} disabled={busy} options={actions}
           change={v => { setAction(v as CategoryAction); setDestination(v === 'move' ? node.parentId : null); reset(); }} />
       </>}
+      {category && action === 'icon' && <ExplorerFolderIconPicker value={icon} locale={locale} disabled={busy}
+        testIdPrefix="category-icon" onChange={v => { setIcon(v); reset(); }} />}
       {category && (action === 'rename' || action === 'create') && renameField(t('分类名称', 'Category name'))}
       {(kind === 'move' || category && ['create', 'move', 'merge'].includes(action)) &&
         <Choice label={kind === 'create' ? t('上级分类', 'Parent category') : t('目标分类', 'Destination')}
@@ -131,7 +146,7 @@ export function ManagementDialog({ kind, catalog, location, items, close, done, 
         options={catalog.tags} values={tags} disabled={busy} pending={pending}
         change={v => { setTags(v); reset(); }} setPending={v => { setPending(v); reset(); }} />}
       {confirm && <WorkspaceCheckbox variant="warning" testId="manage-confirm" checked={confirmed} disabled={!ready || busy}
-        label={batch ? t(`应用到跨页选中的 ${count} 篇文章`, `Apply to ${count} selected posts across pages`)
+        label={singleTitle ? t('只应用到上方这篇文章', 'Apply only to the post above') : batch ? t(`应用到跨页选中的 ${count} 篇文章`, `Apply to ${count} selected posts across pages`)
           : t(`已核对影响范围，共 ${count} 篇文章`, `I reviewed the impact on ${count} posts`)} onChange={setConfirmed} />}
       {error && <p role="alert" className="blog-warning" data-testid="manage-error">{problem(error, t)}</p>}
     </form>

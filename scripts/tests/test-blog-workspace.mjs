@@ -129,7 +129,7 @@ const body = [
 const second = '阳台上的薄荷';
 const extra = '# 第一次扦插\n\n玻璃瓶里长出了两条细白的根。  \n留一枝给朋友。\n';
 const saved = (ui, revision) => ui.wait(
-  id('blog-revision') + '?.textContent.startsWith("修订 ' + revision + ' ") && ' + id('blog-status') + '?.dataset.dirty === "false"',
+  id('blog-revision') + '?.dataset.revision === "' + revision + '" && ' + id('blog-status') + '?.dataset.dirty === "false"',
   'saved revision ' + revision);
 async function source(ui) {
   await ui.shown('blog-mode-source');
@@ -249,6 +249,9 @@ async function drafts(app, ui) {
     await gone('blog-compare');
     await exact(ui, 'blog-markdown', mine);
     await click('blog-copy');
+    await saved(ui, 0);
+    assert.equal(await ui.text('blog-status'), '已另存为新稿');
+    await click('blog-save');
     await saved(ui, 1);
     assert.equal((await expectStatus(app.owner, 'GET', api + '/' + key)).revision, 4);
     assert.equal((await expectStatus(app.owner, 'GET', api)).items.length, 3);
@@ -347,7 +350,7 @@ async function isolated(app) {
     await ui.size(...desktop);
     await ui.capture('blog-only-desktop');
     await ui.click('lang-toggle-btn');
-    await ui.wait(id('blog-save') + '.innerText === "Save draft"', 'English editor');
+    await ui.wait(id('blog-save') + '.innerText === "Save version"', 'English editor');
     await exact(ui, 'blog-markdown', extra);
     const resources = await ui.read('performance.getEntriesByType("resource").map(r => new URL(r.name).pathname)');
     assert.ok(!resources.some(p => /^\/api\/(?:memory|storage)\//.test(p)));

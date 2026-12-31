@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Real page navigation against two independently created and stopped/checked stores.
 import assert from 'node:assert/strict';
-import { all, api, choose, desktop, id, pass, session, phone } from './lib/blog-browser.mjs';
+import { all, choose, desktop, id, pass, session, phone } from './lib/blog-browser.mjs';
 import { expectStatus, withTopicInstance } from './lib/topic-instance.mjs';
 import { createFixture, traverse, integrity, library, meta } from './lib/blog-scale.mjs';
 
@@ -92,7 +92,7 @@ async function browse(ui, fixture, ordered) {
   await ready(ui, 1, all.length);
   await click('blog-global');
   await ready(ui, 1, size);
-  assert.ok(await read(`!performance.getEntriesByType('resource').some(r => new URL(r.name).pathname.startsWith('${api}'))`));
+  assert.ok(await read(`!performance.getEntriesByType('resource').some(r => new URL(r.name).pathname.includes('/drafts'))`));
   pass(size + ' numeric paging, sizes, first/last, late filter ignored, scoped and combined filters, no v1 list or body');
 }
 
@@ -122,8 +122,9 @@ async function editing(ui, fixture) {
   assert.equal(await read(id('blog-markdown') + '.value'), typed);
   // Textareas expose LF, while edits preserve the CRLF of the original article.
   row.changed = typed.replaceAll('\n', '\r\n');
-  await wait(id('blog-revision') + '?.textContent.startsWith("修订 2 ")', 'real autosave on page 8');
-  row.revision++;
+  await wait(id('blog-revision') + '?.dataset.workVersion === "2" && ' +
+    id('blog-revision') + '.dataset.revision === "1"', 'real autosave on page 8 without history');
+  row.workVersion++;
   await click('blog-back');
   await ready(ui, 8, size);
   assert.deepEqual(await read(list), original);
@@ -143,8 +144,9 @@ async function editing(ui, fixture) {
   await click('blog-mode-source');
   second.changed = '按更新时间排序后移动 · ' + size;
   await input('blog-markdown', second.changed);
-  await wait(id('blog-revision') + '?.textContent.startsWith("修订 2 ")', 'autosave reorders page');
-  second.revision++;
+  await wait(id('blog-revision') + '?.dataset.workVersion === "2" && ' +
+    id('blog-revision') + '.dataset.revision === "1"', 'autosave reorders page without history');
+  second.workVersion++;
   await click('blog-back');
   await ready(ui, 8, size);
   await wait(id('blog-locate') + '?.parentElement.textContent.includes("第 1 页")', 'moved-by-ID notice');
@@ -190,7 +192,7 @@ async function batch(app, ui, fixture) {
   await click('batch-tags');
   await input('manage-tags', '同行');
   await click('manage-confirm');
-  const { revision, version, createdAtUtc, updatedAtUtc, selectedRevision, selectedVersion, treeVersion, articleId, ...fields } =
+  const { revision, version, workVersion, hasUnversionedChanges, versionTitle, createdAtUtc, updatedAtUtc, selectedRevision, selectedVersion, treeVersion, articleId, ...fields } =
     await expectStatus(app.owner, 'GET', meta(b.articleId));
   b.excerpt = '另一个会话刚刚保存的摘要';
   await expectStatus(app.owner, 'PUT', meta(b.articleId), {

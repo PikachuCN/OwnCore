@@ -1,12 +1,12 @@
 import {
-  buildExplorerNodeIndex, type ExplorerNodeDescriptor,
+  buildExplorerNodeIndex, resolveExplorerNodeIconKind, type ExplorerNodeDescriptor,
 } from '../../../shell/ui/resourceExplorerModel';
 import type { Catalog, Category, Fields, Stamp } from './api';
 import type { Translate } from './labels';
 
 export const rootKey = 'all';
 export const unfiled = 'uncategorized';
-export const stamp = ({ articleId, revision, version }: Stamp): Stamp => ({ articleId, revision, version });
+export const stamp = ({ articleId, revision, version, workVersion }: Stamp): Stamp => ({ articleId, revision, version, workVersion });
 
 export function hierarchy(catalog: Catalog, t: Translate) {
   const nodes = new Map(catalog.categories.map(c => [c.categoryId, c]));
@@ -31,7 +31,7 @@ export function hierarchy(catalog: Catalog, t: Translate) {
     { nodeKey: unfiled, parentKey: rootKey, label: none, hasChildren: false, iconKind: 'folder-private', itemCount: count(catalog.uncategorized) },
     ...catalog.categories.map<ExplorerNodeDescriptor>(c => ({
       nodeKey: c.categoryId, parentKey: c.parentId ?? rootKey, label: c.name, hasChildren: parents.has(c.categoryId),
-      iconKind: 'folder', itemCount: count(counts.get(c.categoryId) ?? 0),
+      iconKind: resolveExplorerNodeIconKind(c.icon, 'folder'), itemCount: count(counts.get(c.categoryId) ?? 0),
     })),
   ], rootKey);
   const options = [...paths].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
@@ -39,14 +39,8 @@ export function hierarchy(catalog: Catalog, t: Translate) {
 }
 
 export function fieldsOf(value: Fields): Fields {
-  const { categoryId, tags, keywords, excerpt, slug, permalink, dateUtc } = value;
-  return { categoryId, tags, keywords, excerpt, slug, permalink, dateUtc };
-}
-
-export function localDate(value: string | null) {
-  if (!value) return '';
-  const d = new Date(value);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const { categoryId, tags, keywords, excerpt, slug, permalink, dateUtc, author } = value;
+  return { categoryId, tags, keywords, excerpt, slug, permalink, dateUtc, author };
 }
 
 export function downloadFile(file: { fileName: string; content: string }) {

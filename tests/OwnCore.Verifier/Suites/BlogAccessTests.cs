@@ -79,6 +79,10 @@ internal static partial class BlogSuite
             var db = services.GetRequiredService<IModuleSqlExecutor<BlogMarker>>();
             await db.ExecuteInTransactionAsync((tx, ct) => tx.ExecuteNonQueryAsync(
                 "UPDATE articles SET owner_id=@owner WHERE article_id=@id", [new("@owner", "other"), new("@id", id)], ct));
+            await JsonAsync(owner.GetAsync(Working + id), HttpStatusCode.NotFound);
+            await JsonAsync(owner.PutAsJsonAsync(Working + id, Work(0, "无权", "不得覆盖")), HttpStatusCode.NotFound);
+            await JsonAsync(owner.PutAsJsonAsync(Working + id, Work(2, "无权", "不得覆盖")), HttpStatusCode.NotFound);
+            await JsonAsync(owner.PostAsJsonAsync(Working + id + "/versions", Work(2, "无权", "不得存版")), HttpStatusCode.NotFound);
             using var alien = await owner.GetAsync(url);
             using var history = await owner.GetAsync(url + "/revisions/1");
             using var summaries = await owner.GetAsync(url + "/revisions");
@@ -117,6 +121,8 @@ internal static partial class BlogSuite
         var token = await MemoryC2Step2Tests.IssueAgentTokenAsync(owner, agentId, "最小授权", caps, null);
         using var agent = MemoryC2Step2Tests.CreateBearerClient(owner.BaseAddress!, token);
         foreach (var (method, path) in new[] {
+            (HttpMethod.Get, "/api/blog/v3/authors"), (HttpMethod.Get, Working + "invalid"),
+            (HttpMethod.Put, Working + "invalid"), (HttpMethod.Post, Working + "invalid/versions"),
             (HttpMethod.Get, Plugins), (HttpMethod.Get, Drafts), (HttpMethod.Get, url),
             (HttpMethod.Get, url + "/revisions/1"), (HttpMethod.Get, url + "/revisions"),
             (HttpMethod.Get, url + "/revisions/before/8"), (HttpMethod.Post, url),
@@ -167,6 +173,10 @@ internal static partial class BlogSuite
             using var denied = await browser.PostAsJsonAsync(Library + route, new { });
             ctx.AssertEqual(HttpStatusCode.Forbidden, denied.StatusCode, "文章管理 POST 在解析业务参数前要求会话防伪凭证");
         }
+        using var auto = await browser.PutAsJsonAsync(Working + "invalid", new { });
+        using var manual = await browser.PostAsJsonAsync(Working + "invalid/versions", new { });
+        ctx.AssertTrue(auto.StatusCode == HttpStatusCode.Forbidden && manual.StatusCode == HttpStatusCode.Forbidden,
+            "工作稿与存版同时要求有效防伪令牌");
         using var noCreate = await browser.PostAsJsonAsync(Drafts + "/art_" + Guid.NewGuid().ToString("N"),
             Change(0, "无防伪凭证", "不得新建"));
         ctx.AssertEqual(HttpStatusCode.Forbidden, noCreate.StatusCode, "指定新文章 ID 也必须带有效防伪令牌");
