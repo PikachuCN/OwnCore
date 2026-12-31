@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expectStatus, withTopicInstance } from './lib/topic-instance.mjs';
-import { all, api, desktop, id, layout, pass, phone, plugins, session } from './lib/blog-browser.mjs';
+import { all, api, desktop, id, layout, openPost, pass, phone, plugins, session } from './lib/blog-browser.mjs';
 
 const details = 'plugin-details';
 const link = 'nav-child-/settings/plugins';
@@ -165,12 +165,18 @@ async function drafts(app, ui) {
   const summaries = await expectStatus(app.owner, 'GET', api);
   const key = summaries.items.find(row => row.title === title).articleId;
   assert.ok(summaries.items.length === 2 && summaries.items.every(row => !('markdown' in row)));
+  await click('blog-back');
+  await shown('blog-item');
   await input('blog-filter', '薄荷');
-  await wait('document.querySelectorAll(".blog-row").length === 1', 'local title filter');
+  await wait('document.querySelectorAll("[data-article-id]").length === 1 && ' +
+    id('blog-item') + '.textContent.includes("薄荷")', 'server title filter');
   await click('blog-item');
   await exact(ui, 'blog-markdown', extra);
+  await click('blog-back');
+  await shown('blog-item');
+  assert.equal(await read(id('blog-filter') + '.value'), '薄荷');
   await input('blog-filter', '');
-  await click('blog-item');
+  await openPost(ui, key);
   await exact(ui, 'blog-markdown', body);
   const revised = body + '\n明天的第一班船，六点四十五分开。\n';
   await read(`(() => {
@@ -193,6 +199,7 @@ async function drafts(app, ui) {
   await read('document.activeElement.blur()');
   await capture('blog-desktop');
   await send('Page.reload', { ignoreCache: true });
+  await openPost(ui, key);
   await exact(ui, 'blog-markdown', revised);
   await saved(ui, 2);
   await size(...phone);
@@ -213,6 +220,7 @@ async function drafts(app, ui) {
   await gone('blog-editor');
   await ui.unlock();
   await click('nav-blog');
+  await openPost(ui, key);
   await exact(ui, 'blog-markdown', body);
   await saved(ui, 3);
   pass('Two Chinese drafts, exact Markdown, manual save, cancelled navigation, phone edit, reload and sign-in');
@@ -221,6 +229,7 @@ async function drafts(app, ui) {
   const mine = body + '\n我还想把岸边的木船也画进去。\n';
   await session(app, async other => {
     await other.unlock('/blog');
+    await openPost(other, key);
     await exact(other, 'blog-markdown', body);
     await other.input('blog-markdown', latest);
     await input('blog-markdown', mine);
@@ -252,7 +261,7 @@ async function drafts(app, ui) {
   await input('blog-markdown', body);
   await Promise.all([answerConfirm(true), click('nav-home')]);
   await gone('blog-editor');
-  await read(`probe.hold = { path: ${JSON.stringify(api)} }`);
+  await read(`probe.hold = { path: ${JSON.stringify('/api/blog/v2/library/query')} }`);
   await click('nav-blog');
   await wait('probe.hold.entered', 'delayed real list');
   await click('logout-btn');
@@ -267,7 +276,7 @@ async function drafts(app, ui) {
 
   await ui.unlock();
   await click('nav-blog');
-  await shown('blog-editor');
+  await openPost(ui, key);
   await source(ui);
   await input('blog-markdown', '仅此标签的未保存内容');
   await send('Runtime.evaluate', { expression: 'window.peer = open("/#/settings/plugins", "_blank"); true', userGesture: true });
@@ -369,7 +378,7 @@ async function isolated(app) {
         }
         assert.equal(await agent.read(String.raw`performance.getEntriesByType('resource').some(r =>
           /\/(BlogPage|PluginDirectoryPage)-|\/api\/(blog\/|system\/v1\/plugins)/.test(r.name))`), false);
-        for (const path of [plugins, api]) {
+        for (const path of [plugins, api, '/api/blog/v2/library/catalog']) {
           assert.equal(await agent.read(`fetch("${path}").then(r => r.status)`), 403);
         }
         await agent.capture('denied-agent');
@@ -377,7 +386,7 @@ async function isolated(app) {
         await agent.send('Network.setExtraHTTPHeaders', { headers: {} });
       }
     });
-    pass('Real Agent session, neither menu, both deep links denied without loading page chunks, both GET requests return 403');
+    pass('Real Agent session, neither menu, both deep links denied without loading page chunks, all three GET requests return 403');
   });
 }
 await withTopicInstance({ ...all, enableBlog: false }, disabled);

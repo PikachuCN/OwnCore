@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { all, api, baseline, desktop, id, pass, phone, session } from './lib/blog-browser.mjs';
+import { all, api, baseline, desktop, id, openPost, pass, phone, session } from './lib/blog-browser.mjs';
 import { expectStatus, withTopicInstance } from './lib/topic-instance.mjs';
 
 import { mixed, other, title } from './lib/blog-fixtures.mjs';
@@ -40,7 +40,7 @@ await withTopicInstance(options, async app => {
   const changed = mixed.replace('要修改', '已经修改');
   await session(app, async ui => {
     await ui.unlock('/blog');
-    await ui.shown('blog-editor');
+    await openPost(ui, a.articleId);
     assert.ok(await ui.present('blog-blocks'), 'Visual block editing is the default');
     await saved(ui, 2);
     assert.equal(await ui.read(block(0) + '.dataset.block'), 'h1');
@@ -61,6 +61,7 @@ await withTopicInstance(options, async app => {
     await saved(ui, 3);
     assert.equal((await get(app, a.articleId)).markdown, changed);
     await ui.send('Page.reload', { ignoreCache: true });
+    await openPost(ui, a.articleId);
     await saved(ui, 3);
     await ui.click('blog-mode-source');
     await exact(ui, changed);
@@ -332,6 +333,7 @@ async function autosaves(app, ui) {
   pass('Offline first POST never reached the server, reconnect reuses one ID and stores the newest content once');
   await session(app, async peer => {
     await peer.unlock('/blog');
+    await openPost(peer, list[0].articleId);
     await saved(peer, 1);
     await focus(peer, 0);
     await insert(peer, '先保存。');
@@ -381,6 +383,7 @@ async function seed(app) {
 
 async function showWriting(ui) {
   await ui.unlock('/blog');
+  await openPost(ui);
   await saved(ui, 2);
   await ui.capture('blocks-desktop');
   await focus(ui, 2, 0, 4);
@@ -455,11 +458,12 @@ async function showWriting(ui) {
 async function races(app, ui, ids) {
   const { a, b } = ids;
   await ui.read(`probe.hold = { path: "${api}/${b}" }`);
-  const pick = name => ui.read(`Array.from(document.querySelectorAll(".blog-row"))
-    .find(el => el.querySelector("strong").textContent === ${JSON.stringify(name)}).click()`);
-  await pick('旧书店的地图');
+  await ui.click('blog-back');
+  await ui.shown('blog-item');
+  const pick = key => ui.read(`document.querySelector('[data-article-id="${key}"]').click()`);
+  await pick(b);
   await ui.wait('probe.hold.entered', 'older selection is in flight');
-  await pick(essayTitle);
+  await pick(a);
   await saved(ui, 2);
   await focus(ui, 0);
   await insert(ui, '又是一个雨天。');
@@ -487,6 +491,7 @@ async function races(app, ui, ids) {
   assert.equal(await ui.read(id('blog-remote') + '.querySelector("pre").textContent'), essay);
   await session(app, async otherUi => {
     await otherUi.unlock('/blog');
+    await openPost(otherUi, a);
     await saved(otherUi, 3);
     await focus(otherUi, 0);
     await insert(otherUi, '另一个窗口的札记。');
@@ -542,6 +547,7 @@ async function longDraft(app, ui) {
   const { articleId } = await expectStatus(app.owner, 'POST', api, { title: '长篇札记', markdown: body, expectedRevision: 0 }, 201);
   await ui.send('Performance.enable');
   await ui.unlock('/blog');
+  await openPost(ui, articleId);
   await saved(ui, 1);
   assert.equal(await total(ui), 720);
   // A selection read after painting each row can force one layout per paragraph.
@@ -603,6 +609,7 @@ await withTopicInstance(all, async app => {
     await ui.click('plugin-preview');
     await ui.wait('document.documentElement.dataset.theme === "tide"', 'second theme');
     await ui.click('nav-blog');
+    await openPost(ui, a);
     await saved(ui, 2);
     await drag(ui, 0, 2);
     await waitKind(ui, 0, 'h2');
@@ -643,6 +650,7 @@ await withTopicInstance(all, async app => {
 
   await session(app, async ui => {
     await ui.unlock('/blog');
+    await openPost(ui, a);
     await saved(ui, 3);
     await ui.send('Network.enable');
     await ui.send('Network.clearBrowserCookies');
@@ -668,6 +676,7 @@ async function historyPages(app, ui) {
       { title: '往来书信', markdown: '第 ' + (n + 1) + ' 版', expectedRevision: n });
   }
   await ui.unlock('/blog');
+  await openPost(ui, articleId);
   await saved(ui, 52);
   await ui.click('blog-history');
   await ui.shown('blog-version');
@@ -696,6 +705,7 @@ async function mixedLineBreaks(app, ui) {
   const markdown = '甲\r中\n' + tail;
   const { articleId } = await expectStatus(app.owner, 'POST', api, { title: '留白', markdown, expectedRevision: 0 }, 201);
   await ui.unlock('/blog');
+  await openPost(ui, articleId);
   await saved(ui, 1);
   await ui.click('blog-mode-source');
   await exact(ui, markdown);
@@ -725,6 +735,7 @@ async function mixedLineBreaks(app, ui) {
   assert.equal((await get(app, articleId)).markdown, expected);
   assert.equal((await get(app, articleId, 1)).markdown, markdown);
   await ui.send('Page.reload', { ignoreCache: true });
+  await openPost(ui, articleId);
   await saved(ui, 4);
   await ui.click('blog-mode-source');
   await exact(ui, expected);
@@ -735,6 +746,7 @@ async function largeSource(app, ui) {
   const markdown = '长文\r\n'.repeat(2501);
   const { articleId } = await expectStatus(app.owner, 'POST', api, { title: '大量短行', markdown, expectedRevision: 0 }, 201);
   await ui.unlock('/blog');
+  await openPost(ui, articleId);
   await saved(ui, 1);
   await exact(ui, markdown);
   await ui.click('blog-mode-preview');

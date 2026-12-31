@@ -1,4 +1,5 @@
 const strokes = {
+  settings: 'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 4h4v4H8zM13 10h4v4h-4zM6 16h4v4H6z',
   blocks: 'M4 6h8M4 12h6M4 18h4M12 15l8-9 2 2-8 9-4 1z',
   preview: 'M3 5q4-2 9 1 5-3 9-1v14q-4-2-9 1-5-3-9-1zM12 6v14',
   source: 'M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',

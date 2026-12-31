@@ -59,6 +59,7 @@ export interface WorkspaceDataListProps<TItem> {
   readonly sortField?: string | null;
   readonly sortDirection?: SortDirection;
   readonly onSortChange?: (nextField: string, nextDirection: SortDirection) => void;
+  readonly summaryExtra?: React.ReactNode;
   readonly sortExtraNote?: React.ReactNode;
   readonly pageIndex: number;
   readonly pageSize: number;
@@ -115,6 +116,7 @@ export function WorkspaceDataList<TItem>({
   sortField = null,
   sortDirection = 'desc',
   onSortChange,
+  summaryExtra,
   sortExtraNote,
   pageIndex,
   pageSize,
@@ -179,6 +181,7 @@ export function WorkspaceDataList<TItem>({
           >
             {labels.totalSummary}
           </strong>
+          {summaryExtra}
           {loading && items.length > 0 && (
             <span className="text-xs text-oc-ink-muted" aria-live="polite">
               {labels.loadingLabel}

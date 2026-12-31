@@ -31,12 +31,14 @@ function monitor() {
   const probe = window.probe = { hold: null, writes: 0, conflicts: 0, stale: false, saves: [] };
   window.fetch = async function(input, init) {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
-    if (init?.method !== 'GET' && url.pathname.startsWith('/api/')) probe.writes++;
-    if (url.pathname.startsWith('/api/blog/') && ['POST', 'PUT'].includes(init?.method))
+    const readOnly = url.pathname === '/api/blog/v2/library/query' || url.pathname.endsWith('/export');
+    if (init?.method !== 'GET' && url.pathname.startsWith('/api/') && !readOnly) probe.writes++;
+    if (url.pathname.startsWith('/api/blog/') && !readOnly && ['POST', 'PUT'].includes(init?.method))
       probe.saves.push({ method: init.method, path: url.pathname });
     const gate = probe.hold && (probe.hold.path === url.pathname ||
-      (probe.hold.save === init?.method && url.pathname.startsWith('/api/blog/'))) ? probe.hold : undefined;
+      (probe.hold.save === init?.method && !readOnly && url.pathname.startsWith('/api/blog/'))) ? probe.hold : undefined;
     const response = await original(input, init);
+    if (url.pathname === '/api/blog/v2/library/batch') probe.batchStatus = response.status;
     if (gate?.drop && response.ok && !gate.entered) {
       gate.entered = true;
       await response.arrayBuffer();
@@ -76,6 +78,14 @@ async function session(app, run) {
     await click('unlock-submit-btn');
     await shown('logout-btn');
   };
+  const revokeSession = async () => {
+    // Revoke the real session on the server, leaving the already open confirmation in place.
+    assert.equal(await read(`(async () => {
+      const token = await (await fetch('/api/auth/antiforgery')).json();
+      const result = await fetch('/api/auth/logout', { method: 'POST', headers: { [token.headerName]: token.requestToken } });
+      return result.ok && (await result.json()).loggedOut;
+    })()`), true);
+  };
   const fit = async () => {
     await frames();
     assert.equal(await read(`(() => {
@@ -110,10 +120,29 @@ async function session(app, run) {
   try {
     await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + monitor + ')()' });
     await size(...desktop);
-    await run({ ...browser, click, input, read, size, shown, gone, present, text, fit, wait, frames, unlock, capture, tap });
+    await run({ ...browser, click, input, read, size, shown, gone, present, text, fit, wait, frames, unlock, revokeSession, capture, tap });
   } finally {
     await browser.close();
   }
 }
 
-export { all, api, baseline, desktop, id, layout, pass, phone, plugins, session };
+async function choose(ui, name, value) {
+  await ui.shown(name);
+  await ui.frames();
+  await ui.click(name);
+  const option = `Array.from(document.querySelectorAll('[role="option"][data-value]')).find(o => o.dataset.value === ${JSON.stringify(value)})`;
+  await ui.wait(option, 'available option in ' + name);
+  await ui.read(option + '.click()');
+  await ui.wait(id(name) + '?.value === ' + JSON.stringify(value), 'confirmed ' + name);
+}
+
+async function openPost(ui, articleId) {
+  await ui.shown('blog-library');
+  const title = articleId ? `document.querySelector('[data-article-id="${articleId}"]')` : id('blog-item');
+  await ui.wait(title + '?.getClientRects().length', 'explicit article title');
+  assert.ok(!await ui.present('blog-editor'));
+  await ui.read(title + '.click()');
+  await ui.shown('blog-editor');
+}
+
+export { all, api, baseline, choose, desktop, id, layout, openPost, pass, phone, plugins, session };

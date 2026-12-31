@@ -4,8 +4,8 @@ import { blogNavigation } from '../../shell/navigationTree';
 export const blogModuleRegistration: WorkspaceModuleRegistration = {
   ...blogNavigation,
   pluginInfo: {
-    'zh-CN': { name: '我的博客', description: '用内容块或 Markdown 写私稿，自动保存，随时对照和恢复历史版本。' },
-    'en-US': { name: 'My blog', description: 'Write private drafts in blocks or Markdown, with autosave, comparison and revision history.' },
+    'zh-CN': { name: '我的博客', description: '按分类、标签和关键词管理文章。用内容块或 Markdown 写私稿，自动保存，随时对照和恢复历史版本。' },
+    'en-US': { name: 'My blog', description: 'Organize posts by category, tag and keyword. Write private drafts in blocks or Markdown, with autosave, comparison and revision history.' },
   },
   widthTier: 'workspace',
   mobileTab: { id: 'blog', labelKey: 'blog.short' },

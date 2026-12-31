@@ -5,11 +5,14 @@ export interface Receipt { articleId: string; revision: number; savedAtUtc: stri
 export interface Summary extends Receipt { title: string }
 export type Content = DocumentText;
 export interface Draft extends Summary, Content {}
-export interface Editor extends Content { id: string; base?: Draft }
-export interface Attempt extends Content { id: string; expectedRevision: number; copy: boolean }
+export interface InitialCategory { categoryId: string; expectedTreeVersion: number }
+export interface Editor extends Content { id: string; base?: Draft; folder?: InitialCategory }
+export interface Attempt extends Content { id: string; expectedRevision: number; copy: boolean; folder?: InitialCategory }
 
 const api = '/api/blog/v1/drafts';
 export const errorIs = (error: unknown, status: number) => error instanceof OwnCoreApiError && error.status === status;
+export const folderChanged = (error: unknown) => error instanceof OwnCoreApiError &&
+  (error.errorCode === 'CATEGORY_NOT_FOUND' || error.errorCode === 'LIBRARY_CONFLICT');
 export const denied = (error: unknown) => error instanceof OwnCoreApiError &&
   (error.status === 401 || error.status === 403 || error.errorCode === 'NOT_FOUND' || error.errorCode === 'DRAFT_NOT_FOUND');
 export const same = (value: Content, other?: Content) =>
@@ -28,10 +31,6 @@ export function validate(value: Content): 'titleRequired' | 'titleLength' | 'bod
   if (value.title.length > 200) return 'titleLength';
   if (value.markdown.length > 262144) return 'bodyLength';
   if (/[\p{Cc}\u2028\u2029]/u.test(value.title) || value.markdown.includes('\0')) return 'invalid';
-}
-
-export function listDrafts(signal: AbortSignal) {
-  return apiClient.requestJson<{ items: Summary[] }>(api, { method: 'GET', signal });
 }
 
 export async function historyPage(id: string, signal: AbortSignal, before?: number) {
@@ -65,9 +64,11 @@ export async function reconcile(attempt: Attempt, signal: AbortSignal): Promise<
 }
 
 export async function writeDraft(attempt: Attempt, signal: AbortSignal): Promise<Draft> {
-  const { id, title, markdown, expectedRevision } = attempt;
-  const receipt = await apiClient.requestJson<Receipt>(api + '/' + id, {
-    method: expectedRevision ? 'PUT' : 'POST', signal, body: { title, markdown, expectedRevision },
+  const { id, title, markdown, expectedRevision, folder } = attempt;
+  const draft = { title, markdown, expectedRevision };
+  const path = folder ? '/api/blog/v2/library/articles/' + id : api + '/' + id;
+  const receipt = await apiClient.requestJson<Receipt>(path, {
+    method: expectedRevision ? 'PUT' : 'POST', signal, body: folder ? { draft, folder } : draft,
   });
   if (receipt.articleId !== id || receipt.revision !== expectedRevision + 1) throw new Error('Mismatched save receipt');
   return { ...receipt, title, markdown };

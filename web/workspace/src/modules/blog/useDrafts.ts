@@ -2,8 +2,8 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { registerRouteNavigationBlocker } from '../../shell/hashRouter';
 import { useI18n } from '../../shell/i18n';
 import {
-  denied, editDraft, errorIs, listDrafts, newId, readDraft, reconcile, same, validate, writeDraft,
-  type Attempt, type Content, type Draft, type Editor, type Summary,
+  denied, editDraft, errorIs, folderChanged, newId, readDraft, reconcile, same, validate, writeDraft,
+  type Attempt, type Content, type Draft, type Editor, type InitialCategory,
 } from './draftApi';
 import { text } from './messages';
 
@@ -12,17 +12,15 @@ const idleMs = 1500;
 export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
   const { locale } = useI18n();
   const copy = text[locale];
-  const [list, setList] = useState<readonly Summary[]>();
   const [editor, setEditor] = useState<Editor>();
   const [session, setSession] = useState(0);
   const [loading, setLoading] = useState<string>();
   const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<'saveError' | 'loadError' | 'invalid' | 'missing'>();
+  const [failure, setFailure] = useState<'saveError' | 'loadError' | 'invalid' | 'missing' | 'folderChanged'>();
   const [conflict, setConflict] = useState(false);
   const [compare, setCompare] = useState<Draft>();
   const [history, setHistory] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [filter, setFilter] = useState('');
   const request = useRef<AbortController | null>(null);
   const writing = useRef(false);
   const [uncertain, setUncertain] = useState<Attempt>();
@@ -63,8 +61,6 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
   const revoke = useCallback(() => {
     request.current?.abort();
     select();
-    setList(undefined);
-    setFilter('');
     setSaving(false);
     onAccessDenied?.();
   }, [onAccessDenied, select]);
@@ -74,49 +70,34 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
     setFailure(errorIs(error, 404) ? 'missing' : errorIs(error, 422) ? 'invalid' : action);
   }, [revoke]);
 
-  const remember = useCallback(({ articleId, revision, title, savedAtUtc }: Draft, first = false) => {
-    const summary = { articleId, revision, title, savedAtUtc };
-    setList(items => first ? [summary, ...(items ?? []).filter(item => item.articleId !== articleId)]
-      : items?.map(item => item.articleId === articleId ? summary : item));
-  }, []);
+  const cancelOpen = useCallback(() => {
+    if (editor || writing.current) return;
+    request.current?.abort();
+    setLoading(undefined);
+    setFailure(undefined);
+  }, [editor]);
 
-  const load = useCallback(async (id?: string, preferred?: string) => {
+  const load = useCallback(async (id: string) => {
     if (writing.current) return;
     const signal = start();
-    select();
-    setLoading(id ?? 'list');
+    setLoading(id);
     try {
-      if (!id) {
-        const { items } = await listDrafts(signal);
-        if (signal.aborted) return;
-        setList(items);
-        if (!window.matchMedia('(max-width: 679px)').matches) {
-          id = items.find(item => item.articleId === preferred)?.articleId ?? items[0]?.articleId;
-        }
-      }
-      if (id) {
-        const row = await readDraft(id, signal);
-        if (signal.aborted) return;
-        select(editDraft(row));
-        remember(row);
-      }
+      const row = await readDraft(id, signal);
+      if (!signal.aborted) select(editDraft(row));
     } catch (error) {
       if (!signal.aborted) fail(error, 'loadError');
     } finally {
       if (!signal.aborted) setLoading(undefined);
     }
-  }, [start, select, remember, fail]);
+  }, [start, select, fail]);
 
-  useLayoutEffect(() => {
-    void load();
-    return () => { request.current?.abort(); };
-  }, [load, canWrite]);
+  useLayoutEffect(() => () => { request.current?.abort(); }, []);
 
   function leave(next?: Editor) {
-    if (!mayLeave()) return;
+    if (!mayLeave()) return false;
     request.current?.abort();
     select(next);
-    setFilter('');
+    return true;
   }
 
   const compareLatest = useCallback(async () => {
@@ -143,6 +124,7 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
       id: uncertain?.id ?? (duplicating ? newId() : snapshot.id),
       expectedRevision: duplicating ? 0 : snapshot.base?.revision ?? 0,
       title: snapshot.title, markdown: snapshot.markdown, copy: duplicating,
+      folder: !duplicating && !snapshot.base ? snapshot.folder : undefined,
     };
     const signal = start();
     writing.current = true;
@@ -158,16 +140,17 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
       }
       if (signal.aborted) return;
       const row = saved;
-      remember(row, true);
       setUncertain(undefined);
       setConflict(false);
       // A receipt advances the base ONLY. Edits (including undo back to the old base)
       // made during the write remain live and schedule their own subsequent save.
-      setEditor(current => current?.id === snapshot.id ? { ...current, base: row, id: row.articleId } : current);
-      if (!snapshot.base || duplicating) setFilter('');
+      setEditor(current => current?.id === snapshot.id ? { ...current, base: row, id: row.articleId, folder: undefined } : current);
     } catch (error) {
       if (signal.aborted) return;
-      if (errorIs(error, 409)) {
+      if (attempt.folder && folderChanged(error)) {
+        setUncertain(undefined);
+        setFailure('folderChanged');
+      } else if (errorIs(error, 409)) {
         setUncertain(undefined);
         setConflict(true);
       } else {
@@ -178,7 +161,7 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
       writing.current = false;
       if (!signal.aborted) setSaving(false);
     }
-  }, [canWrite, start, remember, fail, uncertain]);
+  }, [canWrite, start, fail, uncertain]);
 
   const save = useCallback((asCopy = false) => {
     if (!editor || writing.current || loading || history || paused) return;
@@ -201,7 +184,6 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
   function adopt() {
     if (!compare || writing.current || !window.confirm(copy.replace)) return;
     select(editDraft(compare));
-    remember(compare);
   }
 
   function restore(version: Draft) {
@@ -214,20 +196,23 @@ export function useDrafts(canWrite: boolean, onAccessDenied?: () => void) {
   }
 
   return {
-    list, editor, session, loading, saving, failure, conflict, compare, filter, setFilter, dirty, issue,
+    editor, session, loading, saving, failure, conflict, compare, dirty, issue,
     canSave, save, adopt, restore, history, setHistory, setPaused, revoke, uncertain: !!uncertain,
     closeCompare: () => setCompare(undefined),
-    open: (id?: string) => {
-      if (!mayLeave()) return;
-      if (!id) setFilter('');
-      void load(id, editor?.base?.articleId);
-    },
+    cancelOpen,
+    open: (id: string) => { if (mayLeave()) void load(id); },
     back: () => leave(),
-    create: () => { if (canWrite) leave({ id: newId(), title: '', markdown: '' }); },
+    create: (folder?: InitialCategory) => { if (canWrite) leave({ id: newId(), title: '', markdown: '', folder }); },
+    saveUnfiled: () => {
+      if (!canSave || !editor?.folder || failure !== 'folderChanged') return;
+      const next = { ...editor, folder: undefined };
+      setEditor(next);
+      void persist(next, false);
+    },
     edit: (changes: Content) => {
       if (!canWrite) return;
       setEditor(current => current && { ...current, title: changes.title, markdown: changes.markdown });
-      if (!uncertain) setFailure(undefined);
+      if (!uncertain && failure !== 'folderChanged') setFailure(undefined);
     },
   };
 }

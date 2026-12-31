@@ -61,6 +61,8 @@ export interface ResourceExplorerProps {
   readonly branchTracker?: BranchLoadTracker;
   readonly locale?: 'zh-CN' | 'en-US';
   readonly showViewModeToggle?: boolean;
+  /** Reuse the narrow-screen tree drawer on phones in modules with deep hierarchies. */
+  readonly mobileTreeDrawer?: boolean;
   readonly onToggleTreeCollapsed: () => void;
   readonly onResizeTreeWidth?: (nextWidthPx: number) => void;
   readonly onToggleTreeExpand: (nodeKey: string) => void;
@@ -430,6 +432,7 @@ export function ResourceExplorer({
   branchTracker,
   locale = 'zh-CN',
   showViewModeToggle = true,
+  mobileTreeDrawer = false,
   onToggleTreeCollapsed,
   onResizeTreeWidth,
   onToggleTreeExpand,
@@ -464,15 +467,28 @@ export function ResourceExplorer({
     const sync = () => {
       const next = detectExplorerTier();
       setTier((prev) => (prev === next ? prev : next));
-      if (next !== 'tablet') {
+      if (next === 'desktop' || (next === 'mobile' && !mobileTreeDrawer)) {
         setTabletTreeOpen(false);
       }
     };
     sync();
     window.addEventListener('resize', sync);
     return () => window.removeEventListener('resize', sync);
-  }, []);
+  }, [mobileTreeDrawer]);
 
+  useEffect(() => {
+    if (!tabletTreeOpen) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) {
+        setTabletTreeOpen(false);
+        treeToggle.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, [tabletTreeOpen]);
+
+  const treeToggle = useRef<HTMLButtonElement>(null);
   const isTouchViewport = detectCoarseOnlyPointerFallback();
   const isMobileSingleLayer = tier === 'mobile';
   const breadcrumbs = buildExplorerBreadcrumbs(index, state.currentLocationKey);
@@ -613,8 +629,9 @@ export function ResourceExplorer({
       {/* 1. 路径工具栏：左树展开/收起、后退、前进、上一级、可点击面包屑与右侧主动作 */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-oc-divider bg-oc-surface-warm/75 px-3.5 py-2.5 tablet:px-4">
         <div className="flex min-w-[220px] flex-1 flex-wrap items-center gap-1.5">
-          {!isMobileSingleLayer && (
+          {(!isMobileSingleLayer || mobileTreeDrawer) && (
             <button
+              ref={treeToggle}
               type="button"
               data-testid={`${actionPrefix}-toggle-tree-btn`}
               aria-expanded={tier === 'desktop' ? !state.treeCollapsed : tabletTreeOpen}
@@ -625,7 +642,7 @@ export function ResourceExplorer({
               }
               className="oc-btn px-2.5 py-1.5 text-xs"
               onClick={() => {
-                if (tier === 'tablet') {
+                if (tier !== 'desktop') {
                   setTabletTreeOpen((prev) => !prev);
                 } else {
                   onToggleTreeCollapsed();
@@ -767,8 +784,8 @@ export function ResourceExplorer({
 
       {/* 3. 主体工作区：左树（宽屏可调宽 / 平板抽屉）+ 当前目录内容区 + 可选宽屏右侧预览栏 */}
       <div className="relative flex min-h-[380px] flex-1 items-stretch">
-        {/* 平板临时目录树抽屉（680..999px） */}
-        {tier === 'tablet' && tabletTreeOpen && (
+        {/* 平板临时目录树抽屉，深层目录可在手机上复用。 */}
+        {tier !== 'desktop' && tabletTreeOpen && (
           <div className="absolute inset-0 z-30 flex">
             <aside
               data-testid={`${actionPrefix}-tablet-tree-drawer`}
@@ -779,7 +796,8 @@ export function ResourceExplorer({
                 <button
                   type="button"
                   className="oc-btn px-2 py-0.5 text-xs"
-                  onClick={() => setTabletTreeOpen(false)}
+                  aria-label={labels.toggleTreeHideLabel}
+                  onClick={() => { setTabletTreeOpen(false); treeToggle.current?.focus(); }}
                 >
                   ✕
                 </button>

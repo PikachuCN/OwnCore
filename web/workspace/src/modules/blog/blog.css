@@ -2,34 +2,20 @@
 
 .blog-desk {
   display: grid;
-  grid-template-columns: clamp(195px, 23%, 285px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--oc-space-4);
   min-width: 0;
 }
 
-.blog-index.oc-card, .blog-sheet.oc-card { padding: 0; }
-.blog-index, .blog-sheet { display: flex; flex-direction: column; overflow: hidden; }
-.blog-index-head, .blog-tools, .blog-foot, .blog-row > span, .blog-conflict {
+.blog-sheet.oc-card { padding: 0; }
+.blog-sheet { display: flex; flex-direction: column; overflow: hidden; }
+.blog-tools, .blog-foot, .blog-row > span, .blog-conflict {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 
-.blog-index-head { padding: 12px 15px 10px 20px; }
-.blog-index-head h2 span { padding-left: 4px; font: 400 .84rem var(--oc-font-sans); color: var(--oc-ink-muted); }
-.blog-refresh {
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  border: none;
-  border-radius: var(--oc-control-radius);
-  background: none;
-  color: var(--oc-ink-secondary);
-  cursor: pointer;
-}
-.blog-refresh:hover { background: var(--oc-control-hover); }
 .blog-search {
   display: flex;
   align-items: center;
@@ -42,8 +28,6 @@
   color: var(--oc-ink-muted);
 }
 .blog-search input { font-size: .86rem; width: 100%; min-width: 0; height: 38px; border: 0; background: none; color: var(--oc-ink); }
-.blog-rows { overflow-y: auto; padding: 0 10px 12px; max-height: max(342px, 100dvh - 390px); }
-.blog-rows p { padding: 0 10px; }
 .blog-row {
   display: block;
   background: transparent;
@@ -64,17 +48,6 @@
 
 .blog-sheet { min-height: clamp(450px, 100dvh - 265px, 1000px); }
 .blog-sheet > :is(p, [role=alert]) { margin: 22px; }
-.blog-empty {
-  display: flex;
-  align-items: center;
-  flex-direction: column;
-  justify-content: center;
-  text-align: center;
-  min-height: 100%;
-  padding: 32px;
-  flex: 1;
-}
-.blog-paper { width: 142px; color: var(--oc-accent); margin-bottom: 18px; }
 .blog-editor { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .blog-tools { gap: 9px; flex: 1 0 auto; }
 .blog-status { display: inline-flex; align-items: center; gap: 7px; font-size: .82rem; color: var(--oc-ink-muted); margin-right: auto; }
@@ -85,7 +58,7 @@
 .blog-controls button[aria-pressed=true] { color: var(--oc-accent-active); background: var(--oc-selected-bg); }
 .blog-tools .oc-btn { white-space: nowrap; padding-inline: 14px; }
 .blog-foot { flex-wrap: wrap; color: var(--oc-ink-muted); font-size: .78rem; padding: 13px 20px; border-top: 1px solid var(--oc-divider-color); }
-.blog-return.oc-text-link-btn { display: none; }
+.blog-return.oc-text-link-btn { display: inline-flex; align-items: center; white-space: nowrap; font-size: .84rem; }
 .blog-conflict, .blog-error { flex-wrap: wrap; margin: 10px 16px 0; background: var(--oc-warn-soft); color: var(--oc-warn); padding: 10px 12px; border-radius: var(--oc-control-radius); font-size: .86rem; }
 .blog-error { color: var(--oc-danger); background: var(--oc-danger-soft); }
 .blog-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
@@ -109,7 +82,7 @@
   background: var(--oc-surface);
   padding-inline: max(0px, (100% - 1120px) / 2);
 }
-.blog-page[data-focus=true] :is(.blog-index, .blog-header, .blog-return) { display: none; }
+.blog-page[data-focus=true] :is(.blog-header, .blog-return) { display: none; }
 .blog-page[data-focus=true] .blog-desk { grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; }
 .blog-page[data-focus=true] .blog-sheet { min-height: 0; border: none; border-radius: 0; box-shadow: none; }
 .blog-page[data-focus=true] .blog-editor { min-height: 0; }
@@ -128,12 +101,10 @@ body:has(.blog-page[data-focus=true]) { overflow: hidden; }
 }
 @media (max-width: 679px) {
   .blog-desk, .blog-columns { grid-template-columns: minmax(0, 1fr); }
-  .blog-page[data-editing=true] :is(.blog-index, .blog-header), .blog-page[data-editing=false] .blog-empty { display: none; }
-  .blog-page[data-editing=false] .blog-sheet:has(.blog-empty) { display: none; }
+  .blog-page[data-editing=true] .blog-header { display: none; }
   .blog-sheet { min-height: 0; }
   .blog-editor { min-height: calc(100dvh - var(--oc-mobile-tabbar-height) - 112px); }
   .blog-return.oc-text-link-btn { display: inline-block; min-height: 42px; font-size: .82rem; padding: 0; }
-  .blog-rows { max-height: none; }
   .blog-tools { order: -1; gap: 4px; width: 100%; flex-wrap: wrap; }
   .blog-foot { padding: 10px 12px; gap: 5px; font-size: .73rem; }
   .blog-tools .oc-btn { font-size: .82rem; padding: 9px; min-height: 40px; }
