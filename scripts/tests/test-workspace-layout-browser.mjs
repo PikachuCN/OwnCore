@@ -35,7 +35,8 @@ await withPendingBrowser(options, values['screenshots-dir'], async ({ app, brows
     await gone('[data-widget-status]');
     await frames();
   };
-  const apply = async () => { await click('widget-apply'); await wait(edit); };
+  const focusRestored = () => ready(one(edit) + ' === document.activeElement', 'edit button regains focus');
+  const apply = async () => { await click('widget-apply'); await focusRestored(); };
   const reload = async () => {
     await evaluate('window.previousPage = true');
     await send('Page.reload', { ignoreCache: true });
@@ -84,7 +85,7 @@ await withPendingBrowser(options, values['screenshots-dir'], async ({ app, brows
   await tap(edit, true);
   await change(first, 'remove');
   await tap(id('widget-apply'), true);
-  await wait(edit);
+  await focusRestored();
   const mobile = await board();
   await reload();
   assert.deepEqual(await board(), mobile);
@@ -186,6 +187,7 @@ await withPendingBrowser(options, values['screenshots-dir'], async ({ app, brows
     assert.deepEqual(await server(), committed);
     await click('layout-reload');
     await home();
+    await focusRestored();
     assert.deepEqual(await board(), winner);
     assert.equal(read().tickets, tickets);
     console.log('[PASS] Two real windows, explicit conflict, unsaved edit kept until discard and reload');

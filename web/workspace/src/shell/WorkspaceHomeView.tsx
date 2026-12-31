@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SystemCapabilitiesResponse } from './contracts';
 import { useI18n } from './i18n';
 import type { WorkspaceModuleOverviewSnapshot } from './moduleRegistry';
@@ -24,10 +24,6 @@ interface WorkspaceHomeViewProps {
   readonly navigate: WidgetProps['navigate'];
 }
 
-function focusControl(id: string) {
-  requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)?.focus());
-}
-
 export function WorkspaceHomeView({
   capabilities, spaceName, desktop, columns, snapshot, visit, refresh, retryPreview, navigate,
 }: WorkspaceHomeViewProps) {
@@ -36,6 +32,15 @@ export function WorkspaceHomeView({
   const [library, setLibrary] = useState(false);
   const [settings, setSettings] = useState<string>();
   const [announcement, setAnnouncement] = useState<{ key: string; position?: number; tier?: string }>();
+  const editAction = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(editing);
+  // A save or conflict reload may finish before React mounts the next toolbar.
+  useLayoutEffect(() => {
+    if (!desktop.ready || wasEditing.current === editing) return;
+    wasEditing.current = editing;
+    editAction.current?.focus();
+  }, [desktop.ready, editing]);
+
   useEffect(() => {
     if (!announcement || editing) return;
     const timer = window.setTimeout(() => setAnnouncement(undefined), 4000);
@@ -74,7 +79,6 @@ export function WorkspaceHomeView({
       if (!await desktop.apply()) return;
     } else desktop.cancel();
     setAnnouncement({ key: apply ? 'shell.widgetApplied' : 'shell.widgetCanceled', tier: desktop.tier });
-    focusControl('widget-edit');
   }
 
   if (!desktop.ready) {
@@ -101,7 +105,7 @@ export function WorkspaceHomeView({
         <h1 className="oc-page-serif-title">{spaceName}</h1>
         {editing ? (
           <div className="oc-edit-actions">
-            <button type="button" className="oc-btn" disabled={desktop.saving} data-testid="widget-open-library" onClick={() => setLibrary(true)}>
+            <button ref={editAction} type="button" className="oc-btn" disabled={desktop.saving} data-testid="widget-open-library" onClick={() => setLibrary(true)}>
               ＋ {t('shell.widgetLibrary')}{hidden > 0 && <span className="oc-pill">{hidden}</span>}
             </button>
             <button type="button" className="oc-text-link-btn" disabled={desktop.saving} data-testid="widget-reset" onClick={desktop.reset}>
@@ -126,10 +130,9 @@ export function WorkspaceHomeView({
               </svg>
               <span>{t('shell.widgetRefresh')}</span>
             </button>
-            <button type="button" className="oc-btn" data-testid="widget-edit" onClick={() => {
+            <button ref={editAction} type="button" className="oc-btn" data-testid="widget-edit" onClick={() => {
               desktop.start();
               setAnnouncement(undefined);
-              focusControl('widget-open-library');
             }}>
               <WorkspaceNavIcon icon="apps" />{t(desktop.damaged ? 'shell.layoutRepair' : 'shell.widgetEdit')}
             </button>

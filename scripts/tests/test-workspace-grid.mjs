@@ -40,7 +40,8 @@ async function runGridBrowser(app, browser, unlock, read) {
   const { send, evaluate, setViewport, setInputValue, clickTestId: click, saveScreenshot, pressKey } = browser;
   const { ready, wait, gone, frames, board, selected, settings, change, library, add, tap, drag } = gridControls(browser);
   const captured = name => saveScreenshot(name + '.png');
-  const apply = async () => { await click('widget-apply'); await wait(id('widget-edit')); };
+  const editFocused = () => ready('document.activeElement === ' + one(id('widget-edit')), 'focus after editing');
+  const apply = async () => { await click('widget-apply'); await editFocused(); };
   const home = async () => {
     await wait(id('overview-card'));
     await wait(id('home-spaces-card') + ' .oc-space-link');
@@ -131,6 +132,7 @@ async function runGridBrowser(app, browser, unlock, read) {
   console.log('[PASS] Four real batches, latest three, no filenames on home, exact receipt, file and history');
 
   await click('widget-edit');
+  await ready('document.activeElement === ' + one(id('widget-open-library')), 'focus entering edit mode');
   await grid(1440, 1080, false, 'editing');
   await tap('.oc-pending-highlight .oc-btn-primary');
   await tap(rows);
@@ -153,6 +155,7 @@ async function runGridBrowser(app, browser, unlock, read) {
   await click('widget-done');
   await gone(config);
   await click('widget-cancel');
+  await editFocused();
   assert.deepEqual(await board(), original);
   console.log('[PASS] Inert editing, canceled drag, real pointer swap and resize, keyboard, cancel transaction');
 
@@ -179,7 +182,6 @@ async function runGridBrowser(app, browser, unlock, read) {
   await countRows(imports, 3);
   await apply();
   const applied = await board();
-  await ready('document.activeElement === ' + one(id('widget-edit')), 'focus after apply');
   assert.equal(applied.length, original.length + 2);
   await evaluate('window.scrollTo(0, document.body.scrollHeight)');
   await captured('shortcuts');

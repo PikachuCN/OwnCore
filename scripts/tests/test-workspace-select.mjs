@@ -192,6 +192,7 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
       assert.deepEqual(await board(), draft);
       await tap(id('widget-cancel'), touch);
       await home();
+      assert.ok(await focus('widget-edit'), 'focus returns after cancelling the configured shortcut');
       assert.deepEqual(await server(), saved);
 
       await tap(id(touch ? 'mobile-quick-find' : 'overview-link-memory'), touch);
