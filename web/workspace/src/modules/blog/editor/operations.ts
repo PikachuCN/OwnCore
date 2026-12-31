@@ -1,6 +1,6 @@
 import { asMarkdown, inline, plain, slice } from './inline.ts';
 import {
-  content, continuation, convert, display, eol, move, paragraph, parse, separator,
+  continuation, convert, display, eol, move, paragraph, parse, separator, serialize,
   type Block, type Command,
 } from './markdown.ts';
 
@@ -97,9 +97,7 @@ export function paste(rows: readonly Block[], caret: Caret, text: string): Chang
 }
 
 export function sourceOffset(rows: readonly Block[], index: number) {
-  let raw = 0;
-  for (const row of rows.slice(0, index)) raw += display(content(row) + row.gap).length;
-  return raw;
+  return display(serialize(rows.slice(0, index))).length;
 }
 
 export function lineBreak(rows: readonly Block[], index: number) {

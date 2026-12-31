@@ -691,6 +691,46 @@ async function historyPages(app, ui) {
   pass('Page through 52 revisions, restore both title and body as 53, no-op restore disabled');
 }
 
+async function mixedLineBreaks(app, ui) {
+  const tail = '乙\r\n\r\n[^记]: 旧稿  \r';
+  const markdown = '甲\r中\n' + tail;
+  const { articleId } = await expectStatus(app.owner, 'POST', api, { title: '留白', markdown, expectedRevision: 0 }, 201);
+  await ui.unlock('/blog');
+  await saved(ui, 1);
+  await ui.click('blog-mode-source');
+  await exact(ui, markdown);
+  await ui.read(`(() => {
+    const el = ${id('blog-markdown')};
+    el.focus();
+    el.setSelectionRange(3, 3);
+  })()`);
+  await ui.pressKey('Backspace', 'Backspace', 8);
+  const expected = '甲\r\r\n' + tail;
+  assert.equal(await ui.read(id('blog-markdown') + '.value'), expected.replace(/\r\n?/g, '\n'));
+  assert.equal(await ui.read(id('blog-markdown') + '.selectionStart'), 2);
+  await ctrlS(ui);
+  await saved(ui, 2);
+  assert.equal((await get(app, articleId)).markdown, expected);
+
+  await hotkey(ui, 'z', 'KeyZ', 90);
+  await exact(ui, markdown);
+  await ctrlS(ui);
+  await saved(ui, 3);
+  assert.equal((await get(app, articleId)).markdown, markdown);
+  await ui.click('blog-mode-blocks');
+  await focus(ui, 1, 1);
+  await ui.pressKey('Backspace', 'Backspace', 8);
+  await ctrlS(ui);
+  await saved(ui, 4);
+  assert.equal((await get(app, articleId)).markdown, expected);
+  assert.equal((await get(app, articleId, 1)).markdown, markdown);
+  await ui.send('Page.reload', { ignoreCache: true });
+  await saved(ui, 4);
+  await ui.click('blog-mode-source');
+  await exact(ui, expected);
+  pass('Deleting a line between CR and LF retains both breaks in source and blocks, including undo, save and reload');
+}
+
 async function largeSource(app, ui) {
   const markdown = '长文\r\n'.repeat(2501);
   const { articleId } = await expectStatus(app.owner, 'POST', api, { title: '大量短行', markdown, expectedRevision: 0 }, 201);
@@ -718,5 +758,6 @@ async function largeSource(app, ui) {
 
 await withTopicInstance(all, async app => {
   await session(app, ui => historyPages(app, ui));
+  await session(app, ui => mixedLineBreaks(app, ui));
   await session(app, ui => largeSource(app, ui));
 });

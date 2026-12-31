@@ -13,8 +13,28 @@ export interface Block {
   readonly gap: string;
 }
 
-export const content = (block: Block) => block.prefix + block.body + block.suffix;
-export const serialize = (blocks: readonly Block[]) => blocks.map(b => content(b) + b.gap).join('');
+// A CR ending one slice and an LF starting the next are two independent
+// breaks. If an edit brings them together, keep both instead of forming
+// a single CRLF. A CRLF within an original slice is never split or changed.
+function joinSlices(slices: readonly string[]): string {
+  let result = '';
+  let afterCR = false;
+  for (const part of slices) {
+    if (!part) continue;
+    if (afterCR && part.startsWith('\n')) result += '\r';
+    result += part;
+    afterCR = part.endsWith('\r');
+  }
+  return result;
+}
+
+export const content = (block: Block) => joinSlices([block.prefix, block.body, block.suffix]);
+export function serialize(blocks: readonly Block[]): string {
+  const slices: string[] = [];
+  for (const block of blocks) slices.push(block.prefix, block.body, block.suffix, block.gap);
+  return joinSlices(slices);
+}
+
 export const display = (source: string) => source.replace(/\r\n?/g, '\n');
 export const eol = (source: string) => source.match(/\r\n?|\n/)?.[0] ?? '\n';
 export const paragraph = (body = '', gap = ''): Block => ({ kind: 'paragraph', prefix: '', body, suffix: '', gap });
@@ -41,7 +61,7 @@ export function editSource(source: string, next: string, caret?: number): string
     for (let n = 0; n < limit; n++, i++) if (source[i] === '\r' && source[i + 1] === '\n') i++;
     return i;
   };
-  return source.slice(0, offset(start)) + inserted.replaceAll('\n', eol(source)) + source.slice(offset(end));
+  return joinSlices([source.slice(0, offset(start)), inserted.replaceAll('\n', eol(source)), source.slice(offset(end))]);
 }
 
 const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/;

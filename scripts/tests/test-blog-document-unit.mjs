@@ -36,6 +36,25 @@ test('source textareas patch the original string instead of replacing unrelated 
   assert.equal(editSource('a\r\nb', 'a\n\nb', 2), 'a\r\n\r\nb');
 });
 
+test('deleting or inserting at mixed line endings cannot collapse two breaks into one CRLF', () => {
+  const endings = ['\r', '\n', '\r\n'];
+  for (const first of endings) for (const before of endings) for (const after of endings) {
+    const left = '序' + first + '甲' + before;
+    const right = after + '乙\r\n[^注]: 留白';
+    const source = left + '中' + right;
+    for (const insert of ['', '\n', '\n\n', '\n新', '新\n', '新']) {
+      const view = display(left) + insert + display(right);
+      const changed = editSource(source, view, display(left).length + insert.length);
+      assert.equal(display(changed), view);
+      assert.ok(changed.startsWith(left) && changed.endsWith(right));
+      assert.equal(serialize(parse(changed)), changed);
+    }
+    const rows = parse(source);
+    const erased = rows.map(row => row.body === '中' ? withBody(row, '') : row);
+    assert.equal(display(serialize(erased)), display(left) + display(right));
+  }
+});
+
 test('literal blocks remain verbatim while a neighboring heading changes', () => {
   const body = '| A | B |\r\n| :--- | --- |\n| 1 | 2 |\n\n- outer\n  - inner\n\n[^x]: note\n\n![alt](local)\r\n```js\nopen';
   const rows = parse('# 章\r\n \n' + body);
