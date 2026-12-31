@@ -31,6 +31,7 @@ import { ExplorerFolderGlyph } from '../../shell/ui/WorkspaceTreeView';
 import { ThumbnailCell } from '../../shell/ui/ThumbnailCell';
 import { WorkspaceCheckbox } from '../../shell/ui/WorkspaceCheckbox';
 import {
+  PageSizeSelect,
   WorkspaceDataList,
   type WorkspaceListColumn,
 } from '../../shell/ui/WorkspaceDataList';
@@ -2125,21 +2126,10 @@ export function CurrentMemoriesTab({
                     ? `第 ${memoryGridPagination.currentPage} / ${memoryGridPagination.totalPages} 页`
                     : `Page ${memoryGridPagination.currentPage} / ${memoryGridPagination.totalPages}`}
               </span>
-              <select
-                aria-label={isZh ? '每页条数' : 'Items per page'}
-                data-testid="memory-list-page-size"
-                className="oc-input w-auto py-1 text-xs"
-                value={queryState.pageSize}
-                onChange={(e) =>
-                  onQueryStateChange({ pageSize: Number(e.target.value), pageIndex: 0 })
-                }
-              >
-                {[10, 20, 50, 100].map((sz) => (
-                  <option key={sz} value={sz}>
-                    {isZh ? `每页 ${sz} 条` : `${sz} / page`}
-                  </option>
-                ))}
-              </select>
+              <PageSizeSelect label={isZh ? '每页条数' : 'Items per page'} testId="memory-list-page-size"
+                value={queryState.pageSize} sizes={[10, 20, 50, 100]}
+                format={sz => isZh ? `每页 ${sz} 条` : `${sz} / page`}
+                onChange={pageSize => onQueryStateChange({ pageSize, pageIndex: 0 })} />
             </div>
 
             <nav

@@ -14,12 +14,14 @@ export interface WorkspaceTheme {
   readonly id: string;
   readonly version: typeof themeVersion;
   readonly labelKey: string;
+  readonly descriptionKey?: string;
   readonly illustration?: 'hills' | 'harbour';
   readonly icons?: Partial<Record<WorkspaceNavIconId, Glyph>>;
 }
 
 const pine: WorkspaceTheme = {
   id: 'pine', version: 1, labelKey: 'shell.themePine', illustration: 'hills',
+  descriptionKey: 'shell.themePineDescription',
   icons: {
     write: {
       tint: 'M5 4h9v15H5z',
@@ -46,6 +48,7 @@ const pine: WorkspaceTheme = {
 
 const tide: WorkspaceTheme = {
   id: 'tide', version: 1, labelKey: 'shell.themeTide', illustration: 'harbour',
+  descriptionKey: 'shell.themeTideDescription',
   icons: {
     home: { solid: true, path: 'M2 11 12 2l10 9h-3v10h-5v-7h-4v7H5V11Z' },
     write: { solid: true, path: 'm3 21 2-6L16 4l4 4L9 19ZM17 3l1.5-1.5 4 4L21 7ZM13 19h8v2h-8Z' },

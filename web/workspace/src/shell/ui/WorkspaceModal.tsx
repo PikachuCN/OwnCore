@@ -247,7 +247,7 @@ export function WorkspaceModal({
       }
       if (autoFocusPrimaryField) {
         const primaryField = root.querySelector<HTMLElement>(
-          'input:not([disabled]):not([type="checkbox"]):not([type="radio"]), textarea:not([disabled]), select:not([disabled])',
+          'input:not([disabled]):not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), button[role="combobox"]:enabled',
         );
         if (primaryField) {
           primaryField.focus();
@@ -275,6 +275,9 @@ export function WorkspaceModal({
         if (event.isComposing || imeComposingRef.current || event.keyCode === 229) {
           return;
         }
+        // 组合框保持触发器焦点。第一次 Escape 只交给展开的列表。
+        if (event.target instanceof Element && event.target.matches('[role="combobox"][aria-expanded="true"]') &&
+            dialogRef.current?.contains(event.target)) return;
         // 若弹窗内部打开了嵌套子对话框（如缩略图大图预览），优先由最内层子对话框消费 Escape
         if (dialogRef.current?.querySelector('[role="dialog"]')) {
           return;

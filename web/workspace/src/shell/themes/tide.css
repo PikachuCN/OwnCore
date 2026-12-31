@@ -1,5 +1,5 @@
 /* 只定义本地主题的视觉角色。未定义的角色继续从 tokens.css 取值。 */
-:root[data-theme="tide"] {
+:root[data-theme="tide"], .oc-theme-preview[data-theme="tide"] {
   --oc-bg: #eff5fc;
   --oc-wallpaper: url("./waves.svg");
   --oc-sidebar-bg: #e3edfb;

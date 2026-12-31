@@ -4,6 +4,7 @@ import '../src/shell/tailwind.css';
 import { I18nProvider } from '../src/shell/i18n';
 import { MemoryFixtureSandboxModal } from './MemoryFixtureSandboxModal';
 import { WidgetFixture } from './WidgetFixture';
+import { SelectFixture } from './SelectFixture';
 
 function IsolatedHarnessApp(): React.JSX.Element {
   const [widgets, setWidgets] = useState(false);
@@ -54,6 +55,7 @@ function IsolatedHarnessApp(): React.JSX.Element {
         </div>
       </header>
 
+      <SelectFixture />
       <MemoryFixtureSandboxModal
         open={modalOpen}
         initialSandboxTab={sandboxTab}

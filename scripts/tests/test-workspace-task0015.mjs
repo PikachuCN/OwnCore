@@ -29,6 +29,8 @@
  * 5. 五端视口（1920 / 1024 / 834 / 414 / 390）、触屏单击进文件夹与连续跨断点保状态/保草稿实测（支持 --screenshots-dir 采集真实截图）。
  */
 import assert from 'node:assert/strict';
+import { createCdpClose } from './lib/workspace-browser.mjs';
+import { chooseOption } from './lib/select-browser.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -584,23 +586,7 @@ async function launchCdpBrowser(browserBin, userDataDir) {
     fs.writeFileSync(path.join(screenshotsDir, fileName), Buffer.from(shot.data, 'base64'));
   }
 
-  async function close() {
-    try {
-      ws.close();
-    } catch {
-      // ignore
-    }
-    if (child.exitCode === null) {
-      child.kill();
-      await new Promise((r) => {
-        const t = setTimeout(r, 3000);
-        child.once('exit', () => {
-          clearTimeout(t);
-          r();
-        });
-      });
-    }
-  }
+  const close = createCdpClose(child, ws, nextId++);
 
   return {
     send,
@@ -806,7 +792,7 @@ if (!browserBin) {
       );
 
       // 确保出行偏好在当前可见网格页（切每页 20 项让全部 14 空间同页可见便于精确点击）
-      await browser.setInputValue('space-list-page-size', '20');
+      await chooseOption(browser, 'space-list-page-size', '20');
       await browser.waitFor(
         `() => Boolean(document.querySelector('[data-testid="space-grid-tile-${travelSpace.spaceId}"]'))`,
         'travel space tile visible in grid',
@@ -1312,7 +1298,7 @@ if (!browserBin) {
         `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-view-mode') === 'grid'`,
         'at root grid view',
       );
-      await browser.setInputValue('space-list-page-size', '20');
+      await chooseOption(browser, 'space-list-page-size', '20');
       await browser.waitFor(
         `() => Boolean(document.querySelector('[data-testid="space-grid-tile-${travelSpace.spaceId}"]') && document.querySelector('[data-testid="space-grid-tile-${writingSpace.spaceId}"]'))`,
         'all 14 space tiles visible',
@@ -1431,7 +1417,7 @@ if (!browserBin) {
       // (B) R15-01：前进与后退对称完整恢复筛选条件、关键词、页码、分页容量、滚动位置及焦点（且不影响上一级与草稿保护）
       // =====================================================================
       // 先在根目录设定非默认条件（每页 10 个 + 第 2 页），然后从左树进入写作素材
-      await browser.setInputValue('space-list-page-size', '10');
+      await chooseOption(browser, 'space-list-page-size', '10');
       await browser.clickTestId('space-list-page-btn-2');
       await browser.waitFor(
         `() => document.querySelector('[data-testid="space-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,
@@ -1453,7 +1439,7 @@ if (!browserBin) {
         'writing space filtered to 10 long_term items',
       );
       await browser.clickTestId('memory-only-confirmed-checkbox');
-      await browser.setInputValue('memory-list-page-size', '20');
+      await chooseOption(browser, 'memory-list-page-size', '20');
       await browser.setInputValue('memory-search-input', '标题');
       await browser.clickTestId('memory-search-submit');
       await browser.waitFor(
@@ -1508,7 +1494,12 @@ if (!browserBin) {
       // 在写作素材重置条件 + 设每页 10 条（共 20 条 2 页）-> 翻到第 2 页 + 纵向滚动 + 聚焦第 2 页中间行 -> 点「前进」去出行偏好 -> 再点「后退」必须回到第 2 页原滚动与原焦点！
       await browser.setViewport(1280, 680, false);
       await browser.clickTestId('memory-reset-filters');
-      await browser.setInputValue('memory-list-page-size', '10');
+      await browser.waitFor(
+        `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' &&
+          document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('20')`,
+        'reset results rendered before scrolling to the page-size control',
+      );
+      await chooseOption(browser, 'memory-list-page-size', '10');
       await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('20') && document.querySelectorAll('[data-testid^="memory-row-"]').length === 10`,
         'writing space reset to 20 items at 10/page',
@@ -1568,7 +1559,7 @@ if (!browserBin) {
         'Back to root restored root page 2',
       );
       await browser.clickTestId('space-list-page-btn-1');
-      await browser.setInputValue('space-list-page-size', '20');
+      await chooseOption(browser, 'space-list-page-size', '20');
 
       // =====================================================================
       // (C) R15-03：同一视口宽度下（1024×1024 desktop / 1920×1080 desktop / 834×1024 tablet）
@@ -1845,7 +1836,7 @@ if (!browserBin) {
         `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-browse-scope') === 'directory' && Boolean(document.querySelector('[data-testid="space-list-card"]'))`,
         'back at root 14 spaces directory',
       );
-      await browser.setInputValue('space-list-page-size', '10');
+      await chooseOption(browser, 'space-list-page-size', '10');
       await browser.clickTestId('space-list-page-btn-2');
       await browser.waitFor(
         `() => document.querySelector('[data-testid="space-list-page-btn-2"]')?.getAttribute('aria-current') === 'page'`,

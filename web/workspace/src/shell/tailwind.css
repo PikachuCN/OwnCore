@@ -10,6 +10,7 @@
 @import "./tokens.css" layer(base);
 @import "./themes/tide.css" layer(base);
 @import "./shell.css" layer(components);
+@import "./ui/select.css" layer(components);
 @import "./home/widgets.css" layer(components);
 @import "../modules/storage/files.css" layer(components);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);

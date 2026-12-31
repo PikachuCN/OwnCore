@@ -4,7 +4,7 @@ import { useI18n } from './i18n';
 import type { WorkspaceModuleOverviewSnapshot } from './moduleRegistry';
 import type { HomeVisit } from './useWorkspaceOverview';
 import { WorkspaceNavIcon } from './WorkspaceIcons';
-import { ThemePicker } from './themes/ThemeProvider';
+import { ThemePicker } from './themes/ThemePicker';
 import type { HomeDesktop } from './home/useDesktop';
 import type { WidgetProps } from './home/widgetRegistry';
 import { placeWidgets, type DesktopEdit } from './home/layout';

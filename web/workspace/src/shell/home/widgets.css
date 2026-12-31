@@ -98,39 +98,64 @@
   line-height: 1.5;
 }
 .oc-space-link .oc-warm-row-sub { color: var(--oc-ink-secondary); }
-.oc-editor-guide, .oc-theme-picker {
+.oc-editor-guide {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 .oc-theme-picker {
-  position: relative;
-  min-height: 40px;
-  min-width: 40px;
-  justify-content: center;
-  flex: 0 0 auto;
-  border-radius: var(--oc-control-radius);
+  min-height: 44px;
+  flex: none;
   gap: 6px;
-  padding: 6px 9px;
   color: var(--oc-accent);
+  background: var(--oc-surface-warm);
+  border-color: var(--oc-border);
   font-size: .88rem;
-  font-weight: var(--oc-control-weight);
 }
-.oc-theme-picker:hover { background: var(--oc-control-hover); }
-.oc-theme-picker:focus-within {
-  outline: var(--oc-focus-width) solid var(--oc-focus);
-  outline-offset: 2px;
+.oc-theme-preview {
+  position: relative;
+  width: 76px;
+  height: 52px;
+  overflow: hidden;
+  border-radius: var(--oc-radius-sm);
+  border: var(--oc-card-edge);
+  background: var(--oc-hero-bg) var(--oc-wallpaper) center / cover;
 }
-.oc-theme-picker select {
+.oc-theme-preview .oc-hero-art { width: 94px; height: 46px; right: -4px; bottom: 0; }
+.oc-theme-sample-icon {
+  display: grid;
+  place-items: center;
   position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
-  width: 100%;
-  height: 100%;
-  font-size: 1rem;
+  left: 5px;
+  top: 5px;
+  width: 40px;
+  height: 40px;
+  transform-origin: top left;
+  transform: scale(.6);
+  background: var(--oc-icon-bg);
+  color: var(--oc-icon-ink);
+  border-radius: var(--oc-icon-radius);
+  box-shadow: var(--oc-icon-shadow);
+  z-index: 2;
 }
+.oc-theme-sample-icon .oc-nav-icon { width: 26px; height: 26px; color: inherit; }
+.oc-theme-swatches {
+  position: absolute;
+  display: flex;
+  left: 5px;
+  bottom: 5px;
+  z-index: 2;
+}
+.oc-theme-swatches span {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid var(--oc-surface);
+  background: var(--oc-accent);
+}
+.oc-theme-swatches span + span { margin-left: -2px; background: var(--oc-book-bg); }
+.oc-theme-swatches span:last-child { background: var(--oc-inbox-bg); }
 
 .oc-quick-actions {
   min-width: 0;
@@ -354,7 +379,6 @@
   .oc-edit-actions .oc-btn, .oc-edit-actions .oc-text-link-btn { padding: 8px; font-size: .85rem; min-height: 40px; }
   .oc-widget-grid { gap: 12px; }
   .oc-quick-actions { padding: 0; background: var(--oc-bg); border: 0; box-shadow: none; justify-content: center; }
-  .oc-theme-picker span, .oc-theme-picker svg:last-of-type { display: none; }
   .oc-action-icon { width: 48px; height: 48px; }
   .oc-action-count { right: -4px; }
   .oc-mobile-quick-tile { border-radius: var(--oc-control-radius); }

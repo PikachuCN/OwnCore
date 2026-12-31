@@ -4,7 +4,9 @@
 
 ## 视觉角色
 
-[默认变量](../web/workspace/src/shell/tokens.css)定义每个角色的缺省值。[测试主题](../web/workspace/src/shell/themes/tide.css)只在 `:root[data-theme="tide"]` 下覆盖已有角色。业务组件依靠公共样式和语义变量渲染，无需认识主题 ID。
+[默认变量](../web/workspace/src/shell/tokens.css)在根元素和每张主题缩略图上定义每个角色的缺省值。[测试主题](../web/workspace/src/shell/themes/tide.css)只在 `:root[data-theme="tide"]` 和 `.oc-theme-preview[data-theme="tide"]` 下覆盖已有角色。业务组件依靠公共样式和语义变量渲染，无需认识主题 ID。
+
+[工作台调色板](../web/workspace/src/shell/themes/ThemePicker.tsx)复用[公共单选组件](workspace-select.md)。每个选项在局部视觉上下文里呈现该主题的插画、图标、色块和可选的双语短说明。展开、指向和取消均保持当前外观，确认选择才更新页面根元素。
 
 | 角色 | 接入点 | 暖白松绿 | 潮汐蓝 |
 | --- | --- | --- | --- |
@@ -20,7 +22,7 @@
 ## 注册和回退
 
 1. 在[本地目录](../web/workspace/src/shell/themes/catalog.ts)登记 `WorkspaceTheme`，使用唯一的 `id`、`version: 1`、双语显示键 `labelKey`。图标和插画为可选项。图标采用现有导航语义标识和 24 × 24 本地 SVG 路径，`tint` 用于衬色，`solid` 选择实心造型。插画只选择壳中已编译的绘制方式。
-2. 在同目录添加限定到主题根选择器的 CSS，使用随包构建的本地静态资源，在[样式入口](../web/workspace/src/shell/tailwind.css)静态引入。仅覆盖视觉变量，保持网格列数、断点、顺序、尺寸档和可点击区域由壳决定。使用本机字体栈，缺少首选字体时由后备字体渲染。
+2. 如需说明，给 `descriptionKey` 注册双语文案。在同目录添加限定到页面根元素与对应主题缩略图的 CSS，使用随包构建的本地静态资源，在[样式入口](../web/workspace/src/shell/tailwind.css)静态引入。仅覆盖视觉变量，保持网格列数、断点、顺序、尺寸档和可点击区域由壳决定。使用本机字体栈，缺少首选字体时由后备字体渲染。
 3. [主题提供器](../web/workspace/src/shell/themes/ThemeProvider.tsx)只选择编译清单中的条目。未知标识或版本回退到 `pine`。缺少变量时沿用默认值，缺少图标时优先使用默认主题对应图标，再使用壳的内置图标。未指定插画时显示默认山丘。资源文件缺失应在构建和验证中修复。
 4. 主题与布局、组件配置各自版本化。新增主题需更新注册清单、双语名称、资源检查和视觉对照，完成构建再分发。没有在线安装、市场、任意 CSS、远程字体、外部脚本或由服务端下发的模板入口。仅接受已审阅的本地实现。这一约定不构成隔离不可信代码的沙箱。
 

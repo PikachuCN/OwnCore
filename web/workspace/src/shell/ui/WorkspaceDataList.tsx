@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { useI18n } from '../i18n';
 import { CellErrorBoundary } from './CellErrorBoundary';
+import { WorkspaceSelect } from './WorkspaceSelect';
 import {
   buildPaginationModel,
   type SortDirection,
@@ -66,6 +68,22 @@ export interface WorkspaceDataListProps<TItem> {
   readonly onRetryCell?: (rowKey: string, columnKey: string) => void;
   readonly emptyAction?: React.ReactNode;
   readonly labels: WorkspaceDataListLabels;
+}
+
+export function PageSizeSelect({ label, testId, value, sizes, format, onChange }: {
+  label?: string;
+  testId: string;
+  value: number;
+  sizes: readonly number[];
+  format?: (size: number) => string;
+  onChange: (size: number) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <WorkspaceSelect compact label={label ?? t('shell.pageSize')} testId={testId} value={String(value)}
+      options={sizes.map(size => ({ value: String(size), label: format?.(size) ?? `${size} / page` }))}
+      onChange={next => onChange(Number(next))} />
+  );
 }
 
 function detectCompactMobileViewport(): boolean {
@@ -171,19 +189,10 @@ export function WorkspaceDataList<TItem>({
         <div className="flex flex-wrap items-center gap-2">
           {canInteractiveSort ? (
             <>
-              <select
-                aria-label={labels.sortFieldAriaLabel}
-                data-testid={`${testIdPrefix}-sort-field`}
-                className="oc-input w-auto min-w-[116px] py-1.5 text-sm"
+              <WorkspaceSelect compact label={labels.sortFieldAriaLabel} testId={`${testIdPrefix}-sort-field`}
                 value={sortField ?? sortOptions[0]?.key ?? ''}
-                onChange={(e) => onSortChange?.(e.target.value, sortDirection)}
-              >
-                {sortOptions.map((opt) => (
-                  <option key={opt.key} value={opt.key}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                options={sortOptions.map(opt => ({ value: opt.key, label: opt.label }))}
+                onChange={next => onSortChange?.(next, sortDirection)} />
               <button
                 type="button"
                 className="oc-btn py-1.5 text-sm"
@@ -453,19 +462,8 @@ export function WorkspaceDataList<TItem>({
               : labels.pageSummary(currentDisplayPage, totalPages)}
           </span>
           {onPageSizeChange && pageSizeOptions && pageSizeOptions.length > 1 && (
-            <select
-              aria-label="Page Size"
-              data-testid={`${testIdPrefix}-page-size`}
-              className="oc-input w-auto py-1 text-xs"
-              value={pageSize}
-              onChange={(e) => onPageSizeChange(Number(e.target.value))}
-            >
-              {pageSizeOptions.map((sz) => (
-                <option key={sz} value={sz}>
-                  {labels.pageSizeLabel ? labels.pageSizeLabel(sz) : `${sz} / page`}
-                </option>
-              ))}
-            </select>
+            <PageSizeSelect testId={`${testIdPrefix}-page-size`} value={pageSize} sizes={pageSizeOptions}
+              format={labels.pageSizeLabel} onChange={onPageSizeChange} />
           )}
         </div>
 

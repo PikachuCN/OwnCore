@@ -19,6 +19,9 @@
  * 5. 五端视口（1920 / 1024 / 834 / 414 / 390）与连续拖动零溢出（支持 --screenshots-dir 采集真实运行截图）。
  */
 import assert from 'node:assert/strict';
+import { createCdpClose } from './lib/workspace-browser.mjs';
+import { openSelect, chooseOption } from './lib/select-browser.mjs';
+import { gridControls, id } from './lib/grid-browser.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -540,23 +543,7 @@ async function launchCdpBrowser(browserBin, userDataDir) {
     fs.writeFileSync(path.join(screenshotsDir, fileName), Buffer.from(shot.data, 'base64'));
   }
 
-  async function close() {
-    try {
-      ws.close();
-    } catch {
-      // ignore
-    }
-    if (child.exitCode === null) {
-      child.kill();
-      await new Promise((r) => {
-        const t = setTimeout(r, 3000);
-        child.once('exit', () => {
-          clearTimeout(t);
-          r();
-        });
-      });
-    }
-  }
+  const close = createCdpClose(child, ws, nextId++);
 
   return {
     send,
@@ -1016,6 +1003,7 @@ if (!browserBin) {
         'all 120 memories loaded',
       );
 
+      const capacityList = await openSelect(browser, 'memory-list-page-size');
       const initialPageCheck = await browser.evaluate(`(() => ({
         hasBottomDrawer: Boolean(document.querySelector('[data-testid="memory-inspection-drawer"]')),
         hasDetailModal: Boolean(document.querySelector('[data-testid="memory-detail-modal"]')),
@@ -1024,8 +1012,9 @@ if (!browserBin) {
         hasBtn4: Boolean(document.querySelector('[data-testid="memory-list-page-btn-4"]')),
         hasBtn12: Boolean(document.querySelector('[data-testid="memory-list-page-btn-12"]')),
         hasEndEllipsis: Boolean(document.querySelector('[data-testid="memory-list-end-ellipsis"]')),
-        pageSizeOptions: Array.from(document.querySelectorAll('[data-testid="memory-list-page-size"] option')).map((o) => Number(o.value)),
+        pageSizeOptions: Array.from(document.querySelectorAll('${capacityList} [role=option]')).map((o) => Number(o.dataset.value)),
       }))()`);
+      await browser.pressKey('Escape');
       assert.equal(initialPageCheck.hasBottomDrawer, false, '全部记忆不得在页底常驻详情区');
       assert.equal(initialPageCheck.hasDetailModal, false, '全部记忆默认不得自动弹出详情浮窗');
       assert.equal(initialPageCheck.hasNumberJumpInput, false, '数字直达分页不得用输入框替代');
@@ -1207,7 +1196,7 @@ if (!browserBin) {
       assert.deepEqual(actualPage12Ids, expectedPage12Ids, '确认放弃草稿后应真实加载第 12 页末页记录');
 
       // 6) 验证每页 100 条切换（末页从 12 页收缩为 2 页，当前页安全回到第 1 页且渲染 100 行）与空结果零虚假页码
-      await browser.setInputValue('memory-list-page-size', '100');
+      await chooseOption(browser, 'memory-list-page-size', '100');
       await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelectorAll('[data-testid^="memory-row-"]').length === 100`,
         '100 items per page loaded',
@@ -1218,7 +1207,7 @@ if (!browserBin) {
       assert.deepEqual(pageButtonsAt100, ['1', '2']);
 
       // 搜索“直飞”叠加“短期” = 0 条空结果 -> 严禁出现任何可点击页码按钮！
-      await browser.setInputValue('memory-list-page-size', '10');
+      await chooseOption(browser, 'memory-list-page-size', '10');
       await browser.setInputValue('memory-search-input', '直飞');
       await browser.clickTestId('memory-search-submit');
       await browser.waitFor(
@@ -1565,11 +1554,12 @@ if (!browserBin) {
         await b.evaluate(`(() => { window.__owncoreReloadSentinel = true; })()`);
         await b.send('Page.reload', { ignoreCache: true });
         await b.waitFor(
-          `() => !window.__owncoreReloadSentinel && Boolean(document.querySelector('[data-testid="space-list-page-size"]'))`,
+          `() => !window.__owncoreReloadSentinel && Boolean(document.querySelector('[data-testid="space-list-page-size"]')) &&
+            document.querySelectorAll('[data-testid^="space-edit-basic-"]').length >= 10`,
           'spaces page reloaded',
         );
         await installPatchRecorder(b);
-        await b.setInputValue('space-list-page-size', '20');
+        await chooseOption(b, 'space-list-page-size', '20');
         await b.waitFor(
           `() => document.querySelectorAll('[data-testid^="space-edit-basic-"]').length >= 14`,
           'all 14 space rows visible on single page',
@@ -1636,7 +1626,7 @@ if (!browserBin) {
           await browserB.evaluate(`(() => { window.__owncoreSpacePatchCalls = []; })()`);
 
           // 窗口 A 先打开全员共享空间编辑弹窗，仅改名称，不碰共享范围/策略/敏感度
-          await browser.clickTestId(`space-edit-basic-${sp.spaceId}`);
+          await gridControls(browser).tap(id(`space-edit-basic-${sp.spaceId}`));
           await browser.waitFor(
             `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
             `browserA opened edit modal for ${sp.displayName}`,
@@ -1644,7 +1634,7 @@ if (!browserBin) {
           await browser.setInputValue('space-basic-edit-name-input', newName);
 
           // 窗口 B 打开同一空间编辑弹窗，仅将共享范围收窄为 explicit_grants 并保存
-          await browserB.clickTestId(`space-edit-basic-${sp.spaceId}`);
+          await gridControls(browserB).tap(id(`space-edit-basic-${sp.spaceId}`));
           await browserB.waitFor(
             `() => Boolean(document.querySelector('[data-testid="space-basic-edit-modal"]'))`,
             `browserB opened edit modal for ${sp.displayName}`,

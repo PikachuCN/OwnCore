@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Compare real screens and computed roles in one document, with a saved board.
 import assert from 'node:assert/strict';
+import { assertSelectFit, chooseOption } from './lib/select-browser.mjs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { expectStatus } from './lib/topic-instance.mjs';
@@ -92,7 +93,7 @@ function inspectContrast() {
 }
 
 await withPendingBrowser(host, values['screenshots-dir'], async ({ app, browser, unlock, read }) => {
-  const { send, evaluate, setViewport, setInputValue, clickTestId: click, pressKey, saveScreenshot } = browser;
+  const { send, evaluate, setViewport, clickTestId: click, pressKey, saveScreenshot } = browser;
   const { ready, frames, wait, gone, board, settings, change, tap } = gridControls(browser);
   app.initialize('--dataset', 'v3');
   await expectStatus(app.owner, 'POST', '/api/storage/batches', { items: [{ originalName: '诗集.txt', byteLength: 15 }] });
@@ -113,6 +114,7 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ app, browser,
     await frames();
     assert.deepEqual(await evaluate('(' + measureGrid + ')()'),
       { columns, overlap: false, clipped: [], overflow: 0, distinct: true }, name + ' ' + w);
+    if (!old) await assertSelectFit(browser, theme, { palette: true });
     if (!old && w < 680) {
       const issues = await evaluate('(' + mobileFit + ')()');
       assert.deepEqual(issues, [], name + ' ' + w + ' ' + issues.join(', '));
@@ -144,7 +146,7 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ app, browser,
   const ability = () => expectStatus(app.owner, 'GET', '/api/system/capabilities');
   const capabilities = await ability();
   const toggle = async name => {
-    await setInputValue(theme, name);
+    await chooseOption(browser, theme, name, await evaluate('navigator.maxTouchPoints > 0'));
     await ready('document.documentElement.dataset.theme === "' + name + '"', 'theme ' + name);
     await frames();
   };

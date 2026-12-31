@@ -2,6 +2,7 @@ import type { KeyboardEvent } from 'react';
 import { useI18n } from '../i18n';
 import { WorkspaceNavIcon } from '../WorkspaceIcons';
 import { WorkspaceModal } from '../ui/WorkspaceModal';
+import { WorkspaceSelect } from '../ui/WorkspaceSelect';
 import type { HomeDesktop } from './useDesktop';
 import type { useGridGesture } from './useGridGesture';
 import type { WidgetInstance } from './layout';
@@ -147,10 +148,9 @@ export function WidgetSettings({ desktop, item, close }: {
         {type.choices && (
           <label className="grid gap-2">
             {t('shell.widgetOption')}
-            <select className="oc-input" data-testid="widget-choice" value={item.choiceId}
-              onChange={e => desktop.edit({ kind: 'configure', id, choiceId: e.target.value })}>
-              {type.choices.map(choice => <option value={choice.id} key={choice.id}>{t(choice.labelKey)}</option>)}
-            </select>
+            <WorkspaceSelect label={t('shell.widgetOption')} testId="widget-choice" value={item.choiceId ?? ''}
+              options={type.choices.map(choice => ({ value: choice.id, label: t(choice.labelKey) }))}
+              onChange={choiceId => desktop.edit({ kind: 'configure', id, choiceId })} />
           </label>
         )}
         <div className="flex flex-wrap gap-4">

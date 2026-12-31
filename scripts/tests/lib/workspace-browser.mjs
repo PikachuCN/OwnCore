@@ -143,6 +143,31 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
   return { child, stop };
 }
 
+// Reserve a CDP command ID when the connection opens. Browser.close may
+// close the socket before replying, so await process and stdio closure.
+export function createCdpClose(child, ws, commandId) {
+  const closed = new Promise(resolve => child.once('close', resolve));
+  return async () => {
+    // An abrupt parent kill can leave profile files locked on Windows.
+    const fallback = setTimeout(() => child.kill(), 5000);
+    try {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ id: commandId, method: 'Browser.close' }));
+      } else {
+        child.kill();
+      }
+    } catch {
+      child.kill();
+    }
+    try {
+      await closed;
+    } finally {
+      clearTimeout(fallback);
+      ws.close();
+    }
+  };
+}
+
 async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) {
   const debugPort = await findFreePort();
   const args = [
@@ -369,21 +394,7 @@ async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) 
     return fullPath;
   }
 
-  async function close() {
-    try {
-      ws.close();
-    } catch {
-      // ignore
-    }
-    child.kill();
-    await new Promise((resolve) => {
-      const t = setTimeout(resolve, 3000);
-      child.once('exit', () => {
-        clearTimeout(t);
-        resolve();
-      });
-    });
-  }
+  const close = createCdpClose(child, ws, nextId++);
 
   return {
     send,

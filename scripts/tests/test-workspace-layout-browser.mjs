@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { chooseOption } from './lib/select-browser.mjs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
@@ -43,7 +44,7 @@ await withPendingBrowser(options, values['screenshots-dir'], async ({ app, brows
   };
   const choose = async (selector, value) => {
     await settings(selector);
-    await setInputValue('widget-choice', value);
+    await chooseOption(browser, 'widget-choice', value);
     await click('widget-done');
     await gone(id('widget-settings'));
   };

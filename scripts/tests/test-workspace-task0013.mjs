@@ -19,6 +19,8 @@
  * 7. 多端视口（1920×1080、1024×1024、834×1112、414×896 手机卡片与独立排序、390×844 窄屏弹窗触达）及跨全部断点连续拖动保行内草稿。
  */
 import assert from 'node:assert/strict';
+import { createCdpClose } from './lib/workspace-browser.mjs';
+import { chooseOption } from './lib/select-browser.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -420,23 +422,7 @@ async function launchCdpBrowser(browserBin, userDataDir) {
     assert.equal(ok, true, `Expected input [data-testid="${testId}"]`);
   }
 
-  async function close() {
-    try {
-      ws.close();
-    } catch {
-      // ignore
-    }
-    if (child.exitCode === null) {
-      child.kill();
-      await new Promise((r) => {
-        const t = setTimeout(r, 3000);
-        child.once('exit', () => {
-          clearTimeout(t);
-          r();
-        });
-      });
-    }
-  }
+  const close = createCdpClose(child, ws, nextId++);
 
   return { send, evaluate, waitFor, setViewport, clickTestId, setInputValue, close };
 }
@@ -944,7 +930,7 @@ if (!browserBin) {
         'writing space 20 items',
       );
       // 切每页 20 条定位长文项
-      await browser.setInputValue('memory-list-page-size', '20');
+      await chooseOption(browser, 'memory-list-page-size', '20');
       await browser.waitFor(
         `() => document.querySelectorAll('[data-testid^="memory-row-"]').length === 20`,
         '20 items visible in writing space',
@@ -966,7 +952,7 @@ if (!browserBin) {
       assert.equal(longRowInfo.modalBtnEnabled, true, '长文与短单句记录统一通过行「编辑」打开完整编辑弹窗');
 
       // 3) 恢复每页 10 条并搜索“直飞”（命中 10 条）：对第 1 条测试统一编辑弹窗中文输入法合成期按 Escape 不误关 + 改掉“直飞”保存后移出结果显式解释！
-      await browser.setInputValue('memory-list-page-size', '10');
+      await chooseOption(browser, 'memory-list-page-size', '10');
       await browser.clickTestId('memory-reset-filters');
       await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120')`,

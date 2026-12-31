@@ -86,7 +86,8 @@ test('unknown or newer themes and omitted glyphs fall back, CSS overrides only d
   const defaults = new Set(names(text('tokens.css')));
   for (const { id } of themes.filter(t => t !== pine)) {
     const css = text('themes/' + id + '.css').replace(/\/\*[\s\S]*?\*\//g, '').trim();
-    assert.ok(css.startsWith(':root[data-theme="' + id + '"] {'));
+    const scope = '[data-theme="' + id + '"]';
+    assert.ok(css.startsWith(':root' + scope + ', .oc-theme-preview' + scope + ' {'));
     const overrides = names(css);
     assert.equal(overrides.length, new Set(overrides).size);
     assert.equal(css.match(/\{/g).length, 1);

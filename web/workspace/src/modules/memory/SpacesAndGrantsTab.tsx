@@ -28,7 +28,8 @@ import {
   type ExplorerViewMode,
 } from '../../shell/ui/resourceExplorerModel';
 import { WorkspaceCheckbox } from '../../shell/ui/WorkspaceCheckbox';
-import { WorkspaceDataList, type WorkspaceListColumn } from '../../shell/ui/WorkspaceDataList';
+import { PageSizeSelect, WorkspaceDataList, type WorkspaceListColumn } from '../../shell/ui/WorkspaceDataList';
+import { WorkspaceSelect } from '../../shell/ui/WorkspaceSelect';
 import { WorkspaceModal } from '../../shell/ui/WorkspaceModal';
 import { ExplorerFolderGlyph } from '../../shell/ui/WorkspaceTreeView';
 import { CreateSpaceCard } from './components/CreateSpaceCard';
@@ -1127,6 +1128,12 @@ export function SpacesAndGrantsTab({
   );
 
   const isGrantsDraftDirty = isSpaceGrantFormDirty(grantForm);
+  const sortOptions = [
+    { key: 'updatedAtUtc', label: isZh ? '按最近更新' : 'Last Updated' },
+    { key: 'displayName', label: isZh ? '按空间名称' : 'Space Name' },
+    { key: 'purpose', label: isZh ? '按空间用途' : 'Purpose' },
+    { key: 'createdAtUtc', label: isZh ? '按创建时间' : 'Created Time' },
+  ];
   const gridPagination = buildPaginationModel({
     totalCount: listResult.totalCount,
     pageIndex: listResult.safePageIndex,
@@ -1260,23 +1267,9 @@ export function SpacesAndGrantsTab({
             </strong>
 
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label={isZh ? '空间排序方式' : 'Sort spaces by'}
-                data-testid="space-list-sort-field"
-                className="oc-input w-auto min-w-[116px] py-1 text-xs"
-                value={queryState.sortField}
-                onChange={(e) =>
-                  onQueryStateChange({
-                    sortField: e.target.value as SpaceSortField,
-                    pageIndex: 0,
-                  })
-                }
-              >
-                <option value="updatedAtUtc">{isZh ? '按最近更新' : 'Last Updated'}</option>
-                <option value="displayName">{isZh ? '按空间名称' : 'Space Name'}</option>
-                <option value="purpose">{isZh ? '按空间用途' : 'Purpose'}</option>
-                <option value="createdAtUtc">{isZh ? '按创建时间' : 'Created Time'}</option>
-              </select>
+              <WorkspaceSelect compact label={isZh ? '空间排序方式' : 'Sort spaces by'} testId="space-list-sort-field"
+                value={queryState.sortField} options={sortOptions.map(opt => ({ value: opt.key, label: opt.label }))}
+                onChange={field => onQueryStateChange({ sortField: field as SpaceSortField, pageIndex: 0 })} />
               <button
                 type="button"
                 className="oc-btn py-1 text-xs"
@@ -1415,21 +1408,10 @@ export function SpacesAndGrantsTab({
                     ? `第 ${gridPagination.currentPage} / ${gridPagination.totalPages} 页`
                     : `Page ${gridPagination.currentPage} / ${gridPagination.totalPages}`}
               </span>
-              <select
-                aria-label={isZh ? '每页空间数' : 'Spaces per page'}
-                data-testid="space-list-page-size"
-                className="oc-input w-auto py-1 text-xs"
-                value={queryState.pageSize}
-                onChange={(e) =>
-                  onQueryStateChange({ pageSize: Number(e.target.value), pageIndex: 0 })
-                }
-              >
-                {[10, 20, 50, 100].map((sz) => (
-                  <option key={sz} value={sz}>
-                    {isZh ? `每页 ${sz} 个` : `${sz} / page`}
-                  </option>
-                ))}
-              </select>
+              <PageSizeSelect label={isZh ? '每页空间数' : 'Spaces per page'} testId="space-list-page-size"
+                value={queryState.pageSize} sizes={[10, 20, 50, 100]}
+                format={sz => isZh ? `每页 ${sz} 个` : `${sz} / page`}
+                onChange={pageSize => onQueryStateChange({ pageSize, pageIndex: 0 })} />
             </div>
 
             <nav
@@ -1501,12 +1483,7 @@ export function SpacesAndGrantsTab({
             }
           }}
           columns={columns}
-          sortOptions={[
-            { key: 'updatedAtUtc', label: isZh ? '按最近更新' : 'Last Updated' },
-            { key: 'displayName', label: isZh ? '按空间名称' : 'Space Name' },
-            { key: 'purpose', label: isZh ? '按空间用途' : 'Purpose' },
-            { key: 'createdAtUtc', label: isZh ? '按创建时间' : 'Created Time' },
-          ]}
+          sortOptions={sortOptions}
           sortField={queryState.sortField}
           sortDirection={queryState.sortDirection}
           onSortChange={(nextField: string, nextDirection: SortDirection) =>
