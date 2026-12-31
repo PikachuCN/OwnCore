@@ -1,4 +1,5 @@
 import { useI18n } from '../i18n';
+import { WorkspaceModuleIcon } from '../ui/WorkspaceControls';
 import type { WorkspaceOverviewQuickLink } from '../moduleRegistry';
 import { WorkspaceHeroArtwork, WorkspaceNavIcon } from '../WorkspaceIcons';
 import type { WidgetProps } from './widgetRegistry';
@@ -48,13 +49,12 @@ export function ActionsWidget({ actions, navigate, pending }: WidgetProps) {
       <button type="button" key={link.id} data-testid={testId} aria-label={name}
         className={mobile ? 'oc-mobile-quick-tile' : 'oc-action-tile'}
         onClick={() => navigate(link.routePath, link.intent)}>
-        <span className={mobile ? 'oc-action-icon oc-mobile-quick-icon' : 'oc-action-icon'} data-icon={link.icon}>
-          <WorkspaceNavIcon icon={link.icon} />
+        <WorkspaceModuleIcon className={mobile ? 'oc-action-icon oc-mobile-quick-icon' : 'oc-action-icon'} icon={link.icon}>
           {(error || (count !== undefined && count > 0)) && (
             <span aria-hidden="true" className={'oc-action-count' + (mobile ? ' oc-mobile-tile-dot' : '') +
               (error ? (mobile ? ' oc-mobile-tile-dot-error' : ' oc-action-error') : '')}>{error ? '!' : count}</span>
           )}
-        </span>
+        </WorkspaceModuleIcon>
         <span className={mobile ? 'oc-mobile-quick-label' : 'oc-action-label'}>{label}</span>
       </button>
     );

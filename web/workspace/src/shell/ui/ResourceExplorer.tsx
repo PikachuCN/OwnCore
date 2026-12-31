@@ -13,6 +13,7 @@ import {
   type ExplorerState,
   type ExplorerViewMode,
 } from './resourceExplorerModel.ts';
+import { WorkspaceButton, WorkspaceIconButton, WorkspaceToolIcon } from './WorkspaceControls';
 import { WorkspaceModal } from './WorkspaceModal.tsx';
 import {
   ExplorerFolderGlyph,
@@ -69,6 +70,8 @@ export interface ResourceExplorerProps {
   readonly onResizeTreeWidth?: (nextWidthPx: number) => void;
   readonly onToggleTreeExpand: (nodeKey: string) => void;
   readonly nodeEvents?: (node: ExplorerNodeDescriptor) => WorkspaceItemEvents | undefined;
+  readonly onTreeBackgroundMenu?: React.MouseEventHandler<HTMLElement>;
+  readonly onContentBackgroundMenu?: React.MouseEventHandler<HTMLElement>;
   readonly renderNodeTrailingAction?: (node: ExplorerNodeDescriptor) => React.ReactNode;
   readonly onRetryBranch?: (nodeKey: string) => void;
   readonly onNavigateLocation: (targetKey: string) => void;
@@ -200,18 +203,18 @@ export function ExplorerFolderGridTile({
         if (!e.defaultPrevented) context.onKeyDown(e);
       }}
       className={[
-        'group flex cursor-pointer select-none flex-col justify-between gap-3 rounded-oc-lg border p-3.5 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent',
+        'group flex cursor-pointer select-none flex-col justify-between gap-3 rounded-oc-lg border p-3.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent',
         context.isSelected
           ? 'border-oc-accent bg-oc-accent-soft/65 shadow-oc-sm'
           : 'border-oc-border bg-oc-surface hover:border-oc-accent-border hover:bg-oc-surface-warm/70',
       ].join(' ')}
     >
-      <div className="flex items-start gap-3">
-        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-oc-md border border-oc-border bg-oc-surface-warm">
+      <div className="oc-folder-main flex items-start gap-3">
+        <div className="oc-folder-icon flex h-11 w-11 shrink-0 items-center justify-center rounded-oc-md border border-oc-border bg-oc-surface-warm">
           <ExplorerFolderGlyph iconKind={folder.iconKind ?? 'folder'} isOpen={context.isSelected} size={26} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="line-clamp-2 break-words text-sm font-semibold leading-snug text-oc-ink-strong">
+          <div className="oc-folder-title line-clamp-2 break-words text-sm font-semibold leading-snug text-oc-ink-strong">
             {folder.label}
           </div>
           {folder.disambiguationHint && (
@@ -227,8 +230,8 @@ export function ExplorerFolderGridTile({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-oc-divider pt-2.5 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="oc-folder-footer flex flex-wrap items-center justify-between gap-2 border-t border-oc-divider pt-2.5 text-xs">
+        <div className="oc-folder-count flex flex-wrap items-center gap-1.5">
           {folder.badgeText && <span className={badgeClass}>{folder.badgeText}</span>}
           <span
             data-testid={countTestId}
@@ -448,6 +451,8 @@ export function ResourceExplorer({
   onToggleTreeExpand,
   onRetryBranch,
   nodeEvents,
+  onTreeBackgroundMenu,
+  onContentBackgroundMenu,
   renderNodeTrailingAction,
   onNavigateLocation,
   onGoBack,
@@ -488,8 +493,23 @@ export function ResourceExplorer({
     return () => window.removeEventListener('resize', sync);
   }, [mobileTreeDrawer]);
 
+  const treeToggle = useRef<HTMLButtonElement>(null);
+  const treeDrawer = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!tabletTreeOpen) return;
+    if (document.activeElement === treeToggle.current) {
+      const current = treeDrawer.current?.querySelector<HTMLButtonElement>('button[aria-current="location"]');
+      const button = current ?? treeDrawer.current?.querySelector('button');
+      button?.focus({ preventScroll: true });
+      if (current) {
+        const pane = current.closest('.oc-tree-body');
+        if (pane) {
+          const rect = current.getBoundingClientRect();
+          const box = pane.getBoundingClientRect();
+          if (rect.top < box.top || rect.bottom > box.bottom) pane.scrollTop += rect.top - box.top;
+        }
+      }
+    }
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) {
         setTabletTreeOpen(false);
@@ -500,7 +520,6 @@ export function ResourceExplorer({
     return () => document.removeEventListener('keydown', escape);
   }, [tabletTreeOpen]);
 
-  const treeToggle = useRef<HTMLButtonElement>(null);
   const isTouchViewport = detectCoarseOnlyPointerFallback();
   const isMobileSingleLayer = tier === 'mobile';
   const breadcrumbs = buildExplorerBreadcrumbs(index, state.currentLocationKey);
@@ -636,15 +655,14 @@ export function ResourceExplorer({
       data-view-mode={state.viewMode}
       data-tree-collapsed={state.treeCollapsed ? 'true' : 'false'}
       data-explorer-tier={tier}
-      className="flex flex-col overflow-hidden rounded-oc-xl border border-oc-border bg-oc-surface shadow-oc-sm"
+      className="oc-explorer flex flex-col overflow-clip rounded-oc-xl border border-oc-border bg-oc-surface shadow-oc-sm"
     >
       {/* 1. 路径工具栏：左树展开/收起、后退、前进、上一级、可点击面包屑与右侧主动作 */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-oc-divider bg-oc-surface-warm/75 px-3.5 py-2.5 tablet:px-4">
-        <div className="flex min-w-[220px] flex-1 flex-wrap items-center gap-1.5">
+      <div className="oc-explorer-path flex flex-wrap items-center justify-between gap-2.5 border-b border-oc-divider bg-oc-surface-warm/75 px-3.5 py-2.5 tablet:px-4">
+        <div className="oc-explorer-nav flex min-w-[220px] flex-1 flex-wrap items-center gap-1.5">
           {(!isMobileSingleLayer || mobileTreeDrawer) && (
-            <button
+            <WorkspaceButton
               ref={treeToggle}
-              type="button"
               data-testid={`${actionPrefix}-toggle-tree-btn`}
               aria-expanded={tier === 'desktop' ? !state.treeCollapsed : tabletTreeOpen}
               title={
@@ -652,7 +670,7 @@ export function ResourceExplorer({
                   ? labels.toggleTreeShowLabel
                   : labels.toggleTreeHideLabel
               }
-              className="oc-btn px-2.5 py-1.5 text-xs"
+              className="oc-tree-toggle px-2.5 py-1.5 text-xs"
               onClick={() => {
                 if (tier !== 'desktop') {
                   setTabletTreeOpen((prev) => !prev);
@@ -661,52 +679,24 @@ export function ResourceExplorer({
                 }
               }}
             >
-              {(tier === 'desktop' ? state.treeCollapsed : !tabletTreeOpen)
-                ? `☰ ${labels.toggleTreeShowLabel}`
-                : `▾ ${labels.toggleTreeHideLabel}`}
-            </button>
+              <WorkspaceToolIcon name="tree" />
+              {(tier === 'desktop' ? state.treeCollapsed : !tabletTreeOpen) ? labels.toggleTreeShowLabel : labels.toggleTreeHideLabel}
+            </WorkspaceButton>
           )}
 
-          <div className="inline-flex items-center gap-1">
-            <button
-              type="button"
-              data-testid={`${actionPrefix}-back-btn`}
-              aria-label={labels.backLabel}
-              title={labels.backLabel}
-              disabled={!state.canGoBack}
-              className="oc-btn px-2.5 py-1.5 text-xs disabled:opacity-45"
-              onClick={onGoBack}
-            >
-              ←
-            </button>
-            <button
-              type="button"
-              data-testid={`${actionPrefix}-forward-btn`}
-              aria-label={labels.forwardLabel}
-              title={labels.forwardLabel}
-              disabled={!state.canGoForward}
-              className="oc-btn px-2.5 py-1.5 text-xs disabled:opacity-45"
-              onClick={onGoForward}
-            >
-              →
-            </button>
-            <button
-              type="button"
-              data-testid={`${actionPrefix}-up-btn`}
-              aria-label={labels.upLabel}
-              title={labels.upLabel}
-              disabled={!upEnabled}
-              className="oc-btn px-2.5 py-1.5 text-xs disabled:opacity-45"
-              onClick={onGoUp}
-            >
-              ↑ <span className="hidden tablet:inline">{labels.upLabel}</span>
-            </button>
+          <div className="oc-explorer-history inline-flex items-center gap-1">
+            <WorkspaceIconButton data-testid={`${actionPrefix}-back-btn`} label={labels.backLabel}
+              disabled={!state.canGoBack} onClick={onGoBack}><WorkspaceToolIcon name="back" /></WorkspaceIconButton>
+            <WorkspaceIconButton data-testid={`${actionPrefix}-forward-btn`} label={labels.forwardLabel}
+              disabled={!state.canGoForward} onClick={onGoForward}><WorkspaceToolIcon name="forward" /></WorkspaceIconButton>
+            <WorkspaceIconButton data-testid={`${actionPrefix}-up-btn`} label={labels.upLabel}
+              disabled={!upEnabled} onClick={onGoUp}><WorkspaceToolIcon name="up" /></WorkspaceIconButton>
           </div>
 
           <nav
             aria-label={labels.breadcrumbsAriaLabel}
             data-testid={`${actionPrefix}-breadcrumbs`}
-            className="flex min-w-[148px] flex-1 flex-wrap items-center gap-1 rounded-oc-sm border border-oc-border bg-oc-surface px-2.5 py-1 text-xs"
+            className="oc-explorer-crumbs flex min-w-[148px] flex-1 flex-wrap items-center gap-1 rounded-oc-sm border border-oc-border bg-oc-surface px-2.5 py-1 text-xs"
           >
             {breadcrumbs.map((crumb, idx) => (
               <React.Fragment key={crumb.nodeKey}>
@@ -741,13 +731,13 @@ export function ResourceExplorer({
         </div>
 
         {pathBarRightSlot && (
-          <div className="flex flex-wrap items-center gap-2">{pathBarRightSlot}</div>
+          <div className="oc-explorer-actions flex flex-wrap items-center gap-2">{pathBarRightSlot}</div>
         )}
       </div>
 
       {/* 2. 内容筛选与视图切换工具栏 */}
       {(toolbarFilterSlot || toolbarActionsSlot || showViewModeToggle) && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-oc-divider bg-oc-surface px-3.5 py-2.5 tablet:px-4">
+        <div className="oc-explorer-tools flex flex-wrap items-center justify-between gap-2.5 border-b border-oc-divider bg-oc-surface px-3.5 py-2.5 tablet:px-4">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             {toolbarFilterSlot}
           </div>
@@ -799,22 +789,20 @@ export function ResourceExplorer({
         {/* 平板临时目录树抽屉，深层目录可在手机上复用。 */}
         {tier !== 'desktop' && tabletTreeOpen && (
           <div className="absolute inset-0 z-30 flex">
-            <aside
+            <aside ref={treeDrawer} aria-label={labels.treeLabels.treeAriaLabel}
               data-testid={`${actionPrefix}-tablet-tree-drawer`}
-              className="flex h-full w-64 max-w-[80%] flex-col border-r border-oc-border bg-oc-surface p-2.5 shadow-oc-drawer"
+              onContextMenu={onTreeBackgroundMenu} tabIndex={onTreeBackgroundMenu ? -1 : undefined}
+              className="oc-explorer-drawer flex h-full w-64 max-w-[80%] flex-col border-r border-oc-border bg-oc-surface p-2.5 shadow-oc-drawer"
             >
               <div className="mb-1 flex items-center justify-between px-2 py-1 text-xs font-semibold text-oc-ink-secondary">
                 <span>{labels.treeLabels.treeAriaLabel}</span>
-                <button
-                  type="button"
-                  className="oc-btn px-2 py-0.5 text-xs"
-                  aria-label={labels.toggleTreeHideLabel}
-                  onClick={() => { setTabletTreeOpen(false); treeToggle.current?.focus(); }}
-                >
-                  ✕
-                </button>
+                <WorkspaceIconButton label={labels.toggleTreeHideLabel}
+                  onClick={() => { setTabletTreeOpen(false); treeToggle.current?.focus(); }}>
+                  <WorkspaceToolIcon name="close" size={18} />
+                </WorkspaceIconButton>
               </div>
-              <div className="flex-1 overflow-y-auto">
+              <div className="oc-tree-body flex-1 overflow-y-auto" tabIndex={onTreeBackgroundMenu ? -1 : undefined}
+                data-testid={`${actionPrefix}-tree-background`} onContextMenu={onTreeBackgroundMenu}>
                 <WorkspaceTreeView
                   testIdPrefix={treeTestIdPrefix}
                   index={index}
@@ -826,6 +814,7 @@ export function ResourceExplorer({
                   onSelectLocation={(key) => {
                     onNavigateLocation(key);
                     setTabletTreeOpen(false);
+                    treeToggle.current?.focus({ preventScroll: true });
                   }}
                   onRetryBranch={onRetryBranch}
                   nodeEvents={nodeEvents}
@@ -835,9 +824,9 @@ export function ResourceExplorer({
               </div>
             </aside>
             <div
-              className="flex-1 bg-black/20"
+              className="oc-scrim flex-1"
               aria-hidden="true"
-              onClick={() => setTabletTreeOpen(false)}
+              onClick={() => { setTabletTreeOpen(false); treeToggle.current?.focus(); }}
             />
           </div>
         )}
@@ -848,7 +837,8 @@ export function ResourceExplorer({
             <aside
               style={{ width: `${state.treeWidthPx}px` }}
               data-testid={`${actionPrefix}-tree-pane`}
-              className="flex shrink-0 flex-col border-r border-oc-divider bg-oc-surface-warm/45 p-2"
+              onContextMenu={onTreeBackgroundMenu} tabIndex={onTreeBackgroundMenu ? -1 : undefined}
+              className="oc-tree-pane flex shrink-0 flex-col border-r border-oc-divider bg-oc-surface-warm/45 p-2"
             >
               <div className="mb-1 flex items-center justify-between px-2 py-0.5 text-[11px] font-semibold text-oc-ink-muted">
                 <span>{labels.treeLabels.treeAriaLabel}</span>
@@ -865,11 +855,12 @@ export function ResourceExplorer({
                       )
                     }
                   >
-                    ⇔
+                    <WorkspaceToolIcon name="resize" />
                   </button>
                 )}
               </div>
-              <div className="flex-1 overflow-y-auto">
+              <div className="oc-tree-body flex-1 overflow-y-auto" tabIndex={onTreeBackgroundMenu ? -1 : undefined}
+                data-testid={`${actionPrefix}-tree-background`} onContextMenu={onTreeBackgroundMenu}>
                 <WorkspaceTreeView
                   testIdPrefix={treeTestIdPrefix}
                   index={index}
@@ -897,7 +888,8 @@ export function ResourceExplorer({
         )}
 
         {/* 右侧当前目录内容主区 */}
-        <div className="min-w-0 flex-1 p-3.5 tablet:p-4">
+        <div inert={tabletTreeOpen} className="oc-explorer-body min-w-0 flex-1 p-3.5 tablet:p-4" tabIndex={onContentBackgroundMenu ? -1 : undefined}
+          data-testid={`${actionPrefix}-content-background`} onContextMenu={onContentBackgroundMenu}>
           {children({
             isTouchViewport,
             isMobileSingleLayer,

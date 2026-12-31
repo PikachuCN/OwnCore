@@ -1,3 +1,5 @@
+import { dismissOnBlur } from './dismissOnBlur';
+
 // Keep the active option visible without moving the form or the document.
 export function revealOption(list: HTMLElement, activeId: string | null) {
   const row = activeId && document.getElementById(activeId);
@@ -56,6 +58,7 @@ export function trackSelectPopup(trigger: HTMLElement, list: HTMLElement, close:
     place();
     revealOption(list, trigger.getAttribute('aria-activedescendant'));
   });
+  const stopWatching = dismissOnBlur(close);
   observer.observe(trigger);
   observer.observe(list);
   document.addEventListener('pointerdown', outside, true);
@@ -65,6 +68,7 @@ export function trackSelectPopup(trigger: HTMLElement, list: HTMLElement, close:
   viewport?.addEventListener('resize', place);
   viewport?.addEventListener('scroll', place);
   return () => {
+    stopWatching();
     observer.disconnect();
     document.removeEventListener('pointerdown', outside, true);
     document.removeEventListener('focusin', outside, true);

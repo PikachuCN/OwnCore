@@ -114,5 +114,5 @@ export function buildEntries(catalog: PluginDirectory, registry: NonNullable<Wor
       provides: [], link: { label: c.view, route: '/' },
     });
   }
-  return entries.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
+  return entries;
 }

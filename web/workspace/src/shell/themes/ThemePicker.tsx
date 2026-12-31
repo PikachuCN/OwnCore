@@ -1,6 +1,8 @@
 import { useContext } from 'react';
 import { useI18n } from '../i18n';
 import { WorkspaceHeroArtwork, WorkspaceNavIcon } from '../WorkspaceIcons';
+import { MotionContext } from './MotionPreference';
+import { WorkspaceToolIcon } from '../ui/WorkspaceControls';
 import { WorkspaceSelect } from '../ui/WorkspaceSelect';
 import { themes, type WorkspaceTheme } from './catalog';
 import { ThemeContext } from './ThemeProvider';
@@ -33,14 +35,25 @@ export function ThemePreview({ theme }: { readonly theme: WorkspaceTheme }) {
 export function ThemePicker() {
   const { theme, select } = useContext(ThemeContext);
   const { t } = useI18n();
+  const { motion, change, unavailable } = useContext(MotionContext);
   return (
-    <WorkspaceSelect compact collapseLabel leading={<PaletteIcon />} className="oc-theme-picker"
-      label={t('shell.theme')} title={t('shell.themeHint')} testId="workspace-theme"
-      value={theme.id} onChange={select} options={themes.map(option => ({
-        value: option.id,
-        label: t(option.labelKey),
-        description: option.descriptionKey && t(option.descriptionKey),
-        leading: <ThemePreview theme={option} />,
-      }))} />
+    <div className="oc-appearance" role="group" aria-label={t('shell.appearance')}>
+      <WorkspaceSelect compact collapseLabel leading={<WorkspaceToolIcon name="motion" size={19} />}
+        label={t('shell.motion')} title={t('shell.motionHint')} testId="workspace-motion"
+        value={motion} onChange={value => change(value === 'off' ? 'off' : 'system')}
+        options={[
+          { value: 'system', label: t('shell.motionSystem'), description: t('shell.motionHint') },
+          { value: 'off', label: t('shell.motionOff') },
+        ]} />
+      <WorkspaceSelect compact collapseLabel leading={<PaletteIcon />} className="oc-theme-picker"
+        label={t('shell.theme')} title={t('shell.themeHint')} testId="workspace-theme"
+        value={theme.id} onChange={select} options={themes.map(option => ({
+          value: option.id,
+          label: t(option.labelKey),
+          description: option.descriptionKey && t(option.descriptionKey),
+          leading: <ThemePreview theme={option} />,
+        }))} />
+      {unavailable && <small role="status">{t('shell.motionUnavailable')}</small>}
+    </div>
   );
 }

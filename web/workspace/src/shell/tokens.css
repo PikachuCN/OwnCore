@@ -26,7 +26,7 @@
   --oc-ink: #323e38;
   --oc-ink-strong: #232e29;
   --oc-ink-secondary: #4e5e54;
-  --oc-ink-muted: #58685e;
+  --oc-ink-muted: #506156;
 
   /* 主强调色：松绿与柔和鼠尾草选中态 */
   --oc-accent: #32604e;
@@ -50,6 +50,22 @@
   --oc-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --oc-font-serif: "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC", Georgia, serif;
   --oc-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* 阅读、交互与图标尺寸 */
+  --oc-text-page: 1.75rem;
+  --oc-text-heading: 1.0625rem;
+  --oc-text-body: .875rem;
+  --oc-text-meta: .8125rem;
+  --oc-text-touch: .9375rem;
+  --oc-leading: 1.6;
+  --oc-size-control: 38px;
+  --oc-size-compact: 34px;
+  --oc-size-touch: 44px;
+  --oc-size-icon: 18px;
+  --oc-field-edge: #758478;
+  --oc-scrim: rgb(34 45 39 / 28%);
+  --oc-selected-ink: var(--oc-accent-active);
+  --oc-focus-ring: var(--oc-focus-width) solid var(--oc-focus);
 
   /* 留白尺度 */
   --oc-space-1: 4px;
@@ -88,7 +104,7 @@
   --oc-control-weight: 500;
   --oc-control-hover: var(--oc-surface-subtle);
   --oc-selected-bg: var(--oc-accent-soft);
-  --oc-selected-mark: none;
+  --oc-selected-mark: inset 3px 0 var(--oc-accent);
   --oc-disabled-bg: var(--oc-surface-subtle);
   --oc-disabled-ink: var(--oc-ink-secondary);
   --oc-focus: var(--oc-accent-active);
@@ -114,17 +130,63 @@
   --oc-count-ink: var(--oc-on-accent);
 
   /* 布局尺寸变量 */
-  --oc-sidebar-width: 244px;
+  --oc-sidebar-width: 232px;
   --oc-sidebar-compact-width: 224px;
-  --oc-topbar-height: 56px;
+  --oc-topbar-height: 64px;
   --oc-mobile-tabbar-height: 62px;
 
   /* 内容区最大宽度分层 */
+  --oc-width-page: 1260px;
   --oc-width-form: 520px;
   --oc-width-content: 1080px;
   --oc-width-workspace: 1560px;
   --oc-width-diff: 1560px;
   --oc-max-width: var(--oc-width-workspace);
+}
+
+/* 普通目录跟随主题。用户指定的图标保留各自的图案和低饱和配色。 */
+.oc-folder-glyph {
+  --oc-glyph-tab: var(--oc-accent);
+  --oc-glyph-fill: var(--oc-accent-soft);
+  --oc-glyph-edge: var(--oc-accent);
+}
+.oc-folder-glyph[data-open="true"] { --oc-glyph-fill: var(--oc-accent-soft-hover); }
+.oc-folder-glyph[data-icon-kind="folder-private"] {
+  --oc-glyph-tab: #8b6e58; --oc-glyph-fill: #d9c8b8; --oc-glyph-edge: #6c5340;
+}
+.oc-folder-glyph[data-icon-kind="folder-assistant"] {
+  --oc-glyph-tab: #58786d; --oc-glyph-fill: #cadcd5; --oc-glyph-edge: #35584c;
+}
+.oc-folder-glyph[data-icon-kind="folder-public"] {
+  --oc-glyph-tab: #436e58; --oc-glyph-fill: #bfd8c8; --oc-glyph-edge: #29503d;
+}
+.oc-folder-glyph[data-icon-kind="department"],
+.oc-folder-glyph[data-icon-kind="team"] {
+  --oc-glyph-tab: #55707d; --oc-glyph-fill: #cddbe2; --oc-glyph-edge: #39525e;
+}
+.oc-folder-glyph[data-icon-kind="library"],
+.oc-folder-glyph[data-icon-kind="folder-study"] {
+  --oc-glyph-tab: #7c6848; --oc-glyph-fill: #e5d9c3; --oc-glyph-edge: #5d4c32;
+}
+.oc-folder-glyph[data-icon-kind="folder-travel"] {
+  --oc-glyph-tab: #3d6f7c; --oc-glyph-fill: #cfe2e7; --oc-glyph-edge: #2b5460;
+}
+.oc-folder-glyph[data-icon-kind="folder-family"],
+.oc-folder-glyph[data-icon-kind="folder-life"] {
+  --oc-glyph-tab: #8c6652; --oc-glyph-fill: #e7d5ca; --oc-glyph-edge: #6d4b3a;
+}
+.oc-folder-glyph[data-icon-kind="folder-work"],
+.oc-folder-glyph[data-icon-kind="folder-project"] {
+  --oc-glyph-tab: #4a687a; --oc-glyph-fill: #d3dfe7; --oc-glyph-edge: #324d5c;
+}
+.oc-folder-glyph[data-icon-kind="folder-health"] {
+  --oc-glyph-tab: #487662; --oc-glyph-fill: #cce2d7; --oc-glyph-edge: #2e5846;
+}
+.oc-folder-glyph[data-icon-kind="folder-finance"] {
+  --oc-glyph-tab: #856c3f; --oc-glyph-fill: #e6dcc5; --oc-glyph-edge: #65502b;
+}
+.oc-folder-glyph[data-icon-kind="folder-media"] {
+  --oc-glyph-tab: #6a5d7c; --oc-glyph-fill: #dcd6e6; --oc-glyph-edge: #4d415d;
 }
 
 *,

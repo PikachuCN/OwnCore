@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SystemCapabilitiesResponse } from './contracts';
+import { WorkspaceButton, WorkspacePageHeader, WorkspaceResult, WorkspaceToolIcon } from './ui/WorkspaceControls';
 import { useI18n } from './i18n';
 import type { WorkspaceModuleOverviewSnapshot } from './moduleRegistry';
 import type { HomeVisit } from './useWorkspaceOverview';
@@ -85,13 +86,12 @@ export function WorkspaceHomeView({
     const denied = !visit && snapshot.pending.status === 'error';
     return (
       <div className="oc-home-root">
-        <h1 className="oc-page-serif-title">{spaceName}</h1>
+        <WorkspacePageHeader title={spaceName} />
         {denied || desktop.loadFailed ? (
-          <div role="alert" className="oc-alert-warn" data-testid="layout-unavailable">
-            {t(denied ? 'shell.widgetAccessError' : 'shell.layoutReadError')}
-            <button type="button" className="oc-btn" onClick={refresh}>{t('shell.homePendingRetry')}</button>
-          </div>
-        ) : <p role="status" className="oc-muted">{t('shell.widget.loading')}</p>}
+          <WorkspaceResult kind="error" testId="layout-unavailable" message={t(denied ? 'shell.widgetAccessError' : 'shell.layoutReadError')}>
+            <WorkspaceButton onClick={refresh}>{t('shell.homePendingRetry')}</WorkspaceButton>
+          </WorkspaceResult>
+        ) : <WorkspaceResult kind="loading" message={t('shell.widget.loading')} />}
       </div>
     );
   }
@@ -101,8 +101,7 @@ export function WorkspaceHomeView({
   const tierLabel = t('shell.layoutTier.' + desktop.tier);
   return (
     <div className="oc-home-root">
-      <div className={'oc-home-heading' + (editing ? ' oc-home-editing' : '')}>
-        <h1 className="oc-page-serif-title">{spaceName}</h1>
+      <WorkspacePageHeader title={spaceName} className={'oc-home-heading' + (editing ? ' oc-home-editing' : '')}>
         {editing ? (
           <div className="oc-edit-actions">
             <button ref={editAction} type="button" className="oc-btn" disabled={desktop.saving} data-testid="widget-open-library" onClick={() => setLibrary(true)}>
@@ -122,20 +121,17 @@ export function WorkspaceHomeView({
         ) : (
           <div className="oc-home-controls">
             <ThemePicker />
-            <button type="button" className="oc-text-link-btn" data-testid="widget-refresh"
+            <WorkspaceButton variant="text" data-testid="widget-refresh"
               title={t('shell.widgetRefresh')} aria-label={t('shell.widgetRefresh')} onClick={refresh}>
-              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor"
-                strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M17 3v5h-5M17 8a7 7 0 1 0 0 4" />
-              </svg>
+              <WorkspaceToolIcon name="refresh" size={18} />
               <span>{t('shell.widgetRefresh')}</span>
-            </button>
-            <button ref={editAction} type="button" className="oc-btn" data-testid="widget-edit" onClick={() => {
+            </WorkspaceButton>
+            <WorkspaceButton ref={editAction} data-testid="widget-edit" onClick={() => {
               desktop.start();
               setAnnouncement(undefined);
             }}>
               <WorkspaceNavIcon icon="apps" />{t(desktop.damaged ? 'shell.layoutRepair' : 'shell.widgetEdit')}
-            </button>
+            </WorkspaceButton>
           </div>
         )}
         {conflict && (
@@ -149,7 +145,7 @@ export function WorkspaceHomeView({
         {error && <div className="oc-alert-warn oc-layout-feedback" role="alert" data-testid="layout-save-error">
           {t(desktop.status === 'capacity' ? 'shell.layoutCapacity' : 'shell.layoutSaveError')}
         </div>}
-      </div>
+      </WorkspacePageHeader>
 
       {desktop.damaged && <p className="oc-alert-warn" role="alert" data-testid="layout-damaged">
         {t('shell.layoutDamaged', { tier: tierLabel })}

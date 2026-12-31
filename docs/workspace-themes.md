@@ -28,10 +28,17 @@
 
 主题不得插入业务按钮、更改路由与动作、请求业务数据或改变权限。不得增删实例、改写布局偏好或持有预览内容。涉及这些变化时应分别走组件、[布局接口](workspace-widgets.md)或业务授权的流程。
 
+## 轻动效
+
+首页外观区的 **轻动效** 默认跟随系统，可手动关闭。系统启用减少动态时始终静止。[偏好组件](../web/workspace/src/shell/themes/MotionPreference.tsx) 仅在浏览器同源 IndexedDB 中保存 `motion` 的 `system` 或 `off`，与临时主题预览分开。切换浏览器、端口或清除站点数据后可能需要重新选择。存储受限时当前页面仍可切换，并提示无法记住设置。
+
+新的交互按[组件目录](workspace-design-system.md)使用时长变量。等待偏好读取期间保持静止，弹层和编辑焦点独立于动效完成时间。
+
 ## 复核方法
 
 按[开发指南](development.md)构建后运行以下脚本。
 
 - `node --test scripts/tests/test-workspace-layout-unit.mjs` 检查版本、图标缺项和视觉变量回退。
 - `node scripts/tests/test-workspace-task0012.mjs` 检查随包资源、默认外观、导航和响应式行为。
+- `node scripts/tests/test-workspace-design.mjs --screenshots-dir <目录>` 核对动效、键盘和触控交互、缩放、对比度与退出遮盖。
 - `node scripts/tests/test-workspace-theme.mjs --screenshots-dir <目录>` 用同一次登录、同一份已保存布局和同一批合成数据生成三种视口的对照图。逐项比较实例 ID、选项、顺序、网格位置与跨度，核对权限、修订和切换期间的接口请求。检查中英文、触控区、键盘焦点、悬停、选中与禁用状态，抽测文字及图标与所在表面的对比度。加 `--baseline-root <前版构建目录>` 可单独记录改版前的常用入口。

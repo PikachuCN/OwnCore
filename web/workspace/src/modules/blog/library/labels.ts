@@ -53,13 +53,15 @@ export function explorerLabels(t: Translate): ResourceExplorerLabels {
     },
   };
 }
-export function listLabels(t: Translate, count: number, empty: boolean): WorkspaceDataListLabels {
+export function listLabels(t: Translate, count: number, empty: 'filtered' | 'initial' | 'filed' | 'category'): WorkspaceDataListLabels {
   return {
-    totalSummary: t(`共 ${count} 篇`, `${count} posts`), sortFieldAriaLabel: t('排序字段', 'Sort by'),
+    totalSummary: t(`共 ${count} 篇`, count === 1 ? '1 post' : `${count} posts`), sortFieldAriaLabel: t('排序字段', 'Sort by'),
     sortAscLabel: t('升序', 'Ascending'), sortDescLabel: t('降序', 'Descending'),
     loadingLabel: t('正在读取文章…', 'Loading posts…'), retryLoadLabel: t('重试', 'Retry'),
-    emptyLabel: empty ? t('还没有草稿，新建一篇开始写作。', 'No drafts yet. Create a draft to start writing.')
-      : t('当前范围没有匹配的文章。', 'No posts match these filters.'),
+    emptyLabel: empty === 'filtered' ? t('当前范围没有匹配的文章。', 'No posts match these filters.')
+      : empty === 'initial' ? t('还没有草稿，新建一篇开始写作。', 'No drafts yet. Create a draft to start writing.')
+      : empty === 'filed' ? t('所有文章均已归类。', 'All posts have a category.')
+      : t('这个分类还没有文章。', 'No posts in this category yet.'),
     pageSummary: (n, total) => t(`第 ${n} 页，共 ${total} 页`, `Page ${n} of ${total}`),
     pageSizeLabel: size => t(`${size} 篇 / 页`, `${size} / page`),
     prevPageLabel: t('上一页', 'Previous'), nextPageLabel: t('下一页', 'Next'),

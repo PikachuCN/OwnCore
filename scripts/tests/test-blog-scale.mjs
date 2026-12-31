@@ -60,6 +60,18 @@ async function browse(ui, fixture, ordered) {
     await choose(ui, 'articles-page-size', String(n));
     await wait(list + '.length === ' + n, 'actual changed page size');
     assert.deepEqual(await read(list), ordered.slice(0, n).map(r => r.articleId));
+    if (n === 100) {
+      const stationary = await read(`(() => {
+        const rows = Array.from(${id('articles-desktop-table')}.querySelectorAll('tbody tr'));
+        return rows.filter(row => [row, ...row.querySelectorAll('*')].every(el => {
+          const css = getComputedStyle(el);
+          return css.animationName === 'none' &&
+            (css.transitionProperty !== 'all' || css.transitionDuration === '0s');
+        })).length;
+      })()`);
+      assert.equal(stationary, n);
+      pass(size + ' posts, all 100 visible rows and their controls free of entry animations and broad transitions');
+    }
   }
   await read(`probe.hold = {path: "${library}/query"}`);
   await input('blog-filter', '蓝花楹');

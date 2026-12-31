@@ -111,7 +111,6 @@
   right: calc(100% + 5px);
   display: flex;
   pointer-events: auto;
-  transition: opacity .12s;
   opacity: 0;
 }
 .writing-row:hover .writing-handles, .writing-row:focus-within .writing-handles,
@@ -235,7 +234,4 @@
 @media (pointer: coarse) {
   .writing-handles { opacity: 1; }
   .writing-actions button, .writing-format button, .writing-commands button { min-height: 44px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .writing-handles { transition: none; }
 }

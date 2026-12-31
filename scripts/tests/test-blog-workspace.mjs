@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expectStatus, withTopicInstance } from './lib/topic-instance.mjs';
-import { all, api, desktop, id, layout, openPost, pass, phone, plugins, session } from './lib/blog-browser.mjs';
+import { all, api, choose, desktop, id, layout, openPost, pass, phone, plugins, session } from './lib/blog-browser.mjs';
 
 const details = 'plugin-details';
 const link = 'nav-child-/settings/plugins';
@@ -31,9 +31,43 @@ async function directory(app, ui) {
   await shown('plugins-page');
   const writes = await read('probe.writes');
   await capture('plugins-desktop');
-  const counts = await read(`Array.from(document.querySelectorAll('.plugins-row'), row => row.dataset.kind)`);
-  assert.deepEqual([...new Set(counts)].sort(), ['application', 'core', 'official', 'theme', 'widget']);
+  const visible = () => read(`Array.from(document.querySelectorAll('.plugins-row'), row =>
+    [row.dataset.kind, row.querySelector('button').dataset.testid])`);
+  assert.equal(await read(id('plugins-page-size') + '.value'), '10');
+  const firstPage = await visible();
+  assert.equal(firstPage.length, 10);
+  await click('plugins-next-page');
+  await shown('plugin-shell.shortcut');
+  await capture('plugins-second-page');
+  const secondPage = await visible();
   assert.equal(await read(`document.querySelectorAll('[data-testid="plugin-shell.shortcut"]').length`), 1);
+  const entries = firstPage.concat(secondPage);
+  const counts = entries.map(([type]) => type);
+  assert.deepEqual([...new Set(counts)].sort(), ['application', 'core', 'official', 'theme', 'widget']);
+  assert.equal(new Set(entries.map(([, key]) => key)).size, entries.length);
+  assert.equal(entries.filter(([, key]) => key === 'plugin-shell.shortcut').length, 1);
+  assert.equal(await read(id('plugins-next-page') + '.disabled'), true);
+  await input('plugins-search', 'MEMORY');
+  assert.equal(await present('plugins-pagination-nav'), false);
+  assert.ok(await present('plugin-memory'), 'search covers earlier pages');
+  await input('plugins-search', 'shell.shortcut');
+  assert.deepEqual(await visible(), [['widget', 'plugin-shell.shortcut']]);
+  await input('plugins-search', '');
+  assert.deepEqual(await visible(), firstPage);
+  await click('plugins-page-btn-2');
+  await click('plugins-filter-official');
+  assert.deepEqual(await visible(), entries.filter(([type]) => type === 'official'));
+  await click('plugins-filter-all');
+  assert.deepEqual(await visible(), firstPage);
+  await click('plugins-next-page');
+  for (const n of [20, 50, 10]) {
+    await read(id('plugins-page-size') + '.scrollIntoView({block:"center",behavior:"instant"})');
+    await choose(ui, 'plugins-page-size', String(n));
+    assert.deepEqual(await visible(), entries.slice(0, n));
+    assert.equal(await present('plugins-pagination-nav'), entries.length > n);
+  }
+  await read('window.scrollTo(0, 0)');
+  pass('Real directory pages, distinct IDs, global filter and search from page two, 10/20/50 and single-page controls');
   for (const module of directory.modules) {
     const row = await text('plugin-' + module.id);
     assert.ok(row.includes(module.version) && row.includes('已启用'));
@@ -46,7 +80,10 @@ async function directory(app, ui) {
   await click('plugins-filter-all');
   await input('plugins-search', randomUUID());
   await shown('plugins-empty');
+  assert.deepEqual(await visible(), []);
+  assert.equal(await present('plugins-pagination-nav'), false);
   await click('plugin-clear');
+  assert.deepEqual(await visible(), firstPage);
   await shown('plugin-host-identity');
   await read(id('plugin-host-identity') + '.focus()');
   await pressKey('Enter', 'Enter', 13);
@@ -378,6 +415,9 @@ async function isolated(app) {
           assert.equal(await agent.present('plugins-page'), false);
           assert.equal(await agent.present('blog-page'), false);
           assert.equal(await agent.present('nav-blog'), false);
+          for (const action of ['tree-more-all', 'tree-more-uncategorized', 'new-category', 'batch-move', 'configure-memory']) {
+            assert.equal(await agent.present(action), false);
+          }
         }
         assert.equal(await agent.read(String.raw`performance.getEntriesByType('resource').some(r =>
           /\/(BlogPage|PluginDirectoryPage)-|\/api\/(blog\/|system\/v1\/plugins)/.test(r.name))`), false);

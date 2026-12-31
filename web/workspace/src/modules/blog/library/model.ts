@@ -27,8 +27,10 @@ export function hierarchy(catalog: Catalog, t: Translate) {
   const root = t('全部文章', 'All posts');
   const none = t('未分类', 'Uncategorized');
   const index = buildExplorerNodeIndex([
-    { nodeKey: rootKey, parentKey: null, label: root, hasChildren: true, iconKind: 'library', itemCount: count(catalog.total) },
-    { nodeKey: unfiled, parentKey: rootKey, label: none, hasChildren: false, iconKind: 'folder-private', itemCount: count(catalog.uncategorized) },
+    { nodeKey: rootKey, parentKey: null, label: root, hasChildren: true, iconKind: 'stack', itemCount: count(catalog.total),
+      description: t('系统视图，汇集所有分类和未分类文章', 'System view of all posts, including uncategorized posts') },
+    { nodeKey: unfiled, parentKey: rootKey, label: none, hasChildren: false, iconKind: 'tray', itemCount: count(catalog.uncategorized),
+      description: t('系统视图，收纳尚未归类的文章', 'System view of posts without a category') },
     ...catalog.categories.map<ExplorerNodeDescriptor>(c => ({
       nodeKey: c.categoryId, parentKey: c.parentId ?? rootKey, label: c.name, hasChildren: parents.has(c.categoryId),
       iconKind: resolveExplorerNodeIconKind(c.icon, 'folder'), itemCount: count(counts.get(c.categoryId) ?? 0),

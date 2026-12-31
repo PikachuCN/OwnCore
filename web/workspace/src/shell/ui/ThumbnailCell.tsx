@@ -126,7 +126,7 @@ export function ThumbnailCell({
           src={validation.safeSrc}
           alt={alt}
           loading="lazy"
-          className="h-full w-full object-cover transition-transform duration-150 group-hover:scale-105"
+          className="h-full w-full object-cover"
           onError={() => setImgFailed(true)}
         />
       </button>

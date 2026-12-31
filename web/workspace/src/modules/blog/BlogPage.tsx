@@ -7,7 +7,7 @@ import { WorkspaceModal } from '../../shell/ui/WorkspaceModal';
 import { DocumentEditor } from './editor/DocumentEditor';
 import { Icon } from './editor/Icon';
 import { Compare, History } from './History';
-import type { InitialCategory } from './draftApi';
+import { WorkspaceButton, WorkspaceToolIcon } from '../../shell/ui/WorkspaceControls';
 import { text } from './messages';
 import { useDrafts } from './useDrafts';
 
@@ -33,10 +33,7 @@ function BlogWorkspace({ capabilities, onAccessDenied }: WorkspacePageProps) {
     return source.length - (source.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g)?.length ?? 0);
   }, [editor?.markdown]);
   const issue = failure ?? book.issue;
-  const newButton = (folder?: InitialCategory) => canWrite && <button type="button" className="oc-btn oc-btn-primary oc-btn-pill"
-    disabled={!!loading || saving || (creating && !dirty)} data-testid="blog-new" onClick={() => book.create(folder)}>
-    <span aria-hidden="true">＋</span>{c.newDraft}
-  </button>;
+  const canCreate = canWrite && !loading && !saving && !(creating && !dirty);
   const status = saving ? c.saving : failure ? c.failed : conflict ? c.changed
     : dirty ? c.unsaved : !editor?.base ? c.pickNew
     : book.savedAs === 'restore' ? c.restored : book.savedAs === 'copy' ? c.copied
@@ -76,14 +73,16 @@ function BlogWorkspace({ capabilities, onAccessDenied }: WorkspacePageProps) {
   if (revoked) return null;
   return <div className="oc-page-stack blog-page" data-testid="blog-page" data-editing={!!editor} data-focus={focused}>
     <BlogLibrary active={!editor} returned={returned} open={book.open} cancelOpen={book.cancelOpen} revoke={book.revoke}
-      newButton={newButton} canWrite={canWrite} />
+      createDraft={canCreate ? book.create : undefined} canWrite={canWrite} />
     {!editor && (loading ? <p role="status">{c.read}</p> : failure && <p className="blog-error" role="alert">{c[failure]}</p>)}
     {editor && <>
       <header className="oc-page-heading-row blog-header">
         <div><h1 className="oc-page-serif-title">{c.title}</h1>
           <p className="oc-muted">{c.private} · {canWrite ? c.auto : c.readOnly}</p>
         </div>
-        {newButton()}
+        {canWrite && <WorkspaceButton variant="primary" disabled={!canCreate} data-testid="blog-new" onClick={() => book.create()}>
+          <WorkspaceToolIcon name="plus" />{c.newDraft}
+        </WorkspaceButton>}
       </header>
       <div className="blog-desk">
       <section className="oc-card blog-sheet" aria-label={c.edit} data-testid="blog-sheet">

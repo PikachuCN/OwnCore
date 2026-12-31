@@ -1,10 +1,16 @@
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { apiClient, OwnCoreApiError } from '../apiClient';
 import { formatHashFromRoute } from '../hashRouter';
 import { useI18n } from '../i18n';
 import type { WorkspacePageProps } from '../moduleRegistry';
 import { ThemeContext } from '../themes/ThemeProvider';
 import { ThemePreview } from '../themes/ThemePicker';
+import { applyControlledListQuery } from '../ui/dataListModel';
+import {
+  WorkspaceButton, WorkspaceFilterBar, WorkspaceModuleIcon, WorkspacePageHeader,
+  WorkspaceResult, WorkspaceSearch, WorkspaceStatus, WorkspaceToolIcon,
+} from '../ui/WorkspaceControls';
+import { WorkspacePagination } from '../ui/WorkspacePagination';
 import { WorkspaceModal } from '../ui/WorkspaceModal';
 import { WorkspaceNavIcon } from '../WorkspaceIcons';
 import { buildEntries, kinds, matchesInstance, type Entry, type Kind, type PluginDirectory } from './directory';
@@ -12,14 +18,17 @@ import { labels, type Labels } from './messages';
 
 const filters = ['all', ...kinds] as const;
 
+const entryKey = (row: Entry) => row.kind + '/' + row.id;
+
 function Mark({ entry }: { entry: Entry }) {
-  return entry.theme ? <ThemePreview theme={entry.theme} /> : <span className="plugins-icon" aria-hidden="true">
-    <WorkspaceNavIcon icon={entry.icon ?? 'plugin'} />
-  </span>;
+  return entry.theme ? <ThemePreview theme={entry.theme} /> : <WorkspaceModuleIcon icon={entry.icon} />;
 }
 
 function Status({ entry }: { entry: Entry }) {
-  return <span className="plugins-status" data-disabled={entry.disabled}>{entry.status}</span>;
+  const { theme } = useContext(ThemeContext);
+  const tone = entry.disabled ? 'neutral' : entry.theme?.id === theme.id ? 'accent' :
+    entry.kind === 'official' || entry.kind === 'application' ? 'success' : 'neutral';
+  return <WorkspaceStatus tone={tone}>{entry.status}</WorkspaceStatus>;
 }
 
 function Details({ entry, hostVersion, c, close }: {
@@ -33,13 +42,13 @@ function Details({ entry, hostVersion, c, close }: {
   return <WorkspaceModal open={!!entry} title={entry?.name ?? ''} breadcrumb={c.heading} onClose={close}
     testId="plugin-details" isDirty={false} mobileFullscreen labels={{ closeAriaLabel: c.back }}
     footer={({ requestCancel }) => <>
-      <button type="button" className="oc-btn" data-testid="plugin-back" onClick={requestCancel}>{c.back}</button>
+      <WorkspaceButton data-testid="plugin-back" onClick={requestCancel}>{c.back}</WorkspaceButton>
       {entry?.settings && <a className="oc-btn oc-btn-primary" data-testid="plugin-settings"
         href={formatHashFromRoute(entry.settings.route)}>{c.settings} · {entry.settings.label}</a>}
       {entry?.link && <a className={entry.settings ? 'oc-btn' : 'oc-btn oc-btn-primary'} data-testid="plugin-open"
         href={formatHashFromRoute(entry.link.route)}>{c.open} · {entry.link.label}</a>}
-      {preview && theme.id !== preview.id && <button type="button" className="oc-btn oc-btn-primary"
-        data-testid="plugin-preview" onClick={() => { select(preview.id); requestCancel(); }}>{c.preview}</button>}
+      {preview && theme.id !== preview.id && <WorkspaceButton variant="primary"
+        data-testid="plugin-preview" onClick={() => { select(preview.id); requestCancel(); }}>{c.preview}</WorkspaceButton>}
     </>}>
     {entry && <section className="plugins-detail">
       <div className="plugins-intro"><Mark entry={entry} /><p>{entry.description}</p></div>
@@ -49,6 +58,8 @@ function Details({ entry, hostVersion, c, close }: {
         <dt>{entry.provider ? c.provider : c.origin}</dt><dd>{entry.source}</dd>
         <dt>{c.state}</dt><dd><Status entry={entry} /></dd>
         <dt>{c.version}</dt><dd>{entry.version ?? c.noVersion}</dd>
+        <dt>{c.configure}</dt><dd>{entry.settings?.label ?? (entry.disabled ? c.inactive :
+          entry.kind === 'theme' || entry.kind === 'widget' ? c.noSettings : c.unsupported)}</dd>
         <dt>{c.host}</dt><dd>{hostVersion}</dd>
         {entry.contract && <><dt>{c.contract}</dt><dd>{entry.contract}</dd></>}
         {entry.format !== undefined && <><dt>{c.format}</dt><dd>{entry.format}</dd></>}
@@ -75,7 +86,11 @@ export default function PluginDirectoryPage({ capabilities, directory, onAccessD
   const [failure, setFailure] = useState<'failed' | 'changed'>();
   const [kind, setKind] = useState<Kind | 'all'>('all');
   const [query, setQuery] = useState('');
-  const [selection, setSelection] = useState<Entry>();
+  const [selection, setSelection] = useState<string>();
+  const [pageIndex, setPageIndex] = useState(0);
+  const [pageSize, setPageSize] = useState(10);
+  const search = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     if (!capabilities) return;
@@ -97,56 +112,90 @@ export default function PluginDirectoryPage({ capabilities, directory, onAccessD
   }, [attempt, capabilities, onAccessDenied]);
 
   if (!directory || !capabilities) return null;
-  if (failure) return <section className="oc-card" role="alert">
-    <p>{c[failure]}</p>
-    <button className="oc-btn" type="button" onClick={() => {
-      if (failure === 'changed') window.location.reload();
-      else setAttempt(n => n + 1);
-    }}>{failure === 'changed' ? c.reload : c.retry}</button>
+  const heading = <WorkspacePageHeader title={c.heading} description={c.description} />;
+  if (failure) return <section className="oc-page-stack plugins-page">
+    {heading}
+    <WorkspaceResult kind="error" message={c[failure]} testId="plugins-error">
+      <WorkspaceButton data-testid="plugins-retry" onClick={() => {
+        if (failure === 'changed') window.location.reload();
+        else setAttempt(n => n + 1);
+      }}>{failure === 'changed' ? c.reload : c.retry}</WorkspaceButton>
+    </WorkspaceResult>
   </section>;
-  if (!catalog) return <section className="oc-card" role="status">{c.reading}</section>;
+  if (!catalog) return <section className="oc-page-stack plugins-page">
+    {heading}<WorkspaceResult kind="loading" message={c.reading} />
+  </section>;
 
   const rows = buildEntries(catalog, directory, capabilities, locale, theme.id, t);
   const term = query.trim().toLowerCase();
-  const filtered = rows.filter(row => (kind === 'all' || row.kind === kind)
-    && (!term || row.name.toLowerCase().includes(term) || row.id.includes(term)));
-  const active = rows.find(row => row.kind === selection?.kind && row.id === selection.id);
+  const { pageItems, totalCount, safePageIndex } = applyControlledListQuery({
+    items: rows, pageIndex, pageSize, getRowKey: entryKey,
+    filterPredicate: row => (kind === 'all' || row.kind === kind) &&
+      (!term || row.name.toLowerCase().includes(term) || row.id.toLowerCase().includes(term)),
+    sortField: 'kind', sortDirection: 'asc', comparators: {
+      kind: (a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind),
+    },
+  });
+  const active = pageItems.find(row => entryKey(row) === selection);
+  const reset = () => {
+    setPageIndex(0);
+    setKind('all');
+    setQuery('');
+    search.current?.focus();
+  };
+  const go = (next: number) => {
+    setPageIndex(next);
+    results.current?.focus({ preventScroll: true });
+    results.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
+  };
 
   return <div className="oc-page-stack plugins-page" data-testid="plugins-page">
-    <header className="oc-page-heading-row">
-      <div><h1 className="oc-page-serif-title">{c.heading}</h1><p className="oc-muted">{c.description}</p></div>
-      <label className="plugins-search">
-        <WorkspaceNavIcon icon="search" />
-        <input type="search" autoComplete="off" placeholder={c.query} aria-label={c.query} data-testid="plugins-search"
-          value={query} onChange={event => setQuery(event.target.value)} />
-      </label>
-    </header>
-    <div className="plugins-filters" role="group" aria-label={c.filter}>
-      {filters.map(value => <button type="button" key={value} aria-pressed={value === kind}
-        onClick={() => setKind(value)} data-testid={'plugins-filter-' + value}>
-        {c[value]} <span>{value === 'all' ? rows.length : rows.filter(row => row.kind === value).length}</span>
-      </button>)}
-    </div>
+    {heading}
     <section className="oc-card plugins-table" aria-label={c.heading}>
-      {filtered.length ? <>
-        <div className="plugins-line plugins-labels" aria-hidden="true">
-          <span>{c.name}</span><span>{c.type} / {c.origin}</span><span>{c.state}</span><span>{c.version}</span>
-        </div>
-        {filtered.map(row => <button key={row.kind + '/' + row.id} type="button" className="plugins-line plugins-row"
-          data-kind={row.kind} data-testid={'plugin-' + row.id} onClick={() => setSelection(row)} aria-haspopup="dialog">
-          <span className="plugins-summary"><Mark entry={row} />
-            <span><strong>{row.name}</strong><small>{row.description}</small></span>
-          </span>
-          <span className="plugins-kind">{c[row.kind]}<small>{row.source}</small></span>
-          <Status entry={row} />
-          <span className="plugins-version">{row.version ?? c.noVersion}</span>
-          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-            strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m6 3 5 5-5 5" /></svg>
+      <div className="plugins-filters" role="group" aria-label={c.filter}>
+        {filters.map(value => <button type="button" key={value} aria-pressed={value === kind}
+          onClick={() => { setKind(value); setPageIndex(0); }} data-testid={'plugins-filter-' + value}>
+          {c[value]} <span>{value === 'all' ? rows.length : rows.filter(row => row.kind === value).length}</span>
         </button>)}
-      </> : <div className="plugins-empty" role="status" data-testid="plugins-empty">
-        <p>{term ? c.noResults : c.none}</p>
-        {term && <button type="button" className="oc-btn" data-testid="plugin-clear" onClick={() => setQuery('')}>{c.clear}</button>}
-      </div>}
+      </div>
+      <WorkspaceFilterBar label={c.query}>
+        <WorkspaceSearch ref={search} label={c.query} placeholder={locale === 'en-US' ? 'Name or ID' : c.query} testId="plugins-search" value={query}
+          onChange={value => { setQuery(value); setPageIndex(0); }} />
+        <span className="plugins-total" ref={results} tabIndex={-1} role="status" data-testid="plugins-total">
+          {locale === 'en-US' && totalCount === 1 ? '1 entry' : c.count.replace('{n}', String(totalCount))}
+        </span>
+        {!!totalCount && (term || kind !== 'all') &&
+          <WorkspaceButton variant="text" onClick={reset}>{c.clear}</WorkspaceButton>}
+      </WorkspaceFilterBar>
+      {totalCount ? <>
+        <div className="plugins-labels" aria-hidden="true">
+          <span>{c.name}</span><span>{c.type} / {c.origin}</span><span>{c.state}</span><span>{c.version}</span>
+          <span>{c.actions}</span>
+        </div>
+        {pageItems.map(row => <div className="plugins-row" data-kind={row.kind} key={entryKey(row)}>
+          <button className="plugins-line" type="button" data-testid={'plugin-' + row.id}
+            onClick={() => setSelection(entryKey(row))} aria-haspopup="dialog">
+            <span className="plugins-summary"><Mark entry={row} />
+              <span><strong>{row.name}</strong><small>{row.description}</small></span>
+            </span>
+            <span className="plugins-kind">{c[row.kind]}<small>{row.source}</small></span>
+            <Status entry={row} />
+            <span className="plugins-version">{row.version ?? c.noVersion}</span>
+            <span className="plugins-details-link">{c.details}<WorkspaceToolIcon name="chevron" size={14} /></span>
+          </button>
+          {row.settings && <a className="plugins-config" href={formatHashFromRoute(row.settings.route)}
+            data-testid={'configure-' + row.id} aria-label={c.configure + ' · ' + row.name}>{c.configure}</a>}
+        </div>)}
+        <WorkspacePagination testIdPrefix="plugins" totalCount={totalCount} pageIndex={safePageIndex}
+          pageSize={pageSize} pageSizeOptions={[10, 20, 50]} onPageChange={go}
+          onPageSizeChange={value => { setPageSize(value); go(0); }} labels={{
+            pageSummary: (n, total) => c.page.replace('{n}', String(n)).replace('{total}', String(total)),
+            pageSizeLabel: size => c.perPage.replace('{n}', String(size)), prevPageLabel: c.prev, nextPageLabel: c.next,
+          }} />
+      </> : <WorkspaceResult kind="empty" testId="plugins-empty" message={term ? c.noResults : c.none}
+        icon={<WorkspaceNavIcon icon="search" />}>
+        {(term || kind !== 'all') && <WorkspaceButton data-testid="plugin-clear" onClick={reset}>{c.clear}</WorkspaceButton>}
+      </WorkspaceResult>}
     </section>
     <Details entry={active} hostVersion={catalog.hostVersion} c={c} close={() => setSelection(undefined)} />
   </div>;

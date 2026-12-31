@@ -43,6 +43,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-docker.ps1
 - **Stage C / C0 (Contract Cutover & Core Isolation)**: `ADR-009` supersedes legacy block/preview contracts; `OwnCore.Core` contains zero business prefixes or capabilities; `OwnCore.Host` freezes capabilities dynamically per enabled module; `OwnCore.Memory.Contracts` v2 and 12 strict JSON fixtures are verified locally.
 - **Apps → My blog** opens the post manager. Browse categories, search titles and keywords, or open a post to write. Pausing updates the working draft. Choose **Save version** or press Ctrl+S to record a change in history. Export a saved version or a frozen selection with optional byline and publication time in private Hexo-compatible front matter. The bundled Blog module works with Memory, Files and AI disabled. New Windows demo instances enable it. Existing installations opt in through `OwnCore.Modules.blog.Enabled` and a restart.
 - **Settings → Plugins** groups the host identity service, official modules, bundled applications, themes and registered widget types. It shows live registration details and links to existing settings. See the [draft and recovery guide](docs/blog-drafts.md).
+- The [workspace design system (中文)](docs/workspace-design-system.md) documents shared controls, accessible interactions, themes and motion preferences.
 
 ## Documentation
 

@@ -39,25 +39,9 @@
   outline-offset: -2px;
 }
 @media (pointer: coarse), (max-width: 679px) {
-  .oc-calendar button, .oc-date-row button { min-height: 42px; touch-action: manipulation; }
+  .oc-calendar button, .oc-date-row button { min-height: var(--oc-size-touch); touch-action: manipulation; }
 }
 
-.oc-more {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  min-width: 30px;
-  min-height: 30px;
-  color: var(--oc-ink-secondary);
-  background: transparent;
-  border: 0;
-  border-radius: var(--oc-radius-sm);
-  font: 600 1.1rem/1 var(--oc-font-sans);
-  padding: 0;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-.oc-more:hover, .oc-more[aria-expanded=true] { color: var(--oc-accent); background: var(--oc-accent-soft); }
 .oc-menu {
   position: fixed;
   z-index: 95;
@@ -73,15 +57,22 @@
   font: 500 .9rem/1.4 var(--oc-font-sans);
 }
 .oc-menu-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--oc-divider);
+  border-bottom: 1px solid var(--oc-divider-color);
   margin-bottom: 4px;
   font-size: .8rem;
   color: var(--oc-ink-muted);
 }
+.oc-menu-title strong {
+  display: block;
+  color: var(--oc-ink-strong);
+  font-size: var(--oc-text-body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-menu-title p { margin: 4px 0; font-size: var(--oc-text-meta); line-height: var(--oc-leading); }
+.oc-menu:has(.oc-menu-title p) { width: 17rem; }
 .oc-menu button {
   display: flex;
   align-items: center;
@@ -99,8 +90,8 @@
 }
 .oc-menu kbd { font: inherit; font-size: .78rem; color: var(--oc-ink-muted); }
 .oc-menu button[data-danger=true] { color: var(--oc-danger); }
-.oc-menu button:disabled { opacity: .5; cursor: default; }
+.oc-menu button:disabled { color: var(--oc-disabled-ink); cursor: not-allowed; }
 .oc-menu button:enabled:hover, .oc-menu button:focus-visible { background: var(--oc-accent-soft); }
 @media (pointer: coarse), (max-width: 679px) {
-  .oc-menu button, .oc-more { min-height: 44px; min-width: 44px; }
+  .oc-menu button { min-height: var(--oc-size-touch); }
 }

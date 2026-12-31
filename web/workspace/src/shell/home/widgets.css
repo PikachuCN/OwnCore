@@ -104,14 +104,17 @@
   justify-content: space-between;
   gap: 10px;
 }
+.oc-appearance { display: flex; align-items: center; flex-wrap: wrap; gap: var(--oc-space-1); min-width: 0; }
+.oc-appearance small { flex-basis: 100%; color: var(--oc-warn); }
+.oc-appearance .oc-select { min-height: var(--oc-size-touch); }
 .oc-theme-picker {
   min-height: 44px;
   flex: none;
   gap: 6px;
   color: var(--oc-accent);
   background: var(--oc-surface-warm);
-  border-color: var(--oc-border);
-  font-size: .88rem;
+  border-color: var(--oc-field-edge);
+  font-size: var(--oc-text-body);
 }
 .oc-theme-preview {
   position: relative;
@@ -200,23 +203,8 @@
   overflow-wrap: anywhere;
   text-wrap: balance;
 }
-.oc-action-icon {
-  position: relative;
-  width: 42px;
-  height: 42px;
-  display: inline-grid;
-  place-items: center;
-  border-radius: var(--oc-icon-radius);
-  box-shadow: var(--oc-icon-shadow);
-  background: var(--oc-icon-bg);
-  color: var(--oc-icon-ink);
-}
-.oc-action-icon[data-icon=memory] { background: var(--oc-book-bg); color: var(--oc-book-ink); }
-.oc-action-icon[data-icon=inbox] { background: var(--oc-inbox-bg); color: var(--oc-inbox-ink); }
-.oc-action-icon[data-icon=files] { background: var(--oc-folder-bg); color: var(--oc-folder-ink); }
-.oc-action-icon[data-icon=shield] { background: var(--oc-shield-bg); color: var(--oc-shield-ink); }
-.oc-action-icon .oc-nav-icon { width: 23px; height: 23px; }
-.oc-action-icon .oc-nav-icon, .oc-warm-row-icon .oc-nav-icon, .oc-widget-tools .oc-nav-icon { color: inherit; }
+.oc-action-icon { width: 42px; height: 42px; }
+.oc-warm-row-icon .oc-nav-icon, .oc-widget-tools .oc-nav-icon { color: inherit; }
 .oc-action-count {
   position: absolute;
   top: -4px;
@@ -235,11 +223,6 @@
 .oc-action-error, .oc-mobile-tile-dot-error { background: var(--oc-danger); }
 .oc-quick-actions button:hover { background: var(--oc-launcher-hover); }
 .oc-quick-actions button:active { background: var(--oc-launcher-active); }
-@media (prefers-reduced-motion: no-preference) {
-  .oc-action-icon { transition: transform .14s ease; }
-  .oc-quick-actions button:hover .oc-action-icon { transform: translateY(-2px); }
-  .oc-quick-actions button:active .oc-action-icon { transform: scale(.96); }
-}
 .oc-widget-grid[data-editing=true] .oc-widget {
   border: 1.5px dashed var(--oc-accent);
   padding: 5px;
@@ -370,7 +353,7 @@
 }
 @media (max-width: 679px) {
   .oc-home-root { gap: var(--oc-space-3); }
-  .oc-home-heading h1 { font-size: 1.32rem; flex: 1; }
+  .oc-home-heading h1 { font-size: 1.32rem; flex: 1 0 auto; }
   .oc-home-controls { gap: 4px; }
   .oc-home-controls .oc-text-link-btn span { display: none; }
   .oc-home-editing h1, .oc-action-strip { display: none; }
@@ -384,7 +367,10 @@
   .oc-mobile-quick-tile { border-radius: var(--oc-control-radius); }
   .oc-home-controls .oc-btn { padding-inline: 10px; min-height: 44px; }
   .oc-theme-picker, .oc-home-controls .oc-text-link-btn { min-width: 44px; min-height: 44px; }
-  .oc-editor-guide { align-items: flex-start; }
+  .oc-editor-guide { align-items: flex-start; flex-wrap: wrap; }
+  .oc-appearance { flex: none; }
+  .oc-home-controls { flex-wrap: wrap; }
+  .oc-appearance:has(small) { flex-basis: 100%; }
   .oc-mobile-quick-tile { min-width: 0; }
   .oc-mobile-quick-label { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
   .oc-widget-tools button { min-width: 40px; min-height: 40px; }

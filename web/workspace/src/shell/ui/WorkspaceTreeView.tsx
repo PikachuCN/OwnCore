@@ -1,3 +1,4 @@
+import { WorkspaceToolIcon } from './WorkspaceControls';
 import type { WorkspaceItemEvents } from './WorkspaceContextMenu';
 import React, { useMemo, useRef } from 'react';
 import {
@@ -42,34 +43,12 @@ export function ExplorerFolderGlyph({
   readonly isOpen?: boolean;
   readonly size?: number;
 }): React.JSX.Element {
-  const tone =
-    iconKind === 'folder-private'
-      ? { tab: '#8b6e58', body: '#d9c8b8', stroke: '#6c5340' }
-      : iconKind === 'folder-assistant'
-        ? { tab: '#58786d', body: '#cadcd5', stroke: '#35584c' }
-        : iconKind === 'folder-public'
-          ? { tab: '#436e58', body: '#bfd8c8', stroke: '#29503d' }
-          : iconKind === 'department' || iconKind === 'team'
-            ? { tab: '#55707d', body: '#cddbe2', stroke: '#39525e' }
-            : iconKind === 'library' || iconKind === 'folder-study'
-              ? { tab: '#7c6848', body: '#e5d9c3', stroke: '#5d4c32' }
-              : iconKind === 'folder-travel'
-                ? { tab: '#3d6f7c', body: '#cfe2e7', stroke: '#2b5460' }
-                : iconKind === 'folder-family' || iconKind === 'folder-life'
-                  ? { tab: '#8c6652', body: '#e7d5ca', stroke: '#6d4b3a' }
-                  : iconKind === 'folder-work' || iconKind === 'folder-project'
-                    ? { tab: '#4a687a', body: '#d3dfe7', stroke: '#324d5c' }
-                    : iconKind === 'folder-health'
-                      ? { tab: '#487662', body: '#cce2d7', stroke: '#2e5846' }
-                      : iconKind === 'folder-finance'
-                        ? { tab: '#856c3f', body: '#e6dcc5', stroke: '#65502b' }
-                        : iconKind === 'folder-media'
-                          ? { tab: '#6a5d7c', body: '#dcd6e6', stroke: '#4d415d' }
-                          : {
-                              tab: '#4b7461',
-                              body: isOpen ? '#cde0d4' : '#dce6da',
-                              stroke: '#32604e',
-                            };
+  if (iconKind === 'stack' || iconKind === 'tray') {
+    return <span className="oc-system-glyph" aria-hidden="true">
+      <WorkspaceToolIcon name={iconKind} size={size} />
+    </span>;
+  }
+  const tone = { tab: 'var(--oc-glyph-tab)', body: 'var(--oc-glyph-fill)', stroke: 'var(--oc-glyph-edge)' };
 
   if (iconKind === 'department' || iconKind === 'team') {
     return (
@@ -80,7 +59,7 @@ export function ExplorerFolderGlyph({
         fill="none"
         aria-hidden="true"
         data-icon-kind={iconKind}
-        className="shrink-0"
+        className="oc-folder-glyph shrink-0" data-open={isOpen}
       >
         <rect x="3" y="4" width="18" height="16" rx="3.5" fill={tone.body} stroke={tone.stroke} strokeWidth="1.5" />
         <circle cx="9.2" cy="10" r="2.1" fill={tone.stroke} />
@@ -184,7 +163,7 @@ export function ExplorerFolderGlyph({
       fill="none"
       aria-hidden="true"
       data-icon-kind={iconKind}
-      className="shrink-0"
+      className="oc-folder-glyph shrink-0" data-open={isOpen}
     >
       <path
         d="M3.5 6.8A2.3 2.3 0 0 1 5.8 4.5h4.1c.6 0 1.2.26 1.6.72l1.15 1.33c.3.35.74.55 1.2.55h4.35A2.3 2.3 0 0 1 20.5 9.4v8.3a2.3 2.3 0 0 1-2.3 2.3H5.8a2.3 2.3 0 0 1-2.3-2.3V6.8Z"
@@ -327,6 +306,7 @@ export function WorkspaceTreeView({
     const fullTitle = node.disambiguationHint
       ? `${node.label}（${node.disambiguationHint}）`
       : node.label;
+    const title = node.description ? fullTitle + ' · ' + node.description : fullTitle;
 
     return (
       <div
@@ -366,11 +346,11 @@ export function WorkspaceTreeView({
               <span
                 aria-hidden="true"
                 className={[
-                  'inline-block text-[11px] transition-transform duration-150',
+                  'inline-flex oc-expand-icon',
                   isExpanded ? 'rotate-90' : '',
                 ].join(' ')}
               >
-                ▸
+                <WorkspaceToolIcon name="chevron" size={14} />
               </span>
             </button>
           ) : (
@@ -389,7 +369,8 @@ export function WorkspaceTreeView({
             data-testid={`${testIdPrefix}-node-${nodeKey}`}
             aria-selected={isCurrent}
             aria-current={isCurrent ? 'location' : undefined}
-            title={fullTitle}
+            title={title}
+            aria-description={node.description}
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded border-0 bg-transparent px-1 py-1 text-left text-[13px] leading-snug text-inherit focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-oc-accent"
             onClick={() => onSelectLocation(nodeKey)}
             onKeyDown={(e) => handleNodeKeyDown(e, node)}
@@ -465,7 +446,7 @@ export function WorkspaceTreeView({
       role="tree"
       aria-label={labels.treeAriaLabel}
       data-testid={`${testIdPrefix}-root`}
-      className="flex flex-col gap-0.5 py-1"
+      data-oc-blank="true" className="flex flex-col gap-0.5 py-1"
     >
       {renderTreeNode(index.rootKey, 0)}
     </div>

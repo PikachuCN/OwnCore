@@ -1,3 +1,4 @@
+import { WorkspaceIconButton, WorkspaceToolIcon } from './WorkspaceControls';
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { registerRouteNavigationBlocker, useHashRoute } from '../hashRouter';
 import { evaluateCloseAttempt, type CloseTriggerReason } from './dataListModel';
@@ -187,14 +188,15 @@ export function WorkspaceModal({
       return;
     }
     window.requestAnimationFrame(() => {
+      // A second dialog can open in the same frame. Never take focus back
+      // from a control the user has already reached, including in that dialog.
       const curActive = document.activeElement as HTMLElement | null;
       if (
         curActive &&
         curActive !== document.body &&
         curActive !== document.documentElement &&
         curActive !== targetToFocus &&
-        document.contains(curActive) &&
-        !curActive.closest('[role="dialog"]')
+        document.contains(curActive)
       ) {
         return;
       }
@@ -242,7 +244,7 @@ export function WorkspaceModal({
     previousFocusRef.current = document.activeElement as HTMLElement | null;
     const raf = window.requestAnimationFrame(() => {
       const root = dialogRef.current;
-      if (!root) {
+      if (!root || root.contains(document.activeElement)) {
         return;
       }
       if (autoFocusPrimaryField) {
@@ -355,8 +357,8 @@ export function WorkspaceModal({
     <div
       className={
         mobileFullscreen
-          ? 'fixed inset-0 z-[60] flex items-stretch justify-center overflow-y-auto bg-black/30 p-0 tablet:items-center tablet:p-6'
-          : 'fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto bg-black/30 p-3 tablet:items-center tablet:p-6'
+          ? 'fixed inset-0 z-[60] flex items-stretch justify-center overflow-y-auto oc-scrim p-0 tablet:items-center tablet:p-6'
+          : 'fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto oc-scrim p-3 tablet:items-center tablet:p-6'
       }
       data-testid={`${testId}-backdrop`}
       onClick={() => attemptClose('backdrop')}
@@ -370,8 +372,8 @@ export function WorkspaceModal({
         data-modal-size={size}
         className={
           mobileFullscreen
-            ? `flex w-full ${resolvedMaxWidthClass} h-[100dvh] max-h-[100dvh] flex-col overflow-hidden rounded-none border-0 bg-oc-surface shadow-oc-drawer tablet:my-auto tablet:h-auto tablet:max-h-[calc(100vh-3rem)] tablet:rounded-oc-xl tablet:border tablet:border-oc-border`
-            : `my-auto flex w-full ${resolvedMaxWidthClass} max-h-[calc(100vh-1.5rem)] flex-col overflow-hidden rounded-oc-xl border border-oc-border bg-oc-surface shadow-oc-drawer tablet:max-h-[calc(100vh-3rem)]`
+            ? `oc-dialog flex w-full ${resolvedMaxWidthClass} h-[100dvh] max-h-[100dvh] flex-col overflow-hidden rounded-none border-0 bg-oc-surface shadow-oc-drawer tablet:my-auto tablet:h-auto tablet:max-h-[calc(100vh-3rem)] tablet:rounded-oc-xl tablet:border tablet:border-oc-border`
+            : `oc-dialog my-auto flex w-full ${resolvedMaxWidthClass} max-h-[calc(100vh-1.5rem)] flex-col overflow-hidden rounded-oc-xl border border-oc-border bg-oc-surface shadow-oc-drawer tablet:max-h-[calc(100vh-3rem)]`
         }
         onClick={(e) => e.stopPropagation()}
         onCompositionStart={() => {
@@ -394,16 +396,10 @@ export function WorkspaceModal({
             </h2>
             {subtitle && <p className="mt-1 mb-0 text-xs text-oc-ink-secondary">{subtitle}</p>}
           </div>
-          <button
-            type="button"
-            aria-label={mergedLabels.closeAriaLabel}
-            data-testid={`${testId}-close-btn`}
-            disabled={isSaving}
-            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-oc-sm border border-oc-accent-border bg-oc-surface text-base text-oc-ink-secondary transition-colors hover:bg-oc-accent-soft hover:text-oc-ink-strong disabled:cursor-not-allowed disabled:opacity-50"
-            onClick={() => attemptClose('close_button')}
-          >
-            ✕
-          </button>
+          <WorkspaceIconButton label={mergedLabels.closeAriaLabel} data-testid={`${testId}-close-btn`}
+            disabled={isSaving} onClick={() => attemptClose('close_button')}>
+            <WorkspaceToolIcon name="close" size={18} />
+          </WorkspaceIconButton>
         </header>
 
         {/* 未保存关闭确认保护条 */}

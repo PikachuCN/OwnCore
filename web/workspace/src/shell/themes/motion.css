@@ -1,0 +1,36 @@
+/* Motion belongs only to the element responding to an interaction.
+ * No exit animations. Removing a panel, hiding private content and setting
+ * focus are synchronous, including when a transition is interrupted. */
+:root {
+  --oc-motion-fast: 0ms;
+  --oc-motion-normal: 0ms;
+  --oc-motion-panel: 0ms;
+  --oc-motion-ease: cubic-bezier(.2, 0, 0, 1);
+}
+@keyframes oc-reveal { from { opacity: .65; } }
+@keyframes oc-drawer-in { from { opacity: .8; transform: translateX(-5px); } }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-motion=system] {
+    --oc-motion-fast: 120ms;
+    --oc-motion-normal: 160ms;
+    --oc-motion-panel: 200ms;
+  }
+  :root[data-motion=system] :is(.oc-menu, .oc-select-list, .oc-calendar, .oc-nav-children, .oc-expand-content) {
+    animation: oc-reveal var(--oc-motion-normal) var(--oc-motion-ease);
+  }
+  /* A transform on the dialog would offset viewport-positioned pickers
+   * portalled into it. Keep its focus and coordinate system stationary. */
+  :root[data-motion=system] .oc-dialog {
+    animation: oc-reveal var(--oc-motion-panel) var(--oc-motion-ease);
+  }
+  :root[data-motion=system] :is(.oc-sidebar-drawer-open, .oc-explorer-drawer) {
+    animation: oc-drawer-in var(--oc-motion-panel) var(--oc-motion-ease);
+  }
+  :root[data-motion=system] .oc-quick-actions button:active .oc-action-icon { transform: translateY(1px); }
+}
+.oc-icon-button, .oc-menu button, .oc-text-link-btn, .oc-select, .oc-select-option,
+.oc-data-list tbody tr, .plugins-row, .plugins-filters button, .oc-mobile-tab, .transition-colors {
+  transition: background-color var(--oc-motion-fast) ease, border-color var(--oc-motion-fast) ease;
+}
+.oc-action-icon { transition: transform var(--oc-motion-fast) var(--oc-motion-ease); }
+.oc-expand-icon, .oc-select-arrow { transition: transform var(--oc-motion-normal) var(--oc-motion-ease); }

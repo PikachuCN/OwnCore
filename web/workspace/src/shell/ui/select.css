@@ -14,7 +14,7 @@
   min-height: 42px;
   padding: 8px 12px;
   background: var(--oc-surface);
-  border: 1px solid var(--oc-border-strong);
+  border: 1px solid var(--oc-field-edge);
   border-radius: var(--oc-control-radius);
   box-shadow: var(--oc-shadow-sm);
   cursor: pointer;
@@ -22,8 +22,8 @@
   touch-action: manipulation;
 }
 
-.oc-select-compact { width: auto; min-height: 36px; padding: 6px 10px; font-size: .855rem; }
-.oc-select:enabled:hover { background: var(--oc-control-hover); border-color: var(--oc-accent-border); }
+.oc-select-compact { width: auto; min-height: var(--oc-size-control); padding: 6px 10px; font-size: var(--oc-text-body); }
+.oc-select:enabled:hover { background: var(--oc-control-hover); border-color: var(--oc-accent); }
 .oc-select[aria-expanded=true] { border-color: var(--oc-accent); color: var(--oc-accent); }
 .oc-select[aria-invalid=true] { border-color: var(--oc-danger); }
 .oc-select:focus-visible {

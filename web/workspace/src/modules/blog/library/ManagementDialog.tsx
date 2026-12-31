@@ -1,20 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { ExplorerFolderIconPicker } from '../../../shell/ui/ExplorerFolderIconPicker';
 import { WorkspaceModal } from '../../../shell/ui/WorkspaceModal';
+import { WorkspaceButton } from '../../../shell/ui/WorkspaceControls';
 import { WorkspaceCheckbox } from '../../../shell/ui/WorkspaceCheckbox';
 import { library, type Catalog, type CategoryAction, type Receipt, type Stamp } from './api';
 import { Choice, Terms, invalidTerms, useOperation, withPending } from './Controls';
 import { modalLabels, problem, useWords } from './labels';
-import { hierarchy } from './model';
+import { hierarchy, unfiled } from './model';
 
 export type Management = 'create' | 'category' | 'terms' | 'move' | 'addTags';
 interface Props {
-  initialAction?: CategoryAction; singleTitle?: string;
+  initialAction?: CategoryAction; singleTitle?: string; allowUnfiled: boolean;
   kind: Management; catalog: Catalog; location: string | null; items: Stamp[];
-  close: () => void; done: (receipt: Receipt, removed: boolean) => void; revoke: () => void;
+  close: () => void; done: (receipt: Receipt, removed: boolean, action?: CategoryAction) => void; revoke: () => void;
 }
 
-export function ManagementDialog({ kind, initialAction, singleTitle, catalog, location, items, close, done, revoke }: Props) {
+export function ManagementDialog({ kind, initialAction, singleTitle, allowUnfiled, catalog, location, items, close, done, revoke }: Props) {
   const { t, locale } = useWords();
   const tree = hierarchy(catalog, t);
   const node = tree.nodes.get(location ?? '');
@@ -61,13 +62,17 @@ export function ManagementDialog({ kind, initialAction, singleTitle, catalog, lo
     { value: 'move', label: t('移动', 'Move') },
     { value: 'merge', label: t('合并到', 'Merge into') }, { value: 'remove', label: t('移除', 'Remove') },
   ];
+  const chooseDestination = { value: '', label: t('请选择目标分类', 'Choose a category') };
+  const destinations = kind === 'move'
+    ? [chooseDestination, ...(allowUnfiled ? [{ value: unfiled, label: tree.none }] : []), ...available]
+    : [action === 'merge' ? chooseDestination : root, ...available];
   const text = name.trim();
   const ready = category ? action === 'create' ? !!text : !!node && (
     action === 'icon' ? icon !== node.icon : action === 'rename' ? !!text && text !== node.name : action === 'move' ? destination !== node.parentId :
       action === 'merge' ? !!destination : true)
     : kind === 'terms' ? !!target && (removeTerm || (!!text && text !== term))
-      : items.length > 0 && items.length <= 1000 && (kind === 'move' || (add.length > 0 && !invalidTerms(add)));
-  const dirty = (kind === 'category' ? name !== node?.name : name !== '') || !!add.length ||
+      : items.length > 0 && items.length <= 1000 && (kind === 'move' ? !!destination : add.length > 0 && !invalidTerms(add));
+  const dirty = (kind === 'move' && !!destination) || (kind === 'category' ? name !== node?.name : name !== '') || !!add.length ||
     (action === 'icon' ? icon !== node?.icon : ['create', 'move', 'merge'].includes(action) && destination !== (initial ?? null));
   const apply = ready && (!confirm || confirmed) && !busy;
   const count = kind === 'terms' ? target?.count ?? 0 : batch ? items.length : tree.counts.get(location ?? '') ?? 0;
@@ -85,10 +90,10 @@ export function ManagementDialog({ kind, initialAction, singleTitle, catalog, lo
         expectedCatalogVersion: catalog.version, kind: termKind, value: term, replacement: removeTerm ? null : text,
       }, signal);
       return library.batch({
-        action: kind === 'move' ? 'move' : 'addTags', categoryId: kind === 'move' ? destination : null,
+        action: kind === 'move' ? 'move' : 'addTags', categoryId: kind === 'move' && destination !== unfiled ? destination : null,
         tags: kind === 'addTags' ? add : [], items, expectedTreeVersion: catalog.treeVersion,
       }, signal);
-    }, receipt => done(receipt, destructive));
+    }, receipt => done(receipt, destructive, category ? action : undefined));
   }
   function reset() { setConfirmed(false); setError(''); }
   function renameField(label: string) {
@@ -99,9 +104,11 @@ export function ManagementDialog({ kind, initialAction, singleTitle, catalog, lo
   return <WorkspaceModal open title={titles[kind]} breadcrumb={singleTitle} isDirty={dirty} isSaving={busy} onClose={close}
     labels={modalLabels(t)} testId="blog-manage" mobileFullscreen
     footer={({ requestCancel }) => <>
-      <button type="button" className="oc-btn" disabled={busy} data-testid="manage-close" onClick={requestCancel}>{t('取消', 'Cancel')}</button>
-      <button type="submit" form="manage-posts" className="oc-btn oc-btn-primary" disabled={!apply} data-testid="manage-save">
-        {kind === 'create' ? t('创建', 'Create') : t('应用更改', 'Apply changes')}</button>
+      <WorkspaceButton disabled={busy} data-testid="manage-close" onClick={requestCancel}>{t('取消', 'Cancel')}</WorkspaceButton>
+      <WorkspaceButton type="submit" form="manage-posts" variant={destructive || (kind === 'terms' && removeTerm) ? 'danger' : 'primary'}
+        disabled={!apply} busy={busy} data-testid="manage-save">
+        {busy ? t('正在保存…', 'Saving…') : kind === 'create' ? t('创建', 'Create') : t('应用更改', 'Apply changes')}
+      </WorkspaceButton>
     </>}>
     <form className="blog-form blog-form-stack" id="manage-posts" onSubmit={e => { e.preventDefault(); submit(); }}>
       {kind === 'category' && node && <>
@@ -118,8 +125,7 @@ export function ManagementDialog({ kind, initialAction, singleTitle, catalog, lo
       {(kind === 'move' || category && ['create', 'move', 'merge'].includes(action)) &&
         <Choice label={kind === 'create' ? t('上级分类', 'Parent category') : t('目标分类', 'Destination')}
           name="manage-target" disabled={busy} value={destination ?? ''}
-          options={[kind === 'move' ? { value: '', label: tree.none } : action === 'merge' ?
-            { value: '', label: t('请选择目标', 'Choose a destination') } : root, ...available]}
+          options={destinations}
           change={v => { setDestination(v || null); reset(); }} />}
       {kind === 'category' && <p className="blog-help">{action === 'remove'
         ? t('本层文章移至未分类，直属子分类上移一级。保留所有文章和修订。',

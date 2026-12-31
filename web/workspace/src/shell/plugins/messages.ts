@@ -1,7 +1,9 @@
 const zh = {
   all: '全部', core: '系统核心', official: '官方模块', application: '扩展应用', theme: '外观主题', widget: '桌面组件',
   heading: '插件管理', description: '查看此实例提供的服务、应用和工作台外观。', host: '宿主程序集',
-  query: '搜索名称或标识', none: '此分类暂无条目', noResults: '没有找到匹配的插件', clear: '清除搜索',
+  query: '搜索名称或标识', none: '此分类暂无条目', noResults: '没有找到匹配的插件', clear: '清除筛选',
+  actions: '操作', configure: '配置', noSettings: '无需单独配置', unsupported: '暂不支持单独配置',
+  count: '共 {n} 项', page: '第 {n} 页，共 {total} 页', perPage: '{n} 条 / 页', prev: '上一页', next: '下一页',
   type: '类型', filter: '按类型筛选', name: '名称与说明', state: '状态', version: '版本', origin: '来源',
   required: '运行中 · 不可停用', active: '已启用', inactive: '未启用', selected: '当前预览', available: '可用',
   bundled: '随主程序编译', builtin: '宿主内置', workspace: '工作台内置', identity: '身份与凭据',
@@ -22,7 +24,9 @@ export const labels = {
   'en-US': {
     all: 'All', core: 'System core', official: 'Official modules', application: 'Apps', theme: 'Themes', widget: 'Widgets',
     heading: 'Plugins', description: 'Services, apps and workspace features for this instance.', host: 'Host assembly',
-    query: 'Search name or ID', none: 'No entries in this category', noResults: 'No matching plugins', clear: 'Clear search',
+    query: 'Search name or ID', none: 'No entries in this category', noResults: 'No matching plugins', clear: 'Clear filters',
+    actions: 'Actions', configure: 'Configure', noSettings: 'No separate settings needed', unsupported: 'No settings available',
+    count: '{n} entries', page: 'Page {n} of {total}', perPage: '{n} / page', prev: 'Previous', next: 'Next',
     type: 'Type', filter: 'Filter by type', name: 'Name and description', state: 'Status', version: 'Version', origin: 'Source',
     required: 'Running · Required', active: 'Enabled', inactive: 'Disabled', selected: 'Previewing', available: 'Available',
     bundled: 'Bundled with host', builtin: 'Built into host', workspace: 'Built into workspace', identity: 'Identity & credentials',

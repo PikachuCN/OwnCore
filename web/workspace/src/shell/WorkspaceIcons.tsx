@@ -72,9 +72,11 @@ export function WorkspaceNavIcon({
           <path d="M10 3.6v1.7M10 14.7v1.7M3.6 10h1.7M14.7 10h1.7M5.5 5.5l1.2 1.2M13.3 13.3l1.2 1.2M14.5 5.5l-1.2 1.2M6.7 13.3l-1.2 1.2" />
         </svg>
       );
-    case 'apps':
     case 'pin':
+      return <svg {...common}><path d="m8 4 8 8m-5-5-5 2-2 3 4 1 1 4 3-2 2-5m-6 3-5 5" /></svg>;
     case 'plugin':
+      return <svg {...common}><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM14.5 12v5M12 14.5h5" /></svg>;
+    case 'apps':
     default:
       return (
         <svg {...common}>

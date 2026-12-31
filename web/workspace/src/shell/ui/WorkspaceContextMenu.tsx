@@ -1,5 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { dismissOnBlur } from './dismissOnBlur';
 import { createPortal } from 'react-dom';
+import { WorkspaceIconButton, WorkspaceToolIcon } from './WorkspaceControls';
 
 export interface WorkspaceMenuItem {
   id: string;
@@ -26,12 +28,15 @@ function nativeTarget(target: EventTarget) {
     !window.getSelection()?.isCollapsed;
 }
 
-function WorkspaceContextMenu({ anchor, title, items, dismiss, id }: {
-  anchor: Anchor; title: string; items: WorkspaceMenuItem[]; dismiss: () => void; id: string;
+function WorkspaceContextMenu({ anchor, title, description, items, dismiss, id }: {
+  anchor: Anchor; title: string; description?: string; items: WorkspaceMenuItem[]; dismiss: () => void; id: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const dismissRef = useRef(dismiss);
-  useLayoutEffect(() => { dismissRef.current = dismiss; });
+  useLayoutEffect(() => {
+    dismissRef.current = dismiss;
+    if (!anchor.trigger.isConnected) dismiss();
+  });
   useLayoutEffect(() => {
     const panel = ref.current!;
     const viewport = window.visualViewport;
@@ -64,7 +69,7 @@ function WorkspaceContextMenu({ anchor, title, items, dismiss, id }: {
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('focusin', outside, true);
     document.addEventListener('scroll', outside, true);
-    window.addEventListener('blur', hide);
+    const stopWatching = dismissOnBlur(hide);
     window.addEventListener('resize', position);
     viewport?.addEventListener('resize', position);
     viewport?.addEventListener('scroll', position);
@@ -72,7 +77,7 @@ function WorkspaceContextMenu({ anchor, title, items, dismiss, id }: {
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('focusin', outside, true);
       document.removeEventListener('scroll', outside, true);
-      window.removeEventListener('blur', hide);
+      stopWatching();
       window.removeEventListener('resize', position);
       viewport?.removeEventListener('resize', position);
       viewport?.removeEventListener('scroll', position);
@@ -97,8 +102,12 @@ function WorkspaceContextMenu({ anchor, title, items, dismiss, id }: {
     buttons[next]?.focus();
   }
   return createPortal(<div ref={ref} className="oc-menu" id={id} role="menu" aria-label={title}
-    onContextMenu={e => e.preventDefault()} onKeyDown={move}>
-    <div className="oc-menu-title" aria-hidden="true">{title}</div>
+    aria-describedby={description ? id + '-description' : undefined}
+    onContextMenu={e => { if (!nativeTarget(e.target)) e.preventDefault(); }} onKeyDown={move}>
+    <div className="oc-menu-title">
+      <strong aria-hidden="true">{title}</strong>
+      {description && <p id={id + '-description'}>{description}</p>}
+    </div>
     {items.map(item => <button key={item.id} type="button" role="menuitem" tabIndex={-1}
       data-testid={'menu-' + item.id} disabled={item.disabled} data-danger={item.danger}
       onClick={() => { finish(); item.run(); }}>
@@ -120,7 +129,8 @@ export function useWorkspaceContextMenu<T>(scope: unknown) {
         if (e.defaultPrevented || nativeTarget(e.target)) return;
         e.preventDefault();
         e.stopPropagation();
-        const trigger = (e.target as Element).closest<HTMLElement>('button,[tabindex]') ??
+        const closest = (e.target as Element).closest<HTMLElement>('button,[tabindex]');
+        const trigger = closest && e.currentTarget.contains(closest) ? closest :
           e.currentTarget.querySelector<HTMLElement>('button:enabled') ?? e.currentTarget;
         setState({ target, scope, anchor: { trigger, x: e.clientX, y: e.clientY } });
       },
@@ -135,19 +145,30 @@ export function useWorkspaceContextMenu<T>(scope: unknown) {
       },
     };
   }
+  /** Opt-in surfaces only. In particular, bubbling from a control, heading,
+   * row or selected text must never turn into a background action. */
+  function background(target: T) {
+    return (e: MouseEvent<HTMLElement>) => {
+      if (e.defaultPrevented || nativeTarget(e.target)) return;
+      if (e.target !== e.currentTarget && !(e.target instanceof HTMLElement && e.target.dataset.ocBlank === 'true')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setState({ target, scope, anchor: { trigger: e.currentTarget, x: e.clientX, y: e.clientY } });
+    };
+  }
   function more(target: T, label: string, triggerKey: string) {
     const buttonId = id + '-' + triggerKey;
     const expanded = current?.anchor.trigger.id === buttonId;
-    return <button type="button" id={buttonId} className="oc-more" aria-label={label} title={label} data-testid={triggerKey}
+    return <WorkspaceIconButton id={buttonId} className="oc-more" label={label} data-testid={triggerKey}
       aria-haspopup="menu" aria-controls={expanded ? id : undefined} aria-expanded={expanded}
       onClick={e => {
         e.stopPropagation();
         setState(expanded ? undefined : { target, scope, anchor: { trigger: e.currentTarget } });
-      }}><span aria-hidden="true">⋯</span></button>;
+      }}><WorkspaceToolIcon name="more" size={18} /></WorkspaceIconButton>;
   }
-  function render(build: (target: T) => { title: string; items: WorkspaceMenuItem[] }) {
+  function render(build: (target: T) => { title: string; description?: string; items: WorkspaceMenuItem[] }) {
     return current && <WorkspaceContextMenu {...build(current.target)} anchor={current.anchor}
       id={id} dismiss={() => setState(undefined)} />;
   }
-  return { events, more, render, open: !!current };
+  return { events, background, more, render, open: !!current };
 }

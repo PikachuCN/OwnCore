@@ -40,6 +40,8 @@ export type ExplorerCustomFolderIconKey =
   | 'folder-media';
 
 export type ExplorerNodeIconKind =
+  | 'stack'
+  | 'tray'
   | 'root'
   | 'folder'
   | 'folder-private'
@@ -97,6 +99,7 @@ export interface ExplorerNodeDescriptor {
   readonly label: string;
   readonly disambiguationHint?: string | null;
   readonly subtitle?: string | null;
+  readonly description?: string;
   readonly badgeText?: string | null;
   readonly badgeTone?: 'neutral' | 'success' | 'warn' | 'info';
   readonly iconKind?: ExplorerNodeIconKind;

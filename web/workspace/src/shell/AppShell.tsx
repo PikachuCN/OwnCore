@@ -26,6 +26,7 @@ import { WorkspaceHomeView } from './WorkspaceHomeView';
 import { useHomeRegistry } from './home/useDesktop';
 import type { LayoutTier } from './home/layoutProfiles';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
+import { WorkspaceButton, WorkspaceIconButton, WorkspaceToolIcon } from './ui/WorkspaceControls';
 import { WorkspaceThemeProvider } from './themes/ThemeProvider';
 import {
   ChevronIcon,
@@ -598,18 +599,14 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
                   autoComplete="current-password"
                   value={credential}
                   onChange={(e) => setCredential(e.target.value)}
+                  aria-label={t('shell.unlockPlaceholder')}
                   placeholder={t('shell.unlockPlaceholder')}
                   required
                 />
                 <div className="oc-inline-actions">
-                  <button
-                    type="submit"
-                    className="oc-btn oc-btn-primary"
-                    data-testid="unlock-submit-btn"
-                    disabled={submitting}
-                  >
+                  <WorkspaceButton type="submit" variant="primary" data-testid="unlock-submit-btn" busy={submitting}>
                     {submitting ? t('shell.unlocking') : t('shell.unlockSubmit')}
-                  </button>
+                  </WorkspaceButton>
                 </div>
               </form>
 
@@ -642,23 +639,13 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
                 </div>
               )}
               <div className="oc-inline-actions oc-mt-4">
-                <button
-                  type="button"
-                  className="oc-btn oc-btn-primary"
-                  onClick={() => void handleLogout()}
-                  data-testid="logout-retry-btn"
-                >
+                <WorkspaceButton variant="primary" onClick={() => void handleLogout()} data-testid="logout-retry-btn">
                   {t('shell.logoutRetry')}
-                </button>
-                <button
-                  type="button"
-                  className="oc-btn"
-                  disabled={recheckingSession}
-                  onClick={() => void handleRecheckAfterLogoutFailure()}
-                  data-testid="logout-recheck-btn"
-                >
+                </WorkspaceButton>
+                <WorkspaceButton busy={recheckingSession} onClick={() => void handleRecheckAfterLogoutFailure()}
+                  data-testid="logout-recheck-btn">
                   {t('shell.logoutRecheck')}
-                </button>
+                </WorkspaceButton>
               </div>
             </section>
           )}
@@ -725,32 +712,28 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
           </button>
 
           {viewportTier === 'desktop' && (
-            <button
-              type="button"
+            <WorkspaceIconButton
               className="oc-sidebar-collapse-btn oc-desktop-collapse-only"
               data-testid="desktop-sidebar-collapse-btn"
-              aria-label={t('shell.collapseSidebar')}
-              title={t('shell.collapseSidebar')}
+              label={t('shell.collapseSidebar')}
               onClick={() => setDesktopSidebarCollapsed(true)}
             >
-              ‹
-            </button>
+              <WorkspaceToolIcon name="back" />
+            </WorkspaceIconButton>
           )}
 
           {isTabletDrawerOpen && (
-            <button
-              type="button"
+            <WorkspaceIconButton
               className="oc-sidebar-collapse-btn"
               data-testid="sidebar-drawer-close"
-              aria-label={t('shell.closeDrawer')}
-              title={t('shell.closeDrawer')}
+              label={t('shell.closeDrawer')}
               onClick={() => {
                 setDrawerOpen(false);
                 drawerToggleBtnRef.current?.focus();
               }}
             >
-              ×
-            </button>
+              <WorkspaceToolIcon name="close" />
+            </WorkspaceIconButton>
           )}
         </div>
 
@@ -905,7 +888,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
               onClick={() => void handleLogout()}
             >
               <span className="oc-desktop-tablet-inline">
-                {capabilities.principalKind === 'Owner' ? t('shell.ownerRoleShort') : capabilities.principalKind} · {t('shell.logout')}
+                <WorkspaceToolIcon name="lock" /> {capabilities.principalKind === 'Owner' ? t('shell.ownerRoleShort') : capabilities.principalKind} · {t('shell.logout')}
               </span>
               <span className="oc-mobile-inline">{t('shell.logoutShort')}</span>
             </button>
