@@ -27,6 +27,8 @@
  *    - 浏览器 F5 刷新 + 完整停止并重启 OwnCore.Host 进程后，核验全部多级目录结构、稳定 ID、移动后记忆位置与可信计数 100% 持久保留；
  * 5. 五端视口（1920 / 1024 / 834 / 414 / 390）、手机触屏单击逐级进深层子目录与连续跨断点保位置零横向溢出（支持 --screenshots-dir 采集 9 张真实截图）。
  */
+import { ensureOwner, fixtureEnvironment } from './lib/owner-fixture.mjs';
+import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -176,73 +178,6 @@ async function waitForHealth(baseUrl, timeoutMs = 20_000) {
   throw new Error(`OwnCore.Host at ${baseUrl} did not become healthy within ${timeoutMs}ms.`);
 }
 
-function createOwnerCookieClient(baseUrl) {
-  const cookies = new Map();
-  let csrfToken = null;
-  let csrfHeader = 'X-CSRF-TOKEN';
-
-  function captureCookies(response) {
-    const setCookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
-    for (const raw of setCookies) {
-      const pair = raw.split(';')[0];
-      const eq = pair.indexOf('=');
-      if (eq > 0) {
-        const k = pair.slice(0, eq).trim();
-        const v = pair.slice(eq + 1).trim();
-        if (v === '') cookies.delete(k);
-        else cookies.set(k, v);
-      }
-    }
-  }
-
-  async function request(method, urlPath, body = undefined, { requireCsrf = method !== 'GET' } = {}) {
-    if (requireCsrf && !csrfToken) {
-      await refreshCsrf();
-    }
-    const headers = { Accept: 'application/json' };
-    if (cookies.size > 0) {
-      headers.Cookie = Array.from(cookies.entries())
-        .map(([k, v]) => `${k}=${v}`)
-        .join('; ');
-    }
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (requireCsrf && csrfToken) headers[csrfHeader] = csrfToken;
-
-    const res = await fetch(`${baseUrl}${urlPath}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      redirect: 'manual',
-    });
-    captureCookies(res);
-    const text = await res.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
-    }
-    return { status: res.status, ok: res.ok, json, text };
-  }
-
-  async function refreshCsrf() {
-    const res = await request('GET', '/api/auth/antiforgery', undefined, { requireCsrf: false });
-    assert.equal(res.status, 200);
-    csrfHeader = res.json.headerName;
-    csrfToken = res.json.requestToken;
-  }
-
-  async function unlock(credential) {
-    await refreshCsrf();
-    const res = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
-    assert.equal(res.status, 200);
-    csrfToken = null;
-    await refreshCsrf();
-    return res.json;
-  }
-
-  return { request, unlock };
-}
 
 function startHostProcess({ instanceDir, instanceName, port, secretFile }) {
   const configPath = path.join(instanceDir, 'owncore.json');
@@ -277,10 +212,10 @@ function startHostProcess({ instanceDir, instanceName, port, secretFile }) {
   };
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 
+  ensureOwner(configPath, secretFile);
   const env = {
-    ...process.env,
+    ...fixtureEnvironment(),
     OWNCORE_CONFIG_PATH: configPath,
-    OWNCORE_OWNER_CREDENTIAL_FILE: secretFile,
     DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     DOTNET_NOLOGO: '1',
   };
@@ -598,8 +533,8 @@ if (!browserBin) {
     assert.equal(seedSummary.directFlightCount, 10);
     assert.equal(seedSummary.directFlightShortTermCount, 0);
 
-    const ownerApi = createOwnerCookieClient(baseUrl);
-    await ownerApi.unlock(ownerCred);
+    const ownerApi = createOwnerClient(baseUrl);
+    await ownerApi.login('SyntheticOwner', ownerCred);
 
     const [spacesInitial, dirTreeInitial] = await Promise.all([
       ownerApi.request('GET', '/api/memory/spaces'),
@@ -645,6 +580,7 @@ if (!browserBin) {
         `() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`,
         'unlock input ready',
       );
+      await browser.setInputValue('login-name-input', 'SyntheticOwner');
       await browser.setInputValue('unlock-credential-input', ownerCred);
       await browser.clickTestId('unlock-submit-btn');
 
@@ -1253,6 +1189,7 @@ if (!browserBin) {
         `Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`,
       );
       if (needsReunlock) {
+        await browser.setInputValue('login-name-input', 'SyntheticOwner');
         await browser.setInputValue('unlock-credential-input', ownerCred);
         await browser.clickTestId('unlock-submit-btn');
         await browser.waitFor(
@@ -1266,7 +1203,7 @@ if (!browserBin) {
         'Host restart preserved 121 total count in directory tree',
       );
 
-      await ownerApi.unlock(ownerCred);
+      await ownerApi.login('SyntheticOwner', ownerCred);
       const dirTreeAfterRestart = await ownerApi.request('GET', '/api/memory/directory-tree');
       assert.equal(dirTreeAfterRestart.status, 200);
       assert.equal(dirTreeAfterRestart.json.rootEffectiveCount, 121);

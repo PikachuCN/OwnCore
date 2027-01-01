@@ -1,11 +1,13 @@
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, OwnCoreApiError } from './apiClient';
+import { OwnerEntry } from './owner/OwnerEntry';
+import { readAccess, SessionPrivacy, type OwnerSession } from './owner/SessionPrivacy';
 import type { SystemCapabilitiesResponse } from './contracts';
 import { ModuleNavigation, useModuleSettingsRoute } from './settings/moduleNavigation';
 import { SpacePreferences, useSpaceSession } from './settings/spacePreferences';
 import { WorkspaceAlert } from './ui/WorkspaceFeedback';
 import { WorkspaceStage } from './WorkspaceStage';
-import { OwnerPage, notifySessionEnd, useSessionEnd } from './OwnerPage';
+import { OwnerPage, SignOut, notifySessionEnd, useSessionEnd } from './OwnerPage';
 import { shouldBlockRouteNavigation, useHashRoute } from './hashRouter';
 import { useI18n } from './i18n';
 import {
@@ -39,7 +41,6 @@ import {
   ChevronIcon,
   HamburgerIcon,
   SearchIcon,
-  WorkspaceHeroArtwork,
   WorkspaceNavIcon,
 } from './WorkspaceIcons';
 
@@ -86,9 +87,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
 
   const [capabilities, setCapabilities] = useState<SystemCapabilitiesResponse | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
-  const [credential, setCredential] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [ownerSession, setOwnerSession] = useState<OwnerSession>();
 
   const [accessEpoch, setAccessEpoch] = useState(0);
 
@@ -110,10 +109,12 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
 
   useEffect(() => {
     const controller = new AbortController();
-    apiClient
-      .getCapabilities(controller.signal)
-      .then((caps) => {
-        if (!controller.signal.aborted) setCapabilities(caps);
+    readAccess(controller.signal)
+      .then(({ caps, session }) => {
+        if (!controller.signal.aborted) {
+          setOwnerSession(session);
+          setCapabilities(caps);
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) setCapabilities(null);
@@ -305,6 +306,12 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
     apiClient.clearClientState();
     clearIntent();
     setAccessEpoch((epoch) => epoch + 1);
+    if (next?.principalKind !== 'Owner') {
+      document.title = 'OwnCore';
+      setDrawerOpen(false);
+      setManualExpandOverrides({});
+      setOwnerSession(undefined);
+    }
     setCapabilities(next);
   }, [clearIntent]);
   const {
@@ -421,38 +428,24 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
     [isNodeExpanded],
   );
 
-  async function handleUnlock(event: React.FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    setSubmitting(true);
-    setErrorMessage(null);
-    try {
-      await apiClient.unlock(credential);
-      setCredential('');
-      const caps = await apiClient.getCapabilities();
-      setCapabilities(caps);
-      setLogoutState('idle');
-      setLogoutErrorDetail(null);
-
-      const nextRoutes = [...getVisibleWorkspaceModules(caps, modules), ...getVisibleHostRoutes(caps)];
-      const routeStillAccessible =
-        activeRoute === '/' || nextRoutes.some(item =>
-          matchesModuleRoute(item, activeRoute) || authorizedSettings(caps, item)?.routePath === activeRoute);
-      if (!routeStillAccessible) {
-        navigate('/', { replace: true });
-      }
-    } catch (err) {
-      if (err instanceof OwnCoreApiError && err.status === 401) {
-        setErrorMessage(t('shell.unlockFailed'));
-      } else {
-        setErrorMessage(t('shell.unlockServiceError'));
-      }
-    } finally {
-      setSubmitting(false);
+  async function checkLogin(signal: AbortSignal) {
+    const { caps, session } = await readAccess(signal);
+    if (signal.aborted) return;
+    setOwnerSession(session);
+    handleAccessChange(caps);
+    setLogoutState('idle');
+    setLogoutErrorDetail(null);
+    const nextRoutes = [...getVisibleWorkspaceModules(caps, modules), ...getVisibleHostRoutes(caps)];
+    if (activeRoute !== '/' && !nextRoutes.some(item =>
+      matchesModuleRoute(item, activeRoute) || authorizedSettings(caps, item)?.routePath === activeRoute)) {
+      navigate('/', { replace: true });
     }
   }
 
   async function handleLogout(): Promise<void> {
     if ((setting || activeRouteItem?.ownerOnly || activeRouteItem?.revalidateOnFocus) && shouldBlockRouteNavigation(activeRoute, '/')) return;
+    apiClient.clearClientState();
+    document.title = 'OwnCore';
     setLogoutState('logging_out');
     setLogoutErrorDetail(null);
     clearIntent();
@@ -462,27 +455,21 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
     try {
       await apiClient.logout();
       notifySessionEnd();
-      setCapabilities(null);
+      handleAccessChange(null);
       setLogoutState('idle');
       setLogoutErrorDetail(null);
       navigate('/', { replace: true, force: true });
     } catch (err) {
       if (err instanceof OwnCoreApiError && err.status === 401) {
         apiClient.clearClientState();
-        setCapabilities(null);
+        handleAccessChange(null);
         setLogoutState('idle');
         setLogoutErrorDetail(null);
         navigate('/', { replace: true, force: true });
         return;
       }
 
-      const detail =
-        err instanceof OwnCoreApiError
-          ? `${err.errorCode} (${err.status})`
-          : err instanceof Error
-            ? err.message
-            : String(err);
-      setLogoutErrorDetail(detail);
+      setLogoutErrorDetail(err instanceof OwnCoreApiError ? 'HTTP ' + err.status : null);
       setLogoutState('failed');
     }
   }
@@ -490,25 +477,20 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
   async function handleRecheckAfterLogoutFailure(): Promise<void> {
     setRecheckingSession(true);
     try {
-      const caps = await apiClient.getCapabilities();
-      setCapabilities(caps);
+      const { caps, session } = await readAccess();
+      setOwnerSession(session);
+      handleAccessChange(caps);
       setLogoutState('idle');
       setLogoutErrorDetail(null);
     } catch (err) {
       if (err instanceof OwnCoreApiError && err.status === 401) {
         apiClient.clearClientState();
-        setCapabilities(null);
+        handleAccessChange(null);
         setLogoutState('idle');
         setLogoutErrorDetail(null);
         navigate('/', { replace: true });
       } else {
-        const detail =
-          err instanceof OwnCoreApiError
-            ? `${err.errorCode} (${err.status})`
-            : err instanceof Error
-              ? err.message
-              : String(err);
-        setLogoutErrorDetail(detail);
+        setLogoutErrorDetail(err instanceof OwnCoreApiError ? 'HTTP ' + err.status : null);
         setLogoutState('failed');
       }
     } finally {
@@ -621,40 +603,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
               <p className="oc-muted">{t('shell.loading')}</p>
             </section>
           ) : !capabilities ? (
-            <section className="oc-card oc-auth-card" data-testid="unlock-card">
-              <div className="oc-auth-hero">
-                <div>
-                  <h1 className="oc-page-serif-title">{t('shell.unlockTitle')}</h1>
-                  <p className="oc-muted">{t('shell.unlockDesc')}</p>
-                </div>
-                <WorkspaceHeroArtwork compact />
-              </div>
-
-              <form className="oc-form-full" onSubmit={(e) => void handleUnlock(e)}>
-                <input
-                  type="password"
-                  className="oc-input"
-                  data-testid="unlock-credential-input"
-                  autoComplete="current-password"
-                  value={credential}
-                  onChange={(e) => setCredential(e.target.value)}
-                  aria-label={t('shell.unlockPlaceholder')}
-                  placeholder={t('shell.unlockPlaceholder')}
-                  required
-                />
-                <div className="oc-inline-actions">
-                  <WorkspaceButton type="submit" variant="primary" data-testid="unlock-submit-btn" busy={submitting}>
-                    {submitting ? t('shell.unlocking') : t('shell.unlockSubmit')}
-                  </WorkspaceButton>
-                </div>
-              </form>
-
-              {errorMessage && (
-                <div className="oc-alert-error" role="alert">
-                  {errorMessage}
-                </div>
-              )}
-            </section>
+            <OwnerEntry onCheck={checkLogin} />
           ) : logoutState === 'logging_out' ? (
             <section
               className="oc-card oc-auth-card oc-curtain-card"
@@ -1097,7 +1046,10 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
   );
   return <SpacePreferences.Provider value={preferences}>
     <WorkspaceThemeProvider key={accessEpoch} saved={preferences.theme}>
-      <WorkspaceToastProvider>{shell}</WorkspaceToastProvider>
+      {ownerSession && <SessionPrivacy session={ownerSession} lock={lockOwnerPage} replace={handleAccessChange} />}
+      <SignOut.Provider value={() => void handleLogout()}>
+        <WorkspaceToastProvider>{shell}</WorkspaceToastProvider>
+      </SignOut.Provider>
     </WorkspaceThemeProvider>
   </SpacePreferences.Provider>;
 }

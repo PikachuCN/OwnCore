@@ -48,7 +48,7 @@ internal static class MemoryC2Step3Tests
                 }
             };
 
-            await using var app = OwnCoreHostFactory.CreateApplication(
+            await using var app = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -62,7 +62,7 @@ internal static class MemoryC2Step3Tests
             try
             {
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                using var ownerClient = MemoryC2Step2Tests.CreateBearerClient(baseUri, ownerToken);
+                using var ownerClient = await OwnerTestHost.LoginAsync(baseUri);
 
                 await MemoryPendingQueryTests.VerifyEmptyAsync(ctx, ownerClient);
 

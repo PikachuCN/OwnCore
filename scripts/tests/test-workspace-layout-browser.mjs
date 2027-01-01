@@ -74,6 +74,7 @@ await withPendingBrowser(options, values['screenshots-dir'], async ({ app, brows
   await click('logout-btn');
   await wait(id('unlock-card'));
   await gone(shortcut);
+  await setInputValue('login-name-input', 'SyntheticOwner');
   await setInputValue('unlock-credential-input', app.credential);
   await click('unlock-submit-btn');
   await home();
@@ -167,6 +168,7 @@ await withPendingBrowser(options, values['screenshots-dir'], async ({ app, brows
     await other.setViewport(1440, 1040);
     await other.send('Page.navigate', { url: app.url + '/#/' });
     await secondWindow.wait(id('unlock-card'));
+    await other.setInputValue('login-name-input', 'SyntheticOwner');
     await other.setInputValue('unlock-credential-input', app.credential);
     await other.clickTestId('unlock-submit-btn');
     await secondWindow.wait(edit);

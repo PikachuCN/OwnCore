@@ -77,7 +77,7 @@ public static class MemoryTask0017FolderSuite
             "--Logging:LogLevel:Microsoft.Hosting.Lifetime=Warning"
         };
 
-        return OwnCoreHostFactory.CreateApplication(
+        return OwnerTestHost.CreateApplication(
             cliArgs,
             new OwnCoreHostOverrides
             {
@@ -131,7 +131,7 @@ public static class MemoryTask0017FolderSuite
                 try
                 {
                     var baseUri = new Uri(app1.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     // 1. 创建空间 S 与目录：甲、甲/乙、丙（空）
                     var spRes = await owner.PostAsJsonAsync("/api/memory/spaces", new
@@ -281,7 +281,7 @@ public static class MemoryTask0017FolderSuite
                 try
                 {
                     var baseUri = new Uri(app2.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     await AssertDirectoryCountsAndRecallReconcileAsync(
                         ctx, owner, spaceId, fldJia, fldYi, fldBing,
@@ -404,8 +404,8 @@ public static class MemoryTask0017FolderSuite
             try
             {
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                using var ownerA = CreateBearerClient(baseUri, ownerToken);
-                using var ownerB = CreateBearerClient(baseUri, ownerToken);
+                using var ownerA = await OwnerTestHost.LoginAsync(baseUri);
+                using var ownerB = await OwnerTestHost.LoginAsync(baseUri);
 
                 var sp1 = (await (await ownerA.PostAsJsonAsync("/api/memory/spaces", new
                 {
@@ -693,7 +693,7 @@ public static class MemoryTask0017FolderSuite
                 try
                 {
                     var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     var spacesDoc = await owner.GetFromJsonAsync<JsonElement>("/api/memory/spaces").ConfigureAwait(false);
                     var commonSp = spacesDoc.GetProperty("spaces").EnumerateArray()
@@ -1154,7 +1154,7 @@ public static class MemoryTask0017FolderSuite
                     }
 
                     var baseUri = new Uri(upgradedApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     // 验证旧 V1 记录原位保留在空间根（folderId 未设置），正文与来源摘录分毫无损
                     var v1Recall = await (await owner.PostAsJsonAsync("/api/memory/recall", new
@@ -1240,7 +1240,7 @@ public static class MemoryTask0017FolderSuite
 
             // 7. V1 升级前备份双路恢复演练（退回旧版只能在全新空目录恢复匹配的 V1 备份包：Path A 快照 + Path B 纯 V1 JSON）
             var v1RollbackSnapDir = Path.Combine(tempRoot, "v1-rollback-pathA");
-            var snapResV1 = await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(prePkgDir, v1RollbackSnapDir, "v1-rb-snap").ConfigureAwait(false);
+            var snapResV1 = await OwnerTestHost.RestoreFromSnapshotOnlyAsync(prePkgDir, v1RollbackSnapDir, "v1-rb-snap").ConfigureAwait(false);
             ctx.AssertEqual("snapshot-only", snapResV1.RestoreMode, "T17-U12: 升级前 V1 备份路径 A 快照恢复至全新空目录成功");
             ctx.AssertEqual(1,
                 await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(
@@ -1251,7 +1251,7 @@ public static class MemoryTask0017FolderSuite
             CopyDirectoryRecursive(prePkgDir, v1JsonOnlyPkg);
             Directory.Delete(Path.Combine(v1JsonOnlyPkg, "db"), recursive: true);
             var v1RollbackJsonDir = Path.Combine(tempRoot, "v1-rollback-pathB");
-            var jsonResV1 = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+            var jsonResV1 = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(
                 v1JsonOnlyPkg,
                 v1RollbackJsonDir,
                 "v1-rb-json").ConfigureAwait(false);
@@ -1276,13 +1276,13 @@ public static class MemoryTask0017FolderSuite
             }
 
             var v2SnapRestoreDir = Path.Combine(tempRoot, "v2-restore-pathA");
-            await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(v2BackupDir, v2SnapRestoreDir, "v2-rest-snap").ConfigureAwait(false);
+            await OwnerTestHost.RestoreFromSnapshotOnlyAsync(v2BackupDir, v2SnapRestoreDir, "v2-rest-snap").ConfigureAwait(false);
 
             var v2JsonOnlyPkg = Path.Combine(tempRoot, "v2-pkg-json-only");
             CopyDirectoryRecursive(v2BackupDir, v2JsonOnlyPkg);
             Directory.Delete(Path.Combine(v2JsonOnlyPkg, "db"), recursive: true);
             var v2JsonRestoreDir = Path.Combine(tempRoot, "v2-restore-pathB");
-            await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+            await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(
                 v2JsonOnlyPkg,
                 v2JsonRestoreDir,
                 "v2-rest-json").ConfigureAwait(false);
@@ -1295,7 +1295,7 @@ public static class MemoryTask0017FolderSuite
                 try
                 {
                     var baseUri = new Uri(restApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
                     var tree = await owner.GetFromJsonAsync<JsonElement>("/api/memory/directory-tree").ConfigureAwait(false);
                     var spSummary = tree.GetProperty("spaces").EnumerateArray().Single(s => s.GetProperty("spaceId").GetString() == v1SpaceId);
                     var fldSummary = tree.GetProperty("folders").EnumerateArray().Single(f => f.GetProperty("folderId").GetString() == v2FolderId);

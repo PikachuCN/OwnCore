@@ -158,11 +158,11 @@ internal static partial class BlogSuite
         using var stale = await agent.GetAsync(Plugins);
         ctx.AssertEqual(HttpStatusCode.Unauthorized, stale.StatusCode, "撤销后的 Agent 令牌失效");
 
-        using var browser = new HttpClient(new HttpClientHandler { UseCookies = true }) { BaseAddress = owner.BaseAddress };
+        using var browser = OwnerTestHost.Browser(owner.BaseAddress!);
         var csrf = await JsonAsync(browser.GetAsync("/api/auth/antiforgery"));
-        using var unlock = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock")
+        using var unlock = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login")
         {
-            Content = JsonContent.Create(new { credential = services.GetRequiredService<RuntimeCredentials>().OwnerUnlockCredential })
+            Content = JsonContent.Create(OwnerTestHost.Credentials(owner.BaseAddress!))
         };
         unlock.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, Text(csrf, "requestToken"));
         await JsonAsync(browser.SendAsync(unlock));

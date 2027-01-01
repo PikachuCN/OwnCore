@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -145,8 +144,8 @@ export function validateComposeFiles(repoRoot) {
   checked.push('deploy/owncore.docker.sample.json');
 
   const secretsText = fs.readFileSync(secretsSamplePath, 'utf8');
-  if (!secretsText.includes('OWNCORE_OWNER_CREDENTIAL=REPLACE_WITH_')) {
-    errors.push('deploy/secrets.sample.env 必须仅包含显式占位符。');
+  if (/^[^#\s].*=/m.test(secretsText) || /^\s*env_file:/m.test(composeText) || /OWNCORE_OWNER_/i.test(composeText)) {
+    errors.push('本机模式不得注入主人凭据或沿用旧的 secrets.env。');
   }
   checked.push('deploy/secrets.sample.env');
 
@@ -366,22 +365,27 @@ export function resolveHostDllPath(repoRoot, explicitPath = null) {
   return null;
 }
 
-function parseApiTokenFromSecretsEnv(instanceDir) {
-  const secretsPath = path.join(instanceDir, 'secrets.env');
-  if (!fs.existsSync(secretsPath)) return null;
-  const lines = fs.readFileSync(secretsPath, 'utf8').split(/\r?\n/);
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim();
-    if (key === 'OWNCORE_OWNER_API_TOKEN') {
-      const val = trimmed.slice(eq + 1).trim();
-      if (val && !val.startsWith('REPLACE_WITH_')) return val;
-    }
+// Child processes must not inherit credentials, path overrides or a parent project.
+function isolatedEnvironment() {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(path|pathext|home|userprofile|systemroot|windir|comspec|temp|tmp|tmpdir|appdata|localappdata|lang|locale|lc_\w+|dotnet_root(?:_\w+)?|dotnet_cli_home)$/i.test(key)));
+}
+
+function hasLocalIdentity(dir, state) {
+  if (state.hostIdentityInitialized || state.sourceInstanceId) return true;
+  const config = path.join(dir, 'owncore.json');
+  if (!fs.existsSync(config)) return true;
+  const section = Object.entries(JSON.parse(fs.readFileSync(config, 'utf8'))).find(([k]) => k.toLowerCase() === 'owncore')?.[1];
+  if (!section) return true;
+  for (const [name, fallback, markers] of [
+    ['datadirectory', 'data', ['.owncore-local-auth.json', '.owncore-restore.json', '.owncore-host-identity-initialized.json', 'host-identity']],
+    ['statedirectory', 'state', ['host-auth.db', '.owncore-host-identity-anchor.json']],
+  ]) {
+    const configured = Object.entries(section).find(([k]) => k.toLowerCase() === name)?.[1];
+    const local = !configured || configured === '/app/' + fallback ? fallback : configured;
+    if (markers.some(marker => fs.existsSync(path.resolve(dir, local, marker)))) return true;
   }
-  return null;
+  return false;
 }
 
 function parseJsonFromStdout(stdout) {
@@ -472,7 +476,7 @@ function isComposeInstanceRunning(repoRoot, instanceName, composeProjectName = n
     ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'ps', '--status', 'running', '-q', 'owncore'],
     {
       cwd: repoRoot,
-      env: { ...process.env, COMPOSE_PROJECT_NAME: composeProjectName || `owncore-${instanceName}` },
+      env: { ...isolatedEnvironment(), COMPOSE_PROJECT_NAME: composeProjectName || `owncore-${instanceName}` },
       allowFailure: true,
     }
   );
@@ -558,7 +562,7 @@ function verifySqliteDbIntegrity(repoRoot, dbPath, hostDllPath = null) {
   }
   const res = runCommand('dotnet', [dll, '--ops-maintenance', 'verify-db', '--db-path', dbPath], {
     cwd: repoRoot,
-    env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+    env: { ...isolatedEnvironment(), DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
     allowFailure: true,
   });
   if (res.status !== 0) {
@@ -615,8 +619,8 @@ export async function runDeploy({
     return { exitCode: EXIT_CODES.FAIL, nonEmptyRefused: true };
   }
 
-  if (!initOnly && !dryRun && !pre.dockerStatus.ready) {
-    logError(`[BLOCKED] 缺少可用 Linux Docker / Compose 运行时（${pre.dockerStatus.reason}）；无法启动容器部署（若仅需离线初始化脱敏实例目录，可传 --init-only）。`);
+  if (!initOnly && !dryRun) {
+    logError('[BLOCKED] 本机版不启动服务器部署。--init-only 只创建不含凭据的离线目录。');
     return { exitCode: EXIT_CODES.BLOCKED };
   }
 
@@ -659,15 +663,6 @@ export async function runDeploy({
     mode: 0o640,
   });
 
-  const secretsPath = path.join(targetDir, 'secrets.env');
-  const generatedCred = crypto.randomBytes(24).toString('base64url');
-  const generatedApiToken = crypto.randomBytes(24).toString('base64url');
-  fs.writeFileSync(
-    secretsPath,
-    `# OwnCore 实例 '${instanceName}' 独立运行期凭据（请勿入库或分享）\nOWNCORE_OWNER_CREDENTIAL=${generatedCred}\nOWNCORE_OWNER_API_TOKEN=${generatedApiToken}\n`,
-    { encoding: 'utf8', mode: 0o600 }
-  );
-
   const nowUtc = new Date().toISOString();
   const state = {
     schemaVersion: 2,
@@ -679,68 +674,25 @@ export async function runDeploy({
       image: imageRef,
       schemaVersion: 1,
       instanceDir: targetDir,
-      verifiedAtUtc: initOnly ? null : nowUtc,
-      deploymentPhase: initOnly ? 'initialized-offline' : 'verified-live',
+      verifiedAtUtc: null,
+      deploymentPhase: 'initialized-offline',
     },
     previousVerified: null,
     pendingOperation: null,
     lastFailedOperation: null,
     lastBackupDir: null,
     preUpgradeBackupDir: null,
-    history: [{ action: initOnly ? 'deploy-init-only' : 'deploy', image: imageRef, schemaVersion: 1, atUtc: nowUtc }],
+    history: [{ action: 'deploy-init-only', image: imageRef, schemaVersion: 1, atUtc: nowUtc }],
   };
 
-  if (initOnly) {
-    writeInstanceState(targetDir, state);
-    log(`[PASS] 已离线初始化安全实例目录与脱敏配置：${targetDir}（未启动 Docker 容器）。`);
-    return { exitCode: EXIT_CODES.OK, targetDir, state };
-  }
-
-  // 两阶段状态：先落盘 pending，待 Compose 启动与健康验收通过后再提交 verified
-  state.verified = { image: null, schemaVersion: 1, instanceDir: targetDir, verifiedAtUtc: null };
-  state.pendingOperation = { action: 'deploy', phase: 'applying-compose', toImage: imageRef, toSchema: 1, startedAtUtc: nowUtc };
   writeInstanceState(targetDir, state);
-
-  const composeEnv = {
-    ...process.env,
-    COMPOSE_PROJECT_NAME: `owncore-${instanceName}`,
-    OWNCORE_IMAGE: imageRef,
-    OWNCORE_INSTANCE_NAME: instanceName,
-    OWNCORE_INSTANCE_DIR: targetDir,
-    OWNCORE_SECRETS_FILE: secretsPath,
-    OWNCORE_HOST_PORT: String(hostPort),
-  };
-
-  try {
-    runCommand('docker', ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'config', '--quiet'], {
-      cwd: repoRoot,
-      env: composeEnv,
-    });
-    runCommand('docker', ['compose', '-f', path.join(repoRoot, 'compose.yaml'), 'up', '-d'], {
-      cwd: repoRoot,
-      env: composeEnv,
-      capture: false,
-    });
-    await verifyLiveComposeEndpoints(repoRoot, composeEnv, log);
-  } catch (err) {
-    state.lastFailedOperation = { action: 'deploy', toImage: imageRef, error: err.message, atUtc: new Date().toISOString() };
-    state.pendingOperation.phase = 'deploy-failed';
-    writeInstanceState(targetDir, state);
-    logError(`[FAIL] 实例 '${instanceName}' 部署健康验收失败：${err.message}`);
-    return { exitCode: EXIT_CODES.FAIL, targetDir, state };
-  }
-
-  state.verified = { image: imageRef, schemaVersion: 1, instanceDir: targetDir, verifiedAtUtc: new Date().toISOString() };
-  state.pendingOperation = null;
-  state.lastFailedOperation = null;
-  writeInstanceState(targetDir, state);
-  log(`[PASS] 实例 '${instanceName}' Compose 部署与宿主机回环验收全部通过。`);
+  log(`[PASS] 已离线初始化安全实例目录与脱敏配置：${targetDir}（未启动 Docker 容器）。`);
   return { exitCode: EXIT_CODES.OK, targetDir, state };
 }
 
 /**
  * 一致性运维备份（彻底移除对活库的裸文件遍历拷贝）：
- * - live-host 模式：调用运行中 Host 的 POST /api/system/maintenance/migration-backup，在统一 WritePauseGate 停写切面完成 SQLite Online Backup API 与 attachments 协调；
+ * - 旧 live-host 作业必须先安排停机冷备。网页手动快照仅允许已登录的主人。
  * - cold-stopped 模式：先核验实例容器未运行，再经 .NET 排他 OS 文件锁（data/.owncore-host.lock）执行离线维护快照（合并未 checkpoint -wal 且绝不改写源库）；
  * - full-consistent（默认）：存在物理库但缺导出器时必须 Fail-Closed 非零退出且不写清单，绝不静默降级为 snapshot-only；
  * - snapshot-only（须显式指定）：产出 snapshot-only-manifest.json（jsonRestoreCapable=false），绝不产出 migration-manifest.json。
@@ -754,7 +706,6 @@ export async function runBackup({
   backupMode = BACKUP_MODES.FULL_CONSISTENT,
   backupSource = BACKUP_SOURCES.AUTO,
   hostUrl = null,
-  apiToken = null,
   hostDllPath = null,
   coldBackupFixtureDll = null,
   skipStateUpdate = false,
@@ -789,6 +740,10 @@ export async function runBackup({
     ? (hostUrl ? BACKUP_SOURCES.LIVE_HOST : BACKUP_SOURCES.COLD_STOPPED)
     : backupSource;
 
+  if (resolvedSource === BACKUP_SOURCES.LIVE_HOST) {
+    logError('[BLOCKED] 全权主人令牌和旧在线作业已停用。请确认停机窗口并改用 --backup-source cold-stopped。');
+    return { exitCode: EXIT_CODES.BLOCKED };
+  }
   if (dryRun) {
     log(`[DRY-RUN] 一致性备份预演通过：source=${resolvedSource}, mode=${backupMode}, instance=${targetDir}, outputRoot=${backupRoot}（绝不包含会话或 secrets.env）。`);
     return { exitCode: EXIT_CODES.OK, dryRun: true, backupMode, backupSource: resolvedSource, backupRoot };
@@ -801,54 +756,14 @@ export async function runBackup({
   let resolvedDataDirFromCold = null;
   let resolvedStateDirFromCold = null;
 
-  if (resolvedSource === BACKUP_SOURCES.LIVE_HOST) {
-    if (!hostUrl) {
-      logError('[FAIL] live-host 备份必须指定 --host-url <http://127.0.0.1:PORT> 以调用 Host 一致性备份端点。');
-      return { exitCode: EXIT_CODES.FAIL };
-    }
-    const resolvedToken = apiToken || process.env.OWNCORE_OWNER_API_TOKEN || parseApiTokenFromSecretsEnv(targetDir);
-    if (!resolvedToken) {
-      logError('[FAIL] live-host 备份缺少 Owner API 令牌（请传 --api-token、设置 OWNCORE_OWNER_API_TOKEN 或在 secrets.env 中配置）。');
-      return { exitCode: EXIT_CODES.FAIL };
-    }
-
-    const endpoint = `${hostUrl.replace(/\/+$/, '')}/api/system/maintenance/migration-backup`;
-    let resp;
-    try {
-      resp = await httpRequestJson(endpoint, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${resolvedToken}` },
-        body: {
-          backupMode,
-          appVersion: '0.1.0',
-          commitSha: pinnedImage || 'live-host',
-        },
-        timeoutMs: 60000,
-      });
-    } catch (err) {
-      logError(`[FAIL] 调用 Host 一致性备份端点失败 (${endpoint})：${err.message}`);
-      return { exitCode: EXIT_CODES.FAIL };
-    }
-
-    if (resp.statusCode !== 200 || !resp.json?.ok || !resp.json?.packageDirectory) {
-      const errCode = resp.json?.errorCode || `HTTP_${resp.statusCode}`;
-      const errMsg = resp.json?.message || resp.body || '未知错误';
-      logError(`[FAIL] Host 一致性备份被拒绝 [${errCode}]：${errMsg}`);
-      return { exitCode: EXIT_CODES.FAIL, errorCode: errCode };
-    }
-
-    backupId = resp.json.packageId;
-    backupDir = path.resolve(resp.json.packageDirectory);
-    manifestFile = resp.json.manifestFile;
-    jsonRestoreCapable = Boolean(resp.json.jsonRestoreCapable);
-  } else {
+  {
     // cold-stopped：必须先确认实例容器未运行，再经 .NET OS 级排他文件锁（data/.owncore-host.lock）完成一致快照
     const runningCompose = runtimeHooks?.isComposeRunning
       ? Boolean(await runtimeHooks.isComposeRunning(instanceName))
       : isComposeInstanceRunning(repoRoot, instanceName, state?.composeProjectName);
     if (runningCompose) {
       logError(
-        `[FAIL] 检测到实例 '${instanceName}' 容器正在运行，禁止冷备直接复制活库！请先停止容器，或使用 --backup-source live-host --host-url <url> 走 Host 一致性停写端点。`
+        `[FAIL] 检测到实例 '${instanceName}' 容器正在运行，禁止冷备直接复制活库！请先安全停止容器。`
       );
       return { exitCode: EXIT_CODES.FAIL, liveInstanceRefused: true };
     }
@@ -912,7 +827,7 @@ export async function runBackup({
 
       const res = runCommand('dotnet', cliArgs, {
         cwd: repoRoot,
-        env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+        env: { ...isolatedEnvironment(), DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
         allowFailure: true,
       });
       if (res.status !== 0) {
@@ -1321,9 +1236,7 @@ export async function runRestore({
   hostDllPath = null,
   jsonImporterDll = null,
   verifyRestoredDll = null,
-  verifyOwnerSecret = 'fixture-owner-secret',
   verifyExpectedAlphaMin = null,
-  verifyStaleCookie = null,
   dryRun = false,
   nonInteractive = false,
   confirmValue = null,
@@ -1368,7 +1281,7 @@ export async function runRestore({
   // 真实 Host 包的快照也由宿主净化。保留通用旧式快照和显式外部导入器的独立路径。
   const useHost = hasOriginals || (mode === 'json-export'
     ? check.manifest.modules.length > 0 && !jsonImporterDll && !runtimeHooks?.runJsonImport
-    : check.manifestKind !== 'ops-backup-manifest.json' && modulesWithDb.some(m => m.moduleId === 'host-identity'));
+    : false);
   const host = useHost && (hostDllPath ? path.resolve(hostDllPath) : resolveHostDllPath(repoRoot));
   if (useHost && (!host || !fs.existsSync(host))) {
     logError('[BLOCKED] 缺少可执行离线恢复的 OwnCore.Host.dll。');
@@ -1397,7 +1310,7 @@ export async function runRestore({
   log(`  备份包路径 : ${fullBackupDir} (${backupId}, ${check.manifestKind})`);
   log(`  恢复模式   : ${mode}${mode === 'json-export' ? '（严格禁止复制 .db；执行真实 Canonical JSON 导入重建并读回核验）' : '（SQLite 快照 + PRAGMA integrity_check + 附件 + 脱敏配置）'}`);
   log(`  目标实例   : ${targetInstanceName} -> ${fullTargetDir}`);
-  log('  安全边界   : 源实例只读不变，绝不复活旧会话与旧凭据；需在目标实例单独配置 secrets.env');
+  log('  安全边界   : 源实例只读不变，绝不复活旧会话与旧凭据；目标保持隔离，需在原机验证并批准迁移');
   log('');
 
   if (dryRun) {
@@ -1428,7 +1341,7 @@ export async function runRestore({
       const restore = runCommand('dotnet', [host, '--ops-maintenance',
         mode === 'snapshot' ? 'restore-snapshot' : 'import-json',
         '--backup-dir', fullBackupDir, '--target-dir', fullTargetDir, '--target-instance', targetInstanceName],
-        { cwd: repoRoot, allowFailure: true });
+        { cwd: repoRoot, env: isolatedEnvironment(), allowFailure: true });
       if (restore.status !== 0) throw new Error('宿主恢复校验失败。请核对源备份与宿主版本。');
       const receipt = parseJsonFromStdout(restore.stdout);
       if (!receipt.ok || receipt.packageId !== backupId
@@ -1467,7 +1380,7 @@ export async function runRestore({
           impCliArgs,
           {
             cwd: repoRoot,
-            env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+            env: { ...isolatedEnvironment(), DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
             allowFailure: true,
           }
         );
@@ -1586,18 +1499,13 @@ export async function runRestore({
         'verify-instance',
         '--instance-dir',
         fullTargetDir,
-        '--owner-secret',
-        verifyOwnerSecret,
       ];
       if (verifyExpectedAlphaMin !== null) {
         vArgs.push('--expect-alpha-min', String(verifyExpectedAlphaMin));
       }
-      if (verifyStaleCookie) {
-        vArgs.push('--stale-cookie', verifyStaleCookie);
-      }
       const vRun = runCommand('dotnet', vArgs, {
         cwd: repoRoot,
-        env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+        env: { ...isolatedEnvironment(), DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
         allowFailure: true,
       });
       if (vRun.status !== 0) {
@@ -1614,6 +1522,15 @@ export async function runRestore({
     return { exitCode: EXIT_CODES.FAIL, error: err.message };
   }
 
+  const manifestPath = path.join(fullBackupDir, check.manifestKind === 'ops-backup-manifest.json'
+    ? 'migration-manifest.json' : (check.manifestKind === 'snapshot-only-manifest.json' ? 'snapshot-only-manifest.json' : 'migration-manifest.json'));
+  const manifestHash = await sha256File(manifestPath);
+  const restoreMarker = path.join(fullTargetDir, 'data', '.owncore-restore.json');
+  if (!fs.existsSync(restoreMarker)) {
+    fs.writeFileSync(restoreMarker,
+      JSON.stringify({ manifest: manifestHash, route: mode === 'snapshot' ? 'snapshot' : 'json' }) + '\n',
+      { encoding: 'utf8', flag: 'wx' });
+  }
   const nowUtc = new Date().toISOString();
   const restoredHasHostIdentity = modulesWithDb.some((m) => m.moduleId === 'host-identity');
   const restoredSourceInstanceId = restoredHasHostIdentity ? readSourceInstanceIdFromBackupExport(fullBackupDir) : null;
@@ -1686,9 +1603,6 @@ function restoreConfigAndAttachmentsFromManifest(fullBackupDir, fullTargetDir, t
           Security: {
             SessionLifetimeMinutes: oc.Security?.SessionLifetimeMinutes ?? oc.security?.sessionLifetimeMinutes ?? 60,
             EnableRestrictedTestTokens: false,
-            OwnerCredentialEnvVar: oc.Security?.OwnerCredentialEnvVar ?? oc.security?.ownerCredentialEnvVar ?? 'OWNCORE_OWNER_CREDENTIAL',
-            OwnerApiTokenEnvVar: oc.Security?.OwnerApiTokenEnvVar ?? oc.security?.ownerApiTokenEnvVar ?? 'OWNCORE_OWNER_API_TOKEN',
-            RestrictedTestTokenEnvVar: oc.Security?.RestrictedTestTokenEnvVar ?? oc.security?.restrictedTestTokenEnvVar ?? 'OWNCORE_TEST_RESTRICTED_TOKEN',
           },
           Backup: {
             WriteDrainTimeoutSeconds: oc.Backup?.WriteDrainTimeoutSeconds ?? oc.backup?.writeDrainTimeoutSeconds ?? 10,
@@ -1733,7 +1647,6 @@ export async function runUpgrade({
   backupMode = BACKUP_MODES.FULL_CONSISTENT,
   backupSource = BACKUP_SOURCES.AUTO,
   hostUrl = null,
-  apiToken = null,
   hostDllPath = null,
   coldBackupFixtureDll = null,
   dryRun = false,
@@ -1771,8 +1684,8 @@ export async function runUpgrade({
   }
 
   const hasCustomRuntime = Boolean(runtimeHooks?.applyCompose && runtimeHooks?.verifyHealth);
-  if (!stateOnly && !hasCustomRuntime && !dryRun && !pre.dockerStatus.ready) {
-    logError(`[BLOCKED] 缺少可用 Linux Docker / Compose 运行时（${pre.dockerStatus.reason}）。`);
+  if (!stateOnly && !hasCustomRuntime && !dryRun) {
+    logError('[BLOCKED] 本机版未开放容器升级。先执行停机冷备及双路演练。');
     return { exitCode: EXIT_CODES.BLOCKED };
   }
 
@@ -1813,7 +1726,6 @@ export async function runUpgrade({
     backupMode,
     backupSource,
     hostUrl,
-    apiToken,
     hostDllPath,
     coldBackupFixtureDll,
     skipStateUpdate: isOfflineDrill,
@@ -1856,6 +1768,10 @@ export async function runUpgrade({
 
   // 2. 第一阶段落盘：仅写 pendingOperation，严禁提前改写 verified / currentImage / currentSchemaVersion！
   workingState.preUpgradeBackupDir = backupRes.backupDir;
+  if (hasLocalIdentity(targetDir, state)) {
+    logError('[BLOCKED] 本机身份升级必须通过受控维护控制台。');
+    return { exitCode: EXIT_CODES.BLOCKED };
+  }
   workingState.pendingOperation = {
     action: 'upgrade',
     phase: 'applying-compose',
@@ -1875,12 +1791,11 @@ export async function runUpgrade({
   }
 
   const composeEnv = {
-    ...process.env,
+    ...isolatedEnvironment(),
     COMPOSE_PROJECT_NAME: workingState.composeProjectName || `owncore-${instanceName}`,
     OWNCORE_IMAGE: newImageRef,
     OWNCORE_INSTANCE_NAME: instanceName,
     OWNCORE_INSTANCE_DIR: targetDir,
-    OWNCORE_SECRETS_FILE: path.join(targetDir, 'secrets.env'),
     OWNCORE_HOST_PORT: String(workingState.hostPort || 5080),
   };
 
@@ -2111,8 +2026,8 @@ export async function runRollback({
   }
 
   const hasCustomRuntime = Boolean(runtimeHooks?.applyCompose && runtimeHooks?.verifyHealth);
-  if (!stateOnly && !hasCustomRuntime && !dryRun && !pre.dockerStatus.ready) {
-    logError(`[BLOCKED] 缺少可用 Linux Docker / Compose 运行时（${pre.dockerStatus.reason}）。`);
+  if (!stateOnly && !dryRun && (hasLocalIdentity(targetDir, state) || !hasCustomRuntime)) {
+    logError('[BLOCKED] 禁止原地回退或自动激活副本。请在全新目录离线恢复，核对身份与新增资料后再决定。');
     return { exitCode: EXIT_CODES.BLOCKED };
   }
 
@@ -2261,12 +2176,11 @@ export async function runRollback({
   }
 
   const composeEnv = {
-    ...process.env,
-    COMPOSE_PROJECT_NAME: state.composeProjectName || `owncore-${instanceName}`,
+    ...isolatedEnvironment(),
+    COMPOSE_PROJECT_NAME: schemaIncompatible ? 'owncore-' + instanceName + '-rb' : state.composeProjectName || 'owncore-' + instanceName,
     OWNCORE_IMAGE: resolvedTargetImage,
-    OWNCORE_INSTANCE_NAME: instanceName,
+    OWNCORE_INSTANCE_NAME: schemaIncompatible ? instanceName + '-rb' : instanceName,
     OWNCORE_INSTANCE_DIR: effectiveDir,
-    OWNCORE_SECRETS_FILE: path.join(targetDir, 'secrets.env'),
     OWNCORE_HOST_PORT: String(state.hostPort || 5080),
   };
 

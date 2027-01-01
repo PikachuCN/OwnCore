@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Claims;
+using OwnCore.Core.Security;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration.CommandLine;
 using Microsoft.Extensions.Configuration.EnvironmentVariables;
@@ -55,7 +57,11 @@ public static class OwnCoreHostFactory
             new BlogModule(OwnCoreAuthConstants.OwnerPrincipalId)
         };
 
-    public static WebApplication CreateApplication(string[] args, OwnCoreHostOverrides? overrides = null)
+    public static WebApplication CreateApplication(string[] args, OwnCoreHostOverrides? overrides = null) =>
+        CreateApplication(args, overrides, null);
+
+    internal static (WebApplicationBuilder Builder, OwnCoreOptions Options) Configure(
+        string[] args, OwnCoreHostOverrides? overrides)
     {
         var builder = WebApplication.CreateBuilder(args);
 
@@ -84,6 +90,13 @@ public static class OwnCoreHostFactory
 
         ValidateOptionsFailClosed(options);
 
+        return (builder, options);
+    }
+
+    internal static WebApplication CreateApplication(string[] args, OwnCoreHostOverrides? overrides, OwnerMaintenance? window)
+    {
+        var (builder, options) = Configure(args, overrides);
+
         // 网络边界：裸机严格只监听 127.0.0.1；仅在显式配置允许容器网卡时监听 Any
         var bindAddress = ResolveBindAddress(options.Network);
         builder.WebHost.ConfigureKestrel(kestrel =>
@@ -92,19 +105,32 @@ public static class OwnCoreHostFactory
         });
 
         // 1. 模块元数据无副作用前置校验与按已启用模块冻结宿主集中能力目录（禁用模块能力绝不进入运行目录）
-        var registeredModules = overrides?.RegisteredModules ?? CreateDefaultModules();
+        IReadOnlyList<IOwnCoreModuleDescriptorProvider> registeredModules = window is null
+            ? overrides?.RegisteredModules ?? CreateDefaultModules() : [];
         var enabledFlags = options.Modules.ToDictionary(
             kv => kv.Key,
             kv => kv.Value.Enabled,
             StringComparer.Ordinal);
-        var modulePlan = ModuleBootstrapper.BuildPlan(registeredModules, enabledFlags);
+        var modulePlan = ModuleBootstrapper.BuildPlan(registeredModules, window is null ? enabledFlags : new());
         var capabilityCatalog = TrustedCapabilityCatalog.BuildFromModulePlan(modulePlan);
 
-        // 2. 运行期凭据从独立秘密文件（*_FILE）或环境变量/测试覆盖注入，绝不入库
+        // No normal module registration, database initialization or old secret resolution before preflight.
+        var local = window?.Installation ?? new LocalInstallation(options);
+        if (window is null)
+            local.VerifyAsync(true, CancellationToken.None, reconcile: false).GetAwaiter().GetResult();
+        var cookieSuffix = window is null ? local.Current.Installation : Guid.NewGuid().ToString("N");
+        builder.Services.AddSingleton(local);
+        builder.Services.AddSingleton<OwnerAccountStore>();
+        builder.Services.AddSingleton<OwnerPasswords>();
+        builder.Services.AddSingleton<OwnerAuthentication>();
+        OwnerProtocol.AddLimits(builder.Services);
+        // Request start/stop diagnostics may include a hostile query string, even when rejected.
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.None);
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Diagnostics", LogLevel.None);
+
         var credentials = overrides?.Credentials ?? new RuntimeCredentials(
-            ResolveCredentialFromEnvOrFile(options.Security.OwnerCredentialEnvVar),
-            ResolveCredentialFromEnvOrFile(options.Security.OwnerApiTokenEnvVar),
-            ResolveCredentialFromEnvOrFile(options.Security.RestrictedTestTokenEnvVar),
+            null, null,
+            options.Security.EnableRestrictedTestTokens ? ResolveCredentialFromEnvOrFile(options.Security.RestrictedTestTokenEnvVar) : null,
             options.Security.EnableRestrictedTestTokens);
 
         // 3. 基础服务与落盘脱敏日志/审计日志注册（零第三方 DI、零第三方日志/认证包）
@@ -191,12 +217,12 @@ public static class OwnCoreHostFactory
         builder.Services.AddSingleton<IReadOnlyDictionary<string, IModuleExportParticipant>>(mergedExporters);
 
         // 在任何数据库打开与迁移之前先注册进程级实例排他锁，随后初始化宿主身份库与本机凭据库
-        if (overrides?.EnableInstanceLock ?? true)
+        if (window is null && (overrides?.EnableInstanceLock ?? true))
         {
             builder.Services.AddHostedService<InstanceProcessLockHostedService>();
         }
 
-        builder.Services.AddHostedService<HostIdentityAndAuthHostedService>();
+        if (window is null) builder.Services.AddHostedService<HostIdentityAndAuthHostedService>();
 
         // 进程内瞬态 DataProtection 密钥：不污染宿主 OS 用户目录，隔离测试/生产实例，且重启或恢复备份绝不复活旧会话 Cookie
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
@@ -204,7 +230,17 @@ public static class OwnCoreHostFactory
         builder.Services.AddAuthentication(OwnCoreAuthConstants.CookieScheme)
             .AddCookie(OwnCoreAuthConstants.CookieScheme, cookie =>
             {
-                cookie.Cookie.Name = "owncore_session";
+                cookie.Cookie.Name = "owncore_session_" + cookieSuffix;
+                cookie.Events.OnValidatePrincipal = ctx =>
+                {
+                    var session = ctx.HttpContext.RequestServices.GetRequiredService<SessionRevocationStore>();
+                    if (window is not null || local.Suspended
+                        || ctx.Principal?.FindFirstValue(ClaimTypes.NameIdentifier) != OwnCoreAuthConstants.OwnerPrincipalId
+                        || ctx.Principal.FindFirstValue(OwnCoreAuthConstants.PrincipalKindClaim) != nameof(PrincipalKind.Owner)
+                        || !session.IsSessionValid(ctx.Principal.FindFirstValue(OwnCoreAuthConstants.SessionIdClaim), timeProvider.GetUtcNow()))
+                        ctx.RejectPrincipal();
+                    return Task.CompletedTask;
+                };
                 cookie.Cookie.HttpOnly = true;
                 cookie.Cookie.SameSite = SameSiteMode.Strict;
                 cookie.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
@@ -225,38 +261,41 @@ public static class OwnCoreHostFactory
         builder.Services.AddAntiforgery(anti =>
         {
             anti.HeaderName = OwnCoreAuthConstants.AntiforgeryHeaderName;
-            anti.Cookie.Name = "owncore_csrf";
+            anti.Cookie.Name = "owncore_csrf_" + cookieSuffix;
             anti.Cookie.HttpOnly = true;
             anti.Cookie.SameSite = SameSiteMode.Strict;
             anti.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
         });
 
-        // 4. 仅对启用模块执行强类型库绑定、启动前迁移注册与业务服务注册（禁用模块彻底零激活、零建库、零迁移）
-        ModuleStorageBinder.BindEnabledModules(builder.Services, modulePlan, options.DataDirectory, writePauseGate);
-
-        if (modulePlan.EnabledModulesInOrder.Any(m => m is BlogModule))
+        if (window is null)
         {
-            builder.Services.AddHttpContextAccessor();
-            builder.Services.AddSingleton<IBlogAuthorDirectory, HostBlogAuthorDirectory>();
-        }
+            // 4. 仅对启用模块执行强类型库绑定、启动前迁移注册与业务服务注册（禁用模块彻底零激活、零建库、零迁移）
+            ModuleStorageBinder.BindEnabledModules(builder.Services, modulePlan, options.DataDirectory, writePauseGate);
 
-        if (modulePlan.EnabledModulesInOrder.Any(m => m is StorageModule))
-        {
-            var attachments = options.ResolveAttachmentsDirectory();
-            InstancePathValidator.EnsureNoOverlap("AttachmentsDirectory", attachments, "BackupDirectory", options.BackupDirectory);
-            InstancePathValidator.EnsureNoOverlap("AttachmentsDirectory", attachments, "LogDirectory", options.ResolveLogDirectory());
-            InstancePathValidator.EnsureNoOverlap("AttachmentsDirectory", attachments, "TempDirectory", options.ResolveTempDirectory());
-            var originals = new LocalContentStore<StorageMarker>(attachments);
-            originals.CheckBeforeMigration(HostBackupOrchestrator.ResolveModuleDatabasePath(options.DataDirectory, StorageMarker.ModuleId));
-            builder.Services.AddSingleton<IModuleContentStore<StorageMarker>>(originals);
-        }
-
-        foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
-        {
-            if (enabledModule is IServiceRegistrarModule registrar)
+            if (modulePlan.EnabledModulesInOrder.Any(m => m is BlogModule))
             {
-                var moduleConfig = builder.Configuration.GetSection($"{OwnCoreOptions.SectionName}:Modules:{enabledModule.Descriptor.ModuleId}");
-                registrar.RegisterServices(builder.Services, moduleConfig);
+                builder.Services.AddHttpContextAccessor();
+                builder.Services.AddSingleton<IBlogAuthorDirectory, HostBlogAuthorDirectory>();
+            }
+
+            if (modulePlan.EnabledModulesInOrder.Any(m => m is StorageModule))
+            {
+                var attachments = options.ResolveAttachmentsDirectory();
+                InstancePathValidator.EnsureNoOverlap("AttachmentsDirectory", attachments, "BackupDirectory", options.BackupDirectory);
+                InstancePathValidator.EnsureNoOverlap("AttachmentsDirectory", attachments, "LogDirectory", options.ResolveLogDirectory());
+                InstancePathValidator.EnsureNoOverlap("AttachmentsDirectory", attachments, "TempDirectory", options.ResolveTempDirectory());
+                var originals = new LocalContentStore<StorageMarker>(attachments);
+                originals.CheckBeforeMigration(HostBackupOrchestrator.ResolveModuleDatabasePath(options.DataDirectory, StorageMarker.ModuleId));
+                builder.Services.AddSingleton<IModuleContentStore<StorageMarker>>(originals);
+            }
+
+            foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
+            {
+                if (enabledModule is IServiceRegistrarModule registrar)
+                {
+                    var moduleConfig = builder.Configuration.GetSection($"{OwnCoreOptions.SectionName}:Modules:{enabledModule.Descriptor.ModuleId}");
+                    registrar.RegisterServices(builder.Services, moduleConfig);
+                }
             }
         }
 
@@ -324,22 +363,28 @@ public static class OwnCoreHostFactory
             }
         });
 
+        app.Use((HttpContext ctx, RequestDelegate next) => OwnerProtocol.EnforceAsync(ctx, next, local, window));
+        app.UseRateLimiter();
         app.UseAuthentication();
-        app.UseMiddleware<OwnCoreAccessContextMiddleware>();
-
-        // 5. 挂载系统/认证端点、宿主身份与凭据端点以及已启用模块的业务端点
-        app.MapSystemAndAuthEndpoints();
-        app.MapHostIdentityEndpoints();
-        app.MapWorkspaceLayoutEndpoints();
-        app.MapSettings<HostIdentityStorageMarker>("/api/workspace/settings", WorkspaceSettings.Schema);
-        app.MapPluginDirectory();
-        foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
+        if (window is null)
         {
-            if (enabledModule is IHttpEndpointModule httpModule)
+            app.UseMiddleware<OwnCoreAccessContextMiddleware>();
+
+            // 5. 挂载系统/认证端点、宿主身份与凭据端点以及已启用模块的业务端点
+            app.MapSystemAndAuthEndpoints();
+            app.MapHostIdentityEndpoints();
+            app.MapWorkspaceLayoutEndpoints();
+            app.MapSettings<HostIdentityStorageMarker>("/api/workspace/settings", WorkspaceSettings.Schema);
+            app.MapPluginDirectory();
+            foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
             {
-                httpModule.MapEndpoints(app);
+                if (enabledModule is IHttpEndpointModule httpModule)
+                {
+                    httpModule.MapEndpoints(app);
+                }
             }
         }
+        else app.MapOwnerAuthentication(window);
 
         // 6. API 未命中路由强制返回真实 JSON 404，绝不被 SPA fallback 吞掉
         app.Map("/api/{**catchall}", (HttpContext ctx) =>
@@ -356,6 +401,7 @@ public static class OwnCoreHostFactory
         var workspaceDir = ResolveStaticWorkspaceDirectory(options.StaticWorkspaceDirectory, app.Environment.ContentRootPath);
         if (workspaceDir is not null)
         {
+            InstancePathValidator.EnsureNoOverlap("StaticWorkspaceDirectory", workspaceDir, "StateDirectory", options.ResolveStateDirectory());
             InstancePathValidator.EnsureNoOverlap("StaticWorkspaceDirectory", workspaceDir, "AttachmentsDirectory", options.ResolveAttachmentsDirectory());
             InstancePathValidator.EnsureNoOverlap("StaticWorkspaceDirectory", workspaceDir, "DataDirectory", options.DataDirectory);
             InstancePathValidator.EnsureNoOverlap("StaticWorkspaceDirectory", workspaceDir, "BackupDirectory", options.BackupDirectory);
@@ -491,7 +537,7 @@ public static class OwnCoreHostFactory
         configBuilder.Sources.Insert(insertIndex, jsonSource);
     }
 
-    private static void ValidateOptionsFailClosed(OwnCoreOptions options)
+    internal static void ValidateOptionsFailClosed(OwnCoreOptions options)
     {
         InstancePathValidator.ValidateRuntimeOptionsLayout(options);
 

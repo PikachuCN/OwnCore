@@ -30,7 +30,7 @@ internal static partial class StorageSuite
             await File.WriteAllTextAsync(manifestPath, manifest.ToJsonString());
             var target = Path.Combine(root, Guid.NewGuid().ToString("N"));
             var rejected = false;
-            try { await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(exports, target, "invalid-history"); }
+            try { await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(exports, target, "invalid-history"); }
             catch (InvalidDataException) { rejected = true; }
             ctx.AssertTrue(rejected && !File.Exists(Path.Combine(target, "owncore.json")),
                 gap ? "即使导出摘要正确，仍拒绝 V1、V2、V4 的断链" : "恢复来源指向不同内容时拒绝导入，不签发可用配置");
@@ -74,7 +74,7 @@ internal static partial class StorageSuite
             await File.WriteAllBytesAsync(missing, B);
         });
         var snapshot = Path.Combine(root, "only");
-        await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(only, snapshot, "snapshot-only");
+        await OwnerTestHost.RestoreFromSnapshotOnlyAsync(only, snapshot, "snapshot-only");
         await InInstanceAsync(snapshot, true, async owner =>
         {
             ctx.AssertTrue((await owner.GetByteArrayAsync(Content(resource, version))).SequenceEqual(B),
@@ -109,8 +109,8 @@ internal static partial class StorageSuite
                 var rejected = false;
                 try
                 {
-                    if (json) await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(package, target, "rejected");
-                    else await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(package, target, "rejected");
+                    if (json) await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(package, target, "rejected");
+                    else await OwnerTestHost.RestoreFromSnapshotOnlyAsync(package, target, "rejected");
                 }
                 catch (Exception e) when (e is InvalidOperationException or InvalidDataException or IOException) { rejected = true; }
                 ctx.AssertTrue(rejected && !File.Exists(Path.Combine(target, "owncore.json")),

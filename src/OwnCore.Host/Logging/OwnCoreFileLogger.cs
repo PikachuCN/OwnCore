@@ -18,7 +18,7 @@ public sealed class LogRedactor
         new(@"(?i)\b(Set-Cookie|Cookie|X-CSRF-TOKEN)\s*[:=]\s*[^\r\n;]+", RegexOptions.Compiled);
 
     private static readonly Regex KeyValueSecretRegex =
-        new(@"(?i)(?:""?(?:credential|password|secret|token|plainTextTokenOnce|apiKey|api_key|authorization|cookie)""?\s*[:=]\s*""?)([^""\s,&;}\r\n]+)", RegexOptions.Compiled);
+        new(@"(?i)(?:""?(?:loginName|currentPassword|newPassword|passwordHash|recoveryHash|recoveryCode|setupCode|verificationCode|credential|password|secret|token|plainTextTokenOnce|apiKey|api_key|authorization|cookie)""?\s*[:=]\s*""?)([^""\s,&;}\r\n]+)", RegexOptions.Compiled);
 
     private static readonly Regex AgentTokenRegex =
         new(@"\boc_agt_[0-9a-f]{16,}\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);

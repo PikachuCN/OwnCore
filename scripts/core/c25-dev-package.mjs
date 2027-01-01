@@ -201,6 +201,10 @@ export async function packageC25DevExperience({
     for (const file of ['portrait.mjs', 'seed-v3.mjs']) {
       fs.copyFileSync(path.join(repoRoot, 'scripts', 'core', 'demo', file), path.join(demoDir, file));
     }
+    const samplesDir = path.join(hostPublishDir, 'wwwroot', 'samples');
+    fs.mkdirSync(samplesDir, { recursive: true });
+    fs.copyFileSync(path.join(repoRoot, 'scripts', 'core', 'demo', 'samples', 'index.html'), path.join(samplesDir, 'index.html'));
+
     fs.copyFileSync(
       path.join(repoRoot, 'docs', 'c25-dev-experience.md'),
       path.join(stagingDir, 'README-C2.5开发体验指南.md'),

@@ -295,7 +295,7 @@ public static class PersistenceAndMigrationSuite
             }
         };
 
-        var app = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+        var app = OwnerTestHost.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
         {
             Options = options,
             Credentials = new RuntimeCredentials(unlockSecret, apiSecret, null, false)
@@ -307,6 +307,7 @@ public static class PersistenceAndMigrationSuite
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
             using var handler = new HttpClientHandler { CookieContainer = new CookieContainer() };
             using var client = new HttpClient(handler) { BaseAddress = new Uri(address) };
+            client.DefaultRequestHeaders.Add("Origin", client.BaseAddress.GetLeftPart(UriPartial.Authority));
 
             // 触发匿名 401、错误凭据 401、正确解锁 200、Bearer 诊断 200，以及多条日志触发轮转限额
             var diagAnon = await client.GetAsync("/api/system/diagnostics").ConfigureAwait(false);
@@ -314,18 +315,18 @@ public static class PersistenceAndMigrationSuite
 
             var anti = await client.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery").ConfigureAwait(false);
             var csrf = anti.GetProperty("requestToken").GetString()!;
-            using (var badReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock"))
+            using (var badReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login"))
             {
                 badReq.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrf);
-                badReq.Content = JsonContent.Create(new { credential = "wrong-secret" });
+                badReq.Content = JsonContent.Create(new { loginName = OwnerTestHost.Name, password = "wrong-secret" });
                 var badResp = await client.SendAsync(badReq).ConfigureAwait(false);
                 ctx.AssertEqual(HttpStatusCode.Unauthorized, badResp.StatusCode, "日志测试实例：错误凭据解锁被拒绝并记审计");
             }
 
-            using (var goodReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock"))
+            using (var goodReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login"))
             {
                 goodReq.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrf);
-                goodReq.Content = JsonContent.Create(new { credential = unlockSecret });
+                goodReq.Content = JsonContent.Create(OwnerTestHost.Credentials(client.BaseAddress));
                 var goodResp = await client.SendAsync(goodReq).ConfigureAwait(false);
                 ctx.AssertEqual(HttpStatusCode.OK, goodResp.StatusCode, "日志测试实例：正确凭据解锁成功");
             }
@@ -355,7 +356,7 @@ public static class PersistenceAndMigrationSuite
             !allLogContent.Contains(unlockSecret, StringComparison.Ordinal)
             && !allLogContent.Contains(apiSecret, StringComparison.Ordinal),
             "落盘脱敏验证：全部 runtime/audit 活动与轮转日志文件均零明文凭据泄漏");
-        ctx.AssertTrue(allLogContent.Contains("\"action\":\"auth.unlock\"", StringComparison.Ordinal), "审计日志记录 auth.unlock 结构化事件");
+        ctx.AssertTrue(allLogContent.Contains("\"action\":\"owner.login\"", StringComparison.Ordinal), "审计日志记录 owner.login 结构化事件");
 
         // 4. 权限/不可写路径失败负例：日志目录路径被同名常规文件占用时必须 Fail-Closed 抛出受控 LogStorageInitializationException
         var blockedPath = Path.Combine(tempDir, "blocked-log-path");
@@ -387,6 +388,11 @@ public static class PersistenceAndMigrationSuite
             var subWritableLogs = Path.Combine(subInstDir, "logs-rw");
             Directory.CreateDirectory(subDataDir);
             Directory.CreateDirectory(subWritableLogs);
+            await OwnerTestHost.InitializeAsync(new OwnCoreOptions
+            {
+                DataDirectory = subDataDir, BackupDirectory = Path.Combine(subInstDir, "backups"),
+                Logging = new LoggingOptions { LogDirectory = subWritableLogs }, Network = new NetworkOptions { Port = 0 }
+            });
 
             // 5a. 正向对照：日志目录可写时启动子进程并通过健康检查
             var ctrlPort = GetFreeLoopbackPort();
@@ -608,7 +614,7 @@ public static class PersistenceAndMigrationSuite
             Logging = new LoggingOptions { EnableFileLogging = false }
         };
 
-        var app = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+        var app = OwnerTestHost.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
         {
             Options = options,
             Credentials = new RuntimeCredentials("proxy-owner-pass", null, null, false)
@@ -634,6 +640,9 @@ public static class PersistenceAndMigrationSuite
             ctx.AssertEqual(0, hcOk, "内置健康探针 + 回环入口代理：经代理访问 /api/system/health 返回退出码 0");
 
             using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{proxyPort}") };
+            ctx.AssertEqual(HttpStatusCode.Forbidden, (await http.GetAsync("/api/auth/session")).StatusCode,
+                "回环转发端口不自动成为可信的网页认证来源");
+            http.DefaultRequestHeaders.Host = upstreamUri.Authority;
             var diagResp = await http.GetAsync("/api/system/diagnostics").ConfigureAwait(false);
             ctx.AssertEqual(HttpStatusCode.Unauthorized, diagResp.StatusCode, "回环入口代理：匿名访问 /api/system/diagnostics 保持 401");
 
@@ -667,6 +676,12 @@ public static class PersistenceAndMigrationSuite
         var sourceBackups = Path.Combine(sourceRoot, "backups");
         var sourceLogs = Path.Combine(sourceRoot, "logs");
 
+        await OwnerTestHost.InitializeAsync(new OwnCoreOptions
+        {
+            DataDirectory = sourceData, BackupDirectory = sourceBackups, AttachmentsDirectory = sourceAttachments,
+            Modules = new() { ["fixture-alpha"] = new() { Enabled = true }, ["fixture-beta"] = new() { Enabled = false } },
+            Network = new NetworkOptions { Port = 0 }
+        });
         // 1. 预创建 fixture-beta 数据库（后续将其设为禁用状态，验证禁用模块维护态导出与双路径恢复）
         var betaDbPath = HostBackupOrchestrator.ResolveModuleDatabasePath(sourceData, "fixture-beta");
         var initGate = new WritePauseGate();
@@ -707,7 +722,7 @@ public static class PersistenceAndMigrationSuite
 
         var alphaMod = new FixtureAlphaModule(new IModuleMigration[] { new AlphaMigrationV1(), new AlphaMigrationV2() });
         var betaMod = new FixtureBetaModule();
-        var sourceApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+        var sourceApp = OwnerTestHost.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
         {
             Options = sourceOptions,
             Credentials = new RuntimeCredentials(ownerSecret, null, null, false),
@@ -729,20 +744,21 @@ public static class PersistenceAndMigrationSuite
             var addr = sourceApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
             using var jarHandler = new HttpClientHandler { CookieContainer = new CookieContainer() };
             using var http = new HttpClient(jarHandler) { BaseAddress = new Uri(addr) };
+            http.DefaultRequestHeaders.Add("Origin", http.BaseAddress.GetLeftPart(UriPartial.Authority));
 
             // 获取旧会话 Cookie（用于后续恢复实例验证绝不复活旧会话）
             var anti = await http.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery").ConfigureAwait(false);
             var csrf = anti.GetProperty("requestToken").GetString()!;
-            using (var unlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock"))
+            using (var unlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login"))
             {
                 unlockReq.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrf);
-                unlockReq.Content = JsonContent.Create(new { credential = ownerSecret });
+                unlockReq.Content = JsonContent.Create(OwnerTestHost.Credentials(http.BaseAddress));
                 var unlockResp = await http.SendAsync(unlockReq).ConfigureAwait(false);
                 ctx.AssertEqual(HttpStatusCode.OK, unlockResp.StatusCode, "迁移源实例：Owner 解锁成功获取活动 Cookie 会话");
             }
 
             capturedSourceCookieHeader = jarHandler.CookieContainer.GetCookieHeader(new Uri(addr));
-            ctx.AssertTrue(capturedSourceCookieHeader.Contains("owncore_session=", StringComparison.Ordinal), "迁移源实例：成功捕获活动会话 Cookie");
+            ctx.AssertTrue(capturedSourceCookieHeader.Contains("owncore_session_", StringComparison.Ordinal), "迁移源实例：成功捕获活动会话 Cookie");
 
             // C1：在源实例创建 Agent 身份并签发活跃 Bearer 凭据，验证迁移保留身份但绝不迁移/复活旧凭据
             var csrfAfterUnlock = (await http.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery").ConfigureAwait(false)).GetProperty("requestToken").GetString()!;
@@ -872,6 +888,15 @@ public static class PersistenceAndMigrationSuite
                 && !hostIdentityExportText.Contains(sourceAgentToken, StringComparison.Ordinal)
                 && !hostIdentityExportText.Contains("host-auth", StringComparison.OrdinalIgnoreCase),
                 "迁移包安全核验：包含 host-identity 快照与 JSON 导出，物理包与导出正文零 host-auth/state/明文凭据残留");
+            var externalBlocked = false;
+            try { await new OwnerTransfer(packageDir).VerifyAsync(sourceOptions, null, default); }
+            catch (InvalidDataException) { externalBlocked = true; }
+            ctx.AssertTrue(externalBlocked, "未核对的外部存储不允许直接批准迁移");
+            (packageManifest, packageDir) = await migrationService.CreateMigrationPackageAsync(
+                sourceOptions, modulePlan,
+                new Dictionary<string, IModuleExportParticipant> { ["fixture-alpha"] = new FixtureAlphaExportParticipant() },
+                sourceBackups, TimeSpan.FromSeconds(5), appVersion: "0.1.0-test",
+                commitSha: "0123456789abcdef0123456789abcdef01234567").ConfigureAwait(false);
         }
         finally
         {
@@ -887,7 +912,7 @@ public static class PersistenceAndMigrationSuite
         var corruptRejected = false;
         try
         {
-            await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(
+            await OwnerTestHost.RestoreFromSnapshotOnlyAsync(
                 corruptedPkg,
                 Path.Combine(tempDir, "should-stay-empty-corrupt"),
                 "corrupt-target").ConfigureAwait(false);
@@ -905,7 +930,7 @@ public static class PersistenceAndMigrationSuite
         var nonEmptyRejected = false;
         try
         {
-            await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(packageDir, nonEmptyTarget, "non-empty").ConfigureAwait(false);
+            await OwnerTestHost.RestoreFromSnapshotOnlyAsync(packageDir, nonEmptyTarget, "non-empty").ConfigureAwait(false);
         }
         catch (InvalidOperationException)
         {
@@ -916,7 +941,7 @@ public static class PersistenceAndMigrationSuite
 
         // 5. 空实例 A：纯 SQLite 快照独立恢复
         var emptyInstanceA = Path.Combine(tempDir, "empty-instance-A-snapshot");
-        var resA = await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(
+        var resA = await OwnerTestHost.RestoreFromSnapshotOnlyAsync(
             packageDir,
             emptyInstanceA,
             "restored-snapshot-A").ConfigureAwait(false);
@@ -949,7 +974,7 @@ public static class PersistenceAndMigrationSuite
         ctx.AssertTrue(!Directory.Exists(Path.Combine(jsonOnlyPackageCopy, "db")), "空实例 B 前置证明：已物理删除迁移包内 db/ 目录，不可能复制任何 .db");
 
         var emptyInstanceB = Path.Combine(tempDir, "empty-instance-B-json");
-        var resB = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+        var resB = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(
             jsonOnlyPackageCopy,
             emptyInstanceB,
             "restored-json-B",
@@ -1004,13 +1029,17 @@ public static class PersistenceAndMigrationSuite
         var cfgPath = Path.Combine(instanceRoot, "owncore.json");
         var restoredBetaMod = new FixtureBetaModule();
         var restoredAlphaMod = new FixtureAlphaModule(new IModuleMigration[] { new AlphaMigrationV1(), new AlphaMigrationV2() });
-        var liveApp = OwnCoreHostFactory.CreateApplication(
+        var liveApp = OwnerTestHost.CreateApplication(
             new[] { "--OwnCore:Network:Port=0" },
             new OwnCoreHostOverrides
             {
                 ConfigFilePath = cfgPath,
                 IsolateFromProcessEnvironment = true,
                 Credentials = new RuntimeCredentials(ownerSecret, null, null, false),
+                ExportParticipants = new Dictionary<string, IModuleExportParticipant>
+                {
+                    ["fixture-alpha"] = new FixtureAlphaExportParticipant(), ["fixture-beta"] = new FixtureBetaExportParticipant()
+                },
                 RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { restoredAlphaMod, restoredBetaMod }
             });
 
@@ -1065,10 +1094,11 @@ public static class PersistenceAndMigrationSuite
             var restoredJar = new CookieContainer();
             using var ownerHandler = new HttpClientHandler { CookieContainer = restoredJar, UseCookies = true };
             using var ownerHttp = new HttpClient(ownerHandler) { BaseAddress = uri };
+            ownerHttp.DefaultRequestHeaders.Add("Origin", ownerHttp.BaseAddress.GetLeftPart(UriPartial.Authority));
             var csrf1 = (await ownerHttp.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery").ConfigureAwait(false)).GetProperty("requestToken").GetString()!;
-            using (var unlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock")
+            using (var unlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login")
             {
-                Content = JsonContent.Create(new { credential = ownerSecret })
+                Content = JsonContent.Create(OwnerTestHost.Credentials(uri))
             })
             {
                 unlockReq.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrf1);
@@ -1205,16 +1235,10 @@ public static class PersistenceAndMigrationSuite
         try
         {
             // (a) 生产默认行为（IsolateFromProcessEnvironment=false）：保留 OwnCore__* 环境变量覆盖 owncore.json 的优先级
-            await using (var prodDefaultApp = OwnCoreHostFactory.CreateApplication(
-                new[] { "--OwnCore:Logging:EnableFileLogging=false" },
-                new OwnCoreHostOverrides
-                {
-                    ConfigFilePath = cfgPath,
-                    IsolateFromProcessEnvironment = false,
-                    EnableInstanceLock = false
-                }))
+            // Bind the real production sources without opening any of the container paths.
             {
-                var prodOpts = prodDefaultApp.Services.GetRequiredService<OwnCoreOptions>();
+                var (_, prodOpts) = OwnCoreHostFactory.Configure(["--OwnCore:Logging:EnableFileLogging=false"],
+                    new OwnCoreHostOverrides { ConfigFilePath = cfgPath, IsolateFromProcessEnvironment = false });
                 ctx.AssertEqual("0.0.0.0", prodOpts.Network.BindAddress, "生产默认保留：未启用测试隔离时 Docker OwnCore__Network__BindAddress 仍覆盖 owncore.json");
                 ctx.AssertEqual(8080, prodOpts.Network.Port, "生产默认保留：未启用测试隔离时 Docker OwnCore__Network__Port 仍覆盖 owncore.json");
                 ctx.AssertEqual("/app/data", prodOpts.DataDirectory, "生产默认保留：未启用测试隔离时 Docker OwnCore__DataDirectory 仍覆盖 owncore.json");
@@ -1222,7 +1246,7 @@ public static class PersistenceAndMigrationSuite
             }
 
             // (b) 隔离测试实例（IsolateFromProcessEnvironment=true）：完全屏蔽镜像内 11 项 OwnCore__* 环境变量，精准绑定回环并使用恢复目录
-            await using var isoApp = OwnCoreHostFactory.CreateApplication(
+            await using var isoApp = OwnerTestHost.CreateApplication(
                 new[] { "--OwnCore:Network:Port=0" },
                 new OwnCoreHostOverrides
                 {
@@ -1271,17 +1295,6 @@ public static class PersistenceAndMigrationSuite
         Directory.CreateDirectory(attDir);
         Directory.CreateDirectory(backupDir);
 
-        // 预建禁用模块 fixture-beta 数据
-        var betaDb = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDir, "fixture-beta");
-        var initGate = new WritePauseGate();
-        var betaInit = new SqliteModuleSqlExecutor<FixtureBetaMarker>(betaDb, initGate);
-        await SqliteMigrationRunner.ApplyMigrationsAsync(betaInit, new IModuleMigration[] { new FixtureBetaMigrationV1() }).ConfigureAwait(false);
-        await betaInit.ExecuteInTransactionAsync(async (s, ct) =>
-        {
-            await s.ExecuteNonQueryAsync("INSERT INTO fixture_beta_archive (id, note) VALUES ('b-1', 'live-beta-preserved');", Array.Empty<SqlParam>(), ct).ConfigureAwait(false);
-            return 0;
-        }).ConfigureAwait(false);
-
         const string ownerApiToken = "live-backup-owner-api-token";
         const string restrictedToken = "live-backup-restricted-token";
 
@@ -1301,6 +1314,18 @@ public static class PersistenceAndMigrationSuite
                 ["fixture-empty"] = new() { Enabled = true }
             }
         };
+
+        await OwnerTestHost.InitializeAsync(opts);
+        // 预建禁用模块 fixture-beta 数据
+        var betaDb = HostBackupOrchestrator.ResolveModuleDatabasePath(dataDir, "fixture-beta");
+        var initGate = new WritePauseGate();
+        var betaInit = new SqliteModuleSqlExecutor<FixtureBetaMarker>(betaDb, initGate);
+        await SqliteMigrationRunner.ApplyMigrationsAsync(betaInit, new IModuleMigration[] { new FixtureBetaMigrationV1() }).ConfigureAwait(false);
+        await betaInit.ExecuteInTransactionAsync(async (s, ct) =>
+        {
+            await s.ExecuteNonQueryAsync("INSERT INTO fixture_beta_archive (id, note) VALUES ('b-1', 'live-beta-preserved');", Array.Empty<SqlParam>(), ct).ConfigureAwait(false);
+            return 0;
+        }).ConfigureAwait(false);
 
         var liveCfgJson = JsonSerializer.Serialize(new
         {
@@ -1327,7 +1352,7 @@ public static class PersistenceAndMigrationSuite
         var betaMod = new global::OwnCore.Verifier.FixtureBetaModule();
         var emptyMod = new global::OwnCore.Verifier.FixtureEmptyModule();
 
-        var liveApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+        var liveApp = OwnerTestHost.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
         {
             Options = opts,
             EnableInstanceLock = true,
@@ -1410,9 +1435,9 @@ public static class PersistenceAndMigrationSuite
 
             // 在并发写入进行中触发真实 Host 一致性备份端点
             using var backupReq = new HttpRequestMessage(HttpMethod.Post, "/api/system/maintenance/migration-backup");
-            backupReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+            using var backupOwner = await OwnerTestHost.LoginAsync(http.BaseAddress!);
             backupReq.Content = JsonContent.Create(new { backupMode = "full-consistent", subDirectory = "live-full" });
-            var backupResp = await http.SendAsync(backupReq).ConfigureAwait(false);
+            var backupResp = await backupOwner.SendAsync(backupReq).ConfigureAwait(false);
             var backupJson = await backupResp.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
             ctx.AssertEqual(HttpStatusCode.OK, backupResp.StatusCode, "活机一致性备份端点：并发写入期间 Owner 触发 full-consistent 备份返回 200");
             ctx.AssertEqual(true, backupJson.GetProperty("jsonRestoreCapable").GetBoolean(), "活机一致性备份端点：声明 jsonRestoreCapable=true");
@@ -1450,9 +1475,8 @@ public static class PersistenceAndMigrationSuite
             ctx.AssertTrue(writeGate.TryEnterWriteActivity(out var stuckWrite) && stuckWrite is not null, "停写超时测试前置：占用在途写句柄");
             using (var timeoutReq = new HttpRequestMessage(HttpMethod.Post, "/api/system/maintenance/migration-backup"))
             {
-                timeoutReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
                 timeoutReq.Content = JsonContent.Create(new { backupMode = "full-consistent", subDirectory = "timeout-out", writeDrainTimeoutSeconds = 1 });
-                var timeoutResp = await http.SendAsync(timeoutReq).ConfigureAwait(false);
+                var timeoutResp = await backupOwner.SendAsync(timeoutReq).ConfigureAwait(false);
                 var timeoutBody = await timeoutResp.Content.ReadAsStringAsync().ConfigureAwait(false);
                 ctx.AssertTrue(
                     timeoutResp.StatusCode == HttpStatusCode.ServiceUnavailable && timeoutBody.Contains("BACKUP_WRITE_DRAIN_TIMEOUT", StringComparison.Ordinal),
@@ -1475,9 +1499,8 @@ public static class PersistenceAndMigrationSuite
 
             using (var missingExpReq = new HttpRequestMessage(HttpMethod.Post, "/api/system/maintenance/migration-backup"))
             {
-                missingExpReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
                 missingExpReq.Content = JsonContent.Create(new { backupMode = "full-consistent", subDirectory = "missing-exp-out" });
-                var missingExpResp = await http.SendAsync(missingExpReq).ConfigureAwait(false);
+                var missingExpResp = await backupOwner.SendAsync(missingExpReq).ConfigureAwait(false);
                 var missingExpBody = await missingExpResp.Content.ReadAsStringAsync().ConfigureAwait(false);
                 ctx.AssertTrue(
                     missingExpResp.StatusCode == HttpStatusCode.Conflict && missingExpBody.Contains("BACKUP_INCOMPLETE", StringComparison.Ordinal),
@@ -1501,9 +1524,8 @@ public static class PersistenceAndMigrationSuite
             // 显式 snapshot-only 备份：返回 200、snapshot-only-manifest.json、jsonRestoreCapable=false，且被纯 JSON 校验拒绝
             using (var snapOnlyReq = new HttpRequestMessage(HttpMethod.Post, "/api/system/maintenance/migration-backup"))
             {
-                snapOnlyReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
                 snapOnlyReq.Content = JsonContent.Create(new { backupMode = "snapshot-only", subDirectory = "snap-only-out" });
-                var snapOnlyResp = await http.SendAsync(snapOnlyReq).ConfigureAwait(false);
+                var snapOnlyResp = await backupOwner.SendAsync(snapOnlyReq).ConfigureAwait(false);
                 var snapOnlyJson = await snapOnlyResp.Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
                 var snapOnlyDir = snapOnlyJson.GetProperty("packageDirectory").GetString()!;
                 ctx.AssertTrue(
@@ -1549,7 +1571,7 @@ public static class PersistenceAndMigrationSuite
         CopyDirectoryRecursive(fullLivePackageDir, jsonCopy);
         Directory.Delete(Path.Combine(jsonCopy, "db"), recursive: true);
         var restoredEmptyTarget = Path.Combine(tempDir, "live-restored-json-with-empty");
-        var restoreEmptyRes = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+        var restoreEmptyRes = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(
             jsonCopy,
             restoredEmptyTarget,
             "live-json-restored",
@@ -1598,7 +1620,7 @@ public static class PersistenceAndMigrationSuite
 
         // 1. V1 运行并写入数据，执行升级前一致性备份
         string preUpgradePkgDir;
-        var v1App = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+        var v1App = OwnerTestHost.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
         {
             Options = v1Options,
             Credentials = new RuntimeCredentials("upgrade-pass", null, null, false),
@@ -1631,7 +1653,7 @@ public static class PersistenceAndMigrationSuite
         }
 
         // 2. 尝试升级到含失败 V2 迁移的新版 -> 必须中止启动且原库原子回滚保持 V1
-        var v2FailApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+        var v2FailApp = OwnerTestHost.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
         {
             Options = v1Options,
             Credentials = new RuntimeCredentials("upgrade-pass", null, null, false),
@@ -1658,7 +1680,7 @@ public static class PersistenceAndMigrationSuite
 
         // 3. 配套升级前备份恢复至干净回退目标并切回 V1 -> 正常启动且升级前记录完整可读
         var rollbackTarget = Path.Combine(tempDir, "upgrade-rollback-v1");
-        await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(preUpgradePkgDir, rollbackTarget, "upgrade-v1-rollback").ConfigureAwait(false);
+        await OwnerTestHost.RestoreFromSnapshotOnlyAsync(preUpgradePkgDir, rollbackTarget, "upgrade-v1-rollback").ConfigureAwait(false);
         var rbOptions = new OwnCoreOptions
         {
             InstanceName = "upgrade-v1-rollback",
@@ -1669,9 +1691,10 @@ public static class PersistenceAndMigrationSuite
             Logging = new LoggingOptions { EnableFileLogging = false },
             Modules = new Dictionary<string, ModuleToggleOptions> { ["fixture-alpha"] = new() { Enabled = true } }
         };
-        var rbApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+        var rbApp = OwnerTestHost.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
         {
             Options = rbOptions,
+            ExportParticipants = new Dictionary<string, IModuleExportParticipant> { ["fixture-alpha"] = new FixtureAlphaExportParticipant() },
             Credentials = new RuntimeCredentials("upgrade-pass", null, null, false),
             RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { new FixtureAlphaModule(new IModuleMigration[] { new AlphaMigrationV1() }) }
         });
@@ -1958,7 +1981,7 @@ public static class PersistenceAndMigrationSuite
             Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0 },
             Logging = new LoggingOptions { EnableFileLogging = false }
         };
-        await using (var customApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+        await using (var customApp = OwnerTestHost.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
         {
             Options = customOpts,
             Credentials = new RuntimeCredentials("custom-state-pass", null, null, false)
@@ -2280,24 +2303,26 @@ public static class PersistenceAndMigrationSuite
         }).ConfigureAwait(false);
         ctx.AssertEqual(0, c0PreUpgradeSnap, "R8 兼容明确 C0 旧版：未初始化过 C1 的旧版实例冷备 snapshot-only 正常放行");
 
-        await using (var c0UpgradeApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
-        {
-            Options = new OwnCoreOptions
-            {
-                InstanceName = "c0-legacy",
-                DataDirectory = c0Data,
-                StateDirectory = c0State,
-                AttachmentsDirectory = c0Att,
-                BackupDirectory = c0Bkp,
-                Network = new NetworkOptions { BindAddress = "127.0.0.1", Port = 0 },
-                Logging = new LoggingOptions { EnableFileLogging = false }
-            },
-            Credentials = new RuntimeCredentials(ownerSecret, ownerApiToken, null, false)
-        }))
-        {
-            await c0UpgradeApp.StartAsync().ConfigureAwait(false);
-            await c0UpgradeApp.StopAsync().ConfigureAwait(false);
-        }
+        var c0Options = BindOptionsFromConfigFile(Path.Combine(c0Inst, "owncore.json"), out _);
+        var refusedLegacy = false;
+        try { using var unbound = await OwnerMaintenance.OpenAsync(c0Options, new("create"), TimeProvider.System); }
+        catch (HostIdentityStoreIntegrityException) { refusedLegacy = true; }
+        ctx.AssertTrue(refusedLegacy && !File.Exists(new LocalInstallation(c0Options).Identity),
+            "C0 无本机认证依据，拒绝认领已有资料或初始化替代身份");
+
+        // Isolate the historical C0→C1 store migration test from the normal sign-in lifecycle.
+        var idStore = new HostIdentityStore(new SqliteModuleSqlExecutor<HostIdentityStorageMarker>(
+            new LocalInstallation(c0Options).Identity, new WritePauseGate()), TimeProvider.System);
+        await idStore.InitializeAsync();
+        var c0Source = await idStore.GetSourceInstanceIdAsync();
+        var authStore = new HostAuthStore(new SqliteModuleSqlExecutor<HostAuthStorageMarker>(
+            new LocalInstallation(c0Options).Database, new WritePauseGate()), TimeProvider.System);
+        await authStore.InitializeAsync();
+        await authStore.BindSourceInstanceIdAsync(c0Source, c0Data, c0State);
+        HostIdentityLifecycleGuard.WriteDataIdentityMarkerAtomic(c0Data, c0Source, "c0-upgrade", DateTimeOffset.UtcNow);
+        HostIdentityLifecycleGuard.WriteStateAnchorAtomic(c0State, c0Source, DateTimeOffset.UtcNow);
+        ctx.AssertEqual(77L, (await c0DemoExec.QueryAsync("SELECT id FROM legacy_t;", [], r => r.GetInt64(0))).Single(),
+            "C0 升级保留原业务行");
 
         ctx.AssertTrue(
             File.Exists(Path.Combine(c0Data, "host-identity", "host-identity.db"))
@@ -2317,7 +2342,6 @@ public static class PersistenceAndMigrationSuite
         Directory.CreateDirectory(stateDir);
         Directory.CreateDirectory(attDir);
         Directory.CreateDirectory(bkpDir);
-        await File.WriteAllTextAsync(Path.Combine(attDir, "keep.txt"), "R8_ATTACHMENT_KEEP").ConfigureAwait(false);
 
         var instCfgPath = Path.Combine(inst, "owncore.json");
         await File.WriteAllTextAsync(instCfgPath, JsonSerializer.Serialize(new
@@ -2338,7 +2362,7 @@ public static class PersistenceAndMigrationSuite
         string origAgentId;
         string origAgentToken;
 
-        await using (var initApp = OwnCoreHostFactory.CreateApplication(
+        await using (var initApp = OwnerTestHost.CreateApplication(
             new[] { "--OwnCore:Network:Port=0" },
             new OwnCoreHostOverrides
             {
@@ -2348,11 +2372,11 @@ public static class PersistenceAndMigrationSuite
             }))
         {
             await initApp.StartAsync().ConfigureAwait(false);
+                await File.WriteAllTextAsync(Path.Combine(attDir, "keep.txt"), "R8_ATTACHMENT_KEEP").ConfigureAwait(false);
             try
             {
                 var addr = initApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-                using var http = new HttpClient { BaseAddress = new Uri(addr) };
-                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                using var http = await OwnerTestHost.LoginAsync(new Uri(addr));
 
                 var idList = await http.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
                 origSourceInstanceId = idList.GetProperty("sourceInstanceId").GetString()!;
@@ -2585,7 +2609,7 @@ public static class PersistenceAndMigrationSuite
 
             // 错配 sourceInstanceId（将另一全新实例生成的 host-identity.db 塞入原实例）-> 启动与冷备双双 Fail-Closed
             var foreignInst = Path.Combine(r8Root, "foreign-inst");
-            await using (var foreignApp = OwnCoreHostFactory.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
+            await using (var foreignApp = OwnerTestHost.CreateApplication(Array.Empty<string>(), new OwnCoreHostOverrides
             {
                 Options = new OwnCoreOptions
                 {
@@ -2635,7 +2659,7 @@ public static class PersistenceAndMigrationSuite
             // 3f. 干净恢复实例（camelCase 恢复配置 + state 为空但 data/.owncore-host-identity-initialized.json 存在）若移走 host-identity -> 同样精确拒启与拒备！
             var restoredPreBootMissing = Path.Combine(r8Root, "restored-empty-state-missing-id");
             var firstFullPkg = Directory.GetDirectories(bkpDir, "mig_*").Single();
-            await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(firstFullPkg, restoredPreBootMissing, "r8-restored-miss").ConfigureAwait(false);
+            await OwnerTestHost.RestoreFromSnapshotOnlyAsync(firstFullPkg, restoredPreBootMissing, "r8-restored-miss").ConfigureAwait(false);
             Directory.Delete(Path.Combine(restoredPreBootMissing, "data", HostIdentityConstants.ModuleId), recursive: true);
             var restoredPreBootCfg = Path.Combine(restoredPreBootMissing, "owncore.json");
             var (restMissCode, restMissDiag, restMissDataDir, restMissStateDir) = await RunHostExpectFailAsync(restoredPreBootCfg).ConfigureAwait(false);
@@ -2825,8 +2849,8 @@ public static class PersistenceAndMigrationSuite
                     using var agentReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities");
                     agentReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", origAgentToken);
                     var agentResp = await http.SendAsync(agentReq).ConfigureAwait(false);
-                    http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
-                    var recSubList = await http.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+                    using var browser = await OwnerTestHost.LoginAsync(new Uri(recSubUrl), OwnerTestHost.Password(recBound));
+                    var recSubList = await browser.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
                     ctx.AssertTrue(
                         agentResp.StatusCode == HttpStatusCode.OK
                         && recSubList.GetProperty("sourceInstanceId").GetString() == origSourceInstanceId
@@ -2850,7 +2874,7 @@ public static class PersistenceAndMigrationSuite
                 "R8-03 冲突容器环境回归（正常实例子进程）：诱饵目录启动后依然零误写污染");
         }
 
-        await using (var recoveredApp = OwnCoreHostFactory.CreateApplication(
+        await using (var recoveredApp = OwnerTestHost.CreateApplication(
             new[] { "--OwnCore:Network:Port=0" },
             new OwnCoreHostOverrides
             {
@@ -2872,8 +2896,8 @@ public static class PersistenceAndMigrationSuite
                     ctx.AssertEqual(HttpStatusCode.OK, agentResp.StatusCode, "R8 移回恢复：原 state/host-auth.db 中的有效 Agent 凭据立即可用 (200)");
                 }
 
-                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
-                var recList = await http.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+                using var browser = await OwnerTestHost.LoginAsync(new Uri(addr));
+                var recList = await browser.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
                 ctx.AssertTrue(
                     recList.GetProperty("sourceInstanceId").GetString() == origSourceInstanceId
                     && recList.GetProperty("identities").EnumerateArray().Any(i => i.GetProperty("principalId").GetString() == origAgentId),
@@ -2902,12 +2926,12 @@ public static class PersistenceAndMigrationSuite
 
         var recTargetSnap = Path.Combine(r8Root, "rec-restore-snap");
         var recTargetJson = Path.Combine(r8Root, "rec-restore-json");
-        await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(latestFullPkg, recTargetSnap, "rec-snap").ConfigureAwait(false);
-        await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(latestNoDbPkg, recTargetJson, "rec-json").ConfigureAwait(false);
+        await OwnerTestHost.RestoreFromSnapshotOnlyAsync(latestFullPkg, recTargetSnap, "rec-snap").ConfigureAwait(false);
+        await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(latestNoDbPkg, recTargetJson, "rec-json").ConfigureAwait(false);
 
         foreach (var (lbl, targetDir) in new[] { ("R8 移回后快照恢复", recTargetSnap), ("R8 移回后纯JSON恢复", recTargetJson) })
         {
-            await using var verApp = OwnCoreHostFactory.CreateApplication(
+            await using var verApp = OwnerTestHost.CreateApplication(
                 new[] { "--OwnCore:Network:Port=0" },
                 new OwnCoreHostOverrides
                 {
@@ -2926,8 +2950,8 @@ public static class PersistenceAndMigrationSuite
                     ctx.AssertEqual(HttpStatusCode.Unauthorized, (await http.SendAsync(oldAgentReq).ConfigureAwait(false)).StatusCode,
                         $"{lbl}：干净新 state 为空，源实例旧凭据返回 401");
                 }
-                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
-                var verList = await http.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
+                using var browser = await OwnerTestHost.LoginAsync(new Uri(addr));
+                var verList = await browser.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
                 ctx.AssertTrue(
                     verList.GetProperty("sourceInstanceId").GetString() == origSourceInstanceId
                     && verList.GetProperty("identities").EnumerateArray().Any(i => i.GetProperty("principalId").GetString() == origAgentId),
@@ -3049,7 +3073,12 @@ public static class PersistenceAndMigrationSuite
 
         const string ownerSecret = "c15-v1v2-owner-secret-7788";
         const string ownerApiToken = "c15-v1v2-owner-token-7799";
-        const string v1SourceInstanceId = "inst_019c000000007000800000000000c151";
+        var v1Options = new OwnCoreOptions { InstanceName = "v1-src", DataDirectory = v1Data, StateDirectory = v1State,
+            AttachmentsDirectory = v1Attachments, BackupDirectory = v1Backups, Network = new NetworkOptions { Port = 0 } };
+        await OwnerTestHost.InitializeAsync(v1Options);
+        var v1SourceInstanceId = new LocalInstallation(v1Options).ReadCheckpoint().Source;
+        // Keep the freshly bound, matching authentication volume. Reconstruct the exact legacy portable schema below.
+        Directory.Move(Path.Combine(v1Data, HostIdentityConstants.ModuleId), Path.Combine(c15Root, "pre-seed-identity"));
         const string legacyEmptyAgentId = "agt_019c000000007000800000000000e101";
         const string legacyScopedAgentId = "agt_019c000000007000800000000000e102";
         const string spc1 = "spc_019c000000007000800000000000a001";
@@ -3153,11 +3182,11 @@ public static class PersistenceAndMigrationSuite
 
         // 3. 路径 A（快照恢复至空目录 A -> 启动 C1.5 Host 升级至 V2，严禁意外扩大旧 [] Agent）
         var emptyA = Path.Combine(c15Root, "restore-v1-snap-A");
-        var snapARes = await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(v1BackupDir, emptyA, "restore-v1-snap-A").ConfigureAwait(false);
+        var snapARes = await OwnerTestHost.RestoreFromSnapshotOnlyAsync(v1BackupDir, emptyA, "restore-v1-snap-A").ConfigureAwait(false);
         ctx.AssertEqual("snapshot-only", snapARes.RestoreMode, "V-M15-01D-R 路径 A：V1 快照恢复至空目录 A 成功");
 
         string unrestrictedAgentId;
-        await using (var appA = OwnCoreHostFactory.CreateApplication(
+        await using (var appA = OwnerTestHost.CreateApplication(
             new[] { "--OwnCore:Network:Port=0" },
             new OwnCoreHostOverrides
             {
@@ -3176,7 +3205,8 @@ public static class PersistenceAndMigrationSuite
                 ctx.AssertEqual(HttpStatusCode.Unauthorized, (await httpA.SendAsync(staleReq).ConfigureAwait(false)).StatusCode,
                     "V-M15-01D-R 路径 A：旧实例 V1 凭据绝不复活 (401)");
 
-                httpA.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                httpA.DefaultRequestHeaders.Add("Origin", new Uri(addrA).GetLeftPart(UriPartial.Authority));
+                await OwnerTestHost.LoginAgainAsync(httpA);
                 var listA = await httpA.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
                 var idsA = listA.GetProperty("identities").EnumerateArray().ToArray();
                 var ownerA = idsA.Single(i => i.GetProperty("principalId").GetString() == "owner:primary");
@@ -3232,13 +3262,13 @@ public static class PersistenceAndMigrationSuite
         CopyDirectoryRecursive(v1BackupDir, v1JsonOnlyCopy);
         Directory.Delete(Path.Combine(v1JsonOnlyCopy, "db"), recursive: true);
         var emptyB = Path.Combine(c15Root, "restore-v1-json-B");
-        var jsonBRes = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+        var jsonBRes = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(
             v1JsonOnlyCopy, emptyB, "restore-v1-json-B",
             (_, _) => throw new InvalidOperationException("No extra modules")).ConfigureAwait(false);
         ctx.AssertTrue(jsonBRes.RestoreMode == "canonical-json-only" && !jsonBRes.CopiedAnySqliteDatabaseFile,
             "V-M15-01D-R 路径 B：删 db/ 纯 V1 JSON 重建 V2 库成功");
 
-        await using (var appB = OwnCoreHostFactory.CreateApplication(
+        await using (var appB = OwnerTestHost.CreateApplication(
             new[] { "--OwnCore:Network:Port=0" },
             new OwnCoreHostOverrides
             {
@@ -3251,8 +3281,7 @@ public static class PersistenceAndMigrationSuite
             try
             {
                 var addrB = appB.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-                using var httpB = new HttpClient { BaseAddress = new Uri(addrB) };
-                httpB.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                using var httpB = await OwnerTestHost.LoginAsync(new Uri(addrB));
                 var listB = await httpB.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
                 var idsB = listB.GetProperty("identities").EnumerateArray().ToArray();
                 var legacyEmptyB = idsB.Single(i => i.GetProperty("principalId").GetString() == legacyEmptyAgentId);
@@ -3285,18 +3314,20 @@ public static class PersistenceAndMigrationSuite
         }
 
         var emptyC = Path.Combine(c15Root, "restore-v2-snap-C");
-        await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(v2BackupDir, emptyC, "restore-v2-snap-C").ConfigureAwait(false);
+        await OwnerTestHost.RestoreFromSnapshotOnlyAsync(v2BackupDir, emptyC, "restore-v2-snap-C").ConfigureAwait(false);
         var v2JsonOnlyCopy = Path.Combine(c15Root, "v2-backup-json-only");
         CopyDirectoryRecursive(v2BackupDir, v2JsonOnlyCopy);
         Directory.Delete(Path.Combine(v2JsonOnlyCopy, "db"), recursive: true);
         var emptyD = Path.Combine(c15Root, "restore-v2-json-D");
-        await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+        await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(
             v2JsonOnlyCopy, emptyD, "restore-v2-json-D",
             (_, _) => throw new InvalidOperationException("No extra modules")).ConfigureAwait(false);
 
         foreach (var (dirLabel, dirPath) in new[] { ("V2 快照空目录 C", emptyC), ("V2 纯 JSON 空目录 D", emptyD) })
         {
-            await using var appV2 = OwnCoreHostFactory.CreateApplication(
+            await OwnerTestHost.RebindAsync(InstanceLayoutResolver.ResolveForColdBackup(dirPath).BoundOptions,
+                originalOptions: InstanceLayoutResolver.ResolveForColdBackup(emptyA).BoundOptions);
+            await using var appV2 = OwnerTestHost.CreateApplication(
                 new[] { "--OwnCore:Network:Port=0" },
                 new OwnCoreHostOverrides
                 {
@@ -3308,8 +3339,7 @@ public static class PersistenceAndMigrationSuite
             try
             {
                 var addr = appV2.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-                using var http = new HttpClient { BaseAddress = new Uri(addr) };
-                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                using var http = await OwnerTestHost.LoginAsync(new Uri(addr));
                 var list = await http.GetFromJsonAsync<JsonElement>("/api/host/identities").ConfigureAwait(false);
                 var ids = list.GetProperty("identities").EnumerateArray().ToArray();
                 ctx.AssertTrue(

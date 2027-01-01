@@ -1,6 +1,9 @@
 using System.Text.Json;
 using OwnCore.Verifier;
 
+if (args is ["--owner-fixture"])
+    return await OwnerFixtureCli.RunAsync();
+
 if (args.Length > 0 && string.Equals(args[0], "--ops-fixture-cli", StringComparison.OrdinalIgnoreCase))
 {
     return await OpsFixtureCli.RunAsync(args[1..]);

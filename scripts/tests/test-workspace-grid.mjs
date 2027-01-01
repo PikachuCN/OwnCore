@@ -281,6 +281,7 @@ async function runGridBrowser(app, browser, unlock, read) {
   await click('logout-btn');
   await wait(id('unlock-card'));
   await gone('[data-instance]');
+  await setInputValue('login-name-input', 'SyntheticOwner');
   await setInputValue('unlock-credential-input', app.credential);
   await click('unlock-submit-btn');
   await home();

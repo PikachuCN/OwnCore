@@ -37,6 +37,7 @@ export async function withPendingBrowser(options, screenshots, run) {
       const unlock = async (route = '/') => {
         await browser.send('Page.navigate', { url: app.url + '/#' + route });
         await wait('unlock-credential-input');
+        await browser.setInputValue('login-name-input', 'SyntheticOwner');
         await browser.setInputValue('unlock-credential-input', app.credential);
         await browser.evaluate('performance.clearResourceTimings()');
         await browser.clickTestId('unlock-submit-btn');

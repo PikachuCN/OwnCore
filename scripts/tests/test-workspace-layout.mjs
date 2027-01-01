@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Real loopback Host, independent synthetic identities and empty restore targets.
+import { approveTransfer, fixturePassword, loginFixture } from './lib/owner-fixture.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -34,17 +35,18 @@ const read = owner => expectStatus(owner, 'GET', url);
 const pass = result => console.log('[PASS]', result);
 
 async function serve(directory, run, options = {}) {
-  const credential = randomUUID();
+  const legacy = Boolean(previous && options.hostDll === previous);
+  const credential = fixturePassword(directory);
   const port = await findFreePort();
-  const secretFile = path.join(directory, 'secrets/owner.secret');
+  const secretFile = path.join(directory, 'secrets/owner-credential.secret');
   fs.mkdirSync(path.dirname(secretFile), { recursive: true });
   fs.writeFileSync(secretFile, credential, { mode: 0o600 });
   const base = 'http://127.0.0.1:' + port;
-  const host = startHostProcess({ instanceDir: directory, port, secretFile, enableStorage: true, hostDll, ...options });
+  const host = startHostProcess({ instanceDir: directory, port, secretFile, enableStorage: true, legacy, hostDll, ...options });
   try {
     await waitForHealth(base);
     const owner = createOwnerClient(base);
-    await owner.unlock(credential);
+    await loginFixture(owner, credential, legacy);
     await run(owner, base);
   } finally {
     await host.stop();
@@ -78,6 +80,7 @@ async function restore(source, name, mode, dll = hostDll) {
   });
   assert.equal(result.exitCode, 0, mode + ' restore ' + name);
   assert.equal(result.copiedAnyDb, mode === 'snapshot');
+  if (!previous || dll !== previous) approveTransfer(live, source.backupDir, targetInstanceDir);
   return targetInstanceDir;
 }
 

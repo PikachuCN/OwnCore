@@ -92,7 +92,7 @@ public static class MemoryTask0018ContentLifecycleSuite
             "--Logging:LogLevel:Microsoft.Hosting.Lifetime=Warning"
         };
 
-        return OwnCoreHostFactory.CreateApplication(
+        return OwnerTestHost.CreateApplication(
             cliArgs,
             new OwnCoreHostOverrides
             {
@@ -192,7 +192,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                 try
                 {
                     var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     // 1. 核验服务端真实 DeveloperMode=false
                     var caps = await owner.GetFromJsonAsync<JsonElement>("/api/system/capabilities").ConfigureAwait(false);
@@ -450,7 +450,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                 try
                 {
                     var baseUri = new Uri(appOff.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     var hitFtsOff = await (await owner.PostAsJsonAsync("/api/memory/recall", new
                     {
@@ -505,7 +505,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                 try
                 {
                     var baseUri = new Uri(appOnAgain.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     var staleTitleOn = await (await owner.PostAsJsonAsync("/api/memory/recall", new
                     {
@@ -550,7 +550,7 @@ public static class MemoryTask0018ContentLifecycleSuite
             try
             {
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                using var owner = CreateBearerClient(baseUri, ownerToken);
+                using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                 // 1. 核验显式 DeveloperMode=true 开关
                 var caps = await owner.GetFromJsonAsync<JsonElement>("/api/system/capabilities").ConfigureAwait(false);
@@ -615,6 +615,7 @@ public static class MemoryTask0018ContentLifecycleSuite
 
                 // 纠正结论甲 -> 核验结论乙正文、修订号与共享来源摘录分毫未受影响！
                 clock.SetUtcNow(DateTimeOffset.Parse("2026-12-28T10:15:00Z"));
+                await OwnerTestHost.LoginAgainAsync(owner);
                 var fix1Res = await owner.PostAsJsonAsync($"/api/memory/items/{mem1Id}/revisions", new
                 {
                     expectedLatestRevision = 1,
@@ -718,7 +719,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                 try
                 {
                     var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     spaceId = (await (await owner.PostAsJsonAsync("/api/memory/spaces", new
                     {
@@ -822,6 +823,7 @@ public static class MemoryTask0018ContentLifecycleSuite
 
                     // 写入同空间、同 factKey 的短期临时覆盖：「本周例会临时改到周四」
                     clock.SetUtcNow(DateTimeOffset.Parse("2026-12-28T09:00:00Z"));
+                    await OwnerTestHost.LoginAgainAsync(owner);
                     var createOverrideRes = await owner.PostAsJsonAsync("/api/memory/items", new
                     {
                         spaceId,
@@ -840,6 +842,7 @@ public static class MemoryTask0018ContentLifecycleSuite
 
                     // 2a) 到期前（T = 2026-12-29T10:00:00Z < tOverrideEnd）：周四覆盖周二生效，且无冲突误报！
                     clock.SetUtcNow(DateTimeOffset.Parse("2026-12-29T10:00:00Z"));
+                    await OwnerTestHost.LoginAgainAsync(owner);
                     var activeDuringOverride = await (await owner.PostAsJsonAsync("/api/memory/recall", new
                     {
                         query = "例会",
@@ -856,6 +859,7 @@ public static class MemoryTask0018ContentLifecycleSuite
 
                     // 2b) 精确到期边界（T == tOverrideEnd，半开区间 [from, to) 不含端点）：周四立即退出，长期周二自动恢复，周一绝不复活！
                     clock.SetUtcNow(tOverrideEnd);
+                    await OwnerTestHost.LoginAgainAsync(owner);
                     var atExactBoundary = await (await owner.PostAsJsonAsync("/api/memory/recall", new
                     {
                         query = "例会",
@@ -981,6 +985,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                         await hostIdentityStore.SetCalendarTimezoneAsync(tzId).ConfigureAwait(false);
                         var marker = $"TZBOUND_{tzId.Replace('/', '_')}";
                         clock.SetUtcNow(DateTimeOffset.Parse("2026-12-28T09:00:00Z"));
+                        await OwnerTestHost.LoginAgainAsync(owner);
                         var tzCreate = await owner.PostAsJsonAsync("/api/memory/items", new
                         {
                             spaceId,
@@ -994,6 +999,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                         tzCreate.EnsureSuccessStatusCode();
 
                         clock.SetUtcNow(DateTimeOffset.Parse(justBeforeUtc));
+                        await OwnerTestHost.LoginAgainAsync(owner);
                         var beforeHit = await (await owner.PostAsJsonAsync("/api/memory/recall", new
                         {
                             query = marker,
@@ -1001,6 +1007,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                         }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false);
 
                         clock.SetUtcNow(DateTimeOffset.Parse(exactBoundaryUtc));
+                        await OwnerTestHost.LoginAgainAsync(owner);
                         var atHit = await (await owner.PostAsJsonAsync("/api/memory/recall", new
                         {
                             query = marker,
@@ -1030,7 +1037,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                 try
                 {
                     var baseUri = new Uri(restartedApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     var afterRestart = await (await owner.PostAsJsonAsync("/api/memory/recall", new
                     {
@@ -1132,7 +1139,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                 try
                 {
                     var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
                     var (agtId, agtToken) = await CreateAgentWithCredentialAsync(
                         owner,
                         "R1802提案助理",
@@ -1303,6 +1310,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                     ctx.AssertEqual(HttpStatusCode.Created, validFactRes.StatusCode, $"R18-02-7({modeTag}): 早于截止时间的合法事实变化成功 (201)");
 
                     clock.SetUtcNow(t0.AddHours(3));
+                    await OwnerTestHost.LoginAgainAsync(owner);
                     var recallAtPlus3h = await (await owner.PostAsJsonAsync("/api/memory/recall", new
                     {
                         query = "南门通道",
@@ -1381,6 +1389,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                     }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("proposalId").GetString()!;
 
                     clock.SetUtcNow(t0.AddHours(30)); // 已过 T+24h 截止时刻
+                    await OwnerTestHost.LoginAgainAsync(owner);
                     var lateTicket = (await owner.GetFromJsonAsync<JsonElement>($"/api/memory/proposals/{implicitPropId}/full-review").ConfigureAwait(false))
                         .GetProperty("reviewTicketId").GetString()!;
 
@@ -1426,6 +1435,7 @@ public static class MemoryTask0018ContentLifecycleSuite
 
                     // 回到截止前 T+5h，对 validPropId 预览改写为合法早于截止时间的 T+6h 并批准落库 v4
                     clock.SetUtcNow(t0.AddHours(5));
+                    await OwnerTestHost.LoginAgainAsync(owner);
                     var goodPreview = await (await owner.PostAsJsonAsync($"/api/memory/proposals/{validPropId}/review-preview", new
                     {
                         changeKind = "fact_change",
@@ -1447,6 +1457,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                     ctx.AssertEqual(HttpStatusCode.OK, goodApprove.StatusCode, $"R18-02-13({modeTag}): 改写为合法早于截止时间的提议审批成功 (200)");
 
                     clock.SetUtcNow(t0.AddHours(8));
+                    await OwnerTestHost.LoginAgainAsync(owner);
                     var recallV4 = await (await owner.PostAsJsonAsync("/api/memory/recall", new
                     {
                         query = "西门通道",
@@ -1489,8 +1500,8 @@ public static class MemoryTask0018ContentLifecycleSuite
             try
             {
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                using var ownerA = CreateBearerClient(baseUri, ownerToken);
-                using var ownerB = CreateBearerClient(baseUri, ownerToken);
+                using var ownerA = await OwnerTestHost.LoginAsync(baseUri);
+                using var ownerB = await OwnerTestHost.LoginAsync(baseUri);
 
                 var (agtTravelId, _) = await CreateAgentWithCredentialAsync(ownerA, "出行助理", new[] { "memory.read" }).ConfigureAwait(false);
                 var (agtWorkId, _) = await CreateAgentWithCredentialAsync(ownerA, "办公助理", new[] { "memory.read" }).ConfigureAwait(false);
@@ -1979,7 +1990,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                     }
 
                     var baseUri = new Uri(upgradedApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     // 核验两条旧 V2 记录：标题均为空、旧短期记录到期时间为空、目录与来源完整无损
                     var legacyLongDetail = await owner.GetFromJsonAsync<JsonElement>($"/api/memory/items/{v2LongMemId}").ConfigureAwait(false);
@@ -1995,6 +2006,7 @@ public static class MemoryTask0018ContentLifecycleSuite
 
                     // 升级后写入 V3 带独立标题记忆 + 1 条手工关闭的短期记忆
                     clock.SetUtcNow(DateTimeOffset.Parse("2026-12-28T11:00:00Z"));
+                    await OwnerTestHost.LoginAgainAsync(owner);
                     v3NewTitledMemId = (await (await owner.PostAsJsonAsync("/api/memory/items", new
                     {
                         spaceId = v2SpaceId,
@@ -2067,7 +2079,7 @@ public static class MemoryTask0018ContentLifecycleSuite
 
             // 7. V2 升级前备份在全新空目录的双路恢复演练（Path A 保持纯净 V2 + Path B 纯 V2 JSON）
             var v2RollbackSnapDir = Path.Combine(tempRoot, "v2-rollback-pathA");
-            var snapResV2 = await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(prePkgDir, v2RollbackSnapDir, "v2-rb-snap").ConfigureAwait(false);
+            var snapResV2 = await OwnerTestHost.RestoreFromSnapshotOnlyAsync(prePkgDir, v2RollbackSnapDir, "v2-rb-snap").ConfigureAwait(false);
             ctx.AssertEqual("snapshot-only", snapResV2.RestoreMode, "T18-U10: 升级前 V2 备份路径 A 快照恢复至全新空目录成功");
             ctx.AssertEqual(2,
                 await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(
@@ -2078,7 +2090,7 @@ public static class MemoryTask0018ContentLifecycleSuite
             CopyDirectoryRecursive(prePkgDir, v2JsonOnlyPkg);
             Directory.Delete(Path.Combine(v2JsonOnlyPkg, "db"), recursive: true);
             var v2RollbackJsonDir = Path.Combine(tempRoot, "v2-rollback-pathB");
-            var jsonResV2 = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+            var jsonResV2 = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(
                 v2JsonOnlyPkg,
                 v2RollbackJsonDir,
                 "v2-rb-json").ConfigureAwait(false);
@@ -2108,13 +2120,13 @@ public static class MemoryTask0018ContentLifecycleSuite
             }
 
             var v3SnapRestoreDir = Path.Combine(tempRoot, "v3-restore-pathA");
-            await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(v3BackupDir, v3SnapRestoreDir, "v3-rest-snap").ConfigureAwait(false);
+            await OwnerTestHost.RestoreFromSnapshotOnlyAsync(v3BackupDir, v3SnapRestoreDir, "v3-rest-snap").ConfigureAwait(false);
 
             var v3JsonOnlyPkg = Path.Combine(tempRoot, "v3-pkg-json-only");
             CopyDirectoryRecursive(v3BackupDir, v3JsonOnlyPkg);
             Directory.Delete(Path.Combine(v3JsonOnlyPkg, "db"), recursive: true);
             var v3JsonRestoreDir = Path.Combine(tempRoot, "v3-restore-pathB");
-            await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(
+            await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(
                 v3JsonOnlyPkg,
                 v3JsonRestoreDir,
                 "v3-rest-json").ConfigureAwait(false);
@@ -2127,7 +2139,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                 try
                 {
                     var baseUri = new Uri(restApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     // 活跃目录计数应精确为 3（旧长期 + 旧短期 + V3新标题；已关闭的 v3ClosedShortMemId 不计入活跃计数！）
                     var tree = await owner.GetFromJsonAsync<JsonElement>("/api/memory/directory-tree").ConfigureAwait(false);

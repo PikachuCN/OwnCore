@@ -905,6 +905,7 @@ public sealed class HostMigrationPackageService
         CancellationToken ct = default)
     {
         var manifest = await ValidateMigrationPackageAsync(packageDirectory, requireSnapshotsPresent: true, requireJsonExportsPresent: false, ct).ConfigureAwait(false);
+        InstancePathValidator.EnsureNoOverlap("Package", packageDirectory, "Restore", emptyTargetInstanceRoot);
         var targetRoot = EnsureEmptyTargetInstanceDirectory(emptyTargetInstanceRoot);
         var fullPkgDir = Path.GetFullPath(packageDirectory);
 
@@ -1005,6 +1006,7 @@ public sealed class HostMigrationPackageService
 
             var restoredAttachments = await RestoreAttachmentsAsync(fullPkgDir, attachmentsDir, manifest.Attachments, ct).ConfigureAwait(false);
             await ContentBackup.VerifyRestoredAsync(dataDir, attachmentsDir, manifest, ct);
+            await OwnerTransfer.MarkRestoredAsync(fullPkgDir, dataDir, "snapshot", ct);
             await WriteRestoredInstanceConfigAsync(fullPkgDir, targetRoot, targetInstanceName, manifest, ct).ConfigureAwait(false);
             restoredCompleted = true;
 
@@ -1044,6 +1046,7 @@ public sealed class HostMigrationPackageService
     {
         // requireSnapshotsPresent=false, requireJsonExportsPresent=true：即便物理移除 db/ 目录，纯 JSON 恢复也必须完整工作，且拒绝仅快照或缺失/部分导出包
         var manifest = await ValidateMigrationPackageAsync(packageDirectory, requireSnapshotsPresent: false, requireJsonExportsPresent: true, ct).ConfigureAwait(false);
+        InstancePathValidator.EnsureNoOverlap("Package", packageDirectory, "Restore", emptyTargetInstanceRoot);
         var targetRoot = EnsureEmptyTargetInstanceDirectory(emptyTargetInstanceRoot);
         var fullPkgDir = Path.GetFullPath(packageDirectory);
 
@@ -1136,6 +1139,7 @@ public sealed class HostMigrationPackageService
 
             var restoredAttachments = await RestoreAttachmentsAsync(fullPkgDir, attachmentsDir, manifest.Attachments, ct).ConfigureAwait(false);
             await ContentBackup.VerifyRestoredAsync(dataDir, attachmentsDir, manifest, ct);
+            await OwnerTransfer.MarkRestoredAsync(fullPkgDir, dataDir, "json", ct);
             await WriteRestoredInstanceConfigAsync(fullPkgDir, targetRoot, targetInstanceName, manifest, ct).ConfigureAwait(false);
             restoredCompleted = true;
 
@@ -1499,6 +1503,8 @@ public sealed class HostMigrationPackageService
             foreach (var file in ContentBackup.FilesWithoutLinks(dir))
             {
                 var rel = Path.GetRelativePath(dir, file).Replace('\\', '/');
+                // Non-secret local journals live at the volume root and are never copied into a package.
+                if (dir == sourceDataDir && rel is LocalInstallation.FileName or OwnerTransfer.RestoreFile) continue;
                 if (InstancePathValidator.IsForbiddenHostAuthArtifactPath(rel))
                 {
                     throw new InvalidOperationException(

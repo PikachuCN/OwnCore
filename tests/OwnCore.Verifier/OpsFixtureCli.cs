@@ -679,7 +679,7 @@ public static class OpsFixtureCli
                 ConfigFilePath = Path.Combine(instDir, "owncore.json"),
                 IsolateFromProcessEnvironment = true,
                 EnableInstanceLock = true,
-                Credentials = new RuntimeCredentials(ownerSecret, ownerToken, restrictedToken, restrictedToken is not null),
+                Credentials = null,
                 RegisteredModules = new IOwnCoreModuleDescriptorProvider[] { alphaMod, betaMod, emptyMod },
                 ExportParticipants = exporters
             });
@@ -882,6 +882,7 @@ public static class OpsFixtureCli
         var ownerSecret = flags.TryGetValue("owner-secret", out var s) && !string.IsNullOrWhiteSpace(s) ? s : "fixture-owner-secret";
         var expectedAlphaMin = flags.TryGetValue("expect-alpha-min", out var am) ? int.Parse(am) : 2;
         var expectedBetaNote = flags.TryGetValue("expect-beta-note", out var bn) ? bn : "disabled-module-precious-data";
+        var loginPassword = flags.ContainsKey("login") ? await Console.In.ReadLineAsync(ct) : null;
         var staleCookie = flags.TryGetValue("stale-cookie", out var sc) ? sc : null;
 
         var alphaMod = new FixtureAlphaModule(new IModuleMigration[] { new FixtureAlphaMigrationV1(), new FixtureAlphaMigrationV2() });
@@ -916,7 +917,8 @@ public static class OpsFixtureCli
                 throw new InvalidOperationException($"Restored instance did not listen on loopback: {addr}");
             }
 
-            using var http = new HttpClient { BaseAddress = uri };
+            using var http = loginPassword is null ? new HttpClient { BaseAddress = uri }
+                : await OwnerTestHost.LoginAsync(uri, loginPassword);
 
             if (!string.IsNullOrWhiteSpace(staleCookie))
             {

@@ -55,6 +55,16 @@ if (args.Length > 0 && string.Equals(args[0], "--loopback-ingress-proxy", String
 
 try
 {
+    if (args is ["--owner", .. var ownerArgs])
+    {
+        try { return await OwnerConsole.RunAsync(ownerArgs); }
+        catch (Exception ex)
+        {
+            var code = ex is HostIdentityStoreIntegrityException integrity ? integrity.ErrorCode : ex.GetType().Name;
+            Console.Error.WriteLine($"[OWNCORE_FATAL][{code}] Local maintenance stopped. Keep both volumes and check the installation, backup and permissions.");
+            return 74;
+        }
+    }
     await using var app = OwnCoreHostFactory.CreateApplication(args);
     await app.RunAsync();
     return 0;

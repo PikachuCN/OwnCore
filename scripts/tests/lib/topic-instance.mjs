@@ -33,7 +33,7 @@ export async function withTopicInstance(options, run) {
       this.url = 'http://127.0.0.1:' + port;
       await waitForHealth(this.url);
       this.owner = createOwnerClient(this.url);
-      await this.owner.unlock(credential);
+      await this.owner.login('SyntheticOwner', credential);
     },
     seed(...args) {
       return runCommand(process.execPath, [seed, '--base-url', this.url, '--secret-file', secretFile,
@@ -54,8 +54,8 @@ export async function withTopicInstance(options, run) {
     fs.writeFileSync(path.join(instanceDir, '.owncore-dev-workspace-demo-marker'),
       'owncore-workspace-isolated-synthetic-demo-instance\r\n');
     fs.mkdirSync(state);
-    fs.writeFileSync(path.join(state, 'demo-v3-new'), 'new-isolated-instance-v3\n');
     await instance.restart();
+    fs.writeFileSync(path.join(state, 'demo-v3-new'), 'new-isolated-instance-v3\n');
     await run(instance);
   } finally {
     await host?.stop();

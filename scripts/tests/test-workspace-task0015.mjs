@@ -28,6 +28,8 @@
  *    - 3 级助理部门组织树同组件复用验证；
  * 5. 五端视口（1920 / 1024 / 834 / 414 / 390）、触屏单击进文件夹与连续跨断点保状态/保草稿实测（支持 --screenshots-dir 采集真实截图）。
  */
+import { ensureOwner, fixtureEnvironment } from './lib/owner-fixture.mjs';
+import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import assert from 'node:assert/strict';
 import { createCdpClose } from './lib/workspace-browser.mjs';
 import { chooseOption } from './lib/select-browser.mjs';
@@ -180,73 +182,6 @@ async function waitForHealth(baseUrl, timeoutMs = 20_000) {
   throw new Error(`OwnCore.Host at ${baseUrl} did not become healthy within ${timeoutMs}ms.`);
 }
 
-function createOwnerCookieClient(baseUrl) {
-  const cookies = new Map();
-  let csrfToken = null;
-  let csrfHeader = 'X-CSRF-TOKEN';
-
-  function captureCookies(response) {
-    const setCookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
-    for (const raw of setCookies) {
-      const pair = raw.split(';')[0];
-      const eq = pair.indexOf('=');
-      if (eq > 0) {
-        const k = pair.slice(0, eq).trim();
-        const v = pair.slice(eq + 1).trim();
-        if (v === '') cookies.delete(k);
-        else cookies.set(k, v);
-      }
-    }
-  }
-
-  async function request(method, urlPath, body = undefined, { requireCsrf = method !== 'GET' } = {}) {
-    if (requireCsrf && !csrfToken) {
-      await refreshCsrf();
-    }
-    const headers = { Accept: 'application/json' };
-    if (cookies.size > 0) {
-      headers.Cookie = Array.from(cookies.entries())
-        .map(([k, v]) => `${k}=${v}`)
-        .join('; ');
-    }
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (requireCsrf && csrfToken) headers[csrfHeader] = csrfToken;
-
-    const res = await fetch(`${baseUrl}${urlPath}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      redirect: 'manual',
-    });
-    captureCookies(res);
-    const text = await res.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
-    }
-    return { status: res.status, ok: res.ok, json, text };
-  }
-
-  async function refreshCsrf() {
-    const res = await request('GET', '/api/auth/antiforgery', undefined, { requireCsrf: false });
-    assert.equal(res.status, 200);
-    csrfHeader = res.json.headerName;
-    csrfToken = res.json.requestToken;
-  }
-
-  async function unlock(credential) {
-    await refreshCsrf();
-    const res = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
-    assert.equal(res.status, 200);
-    csrfToken = null;
-    await refreshCsrf();
-    return res.json;
-  }
-
-  return { request, unlock };
-}
 
 function startHostProcess({ instanceDir, instanceName, port, secretFile }) {
   const configPath = path.join(instanceDir, 'owncore.json');
@@ -281,10 +216,10 @@ function startHostProcess({ instanceDir, instanceName, port, secretFile }) {
   };
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 
+  ensureOwner(configPath, secretFile);
   const env = {
-    ...process.env,
+    ...fixtureEnvironment(),
     OWNCORE_CONFIG_PATH: configPath,
-    OWNCORE_OWNER_CREDENTIAL_FILE: secretFile,
     DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     DOTNET_NOLOGO: '1',
   };
@@ -674,8 +609,8 @@ if (!browserBin) {
     const emptyBackupSpace = seedSummary.perSpaceCounts.find((s) => s.displayName === '空白备用空间');
     assert.ok(travelSpace && writingSpace && emptyBackupSpace);
 
-    const ownerApi = createOwnerCookieClient(baseUrl);
-    await ownerApi.unlock(ownerCred);
+    const ownerApi = createOwnerClient(baseUrl);
+    await ownerApi.login('SyntheticOwner', ownerCred);
 
     browser = await launchCdpBrowser(browserBin, chromeProfileDir);
 
@@ -686,6 +621,7 @@ if (!browserBin) {
         `() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`,
         'unlock input ready',
       );
+      await browser.setInputValue('login-name-input', 'SyntheticOwner');
       await browser.setInputValue('unlock-credential-input', ownerCred);
       await browser.clickTestId('unlock-submit-btn');
 

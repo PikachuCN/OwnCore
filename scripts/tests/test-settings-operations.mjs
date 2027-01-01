@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Exercise real stopped databases and the production migration CLI, always under a marked, disposable root.
+import { approveTransfer, fixturePassword, loginFixture } from './lib/owner-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -50,22 +51,24 @@ function stopped(dir, name, fn, write = false) {
 }
 
 async function serve(dir, opts, run) {
-  const secret = randomUUID(), token = randomUUID().replaceAll('-', '');
-  secrets.push(secret, token);
+  const legacy = Boolean(baseline && opts.hostDll === baseline);
+  const secret = fixturePassword(dir);
+  secrets.push(secret);
   const port = await findFreePort();
   const url = 'http://127.0.0.1:' + port;
-  const secretFile = path.join(dir, 'secrets/owner.secret');
+  const secretFile = path.join(dir, 'secrets/owner-credential.secret');
   fs.mkdirSync(path.dirname(secretFile), { recursive: true });
   fs.writeFileSync(secretFile, secret, { mode: 0o600 });
-  const server = startHostProcess({ instanceDir: dir, port, secretFile, syntheticOwnerToken: token,
+  const server = startHostProcess({ instanceDir: dir, port, secretFile, legacy,
     hostDll: current, ...opts });
   try {
     await waitForHealth(url);
     const owner = createOwnerClient(url);
-    await owner.unlock(secret);
-    await run(owner, async (route, payload, type = 'application/octet-stream', credential = token) => {
+    await loginFixture(owner, secret, legacy);
+    await run(owner, async (route, payload, type = 'application/octet-stream', credential = undefined) => {
       const headers = { 'content-type': type };
-      if (credential) headers.authorization = 'Bearer ' + credential;
+      if (credential === undefined) Object.assign(headers, owner.sessionHeaders());
+      else if (credential) headers.authorization = 'Bearer ' + credential;
       return fetch(url + route, { headers, method: payload === undefined ? 'GET' : type === 'application/json' ? 'PATCH' : 'PUT',
         body: payload, redirect: 'error' });
     });
@@ -106,6 +109,7 @@ async function restore(pkg, name, mode, hostDllPath = current) {
     targetInstanceName: name, nonInteractive: true, confirmValue: pkg.backupId + ':' + name, mode });
   assert.equal(result.exitCode, 0, name);
   assert.equal(result.copiedAnyDb, mode === 'snapshot');
+  if (hostDllPath === current) approveTransfer(source, pkg.backupDir, targetInstanceDir);
   return targetInstanceDir;
 }
 
@@ -360,13 +364,21 @@ async function exercise() {
   });
   const disabled = await backup(source, 'disabled');
   assert.deepEqual(hashes(), before);
+  for (const mode of ['snapshot', 'json-export']) {
+    if (mode === 'json-export') fs.renameSync(path.join(disabled.backupDir, 'db'), path.join(root, 'held-disabled'));
+    const off = await restore(disabled, 'off-' + mode, mode);
+    await serve(off, { keepConfig: true }, async owner => {
+      for (const key of modules) await expectStatus(owner, 'GET', paths[key], undefined, 404);
+    });
+    await serve(off, all, check);
+  }
   await serve(source, all, check);
   const saved = await backup(source, 'configured');
   await rejectDamagedSettings(saved);
   console.log('[PASS] Restart, disabled routes, byte-identical offline module stores, re-enable and clean backup');
   for (const mode of ['snapshot', 'json-export']) {
     if (mode === 'json-export') {
-      for (const pkg of [saved, disabled, old].filter(Boolean))
+      for (const pkg of [saved, old].filter(Boolean))
         fs.renameSync(path.join(pkg.backupDir, 'db'), path.join(root, 'held-' + pkg.backupId));
     }
     if (old) {
@@ -378,11 +390,6 @@ async function exercise() {
     const copy = await restore(saved, 'configured-' + mode, mode);
     await serve(copy, { keepConfig: true }, check);
     await serve(copy, { keepConfig: true }, check);
-    const off = await restore(disabled, 'off-' + mode, mode);
-    await serve(off, { keepConfig: true }, async owner => {
-      for (const key of modules) await expectStatus(owner, 'GET', paths[key], undefined, 404);
-    });
-    await serve(off, all, check);
     console.log('[PASS] ' + mode + ' fresh directories, defaults, revisions, UTC, article history, layout, memory, original bytes and re-enable');
   }
   const damaged = [

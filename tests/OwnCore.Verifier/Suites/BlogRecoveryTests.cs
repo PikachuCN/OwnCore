@@ -96,18 +96,19 @@ internal static partial class BlogSuite
         await RunHostAsync(ctx, live, true, Verify);
 
         var snap = Path.Combine(root, "snapshot");
-        var restored = await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(snapshot, snap, "snapshot");
+        var restored = await OwnerTestHost.RestoreFromSnapshotOnlyAsync(snapshot, snap, "snapshot");
         ctx.AssertTrue(restored.CopiedAnySqliteDatabaseFile, "纯快照恢复使用真实快照");
         await RunHostAsync(ctx, snap, true, Verify);
         await InvalidSnapshotAsync(ctx, root, snapshot);
+        await RunHostAsync(ctx, live, false, (owner, services) => Task.CompletedTask);
         var json = Path.Combine(root, "json");
         Directory.Move(Path.Combine(offline, "db"), Path.Combine(root, "held-snapshots"));
-        var imported = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(offline, json, "json");
+        var imported = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(offline, json, "json");
         ctx.AssertTrue(!imported.CopiedAnySqliteDatabaseFile && imported.RestoredDisabledModuleCount == 1,
             "停用模块的维护导出单独恢复，不依赖原快照");
         await RunHostAsync(ctx, json, true, Verify);
         var refusedTarget = false;
-        try { await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(offline, json, "json"); }
+        try { await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(offline, json, "json"); }
         catch (InvalidOperationException) { refusedTarget = true; }
         ctx.AssertTrue(refusedTarget, "拒绝覆盖非空恢复目标");
         await InvalidArchiveAsync(ctx, root, offline);
@@ -130,7 +131,7 @@ internal static partial class BlogSuite
 
         var target = Path.Combine(root, "broken-snapshot");
         var refused = false;
-        try { await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(folder, target, "invalid"); }
+        try { await OwnerTestHost.RestoreFromSnapshotOnlyAsync(folder, target, "invalid"); }
         catch (InvalidDataException) { refused = true; }
         ctx.AssertTrue(count == 2 && refused && !File.Exists(Path.Combine(target, "owncore.json")),
             "真快照缺失首版，即使 SQLite 结构完好、校验表重算，也不得生成实例配置");
@@ -219,7 +220,7 @@ internal static partial class BlogSuite
             await File.WriteAllTextAsync(manifestPath, manifest.ToJsonString());
             var target = Path.Combine(root, Guid.NewGuid().ToString("N"));
             var refused = false;
-            try { await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(folder, target, "invalid"); }
+            try { await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(folder, target, "invalid"); }
             catch (InvalidDataException) { refused = true; }
             ctx.AssertTrue(refused && !File.Exists(Path.Combine(target, "owncore.json")) && !File.Exists(Db(target)),
                 $"重新计算清单摘要后仍拒绝无效的{reason}，不留下可用目标");

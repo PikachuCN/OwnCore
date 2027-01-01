@@ -881,7 +881,7 @@ export function createOwnerClient(baseUrl) {
     if (requireCsrf && !csrfToken) {
       await refreshCsrf();
     }
-    const headers = { Accept: 'application/json' };
+    const headers = { Accept: 'application/json', Origin: new URL(baseUrl).origin };
     if (cookies.size > 0) {
       headers.Cookie = Array.from(cookies.entries())
         .map(([k, v]) => `${k}=${v}`)
@@ -908,7 +908,7 @@ export function createOwnerClient(baseUrl) {
     } catch {
       json = null;
     }
-    return { status: res.status, ok: res.ok, json, text };
+    return { status: res.status, ok: res.ok, json, text, headers: res.headers };
   }
 
   async function refreshCsrf() {
@@ -918,15 +918,20 @@ export function createOwnerClient(baseUrl) {
     csrfToken = r.json.requestToken;
   }
 
-  async function unlock(credential) {
+  async function login(loginName, password) {
     await refreshCsrf();
-    const r = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
+    const r = await request('POST', '/api/auth/login', { loginName, password }, { requireCsrf: true });
     assert.equal(r.status, 200, `Owner 解锁失败: ${r.status}`);
     csrfToken = null;
     await refreshCsrf();
   }
 
-  return { request, unlock };
+  function sessionHeaders() {
+    assert.ok(csrfToken && cookies.size);
+    return { origin: new URL(baseUrl).origin, [csrfHeader]: csrfToken,
+      cookie: Array.from(cookies, ([key, value]) => key + '=' + value).join('; ') };
+  }
+  return { request, login, refreshCsrf, sessionHeaders };
 }
 
 function readSeedLedger(stateFilePath) {
@@ -1757,7 +1762,7 @@ async function main() {
   assert.ok(ownerCredential.length > 0, 'Owner 口令文件为空');
 
   const owner = createOwnerClient(opts.baseUrl);
-  await owner.unlock(ownerCredential);
+  await owner.login('SyntheticOwner', ownerCredential);
 
   const diag = await owner.request('GET', '/api/system/diagnostics');
   assert.equal(diag.status, 200, `诊断接口校验失败: ${diag.status}`);

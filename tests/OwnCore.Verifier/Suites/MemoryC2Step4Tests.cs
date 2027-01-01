@@ -57,7 +57,7 @@ internal static class MemoryC2Step4Tests
                 }
             };
 
-            await using var app = OwnCoreHostFactory.CreateApplication(
+            await using var app = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -75,7 +75,7 @@ internal static class MemoryC2Step4Tests
                 await hostStore.SetCalendarTimezoneAsync("Asia/Shanghai");
 
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                using var ownerClient = MemoryC2Step2Tests.CreateBearerClient(baseUri, ownerToken);
+                using var ownerClient = await OwnerTestHost.LoginAsync(baseUri);
 
                 var spcA = (await (await ownerClient.PostAsJsonAsync("/api/memory/spaces", new
                 {
@@ -134,6 +134,7 @@ internal static class MemoryC2Step4Tests
 
                 // V2-1：无写库切换时钟至 D8-1s 与 D8+0s
                 clock.SetUtcNow(d8.AddSeconds(-1));
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 var revCountBefore = await QueryCountAsync(memoryDbPath, "memory_revisions");
                 var beforeSwitch = await (await ownerClient.PostAsJsonAsync("/api/memory/recall", new
                 {
@@ -162,6 +163,7 @@ internal static class MemoryC2Step4Tests
 
                 // 4.2 V2-5、V2-6、V2-7：追加 D15 的 V3，再对中间版 V2 执行纠错 V4 及链式纠错 V5 -> 后继 V3 自动重映射，且重叠 409、派生表删后重建逐行一致
                 clock.SetUtcNow(d2);
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 var v3Res = await ownerClient.PostAsJsonAsync($"/api/memory/items/{schedMemId}/revisions", new
                 {
                     expectedLatestRevision = 2,
@@ -247,6 +249,7 @@ internal static class MemoryC2Step4Tests
 
                 // 4.3 V2-2 双时间前缀重放与 postHocAudit + wording_fix 不标错
                 clock.SetUtcNow(d1);
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 var corrMemId = (await (await ownerClient.PostAsJsonAsync("/api/memory/items", new
                 {
                     spaceId = spcA,
@@ -258,6 +261,7 @@ internal static class MemoryC2Step4Tests
                 })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("memoryId").GetString()!;
 
                 clock.SetUtcNow(d4);
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 await ownerClient.PostAsJsonAsync($"/api/memory/items/{corrMemId}/revisions", new
                 {
                     expectedLatestRevision = 1,
@@ -295,6 +299,7 @@ internal static class MemoryC2Step4Tests
 
                 // wording_fix 在更早 knowledgeAsOf 下绝不给旧版贴 postHocAudit 错标签
                 clock.SetUtcNow(d1);
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 var wfMemId = (await (await ownerClient.PostAsJsonAsync("/api/memory/items", new
                 {
                     spaceId = spcA,
@@ -305,6 +310,7 @@ internal static class MemoryC2Step4Tests
                     validFrom = new { raw = d1.ToString("O"), precision = "exact_utc" }
                 })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("memoryId").GetString()!;
                 clock.SetUtcNow(d4);
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 await ownerClient.PostAsJsonAsync($"/api/memory/items/{wfMemId}/revisions", new
                 {
                     expectedLatestRevision = 1,
@@ -327,6 +333,7 @@ internal static class MemoryC2Step4Tests
 
                 // 4.4 V2-4：Asia/Shanghai 日期边界（2026-12-28 -> 2026-12-27T16:00:00Z）+ 未知起点默认排除 / includeUnknownStart 进 uncertainStartItems
                 clock.SetUtcNow(d5);
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 await ownerClient.PostAsJsonAsync("/api/memory/items", new
                 {
                     spaceId = spcA,
@@ -786,6 +793,7 @@ internal static class MemoryC2Step4Tests
                 await ownerClient.PostAsJsonAsync($"/api/memory/items/{stCloseMe}/close", new { reason = "closed_by_actor" });
 
                 clock.SetUtcNow(d20.AddMinutes(1));
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 var afterExpireRecall = await (await ownerClient.PostAsJsonAsync("/api/memory/recall", new
                 {
                     spaceIds = new[] { spcA },

@@ -1,4 +1,5 @@
 // Shared loopback test host and headless browser for the workspace suites.
+import { ensureOwner, fixtureEnvironment } from './owner-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -65,7 +66,7 @@ async function waitForHealth(baseUrl, timeoutMs = 20_000) {
 }
 
 function startHostProcess({ instanceDir, port, secretFile, enableFts, developerMode = true, enableStorage,
-  enableMemory = true, enableBlog, keepConfig = false, hostDll = hostDllPath, workspaceDist = webDistDir, syntheticOwnerToken }) {
+  enableMemory = true, enableBlog, keepConfig = false, hostDll = hostDllPath, workspaceDist = webDistDir, legacy = false, sessionMinutes = 60 }) {
   const configPath = path.join(instanceDir, 'owncore.json');
   for (const sub of ['data', 'state', 'attachments', 'backups', 'logs', 'tmp', 'secrets']) {
     fs.mkdirSync(path.join(instanceDir, sub), { recursive: true });
@@ -86,7 +87,7 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
         AllowContainerWildcardBind: false,
       },
       Security: {
-        SessionLifetimeMinutes: 60,
+        SessionLifetimeMinutes: sessionMinutes,
         EnableRestrictedTestTokens: false,
       },
       Logging: {
@@ -104,10 +105,11 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
   if (keepConfig) assert.ok(fs.existsSync(configPath), 'Expected an existing configuration');
   else fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 
+  if (!legacy) ensureOwner(configPath, secretFile);
   const env = {
-    ...process.env,
+    ...fixtureEnvironment(),
     OWNCORE_CONFIG_PATH: configPath,
-    OWNCORE_OWNER_CREDENTIAL_FILE: secretFile,
+    ...(legacy ? { OWNCORE_OWNER_CREDENTIAL_FILE: secretFile } : {}),
     DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     DOTNET_NOLOGO: '1',
   };
@@ -116,13 +118,6 @@ function startHostProcess({ instanceDir, port, secretFile, enableFts, developerM
     env.OwnCore__Network__BindAddress = '127.0.0.1';
     env.OwnCore__StaticWorkspaceDirectory = workspaceDist;
   }
-  delete env.OWNCORE_OWNER_CREDENTIAL;
-  delete env.OWNCORE_OWNER_API_TOKEN;
-  delete env.OWNCORE_OWNER_API_TOKEN_FILE;
-  delete env.OWNCORE_TEST_RESTRICTED_TOKEN_FILE;
-  if (syntheticOwnerToken) env.OWNCORE_OWNER_API_TOKEN = syntheticOwnerToken;
-  delete env.OWNCORE_TEST_RESTRICTED_TOKEN;
-
   const child = spawn('dotnet', [hostDll], {
     cwd: repoRoot,
     env,
@@ -306,6 +301,8 @@ export async function connectPage(child, debugPort, screenshotsDir, targetId, op
     }
     const diag = await evaluate(`(() => ({
       hash: window.location.hash,
+      focused: document.activeElement?.dataset.testid?.split('-').slice(0, 2).join('-') || document.activeElement?.nodeName,
+      masked: !!document.documentElement.dataset.ocPrivate,
       loc: document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key'),
       heading: document.querySelector('[data-testid="current-directory-heading"]')?.textContent,
       memTotal: document.querySelector('[data-testid="memory-list-total-count"]')?.textContent,

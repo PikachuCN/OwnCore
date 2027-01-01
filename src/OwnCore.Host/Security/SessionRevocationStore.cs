@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -8,7 +7,14 @@ public sealed record ActiveSessionRecord(
     string SessionId,
     string PrincipalId,
     DateTimeOffset CreatedAtUtc,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc)
+{
+    internal string Row { get; } = Guid.NewGuid().ToString("N");
+    internal string View { get; } = Guid.NewGuid().ToString("N");
+    internal string Browser { get; init; } = "desktop";
+    internal long Generation { get; init; }
+    internal DateTimeOffset Seen { get; set; } = CreatedAtUtc;
+}
 
 /// <summary>
 /// 服务端内存会话与撤销注册表（附过期条目回收）。
@@ -16,99 +22,123 @@ public sealed record ActiveSessionRecord(
 /// </summary>
 public sealed class SessionRevocationStore
 {
-    private readonly ConcurrentDictionary<string, ActiveSessionRecord> _activeSessions = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _revokedSessionExpiries = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _revokedTokenHashes = new(StringComparer.Ordinal);
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, ActiveSessionRecord> _active = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _revokedTokens = new(StringComparer.Ordinal);
+    private long _revision;
+    private long _fence;
+    private long _generation;
 
-    public ActiveSessionRecord CreateSession(string principalId, TimeSpan lifetime, DateTimeOffset nowUtc)
+    internal long Fence => Interlocked.Read(ref _fence);
+
+    internal void ReplaceGeneration(long generation)
     {
-        PruneExpired(nowUtc);
-        var sessionId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
-        var record = new ActiveSessionRecord(sessionId, principalId, nowUtc, nowUtc.Add(lifetime));
-        _activeSessions[sessionId] = record;
-        return record;
+        lock (_gate)
+        {
+            _generation = generation;
+            _active.Clear();
+            _revision++;
+            Interlocked.Increment(ref _fence);
+        }
     }
 
-    public bool IsSessionValid(string? sessionId, DateTimeOffset nowUtc)
+    internal ActiveSessionRecord? Issue(string? previous, TimeSpan lifetime, DateTimeOffset now, string browser, long generation, long fence)
     {
-        if (string.IsNullOrWhiteSpace(sessionId))
+        lock (_gate)
         {
-            return false;
+            Prune(now);
+            if (_generation != generation || Fence != fence || _active.Count >= 128) return null;
+            if (previous is not null && !_active.Remove(previous)) return null;
+            var key = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+            var session = new ActiveSessionRecord(key, OwnCoreAuthConstants.OwnerPrincipalId, now, now.Add(lifetime))
+                { Browser = browser, Generation = generation };
+            _active.Add(key, session);
+            _revision++;
+            return session;
         }
+    }
 
-        if (_revokedSessionExpiries.ContainsKey(sessionId))
+    internal ActiveSessionRecord? Find(string? id, DateTimeOffset now)
+    {
+        lock (_gate)
         {
-            return false;
+            if (id is null || !_active.TryGetValue(id, out var record) || record.ExpiresAtUtc <= now
+                || record.Generation != _generation || record.PrincipalId != OwnCoreAuthConstants.OwnerPrincipalId)
+                return null;
+            record.Seen = now;
+            return record;
         }
+    }
 
-        if (!_activeSessions.TryGetValue(sessionId, out var record))
+    public bool IsSessionValid(string? sessionId, DateTimeOffset nowUtc) => Find(sessionId, nowUtc) is not null;
+
+    internal object? List(string current, DateTimeOffset now)
+    {
+        lock (_gate)
         {
-            return false;
+            Prune(now);
+            if (!_active.ContainsKey(current)) return null;
+            return new
+            {
+                revision = _revision,
+                sessions = _active.Values.OrderByDescending(s => s.SessionId == current).ThenByDescending(s => s.CreatedAtUtc)
+                    .Select(s => new { reference = s.Row, current = s.SessionId == current, s.Browser,
+                        method = "password", s.CreatedAtUtc, lastActiveAtUtc = s.Seen, s.ExpiresAtUtc }).ToArray()
+            };
         }
+    }
 
-        if (record.ExpiresAtUtc <= nowUtc)
+    internal bool Revoke(string current, string scope, string? target, long revision, DateTimeOffset now)
+    {
+        lock (_gate)
         {
-            _activeSessions.TryRemove(sessionId, out _);
-            return false;
+            Prune(now);
+            if (!_active.ContainsKey(current) || revision != _revision) return false;
+            var ids = _active.Values.Where(s => scope switch
+            {
+                "one" => target == s.Row && s.SessionId != current,
+                "others" => target is null && s.SessionId != current,
+                "all" => target is null,
+                _ => false
+            }).Select(s => s.SessionId).ToArray();
+            if (ids.Length == 0) return false;
+            foreach (var id in ids) _active.Remove(id);
+            _revision++;
+            Interlocked.Increment(ref _fence);
+            return true;
         }
-
-        return true;
     }
 
     public void RevokeSession(string? sessionId, DateTimeOffset nowUtc)
     {
-        if (string.IsNullOrWhiteSpace(sessionId))
+        lock (_gate)
         {
-            return;
+            if (sessionId is not null && _active.Remove(sessionId))
+            {
+                _revision++;
+                Interlocked.Increment(ref _fence);
+            }
+            Prune(nowUtc);
         }
+    }
 
-        var expiry = nowUtc.AddHours(24);
-        if (_activeSessions.TryRemove(sessionId, out var active) && active.ExpiresAtUtc > nowUtc)
+    private void Prune(DateTimeOffset now)
+    {
+        foreach (var id in _active.Values.Where(s => s.ExpiresAtUtc <= now).Select(s => s.SessionId).ToArray())
         {
-            expiry = active.ExpiresAtUtc;
+            _active.Remove(id);
+            _revision++;
         }
-
-        _revokedSessionExpiries[sessionId] = expiry;
-        PruneExpired(nowUtc);
     }
 
     public void RevokeBearerToken(string rawToken, DateTimeOffset nowUtc)
     {
-        if (string.IsNullOrWhiteSpace(rawToken))
-        {
-            return;
-        }
-
-        _revokedTokenHashes[ComputeTokenHashHex(rawToken)] = nowUtc;
+        if (!string.IsNullOrWhiteSpace(rawToken)) lock (_gate) _revokedTokens.Add(ComputeTokenHashHex(rawToken));
     }
 
     public bool IsBearerTokenRevoked(string rawToken)
     {
-        if (string.IsNullOrWhiteSpace(rawToken))
-        {
-            return true;
-        }
-
-        return _revokedTokenHashes.ContainsKey(ComputeTokenHashHex(rawToken));
-    }
-
-    private void PruneExpired(DateTimeOffset nowUtc)
-    {
-        foreach (var kv in _activeSessions)
-        {
-            if (kv.Value.ExpiresAtUtc <= nowUtc)
-            {
-                _activeSessions.TryRemove(kv.Key, out _);
-            }
-        }
-
-        foreach (var kv in _revokedSessionExpiries)
-        {
-            if (kv.Value <= nowUtc)
-            {
-                _revokedSessionExpiries.TryRemove(kv.Key, out _);
-            }
-        }
+        lock (_gate) return string.IsNullOrWhiteSpace(rawToken) || _revokedTokens.Contains(ComputeTokenHashHex(rawToken));
     }
 
     public static bool FixedTimeSecretEquals(string? provided, string? expected)

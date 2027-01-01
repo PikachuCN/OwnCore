@@ -15,6 +15,7 @@ import { TechnicalDetails } from '../TechnicalDetails';
 import type { WorkspacePageProps } from '../moduleRegistry';
 import { WorkspaceButton, WorkspacePageHeader } from '../ui/WorkspaceControls';
 import { WorkspaceModal } from '../ui/WorkspaceModal';
+import { OwnerAccess } from '../owner/OwnerAccess';
 import { IdentityList } from './IdentityList';
 import { WorkspaceCheckbox } from '../ui/WorkspaceCheckbox';
 import {
@@ -75,12 +76,34 @@ function formatErrorDetail(err: unknown): string {
     ? err.errorCode : 'REQUEST_FAILED';
 }
 
-export default function IdentitiesPage({ capabilities, onAccessDenied }: WorkspacePageProps) {
+export default function IdentitiesPage({ capabilities, onAccessDenied, pageRoute }: WorkspacePageProps) {
   if (!capabilities?.grantedCapabilities.includes('system.identities.manage')) return null;
-  return <IdentityManager key={capabilities.principalId} onAccessDenied={onAccessDenied} />;
+  return <AccessSections key={pageRoute} legacy={pageRoute === '/identities'} onAccessDenied={onAccessDenied} />;
 }
 
-function IdentityManager({ onAccessDenied }: Pick<WorkspacePageProps, 'onAccessDenied'>) {
+type Section = 'methods' | 'sessions' | 'identities' | 'keys';
+function AccessSections({ legacy, onAccessDenied }: { legacy: boolean; onAccessDenied?: () => void }) {
+  const [section, select] = useState<Section>(legacy ? 'identities' : 'methods');
+  const { locale, t } = useI18n();
+  const zh = locale === 'zh-CN';
+  const titles: Record<Section, string> = {
+    methods: zh ? '我的登录方式' : 'My sign-in methods',
+    sessions: zh ? '设备与会话' : 'Devices and sessions',
+    identities: zh ? '身份与权限' : 'Identities and permissions',
+    keys: zh ? 'Agent 钥匙' : 'Agent keys',
+  };
+  const tabs = <nav className="oc-access-nav" aria-label={t('shell.navAccessSecurity')}>
+    {(Object.keys(titles) as Section[]).map(key => <WorkspaceButton key={key}
+      data-testid={'access-tab-' + key} aria-pressed={key === section} onClick={() => select(key)}>{titles[key]}</WorkspaceButton>)}
+  </nav>;
+  return section === 'methods' || section === 'sessions'
+    ? <OwnerAccess key={section} tabs={tabs} section={section} onDenied={onAccessDenied} />
+    : <IdentityManager key={section} tabs={tabs} keysOnly={section === 'keys'} onAccessDenied={onAccessDenied} />;
+}
+
+function IdentityManager({ onAccessDenied, tabs, keysOnly }: {
+  onAccessDenied?: () => void; tabs: React.ReactNode; keysOnly: boolean;
+}) {
   const { t, locale } = useI18n();
 
   const [data, setData] = useState<HostIdentitiesListResponse | null>(null);
@@ -326,7 +349,7 @@ function IdentityManager({ onAccessDenied }: Pick<WorkspacePageProps, 'onAccessD
     if (mode !== 'create' && (!item || (mode === 'edit' && item.principalKind !== 'Agent'))) return;
     clearPanel();
     lastTrigger.current = id ? (mode === 'view' ? 'identity-row-' : 'identity-edit-') + id : 'identity-create';
-    setDialog(mode);
+    setDialog(keysOnly && item ? 'keys' : mode);
     setNewCapabilities(defaultCaps);
     setCredCaps(defaultCaps);
     if (item) {
@@ -742,18 +765,19 @@ function IdentityManager({ onAccessDenied }: Pick<WorkspacePageProps, 'onAccessD
 
   return (
     <div className="oc-page-stack" data-testid="identities-page">
-      <WorkspacePageHeader title={t('shell.navAccessSecurity')} description={t('identities.subtitle')}>
+      <WorkspacePageHeader title={t('shell.navAccessSecurity')} description={keysOnly ? (zh ? '选择 Agent 管理它的钥匙。' : 'Select an agent to manage its keys.') : t('identities.subtitle')}>
         <div className="oc-inline-actions">
           <WorkspaceButton data-testid="refresh-identities-btn" disabled={loading || !!dialog}
             onClick={() => void loadIdentities()}>{t('identities.refresh')}</WorkspaceButton>
-          <WorkspaceButton variant="primary" data-testid="identity-create" aria-haspopup="dialog"
+          {!keysOnly && <WorkspaceButton variant="primary" data-testid="identity-create" aria-haspopup="dialog"
             disabled={loading || !data} onClick={() => openPanel(null, 'create')}>
-            {zh ? '新建身份' : 'New identity'}
-          </WorkspaceButton>
+            {zh ? '新建 Agent' : 'New agent'}
+          </WorkspaceButton>}
         </div>
       </WorkspacePageHeader>
+      {tabs}
       {!dialog && notice}
-      <IdentityList identities={data?.identities ?? []} label={label} scope={renderIdentityModeBadge}
+      <IdentityList keysOnly={keysOnly} identities={data?.identities.filter(item => !keysOnly || item.principalKind === 'Agent') ?? []} label={label} scope={renderIdentityModeBadge}
         loading={loading && !dialog} onOpen={openPanel} />
       {data && <TechnicalDetails
         testId="identities-instance-tech-details" summaryLabel={t('identities.instanceTechSummary')} compact

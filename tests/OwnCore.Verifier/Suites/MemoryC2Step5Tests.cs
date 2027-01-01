@@ -69,7 +69,7 @@ internal static class MemoryC2Step5Tests
                 }
             };
 
-            await using var app = OwnCoreHostFactory.CreateApplication(
+            await using var app = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -88,7 +88,7 @@ internal static class MemoryC2Step5Tests
             try
             {
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                using var ownerClient = MemoryC2Step2Tests.CreateBearerClient(baseUri, ownerToken);
+                using var ownerClient = await OwnerTestHost.LoginAsync(baseUri);
 
                 var spacesDoc = await ownerClient.GetFromJsonAsync<JsonElement>("/api/memory/spaces");
                 var commonSpaceId = spacesDoc.GetProperty("spaces").EnumerateArray()
@@ -184,6 +184,7 @@ internal static class MemoryC2Step5Tests
 
                 // D2：Owner 在公共空间核实同单值槽位“默认中文”（带 owner_only 来源摘录）
                 clock.SetUtcNow(d2);
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 var pubLangRes = await ownerClient.PostAsJsonAsync("/api/memory/items", new
                 {
                     spaceId = commonSpaceId,
@@ -320,8 +321,10 @@ internal static class MemoryC2Step5Tests
                 });
 
                 clock.SetUtcNow(d8.AddSeconds(-1));
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 var futBefore = await (await agentALaptop.PostAsJsonAsync("/api/memory/recall", new { query = "周报" })).Content.ReadFromJsonAsync<JsonElement>();
                 clock.SetUtcNow(d8);
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 var futAfter = await (await agentALaptop.PostAsJsonAsync("/api/memory/recall", new { query = "周报" })).Content.ReadFromJsonAsync<JsonElement>();
                 ctx.AssertTrue(
                     futBefore.GetProperty("totalCount").GetInt32() == 1
@@ -711,14 +714,18 @@ internal static class MemoryC2Step5Tests
                 }
 
                 // (a) 真实客户端读入响应头后立刻 TCP RST 断开 -> 服务端写流中断落盘 client_aborted_or_write_failed
-                await SimulateRawTcpAbortMidResponseAsync(baseUri, ownerToken, streamSpaceId);
+                var cookies = new CookieContainer();
+                using var streamingOwner = await OwnerTestHost.LoginAsync(baseUri, cookies: cookies);
+                var authHeaders = $"Cookie: {cookies.GetCookieHeader(baseUri)}\r\nOrigin: {baseUri.GetLeftPart(UriPartial.Authority)}\r\n"
+                    + $"X-CSRF-TOKEN: {streamingOwner.DefaultRequestHeaders.GetValues("X-CSRF-TOKEN").Single()}";
+                await SimulateRawTcpAbortMidResponseAsync(baseUri, authHeaders, streamSpaceId);
                 await WaitUntilOutcomeAppearsAsync(memoryDbPath, streamSpaceId, "client_aborted_or_write_failed", TimeSpan.FromSeconds(3));
                 var abortedCount = await QueryOutcomeCountAsync(memoryDbPath, streamSpaceId, "client_aborted_or_write_failed");
                 ctx.AssertTrue(abortedCount > 0,
                     $"C2-S5-20 (V-M15-03C②): 真实客户端读中 TCP RST 断连后留痕更新为 client_aborted_or_write_failed（rows={abortedCount}）");
 
                 // (b) 模拟写出完成后终态更新遇停写失败 -> 留痕诚实保留 selected_not_confirmed（绝不伪报 server_write_completed）
-                await SimulateOutcomeUpdatePausedAsync(baseUri, ownerToken, streamSpaceId, pauseGate);
+                await SimulateOutcomeUpdatePausedAsync(baseUri, authHeaders, streamSpaceId, pauseGate);
                 var unconfirmedCount = await QueryOutcomeCountAsync(memoryDbPath, streamSpaceId, "selected_not_confirmed");
                 ctx.AssertTrue(unconfirmedCount > 0,
                     $"C2-S5-21 (V-M15-03C③): 终态更新失败时留痕诚实停留在 selected_not_confirmed（rows={unconfirmedCount}），绝不伪报成功");
@@ -857,7 +864,7 @@ internal static class MemoryC2Step5Tests
         return (doc.GetProperty("credentialId").GetString()!, doc.GetProperty("plainTextTokenOnce").GetString()!);
     }
 
-    private static async Task SimulateRawTcpAbortMidResponseAsync(Uri baseUri, string ownerToken, string spaceId)
+    private static async Task SimulateRawTcpAbortMidResponseAsync(Uri baseUri, string authHeaders, string spaceId)
     {
         using var tcp = new TcpClient();
         tcp.ReceiveBufferSize = 1024;
@@ -867,7 +874,7 @@ internal static class MemoryC2Step5Tests
 
         var body = JsonSerializer.Serialize(new { spaceIds = new[] { spaceId }, limit = 180 });
         var bodyBytes = Encoding.UTF8.GetBytes(body);
-        var req = $"POST /api/memory/recall HTTP/1.1\r\nHost: {baseUri.Authority}\r\nAuthorization: Bearer {ownerToken}\r\nContent-Type: application/json\r\nContent-Length: {bodyBytes.Length}\r\nConnection: close\r\n\r\n";
+        var req = $"POST /api/memory/recall HTTP/1.1\r\nHost: {baseUri.Authority}\r\n{authHeaders}\r\nContent-Type: application/json\r\nContent-Length: {bodyBytes.Length}\r\nConnection: close\r\n\r\n";
         var reqBytes = Encoding.ASCII.GetBytes(req);
         await stream.WriteAsync(reqBytes);
         await stream.WriteAsync(bodyBytes);
@@ -879,7 +886,7 @@ internal static class MemoryC2Step5Tests
         tcp.Client.Close(0);
     }
 
-    private static async Task SimulateOutcomeUpdatePausedAsync(Uri baseUri, string ownerToken, string spaceId, IWritePauseGate pauseGate)
+    private static async Task SimulateOutcomeUpdatePausedAsync(Uri baseUri, string authHeaders, string spaceId, IWritePauseGate pauseGate)
     {
         using var tcp = new TcpClient();
         tcp.ReceiveBufferSize = 2048;
@@ -888,7 +895,7 @@ internal static class MemoryC2Step5Tests
 
         var body = JsonSerializer.Serialize(new { spaceIds = new[] { spaceId }, limit = 180 });
         var bodyBytes = Encoding.UTF8.GetBytes(body);
-        var req = $"POST /api/memory/recall HTTP/1.1\r\nHost: {baseUri.Authority}\r\nAuthorization: Bearer {ownerToken}\r\nContent-Type: application/json\r\nContent-Length: {bodyBytes.Length}\r\nConnection: close\r\n\r\n";
+        var req = $"POST /api/memory/recall HTTP/1.1\r\nHost: {baseUri.Authority}\r\n{authHeaders}\r\nContent-Type: application/json\r\nContent-Length: {bodyBytes.Length}\r\nConnection: close\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(req));
         await stream.WriteAsync(bodyBytes);
         await stream.FlushAsync();

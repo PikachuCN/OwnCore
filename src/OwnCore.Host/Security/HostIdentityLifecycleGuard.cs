@@ -213,7 +213,10 @@ public static class HostIdentityLifecycleGuard
             var actualSourceInstanceId = metaRows[0];
 
             var ownerCountRows = await reader.QueryAsync(
-                "SELECT COUNT(*) FROM identities WHERE principal_id = @pid AND principal_kind = @kind AND is_enabled = 1;",
+                """
+                SELECT COUNT(*) FROM identities WHERE principal_id = @pid AND principal_kind = @kind AND is_enabled = 1
+                    AND (SELECT COUNT(*) FROM identities WHERE principal_kind = @kind) = 1;
+                """,
                 new[]
                 {
                     new SqlParam("@pid", OwnCoreAuthConstants.OwnerPrincipalId),
@@ -285,7 +288,8 @@ public static class HostIdentityLifecycleGuard
         Directory.CreateDirectory(fullDataDir);
 
         var doc = new HostIdentityMarkerDocument(
-            SchemaVersion: 1,
+            // V1 readers reject V2 before any migration, even when the business schema is unchanged.
+            SchemaVersion: File.Exists(Path.Combine(fullDataDir, LocalInstallation.FileName)) ? 2 : 1,
             SourceInstanceId: string.IsNullOrWhiteSpace(sourceInstanceId) ? null : sourceInstanceId.Trim(),
             InitializedAtUtc: nowUtc.ToUniversalTime().ToString("O"),
             Origin: string.IsNullOrWhiteSpace(origin) ? "host-bootstrap" : origin.Trim());
@@ -664,7 +668,8 @@ public static class HostIdentityLifecycleGuard
         {
             var raw = File.ReadAllText(markerPath);
             var marker = JsonSerializer.Deserialize<HostIdentityMarkerDocument>(raw, MarkerJsonOptions);
-            if (marker is null || marker.SchemaVersion != 1 || string.IsNullOrWhiteSpace(marker.Origin))
+            var expectsLocalAuth = File.Exists(Path.Combine(dataDir, LocalInstallation.FileName));
+            if (marker is null || marker.SchemaVersion != (expectsLocalAuth ? 2 : 1) || string.IsNullOrWhiteSpace(marker.Origin))
             {
                 ambiguousErrors.Add($"invalid data identity marker '{DataIdentityMarkerFileName}'");
                 return;

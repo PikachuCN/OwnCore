@@ -14,10 +14,7 @@
     },
     "Security": {
       "SessionLifetimeMinutes": 60,
-      "EnableRestrictedTestTokens": false,
-      "OwnerCredentialEnvVar": "OWNCORE_OWNER_CREDENTIAL",
-      "OwnerApiTokenEnvVar": "OWNCORE_OWNER_API_TOKEN",
-      "RestrictedTestTokenEnvVar": "OWNCORE_TEST_RESTRICTED_TOKEN"
+      "EnableRestrictedTestTokens": false
     },
     "Backup": {
       "WriteDrainTimeoutSeconds": 10

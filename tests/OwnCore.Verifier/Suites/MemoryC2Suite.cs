@@ -78,7 +78,7 @@ public static class MemoryC2Suite
             string createdSpaceId;
 
             // 1.1 启用 Memory：建库 V1、默认全员公共空间存在、可经 HTTP 创建空间，且停写栅栏返回 503 BACKUP_IN_PROGRESS
-            await using (var app1 = OwnCoreHostFactory.CreateApplication(
+            await using (var app1 = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -97,8 +97,7 @@ public static class MemoryC2Suite
                         "C2-S1-1: 启用 Memory 后 data/memory/memory.db 落盘且 __owncore_migrations 最高版本为 5");
 
                     var baseUri = new Uri(app1.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var client = new HttpClient { BaseAddress = baseUri };
-                    client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerToken);
+                    using var client = await OwnerTestHost.LoginAsync(baseUri);
 
                     var capsRes = await client.GetFromJsonAsync<JsonElement>("/api/system/capabilities");
                     var enabledMods = capsRes.GetProperty("enabledModules").EnumerateArray().Select(e => e.GetString()).ToArray();
@@ -167,7 +166,7 @@ public static class MemoryC2Suite
 
                     // 路径 A（快照）与路径 B（删 db/ 纯 JSON）分别恢复至两个干净空目录
                     var snapRestoreDir = Path.Combine(tempRoot, "restore-snap");
-                    var snapResult = await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(pkgDir, snapRestoreDir, "c2-step1-snap");
+                    var snapResult = await OwnerTestHost.RestoreFromSnapshotOnlyAsync(pkgDir, snapRestoreDir, "c2-step1-snap");
                     ctx.AssertTrue(
                         snapResult.RestoredModuleCount == 2 && File.Exists(Path.Combine(snapRestoreDir, "data", "memory", "memory.db")),
                         "C2-S1-10: 路径 A 快照恢复至空目录成功（含 host-identity 与 memory）");
@@ -176,7 +175,7 @@ public static class MemoryC2Suite
                     CopyDirectory(pkgDir, noDbPkg);
                     Directory.Delete(Path.Combine(noDbPkg, "db"), recursive: true);
                     var jsonRestoreDir = Path.Combine(tempRoot, "restore-json");
-                    var jsonResult = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(noDbPkg, jsonRestoreDir, "c2-step1-json");
+                    var jsonResult = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(noDbPkg, jsonRestoreDir, "c2-step1-json");
                     ctx.AssertTrue(
                         jsonResult.RestoredModuleCount == 2
                         && !jsonResult.CopiedAnySqliteDatabaseFile
@@ -201,7 +200,7 @@ public static class MemoryC2Suite
 
             // 1.2 禁用 Memory 重启：不注册路由(真 404)、不执行迁移、能力目录移除 memory.*、数据文件原样保留、且维护态离线导出仍可用
             var dbShaBeforeDisable = await SqliteSingleDbBackupService.ComputeSha256HexAsync(memoryDbPath);
-            await using (var appDisabled = OwnCoreHostFactory.CreateApplication(
+            await using (var appDisabled = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -215,8 +214,7 @@ public static class MemoryC2Suite
                 try
                 {
                     var baseUri = new Uri(appDisabled.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var client = new HttpClient { BaseAddress = baseUri };
-                    client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerToken);
+                    using var client = await OwnerTestHost.LoginAsync(baseUri);
 
                     var disabledRouteRes = await client.GetAsync("/api/memory/spaces");
                     var disabledBody = await disabledRouteRes.Content.ReadAsStringAsync();
@@ -249,7 +247,7 @@ public static class MemoryC2Suite
             ctx.AssertEqual(dbShaBeforeDisable, dbShaAfterDisable, "C2-S1-16: 禁用重启期间 data/memory/memory.db 字节零改动完整保留");
 
             // 1.3 重新启用 Memory：原空间完整可读，默认公共空间不重复创建
-            await using (var appReenabled = OwnCoreHostFactory.CreateApplication(
+            await using (var appReenabled = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -263,8 +261,7 @@ public static class MemoryC2Suite
                 try
                 {
                     var baseUri = new Uri(appReenabled.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var client = new HttpClient { BaseAddress = baseUri };
-                    client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerToken);
+                    using var client = await OwnerTestHost.LoginAsync(baseUri);
 
                     var spacesRes = await client.GetFromJsonAsync<JsonElement>("/api/memory/spaces");
                     var arr = spacesRes.GetProperty("spaces").EnumerateArray().ToArray();

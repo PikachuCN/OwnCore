@@ -86,7 +86,7 @@ public static class MemoryTask0019FolderIconSuite
             "--Logging:LogLevel:Microsoft.Hosting.Lifetime=Warning"
         };
 
-        return OwnCoreHostFactory.CreateApplication(
+        return OwnerTestHost.CreateApplication(
             cliArgs,
             new OwnCoreHostOverrides
             {
@@ -154,7 +154,7 @@ public static class MemoryTask0019FolderIconSuite
                 try
                 {
                     var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     // 1. 创建带内置图标的空间 + 默认无图标的空间
                     var createTravelRes = await owner.PostAsJsonAsync("/api/memory/spaces", new
@@ -666,6 +666,11 @@ public static class MemoryTask0019FolderIconSuite
                     "T19-U3: V4 迁移中途异常单事务完整回滚，不残留 icon_key 列且版本仍为 V3");
             }
 
+            // 在升级前用实包核验并保留独立的 V3 对照实例，供旧模块兼容测试使用。
+            var reference = Path.Combine(tempRoot, "reference-v3");
+            await OwnerTestHost.RestoreFromSnapshotOnlyAsync(Directory.GetDirectories(preUpgradePath).Single(), reference, "reference-v3");
+            var referenceOpts = CreateTestOptions("reference-v3", Path.Combine(reference, "data"), Path.Combine(reference, "state"), Path.Combine(reference, "backups"));
+            await OwnerTestHost.RebindAsync(referenceOpts, clock, originalOptions: liveOpts);
             Directory.Delete(preUpgradePath, recursive: true);
 
             // 4. 真实 V3 -> V4 平滑升级：自动生成纯净 V3 升级前冷备（schemaVersion=3 且零 iconKey 字段），旧空间/目录默认无值，升级后可设置并持久化自定义图标
@@ -690,7 +695,7 @@ public static class MemoryTask0019FolderIconSuite
                     }
 
                     var baseUri = new Uri(upgradedApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     var treeBeforeEdit = await owner.GetFromJsonAsync<JsonElement>("/api/memory/directory-tree").ConfigureAwait(false);
                     var legacyFolderView = treeBeforeEdit.GetProperty("folders").EnumerateArray().Single(f => f.GetProperty("folderId").GetString() == v3FolderId);
@@ -757,7 +762,7 @@ public static class MemoryTask0019FolderIconSuite
 
             // 7. 使用匹配的 V3 升级前备份回退至全新独立空目录（Path A 快照保持纯净 V3，不覆盖原 V4 库；Path B 纯 V3 JSON 恢复）
             var v3RollbackSnapDir = Path.Combine(tempRoot, "v3-rollback-empty-pathA");
-            var snapResV3 = await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(v3PrePkgDir, v3RollbackSnapDir, "v3-rb-snap").ConfigureAwait(false);
+            var snapResV3 = await OwnerTestHost.RestoreFromSnapshotOnlyAsync(v3PrePkgDir, v3RollbackSnapDir, "v3-rb-snap").ConfigureAwait(false);
             ctx.AssertEqual("snapshot-only", snapResV3.RestoreMode, "T19-U10: 匹配 V3 升级前备份在全新空目录执行路径 A 回退恢复成功");
             var rolledBackV3Db = HostBackupOrchestrator.ResolveModuleDatabasePath(Path.Combine(v3RollbackSnapDir, "data"), "memory");
             ctx.AssertEqual(3, await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(rolledBackV3Db).ConfigureAwait(false),
@@ -765,6 +770,11 @@ public static class MemoryTask0019FolderIconSuite
 
             // 验证旧版 V3 模块能够直接启动该空目录回退副本！
             var rbV3Opts = CreateTestOptions("t19-v3-rolled-back", Path.Combine(v3RollbackSnapDir, "data"), Path.Combine(v3RollbackSnapDir, "state"), Path.Combine(v3RollbackSnapDir, "backups"));
+            var staleRefused = false;
+            try { await OwnerTestHost.RebindAsync(rbV3Opts, clock, originalOptions: liveOpts); }
+            catch (InvalidDataException) { staleRefused = true; }
+            ctx.AssertTrue(staleRefused, "升级后有新增记录，旧包不允许切回");
+            await OwnerTestHost.RebindAsync(rbV3Opts, clock, originalOptions: referenceOpts);
             await using (var oldV3BootApp = CreateSilentTestApp(
                 false,
                 rbV3Opts,
@@ -782,7 +792,7 @@ public static class MemoryTask0019FolderIconSuite
             CopyDirectoryRecursive(v3PrePkgDir, v3JsonOnlyPkg);
             Directory.Delete(Path.Combine(v3JsonOnlyPkg, "db"), recursive: true);
             var v3RollbackJsonDir = Path.Combine(tempRoot, "v3-rollback-empty-pathB");
-            var jsonResV3 = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(v3JsonOnlyPkg, v3RollbackJsonDir, "v3-rb-json").ConfigureAwait(false);
+            var jsonResV3 = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(v3JsonOnlyPkg, v3RollbackJsonDir, "v3-rb-json").ConfigureAwait(false);
             ctx.AssertTrue(jsonResV3.RestoreMode == "canonical-json-only" && !jsonResV3.CopiedAnySqliteDatabaseFile,
                 "T19-U13: 升级前 V3 备份路径 B（删 db/ 纯 V3 Canonical JSON）恢复至全新空目录成功");
 
@@ -808,13 +818,13 @@ public static class MemoryTask0019FolderIconSuite
             }
 
             var v4SnapRestoreDir = Path.Combine(tempRoot, "v4-restore-pathA");
-            await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(v4BackupDir, v4SnapRestoreDir, "v4-rest-snap").ConfigureAwait(false);
+            await OwnerTestHost.RestoreFromSnapshotOnlyAsync(v4BackupDir, v4SnapRestoreDir, "v4-rest-snap").ConfigureAwait(false);
 
             var v4JsonOnlyPkg = Path.Combine(tempRoot, "v4-pkg-json-only");
             CopyDirectoryRecursive(v4BackupDir, v4JsonOnlyPkg);
             Directory.Delete(Path.Combine(v4JsonOnlyPkg, "db"), recursive: true);
             var v4JsonRestoreDir = Path.Combine(tempRoot, "v4-restore-pathB");
-            await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(v4JsonOnlyPkg, v4JsonRestoreDir, "v4-rest-json").ConfigureAwait(false);
+            await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(v4JsonOnlyPkg, v4JsonRestoreDir, "v4-rest-json").ConfigureAwait(false);
 
             foreach (var (label, restoredDir) in new[] { ("PathA-快照", v4SnapRestoreDir), ("PathB-纯JSON", v4JsonRestoreDir) })
             {
@@ -824,7 +834,7 @@ public static class MemoryTask0019FolderIconSuite
                 try
                 {
                     var baseUri = new Uri(restApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = CreateBearerClient(baseUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(baseUri);
 
                     var spacesRes = await owner.GetFromJsonAsync<JsonElement>("/api/memory/spaces").ConfigureAwait(false);
                     var spView = spacesRes.GetProperty("spaces").EnumerateArray().Single(s => s.GetProperty("spaceId").GetString() == v3SpaceId);

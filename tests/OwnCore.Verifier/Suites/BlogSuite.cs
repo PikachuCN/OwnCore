@@ -57,7 +57,7 @@ internal static partial class BlogSuite
             Modules = new() { ["memory"] = new() { Enabled = mixed }, ["storage"] = new() { Enabled = mixed } }
         };
         if (enabled.HasValue) options.Modules.Add("blog", new() { Enabled = enabled.Value });
-        await using var app = OwnCoreHostFactory.CreateApplication(["--Logging:LogLevel:Default=Warning"],
+        await using var app = OwnerTestHost.CreateApplication(["--Logging:LogLevel:Default=Warning"],
             new OwnCoreHostOverrides
             {
                 Credentials = new RuntimeCredentials(Guid.NewGuid().ToString("N"), token, null, false),
@@ -67,7 +67,7 @@ internal static partial class BlogSuite
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
-            using var owner = MemoryC2Step2Tests.CreateBearerClient(new Uri(address), token);
+            using var owner = await OwnerTestHost.LoginAsync(new Uri(address));
             await CheckDirectoryAsync(ctx, owner, app.Services, enabled == true, mixed);
             await check(owner, app.Services);
         }
@@ -176,6 +176,10 @@ internal static partial class BlogSuite
 
     private static void Configuration(VerifierContext ctx, string root)
     {
+        OwnerTestHost.InitializeAsync(new OwnCoreOptions {
+            DataDirectory = Path.Combine(root, "invalid", "data"), BackupDirectory = Path.Combine(root, "invalid", "backups"),
+            Network = new NetworkOptions { Port = 0 }
+        }).GetAwaiter().GetResult();
         foreach (var key in new[] { "Publish", "MaxChars", "Enabled:Nested" })
         {
             var rejected = false;

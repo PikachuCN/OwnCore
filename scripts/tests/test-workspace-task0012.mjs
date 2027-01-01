@@ -24,6 +24,8 @@
  *    - 窗口连续拖动跨断点（1920→1024→834→414→390→844→1920）：不丢当前选中提议、不丢未提交草稿
  *    - 中英切换仅改界面文案不改记忆正文；旧 #/identities 路由与浏览器前进后退正常；锁定退出彻底清理界面状态
  */
+import { ensureOwner, fixtureEnvironment } from './lib/owner-fixture.mjs';
+import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import assert from 'node:assert/strict';
 import { connectPage } from './lib/workspace-browser.mjs';
 import { setLanguage } from './lib/settings-browser.mjs';
@@ -145,73 +147,6 @@ async function waitForHealth(baseUrl, timeoutMs = 15_000) {
   throw new Error(`OwnCore.Host at ${baseUrl} did not become healthy within ${timeoutMs}ms.`);
 }
 
-function createOwnerCookieClient(baseUrl) {
-  const cookies = new Map();
-  let csrfToken = null;
-  let csrfHeader = 'X-CSRF-TOKEN';
-
-  function captureCookies(response) {
-    const setCookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
-    for (const raw of setCookies) {
-      const pair = raw.split(';')[0];
-      const eq = pair.indexOf('=');
-      if (eq > 0) {
-        const k = pair.slice(0, eq).trim();
-        const v = pair.slice(eq + 1).trim();
-        if (v === '') cookies.delete(k);
-        else cookies.set(k, v);
-      }
-    }
-  }
-
-  async function request(method, urlPath, body = undefined, { requireCsrf = method !== 'GET' } = {}) {
-    if (requireCsrf && !csrfToken) {
-      await refreshCsrf();
-    }
-    const headers = { Accept: 'application/json' };
-    if (cookies.size > 0) {
-      headers.Cookie = Array.from(cookies.entries())
-        .map(([k, v]) => `${k}=${v}`)
-        .join('; ');
-    }
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (requireCsrf && csrfToken) headers[csrfHeader] = csrfToken;
-
-    const res = await fetch(`${baseUrl}${urlPath}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      redirect: 'manual',
-    });
-    captureCookies(res);
-    const text = await res.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
-    }
-    return { status: res.status, ok: res.ok, json, text };
-  }
-
-  async function refreshCsrf() {
-    const res = await request('GET', '/api/auth/antiforgery', undefined, { requireCsrf: false });
-    assert.equal(res.status, 200);
-    csrfHeader = res.json.headerName;
-    csrfToken = res.json.requestToken;
-  }
-
-  async function unlock(credential) {
-    await refreshCsrf();
-    const res = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
-    assert.equal(res.status, 200);
-    csrfToken = null;
-    await refreshCsrf();
-    return res.json;
-  }
-
-  return { request, unlock };
-}
 
 function startHostProcess({ instanceDir, port, secretFile }) {
   const configPath = path.join(instanceDir, 'owncore.json');
@@ -246,10 +181,10 @@ function startHostProcess({ instanceDir, port, secretFile }) {
   };
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 
+  ensureOwner(configPath, secretFile);
   const env = {
-    ...process.env,
+    ...fixtureEnvironment(),
     OWNCORE_CONFIG_PATH: configPath,
-    OWNCORE_OWNER_CREDENTIAL_FILE: secretFile,
     DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     DOTNET_NOLOGO: '1',
   };
@@ -1117,8 +1052,8 @@ if (!browserBin) {
     await waitForHealth(baseUrl);
 
     // 准备真实合成业务数据：1 个共享空间 + 2 个 Agent + 1 条已核实记忆 + 1 条待审核提议（含 owner_only 来源）
-    const ownerApi = createOwnerCookieClient(baseUrl);
-    await ownerApi.unlock(ownerCred);
+    const ownerApi = createOwnerClient(baseUrl);
+    await ownerApi.login('SyntheticOwner', ownerCred);
 
     const createAgentA = await ownerApi.request('POST', '/api/host/identities', {
       displayName: '写作助理',
@@ -1250,6 +1185,7 @@ if (!browserBin) {
       assert.equal(themeColors.btnBg, 'rgb(50, 96, 78)', '主按钮必须为松绿 #32604e');
       assert.ok(!themeColors.text.includes('task0012-workspace-e2e'), '未解锁页不得展示实例标识或路径');
 
+      await browser.setInputValue('login-name-input', 'SyntheticOwner');
       await browser.setInputValue('unlock-credential-input', ownerCred);
       await browser.clickTestId('unlock-submit-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-card"]'))`, 'overview ready');
@@ -2021,6 +1957,8 @@ if (!browserBin) {
       await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, 'detail modal closed');
 
       await browser.send('Page.navigate', { url: `${baseUrl}/#/settings/access` });
+      await browser.waitFor(`() => !!document.querySelector('[data-testid="access-tab-identities"]')`, 'access tabs');
+      await browser.clickTestId('access-tab-identities');
       await browser.waitFor(`() => !!document.querySelector('[data-testid^="identity-edit-agt_"]')`, 'edit action available for an agent');
       await browser.evaluate(`document.querySelector('[data-testid^="identity-edit-agt_"]').click()`);
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="selected-identity-card"]'))`, 'identities page loaded');

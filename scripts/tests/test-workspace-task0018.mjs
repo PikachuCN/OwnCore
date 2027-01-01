@@ -17,6 +17,8 @@
  *    - 界面无任何开发者模式标签、无原型/夹具测试按钮；
  *    - 即使通过 URL 查询参数（/?dev=1&developerMode=true&debug=1#/memory）也绝不伪造或开启开发者模式，多端视口零横向溢出。
  */
+import { ensureOwner, fixtureEnvironment } from './lib/owner-fixture.mjs';
+import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -120,72 +122,6 @@ async function waitForHealth(baseUrl, timeoutMs = 20_000) {
   throw new Error(`OwnCore.Host at ${baseUrl} did not become healthy within ${timeoutMs}ms.`);
 }
 
-function createOwnerCookieClient(baseUrl) {
-  const cookies = new Map();
-  let csrfToken = null;
-  let csrfHeader = 'X-CSRF-TOKEN';
-
-  function captureCookies(response) {
-    const setCookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
-    for (const raw of setCookies) {
-      const pair = raw.split(';')[0];
-      const eq = pair.indexOf('=');
-      if (eq > 0) {
-        const k = pair.slice(0, eq).trim();
-        const v = pair.slice(eq + 1).trim();
-        if (v === '') cookies.delete(k);
-        else cookies.set(k, v);
-      }
-    }
-  }
-
-  async function request(method, urlPath, body = undefined, { requireCsrf = method !== 'GET' } = {}) {
-    if (requireCsrf && !csrfToken) await refreshCsrf();
-    const headers = { Accept: 'application/json' };
-    if (cookies.size > 0) {
-      headers.Cookie = Array.from(cookies.entries())
-        .map(([k, v]) => `${k}=${v}`)
-        .join('; ');
-    }
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (requireCsrf && csrfToken) headers[csrfHeader] = csrfToken;
-
-    const res = await fetch(`${baseUrl}${urlPath}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15_000),
-    });
-    captureCookies(res);
-    const text = await res.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
-    }
-    return { status: res.status, ok: res.ok, json, text };
-  }
-
-  async function refreshCsrf() {
-    const res = await request('GET', '/api/auth/antiforgery', undefined, { requireCsrf: false });
-    assert.equal(res.status, 200);
-    csrfHeader = res.json.headerName;
-    csrfToken = res.json.requestToken;
-  }
-
-  async function unlock(credential) {
-    await refreshCsrf();
-    const res = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
-    assert.equal(res.status, 200);
-    csrfToken = null;
-    await refreshCsrf();
-    return res.json;
-  }
-
-  return { request, unlock };
-}
 
 function startHostProcess({ instanceDir, instanceName, developerMode, port, secretFile }) {
   const configPath = path.join(instanceDir, 'owncore.json');
@@ -221,10 +157,10 @@ function startHostProcess({ instanceDir, instanceName, developerMode, port, secr
   };
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 
+  ensureOwner(configPath, secretFile);
   const env = {
-    ...process.env,
+    ...fixtureEnvironment(),
     OWNCORE_CONFIG_PATH: configPath,
-    OWNCORE_OWNER_CREDENTIAL_FILE: secretFile,
     DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     DOTNET_NOLOGO: '1',
   };
@@ -526,8 +462,8 @@ async function main() {
     );
     assert.equal(seedRes.status, 0, `Mock V2 种子初始化失败:\n${seedRes.stdout}\n${seedRes.stderr}`);
 
-    const ownerApi = createOwnerCookieClient(devUrl);
-    await ownerApi.unlock(devCred);
+    const ownerApi = createOwnerClient(devUrl);
+    await ownerApi.login('SyntheticOwner', devCred);
 
     const chromeProfileDev = path.join(tempDevDir, 'chrome-profile');
     fs.mkdirSync(chromeProfileDev, { recursive: true });
@@ -541,6 +477,7 @@ async function main() {
       await browser.setViewport(1920, 1080, false);
       await browser.send('Page.navigate', { url: `${devUrl}/` });
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`, 'unlock ready');
+      await browser.setInputValue('login-name-input', 'SyntheticOwner');
       await browser.setInputValue('unlock-credential-input', devCred);
       await browser.clickTestId('unlock-submit-btn');
       await browser.waitFor(
@@ -1282,8 +1219,8 @@ async function main() {
 
     await test('5C. R18-01 二审真实双会话回归：另一主人会话将目标空间或原位空间改为全员共享、前端预检后至落库前微秒级并发竞争拦截、确认前零写入、重确认仅写一次及三助理可见性对照', async () => {
       // 建立独立第二个主人 HTTP 会话（独立 Cookie 与 CSRF），模拟另一窗口并发修改空间共享模式
-      const ownerSessionB = createOwnerCookieClient(devUrl);
-      await ownerSessionB.unlock(devCred);
+      const ownerSessionB = createOwnerClient(devUrl);
+      await ownerSessionB.login('SyntheticOwner', devCred);
 
       const [spacesRes, treeRes, idsRes] = await Promise.all([
         ownerApi.request('GET', '/api/memory/spaces'),
@@ -1718,8 +1655,8 @@ async function main() {
       });
       await waitForHealth(devUrl);
 
-      const ownerAfterRestart = createOwnerCookieClient(devUrl);
-      await ownerAfterRestart.unlock(devCred);
+      const ownerAfterRestart = createOwnerClient(devUrl);
+      await ownerAfterRestart.login('SyntheticOwner', devCred);
       const qDetail = await ownerAfterRestart.request('GET', `/api/memory/items/${quickSavedMemId}`);
       const tDetail = await ownerAfterRestart.request('GET', `/api/memory/items/${titledMemId}`);
       const cDetail = await ownerAfterRestart.request('GET', `/api/memory/items/${closedShortMemId}`);
@@ -1763,6 +1700,7 @@ async function main() {
       await browser.setViewport(1920, 1080, false);
       await browser.send('Page.navigate', { url: `${normalUrl}/?dev=1&developerMode=true&debug=1#/` });
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`, 'normal unlock ready');
+      await browser.setInputValue('login-name-input', 'SyntheticOwner');
       await browser.setInputValue('unlock-credential-input', normalCred);
       await browser.clickTestId('unlock-submit-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-card"]'))`, 'normal home loaded');

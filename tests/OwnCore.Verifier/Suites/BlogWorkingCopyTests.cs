@@ -111,11 +111,11 @@ internal static partial class BlogSuite
                 "选版只含已存正文，恢复分开保留工作稿、仅草稿文章和历史");
         }
         var snap = Path.Combine(root, "work-snap");
-        await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(backup, snap, "work");
+        await OwnerTestHost.RestoreFromSnapshotOnlyAsync(backup, snap, "work");
         await RunHostAsync(ctx, snap, true, Verify);
         Directory.Move(Path.Combine(backup, "db"), Path.Combine(root, "work-held"));
         var json = Path.Combine(root, "work-json");
-        await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(backup, json, "work");
+        await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(backup, json, "work");
         await RunHostAsync(ctx, json, true, Verify);
         await RunHostAsync(ctx, Path.Combine(root, "contested"), true, async (owner, _) =>
         {

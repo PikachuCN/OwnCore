@@ -63,7 +63,7 @@ internal static class MemoryC2Step2Tests
                 }
             };
 
-            await using var app = OwnCoreHostFactory.CreateApplication(
+            await using var app = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -82,7 +82,7 @@ internal static class MemoryC2Step2Tests
             try
             {
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                using var ownerClient = CreateBearerClient(baseUri, ownerToken);
+                using var ownerClient = await OwnerTestHost.LoginAsync(baseUri);
                 using var anonClient = new HttpClient { BaseAddress = baseUri };
 
                 // 2.1 获取默认全员公共空间，并创建 owner_private、shared(explicit_grants)、agent_private(chief)

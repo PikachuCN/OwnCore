@@ -83,21 +83,25 @@ internal static partial class BlogSuite
             selected = Text(await Export(owner, "selection"), "content");
             ctx.AssertTrue(selected.Contains("author: \"山风：\\\"北\\\"\"") && selected.Contains("date: \"2016-02-29T16:30:00.0000000Z\""),
                 "候选冻结署名和 UTC 时间，停用后不改写快照");
-            await Verify(owner, services);
-            backup = Text(await JsonAsync(owner.PostAsJsonAsync(Backup, new { backupMode = "full-consistent" })), "packageDirectory");
+            var savedIcon = icon["icon"]!.DeepClone();
             icon["icon"] = null;
             icon["expectedCatalogVersion"] = (await Catalog(owner)).GetProperty("version").GetInt64();
             await JsonAsync(owner.PostAsJsonAsync(Library + "/categories", icon));
             ctx.AssertTrue((await Catalog(owner)).GetProperty("categories")[0].GetProperty("icon").ValueKind == JsonValueKind.Null
                 && (await JsonAsync(owner.GetAsync(path))).GetProperty("version").GetInt32() == 4,
                 "恢复默认图标不触碰文章属性");
+            icon["icon"] = savedIcon;
+            icon["expectedCatalogVersion"] = (await Catalog(owner)).GetProperty("version").GetInt64();
+            await JsonAsync(owner.PostAsJsonAsync(Library + "/categories", icon));
+            await Verify(owner, services);
+            backup = Text(await JsonAsync(owner.PostAsJsonAsync(Backup, new { backupMode = "full-consistent" })), "packageDirectory");
         });
         var snap = Path.Combine(root, "byline-snap");
-        await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(backup, snap, "byline");
+        await OwnerTestHost.RestoreFromSnapshotOnlyAsync(backup, snap, "byline");
         await RunHostAsync(ctx, snap, true, Verify);
         Directory.Move(Path.Combine(backup, "db"), Path.Combine(root, "byline-held"));
         var json = Path.Combine(root, "byline-json");
-        await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(backup, json, "byline");
+        await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(backup, json, "byline");
         await RunHostAsync(ctx, json, true, Verify);
     }
 }

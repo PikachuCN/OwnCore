@@ -61,7 +61,7 @@ internal static class HostAccessContextBridge
 /// <summary>
 /// 将平台内置 Cookie 会话或受控 Bearer 令牌转换为不可伪造的 AccessContext。
 /// 彻底忽略请求参数/请求头中任何客户端伪造的身份或权限声明。
-/// 对 /api/auth/unlock 及全部 Cookie 态状态修改请求强制执行内置 Antiforgery 校验。
+/// 对 /api/auth/* 及全部 Cookie 态状态修改请求强制执行内置 Antiforgery 校验。
 /// </summary>
 public sealed class OwnCoreAccessContextMiddleware
 {
@@ -100,16 +100,7 @@ public sealed class OwnCoreAccessContextMiddleware
                 var token = authHeader["Bearer ".Length..].Trim();
                 if (!string.IsNullOrEmpty(token) && !sessionStore.IsBearerTokenRevoked(token))
                 {
-                    if (SessionRevocationStore.FixedTimeSecretEquals(token, credentials.OwnerApiToken))
-                    {
-                        accessContext = TrustedAccessContextIssuer.CreateAuthenticated(
-                            new Principal(OwnCoreAuthConstants.OwnerPrincipalId, PrincipalKind.Owner),
-                            "host",
-                            capabilityCatalog.OwnerAutoGrantedCapabilities,
-                            ResourceScope.AllOwned,
-                            new ServerProvenance("http-api", OwnCoreAuthConstants.BearerOwnerScheme, correlationId));
-                    }
-                    else if (credentials.RestrictedTestTokensEnabled
+                    if (credentials.RestrictedTestTokensEnabled
                              && SessionRevocationStore.FixedTimeSecretEquals(token, credentials.RestrictedTestToken))
                     {
                         var restrictedCaps = capabilityCatalog.ValidateGrantOrThrow(
@@ -156,7 +147,7 @@ public sealed class OwnCoreAccessContextMiddleware
                 var principalKindRaw = authResult.Principal.FindFirstValue(OwnCoreAuthConstants.PrincipalKindClaim);
 
                 if (sessionStore.IsSessionValid(sessionId, nowUtc)
-                    && !string.IsNullOrEmpty(principalId)
+                    && principalId == OwnCoreAuthConstants.OwnerPrincipalId
                     && Enum.TryParse<PrincipalKind>(principalKindRaw, ignoreCase: false, out var parsedKind)
                     && parsedKind == PrincipalKind.Owner)
                 {
@@ -171,10 +162,10 @@ public sealed class OwnCoreAccessContextMiddleware
             }
         }
 
-        // 防 Login CSRF 与跨站状态修改：/api/auth/unlock 与所有 Cookie 态写请求均强制检验 Antiforgery
-        var isUnlockEndpoint = context.Request.Path.Equals("/api/auth/unlock", StringComparison.OrdinalIgnoreCase);
+        // 防 Login CSRF 与跨站状态修改：/api/auth/* 与所有 Cookie 态写请求均强制检验 Antiforgery
+        var isAuthEndpoint = context.Request.Path.StartsWithSegments("/api/auth") && !context.Request.Headers.ContainsKey("Authorization");
         var requiresAntiforgery = StateChangingMethods.Contains(context.Request.Method)
-            && (isUnlockEndpoint || authenticatedViaCookie);
+            && (isAuthEndpoint || authenticatedViaCookie);
 
         if (requiresAntiforgery)
         {

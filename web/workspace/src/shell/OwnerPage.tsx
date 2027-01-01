@@ -1,8 +1,9 @@
-import { useLayoutEffect, useState, type ReactNode } from 'react';
+import { createContext, useLayoutEffect, useState, type ReactNode } from 'react';
 import { apiClient, OwnCoreApiError } from './apiClient';
 import type { SystemCapabilitiesResponse } from './contracts';
 import { useI18n } from './i18n';
 
+export const SignOut = createContext<() => void>(() => {});
 const sessionChannel = 'owncore-session-end';
 
 // Only a revocation signal crosses windows. No IDs, capabilities or article data.

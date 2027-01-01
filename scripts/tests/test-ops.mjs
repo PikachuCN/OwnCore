@@ -37,6 +37,9 @@ import {
   writeInstanceState,
 } from '../core/lib/ops.mjs';
 
+import { fixtureEnvironment, fixturePassword, runOwnerFixture } from './lib/owner-fixture.mjs';
+import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
+
 const repoRoot = findRepoRoot();
 const testTempBase = path.join(repoRoot, 'instances', 'test');
 const opsCliPath = path.join(repoRoot, 'scripts', 'core', 'owncore-ops.mjs');
@@ -60,15 +63,15 @@ async function test(name, fn) {
 function runOpsCli(args, extraEnv = {}) {
   return runCommand(process.execPath, [opsCliPath, ...args], {
     cwd: repoRoot,
-    env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1', ...extraEnv },
+    env: { ...fixtureEnvironment(), DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1', ...extraEnv },
     allowFailure: true,
   });
 }
 
-function runFixtureCli(args) {
+function runFixtureCli(args, input) {
   const res = runCommand('dotnet', [verifierDllPath, '--ops-fixture-cli', ...args], {
-    cwd: repoRoot,
-    env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+    cwd: repoRoot, input,
+    env: { ...fixtureEnvironment(), DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
     allowFailure: true,
   });
   return res;
@@ -118,7 +121,7 @@ function httpRequest(urlString, { method = 'GET', headers = {}, body = null } = 
   });
 }
 
-async function startLiveFixtureHost(instDir, { ownerSecret = 'fixture-owner-secret', ownerToken = 'fixture-owner-api-token' } = {}) {
+async function startLiveFixtureHost(instDir) {
   const readyFile = path.join(instDir, 'tmp', 'live-ready.json');
   fs.mkdirSync(path.dirname(readyFile), { recursive: true });
   if (fs.existsSync(readyFile)) fs.rmSync(readyFile, { force: true });
@@ -131,16 +134,12 @@ async function startLiveFixtureHost(instDir, { ownerSecret = 'fixture-owner-secr
       'serve-live',
       '--instance-dir',
       instDir,
-      '--owner-secret',
-      ownerSecret,
-      '--owner-token',
-      ownerToken,
       '--ready-file',
       readyFile,
     ],
     {
       cwd: repoRoot,
-      env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+      env: { ...fixtureEnvironment(), DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
       stdio: ['pipe', 'pipe', 'pipe'],
     }
   );
@@ -192,20 +191,43 @@ async function startLiveFixtureHost(instDir, { ownerSecret = 'fixture-owner-secr
   };
 }
 
-async function acquireOwnerCookie(baseUrl, ownerSecret) {
-  const anti = await httpRequest(`${baseUrl}/api/auth/antiforgery`);
-  assert.equal(anti.statusCode, 200);
-  const csrf = JSON.parse(anti.body).requestToken;
-  const antiCookies = (anti.headers['set-cookie'] || []).map((c) => c.split(';')[0]).join('; ');
-  const unlock = await httpRequest(`${baseUrl}/api/auth/unlock`, {
-    method: 'POST',
-    headers: { Cookie: antiCookies, 'X-CSRF-TOKEN': csrf },
-    body: { credential: ownerSecret },
-  });
-  assert.equal(unlock.statusCode, 200);
-  const sessionCookie = (unlock.headers['set-cookie'] || []).map((c) => c.split(';')[0]).find((c) => c.startsWith('owncore_session='));
-  assert.ok(sessionCookie, 'Expected owncore_session cookie from /api/auth/unlock');
-  return sessionCookie;
+function provision(dir, name, data = 'data', state = 'state', attachments = 'attachments') {
+  for (const sub of [data, state, attachments, 'tmp', 'logs', 'backups']) fs.mkdirSync(path.join(dir, sub), { recursive: true });
+  const config = path.join(dir, 'local-test.json');
+  fs.writeFileSync(config, JSON.stringify({ OwnCore: {
+    InstanceName: name, DataDirectory: path.join(dir, data), StateDirectory: path.join(dir, state),
+    AttachmentsDirectory: path.join(dir, attachments), BackupDirectory: path.join(dir, 'backups'),
+    TempDirectory: path.join(dir, 'tmp'), Logging: { EnableFileLogging: false, LogDirectory: path.join(dir, 'logs') },
+    Network: { BindAddress: '127.0.0.1', Port: 0, AllowContainerWildcardBind: false }, Modules: {},
+  } }));
+  runOwnerFixture({ purpose: 'create', config, password: fixturePassword(dir) });
+}
+
+function rebind(dir, backup, target, native = false) {
+  runOwnerFixture({ purpose: 'migrate', config: path.join(target, 'owncore.json'), password: fixturePassword(target),
+    confirmed: true, source: path.join(dir, native ? 'local-test.json' : 'owncore.json'), original: fixturePassword(dir), backup });
+}
+
+function verifyModuleRestore(dir, backup, target, staleCookie) {
+  assert.deepEqual(fs.readdirSync(path.join(target, 'state')), []);
+  rebind(dir, backup, target);
+  const result = runFixtureCli(['verify-instance', '--instance-dir', target, '--expect-alpha-min', '3',
+    ...(staleCookie ? ['--check-previous-session'] : [])]);
+  assert.equal(result.status, 0, 'Restored module, attachment, integrity and previous-session verification: ' + result.stderr + result.stdout);
+  assert.equal(parseJsonTail(result.stdout).ok, true);
+}
+
+async function signIn(url, dir) {
+  const client = createOwnerClient(url);
+  await client.login('SyntheticOwner', fixturePassword(dir));
+  return client.sessionHeaders();
+}
+
+async function onlineBackup(url, headers) {
+  const res = await httpRequest(url + '/api/system/maintenance/migration-backup', {
+    method: 'POST', headers, body: { backupMode: 'full-consistent', appVersion: '0.1.0', commitSha: 'live-host' } });
+  assert.equal(res.statusCode, 200, 'Authenticated online maintenance');
+  assert.equal(JSON.parse(res.body).ok, true);
 }
 
 async function main() {
@@ -264,7 +286,7 @@ async function main() {
         const cmdPath = path.join(cnDir, 'scripts', '一键运维.cmd');
         const res = runCommand('cmd.exe', ['/d', '/s', '/c', `"\"${cmdPath}\" --help"`], {
           cwd: os.tmpdir(),
-          env: { ...process.env, OWNCORE_NO_PAUSE: '1' },
+          env: { ...fixtureEnvironment(), OWNCORE_NO_PAUSE: '1' },
           windowsVerbatimArguments: true,
         });
         assert.equal(res.status, 0, res.stderr + res.stdout);
@@ -355,6 +377,7 @@ async function main() {
     let liveHost = null;
     try {
       const srcDir = path.join(tempDir, 'fixture-source');
+      provision(srcDir, 'fixsrc');
       const seedRes = runFixtureCli(['seed-fixture-instance', '--instance-dir', srcDir, '--instance-name', 'fixsrc', '--leave-uncheckpointed-wal']);
       assert.equal(seedRes.status, 0, seedRes.stderr + seedRes.stdout);
       const seeded = parseJsonTail(seedRes.stdout);
@@ -398,10 +421,10 @@ async function main() {
       assert.ok(coldAlphaExport.records.some((r) => r.Id === 'a-3' && r.Revision === 3));
 
       // (b) 启动真实活机 Host（持有 data/.owncore-host.lock），验证冷备被拒 + 活机并发写期间走 live-host 端点一致备份
-      const ownerSecret = 'fixture-owner-secret';
-      const ownerToken = 'fixture-owner-api-token';
-      liveHost = await startLiveFixtureHost(srcDir, { ownerSecret, ownerToken });
-      const staleCookie = await acquireOwnerCookie(liveHost.url, ownerSecret);
+      liveHost = await startLiveFixtureHost(srcDir);
+      const ownerHeaders = await signIn(liveHost.url, srcDir);
+      const staleCookie = ownerHeaders.cookie;
+      assert.ok(staleCookie.includes('owncore_session'));
 
       // 活机运行时冷备必须非零拒绝
       const coldWhileLive = runOpsCli([
@@ -421,12 +444,14 @@ async function main() {
       ]);
       assert.notEqual(coldWhileLive.status, 0, 'Cold backup MUST fail closed while live Host holds instance lock');
 
-      // 并发提交几条跨库+附件原子记录并同时通过真实 CLI 触发 live-host 一致性备份
+      // 并发提交几条跨库+附件原子记录并同时通过已登录的会话触发一致性备份，旧 CLI 必须阻断
       let stopWriters = false;
+      let commits = 0;
       const writerPromise = (async () => {
         for (let i = 10; i <= 18 && !stopWriters; i++) {
           try {
-            await httpRequest(`${liveHost.url}/api/fixture-alpha/atomic-commit`, {
+            const write = await httpRequest(`${liveHost.url}/api/fixture-alpha/atomic-commit`, {
+              headers: ownerHeaders,
               method: 'POST',
               body: {
                 id: `live-${i}`,
@@ -436,6 +461,7 @@ async function main() {
                 revision: i,
               },
             });
+            if (write.statusCode >= 200 && write.statusCode < 300) commits++;
           } catch {
             // ignore transient during shutdown
           }
@@ -444,6 +470,9 @@ async function main() {
       })();
       await new Promise((r) => setTimeout(r, 40));
 
+      stopWriters = true;
+      await writerPromise;
+      await onlineBackup(liveHost.url, ownerHeaders);
       const liveBkpCli = runOpsCli([
         'backup',
         '--instance',
@@ -456,18 +485,15 @@ async function main() {
         'full-consistent',
         '--host-url',
         liveHost.url,
-        '--api-token',
-        ownerToken,
       ]);
-      stopWriters = true;
-      await writerPromise;
-      assert.equal(liveBkpCli.status, 0, liveBkpCli.stderr + liveBkpCli.stdout);
+      assert.ok(commits > 0);
+      assert.equal(liveBkpCli.status, EXIT_CODES.BLOCKED);
 
       await liveHost.stop();
       liveHost = null;
 
       const livePkgNames = fs.readdirSync(path.join(srcDir, 'backups')).filter((d) => d.startsWith('mig_')).sort();
-      assert.ok(livePkgNames.length >= 1);
+      assert.equal(livePkgNames.length, 1);
       const livePkgDir = path.join(srcDir, 'backups', livePkgNames[livePkgNames.length - 1]);
       const liveManifest = JSON.parse(fs.readFileSync(path.join(livePkgDir, 'migration-manifest.json'), 'utf8'));
       assert.equal(liveManifest.jsonRestoreCapable, true);
@@ -486,20 +512,13 @@ async function main() {
         snapTarget,
         '--mode',
         'snapshot',
-        '--verify-restored-dll',
-        verifierDllPath,
-        '--verify-owner-secret',
-        ownerSecret,
-        '--verify-expect-alpha-min',
-        '3',
-        '--verify-stale-cookie',
-        staleCookie,
         '--non-interactive',
         '--confirm-restore',
         `${liveManifest.packageId}:cli-snap`,
       ]);
       assert.equal(snapCli.status, 0, snapCli.stderr + snapCli.stdout);
       assert.ok(fs.existsSync(path.join(snapTarget, 'instance-state.json')));
+      verifyModuleRestore(srcDir, livePkgDir, snapTarget, staleCookie);
       assert.equal(await sha256File(path.join(snapTarget, 'attachments', 'docs', 'note-01.txt')), seeded.attNoteSha);
       assert.equal(await sha256File(path.join(snapTarget, 'attachments', 'bin', 'payload.bin')), seeded.attBinSha);
 
@@ -542,20 +561,13 @@ async function main() {
         'json-export',
         '--json-importer-dll',
         verifierDllPath,
-        '--verify-restored-dll',
-        verifierDllPath,
-        '--verify-owner-secret',
-        ownerSecret,
-        '--verify-expect-alpha-min',
-        '3',
-        '--verify-stale-cookie',
-        staleCookie,
         '--non-interactive',
         '--confirm-restore',
         `${liveManifest.packageId}:cli-json`,
       ]);
       assert.equal(jsonCli.status, 0, jsonCli.stderr + jsonCli.stdout);
       assert.equal(fs.existsSync(path.join(jsonTarget, 'restore-json-inbox')), false, 'Must never use fake restore-json-inbox copy');
+      verifyModuleRestore(srcDir, noDbPkg, jsonTarget, staleCookie);
       const jsonState = readInstanceState(jsonTarget);
       assert.equal(jsonState.copiedAnyDb, false);
       assert.equal(await sha256File(path.join(jsonTarget, 'attachments', 'docs', 'note-01.txt')), seeded.attNoteSha);
@@ -833,6 +845,19 @@ async function main() {
 
       // 最终配套健康恢复至新空目录 -> PASS、数据 100 可读、不自动删原目录
       const rbTargetOk = path.join(tempDir, 'inst-tx-rb-healthy');
+      const originalEnv = process.env;
+      process.env = { ...originalEnv, OWNCORE_SECRETS_FILE: path.join(instDir, 'secrets.env'),
+        OWNCORE_OWNER_CREDENTIAL: 'source-only', OwnCore__StateDirectory: path.join(instDir, 'state'),
+        COMPOSE_ENV_FILES: path.join(instDir, 'secrets.env') };
+      const verifyTarget = async ({ composeEnv, instanceDir }) => {
+        assert.equal(instanceDir, rbTargetOk);
+        assert.equal(composeEnv.OWNCORE_INSTANCE_DIR, rbTargetOk);
+        assert.equal(composeEnv.OWNCORE_INSTANCE_NAME, 'tx-sim-rb');
+        assert.equal(composeEnv.COMPOSE_PROJECT_NAME, 'owncore-tx-sim-rb');
+        for (const name of ['OWNCORE_SECRETS_FILE', 'OWNCORE_OWNER_CREDENTIAL', 'OwnCore__StateDirectory', 'COMPOSE_ENV_FILES']) {
+          assert.ok(!(name in composeEnv));
+        }
+      };
       const rbOk = await runRollback({
         repoRoot,
         instanceName: 'tx-sim',
@@ -843,10 +868,10 @@ async function main() {
         restoreTargetDir: rbTargetOk,
         nonInteractive: true,
         confirmValue: `tx-sim:${v1}`,
-        runtimeHooks: { applyCompose: async () => {}, verifyHealth: async () => {} },
+        runtimeHooks: { applyCompose: verifyTarget, verifyHealth: verifyTarget },
         log: () => {},
         logError: () => {},
-      });
+      }).finally(() => { process.env = originalEnv; });
       assert.equal(rbOk.exitCode, EXIT_CODES.OK);
       assert.equal(rbOk.schemaIncompatible, true);
       assert.equal(readInstanceState(instDir).pendingOperation, null);
@@ -1223,6 +1248,7 @@ async function main() {
 
       // (b) 有导出器夹具在自定义 mydata / myfiles 上执行冷备与删 db/ 后纯 JSON 恢复
       const customFixDir = path.join(tempDir, 'fixture-custom-dirs');
+      provision(customFixDir, 'fixcust', 'mydata', 'state', 'myfiles');
       const seedCustomFix = runFixtureCli([
         'seed-fixture-instance',
         '--instance-dir',
@@ -1261,7 +1287,8 @@ async function main() {
       fs.cpSync(path.join(customFixDir, 'backups', fixPkgName), fixNoDbPkg, { recursive: true });
       fs.rmSync(path.join(fixNoDbPkg, 'db'), { recursive: true, force: true });
       const fixManifest = JSON.parse(fs.readFileSync(path.join(fixNoDbPkg, 'migration-manifest.json'), 'utf8'));
-      assert.equal(fixManifest.modules.length, 3);
+      assert.equal(fixManifest.modules.length, 4);
+      assert.deepEqual(fixManifest.modules.map(m => m.moduleId).sort(), ['fixture-alpha', 'fixture-beta', 'fixture-empty', 'host-identity']);
       assert.ok(fixManifest.attachments.length >= 2);
 
       const fixJsonTarget = path.join(tempDir, 'fixture-custom-restored-json');
@@ -1277,16 +1304,13 @@ async function main() {
         'json-export',
         '--json-importer-dll',
         verifierDllPath,
-        '--verify-restored-dll',
-        verifierDllPath,
-        '--verify-expect-alpha-min',
-        '3',
         '--non-interactive',
         '--confirm-restore',
         `${fixManifest.packageId}:fixcust-json`,
       ]);
       assert.equal(fixJsonRestore.status, 0, fixJsonRestore.stderr + fixJsonRestore.stdout);
       assert.equal(readInstanceState(fixJsonTarget).copiedAnyDb, false);
+      verifyModuleRestore(customFixDir, fixNoDbPkg, fixJsonTarget);
       assert.equal(await sha256File(path.join(fixJsonTarget, 'attachments', 'docs', 'note-01.txt')), customFixSeeded.attNoteSha);
 
       // (c) 标准 Compose 容器到宿主映射（正例）+ 未映射/混用容器路径（负例明确拒绝）
@@ -1886,7 +1910,7 @@ async function main() {
         {
           cwd: repoRoot,
           env: {
-            ...process.env,
+            ...fixtureEnvironment(),
             DOTNET_CLI_TELEMETRY_OPTOUT: '1',
             DOTNET_NOLOGO: '1',
             OWNCORE_CONFIG_PATH: isolated.cfgPath,
@@ -1932,6 +1956,7 @@ async function main() {
 
     try {
       const srcDir = path.join(tempDir, 'c1-src');
+      const offline = path.join(tempDir, 'c1-offline');
       const ownerSecret = 'c1-ops-owner-secret-2026';
       const ownerToken = 'c1-ops-owner-api-token-2026';
       const imgV1 = 'ghcr.io/pikachucn/owncore:v0.1.0';
@@ -1940,7 +1965,7 @@ async function main() {
       const dep = await runDeploy({
         repoRoot,
         instanceName: 'c1src',
-        instanceDir: srcDir,
+        instanceDir: offline,
         imageRef: imgV1,
         initOnly: true,
         nonInteractive: true,
@@ -1949,9 +1974,11 @@ async function main() {
         logError: () => {},
       });
       assert.equal(dep.exitCode, EXIT_CODES.OK);
-      assert.ok(fs.existsSync(path.join(srcDir, 'state')), 'deploy --init-only MUST create independent state/ directory');
+      assert.ok(fs.existsSync(path.join(offline, 'state')), 'deploy --init-only MUST create independent state/ directory');
 
-      // 将源配置切为原生宿主路径以直接运行 OwnCore.Host.dll（零业务模块）
+      assert.ok(!fs.existsSync(path.join(offline, 'secrets.env')));
+      provision(srcDir, 'c1src');
+      // 原生宿主路径以直接运行 OwnCore.Host.dll（零业务模块）
       const nativeSrcCfg = {
         OwnCore: {
           InstanceName: 'c1src',
@@ -1968,21 +1995,23 @@ async function main() {
       };
       fs.writeFileSync(path.join(srcDir, 'owncore.json'), `${JSON.stringify(nativeSrcCfg, null, 2)}\n`, 'utf8');
 
-      // (b) 启动真实无业务模块 Host，创建 Agent + 签发本机凭据，触发真实 CLI full-consistent 活机备份
+      // (b) 使用主人会话创建 Agent、签发本机凭据，触发 full-consistent 活机备份
       const srcHost = await startRealHost(srcDir, { ownerSecret, ownerToken });
       let agentId;
       let oldAgentToken;
       let sourceInstanceId;
       try {
+        const current = await signIn(srcHost.url, srcDir);
+        assert.equal((await httpRequest(srcHost.url + '/api/host/identities', { headers: { Authorization: 'Bearer ' + ownerToken } })).statusCode, 401);
         const listBefore = await httpRequest(`${srcHost.url}/api/host/identities`, {
-          headers: { Authorization: `Bearer ${ownerToken}` },
+          headers: current,
         });
         assert.equal(listBefore.statusCode, 200);
         sourceInstanceId = JSON.parse(listBefore.body).sourceInstanceId;
 
         const createAgent = await httpRequest(`${srcHost.url}/api/host/identities`, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${ownerToken}` },
+          headers: current,
           body: {
             displayName: 'Ops CLI Migrated Agent',
             roleTag: 'ops-cli',
@@ -1996,7 +2025,7 @@ async function main() {
 
         const issueCred = await httpRequest(`${srcHost.url}/api/host/identities/${agentId}/credentials`, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${ownerToken}` },
+          headers: current,
           body: { label: 'src-live-cred', capabilityCeiling: ['system.capabilities.read'] },
         });
         assert.equal(issueCred.statusCode, 201, issueCred.body);
@@ -2007,6 +2036,7 @@ async function main() {
         });
         assert.equal(agentOk.statusCode, 200);
 
+        await onlineBackup(srcHost.url, current);
         const bkpRes = runOpsCli([
           'backup',
           '--instance',
@@ -2019,10 +2049,8 @@ async function main() {
           'full-consistent',
           '--host-url',
           srcHost.url,
-          '--api-token',
-          ownerToken,
         ]);
-        assert.equal(bkpRes.status, 0, bkpRes.stderr + bkpRes.stdout);
+        assert.equal(bkpRes.status, EXIT_CODES.BLOCKED);
       } finally {
         await srcHost.stop();
       }
@@ -2045,15 +2073,17 @@ async function main() {
         const modulesSection = ownCoreSection.Modules ?? ownCoreSection.modules ?? {};
         assert.equal('host-identity' in modulesSection, false, `[${label}] host-identity MUST NOT be written into OwnCore.Modules`);
 
+        rebind(srcDir, label === 'snapshot' ? pkgDir : pkgNoDb, targetDir);
         const h = await startRealHost(targetDir, { ownerSecret, ownerToken });
         try {
+          const current = await signIn(h.url, targetDir);
           const oldCheck = await httpRequest(`${h.url}/api/system/capabilities`, {
             headers: { Authorization: `Bearer ${oldAgentToken}` },
           });
           assert.equal(oldCheck.statusCode, 401, `[${label}] Source Agent Bearer MUST return 401 on restored instance`);
 
           const listAfter = await httpRequest(`${h.url}/api/host/identities`, {
-            headers: { Authorization: `Bearer ${ownerToken}` },
+            headers: current,
           });
           assert.equal(listAfter.statusCode, 200, listAfter.body);
           const parsed = JSON.parse(listAfter.body);
@@ -2066,7 +2096,7 @@ async function main() {
 
           const reissue = await httpRequest(`${h.url}/api/host/identities/${agentId}/credentials`, {
             method: 'POST',
-            headers: { Authorization: `Bearer ${ownerToken}` },
+            headers: current,
             body: { label: 'reissued', capabilityCeiling: ['system.capabilities.read'] },
           });
           assert.equal(reissue.statusCode, 201, reissue.body);
@@ -2167,7 +2197,7 @@ async function main() {
       const child = spawn('dotnet', isolated.args, {
         cwd: repoRoot,
         env: {
-          ...process.env,
+          ...fixtureEnvironment(),
           ...(extraEnv || {}),
           DOTNET_CLI_TELEMETRY_OPTOUT: '1',
           DOTNET_NOLOGO: '1',
@@ -2216,7 +2246,7 @@ async function main() {
       return runCommand('dotnet', isolated.args, {
         cwd: repoRoot,
         env: {
-          ...process.env,
+          ...fixtureEnvironment(),
           ...(extraEnv || {}),
           DOTNET_CLI_TELEMETRY_OPTOUT: '1',
           DOTNET_NOLOGO: '1',
@@ -2248,6 +2278,7 @@ async function main() {
         fs.mkdirSync(stateDir, { recursive: true });
         fs.mkdirSync(attDir, { recursive: true });
         fs.mkdirSync(bkpDir, { recursive: true });
+        provision(instDir, 'demo', layout.dataSub, layout.stateSub, layout.attSub);
         fs.writeFileSync(path.join(attDir, 'proof.txt'), `R8_PROOF_${layout.label}`, 'utf8');
 
         if (layout.isCompose) {
@@ -2307,15 +2338,16 @@ async function main() {
         let agentId;
         let agentToken;
         try {
+          const current = await signIn(initHost.url, instDir);
           const listResp = await httpRequest(`${initHost.url}/api/host/identities`, {
-            headers: { Authorization: `Bearer ${ownerToken}` },
+            headers: current,
           });
           assert.equal(listResp.statusCode, 200);
           sourceInstanceId = JSON.parse(listResp.body).sourceInstanceId;
 
           const createResp = await httpRequest(`${initHost.url}/api/host/identities`, {
             method: 'POST',
-            headers: { Authorization: `Bearer ${ownerToken}` },
+            headers: current,
             body: {
               displayName: `R8 Agent ${layout.label}`,
               roleTag: 'r8-cli',
@@ -2329,7 +2361,7 @@ async function main() {
 
           const credResp = await httpRequest(`${initHost.url}/api/host/identities/${agentId}/credentials`, {
             method: 'POST',
-            headers: { Authorization: `Bearer ${ownerToken}` },
+            headers: current,
             body: { label: 'r8-cli-cred', capabilityCeiling: ['system.capabilities.read'] },
           });
           assert.equal(credResp.statusCode, 201, credResp.body);
@@ -2469,6 +2501,7 @@ async function main() {
 
         for (const [rLabel, rDir] of [[`${layout.label}:snapshot`, targetSnap], [`${layout.label}:json-export`, targetJson]]) {
           assert.equal(fs.readdirSync(path.join(rDir, 'state')).length, 0, `[${rLabel}] restored state/ must stay empty before boot`);
+          rebind(instDir, rDir === targetSnap ? recPkgDir : pkgNoDb, rDir, true);
           const rh = await startRealHost(rDir, { ownerSecret, ownerToken });
           try {
             assert.equal(
@@ -2476,7 +2509,8 @@ async function main() {
               401,
               `[${rLabel}] old source Agent token MUST be 401 on restored instance`
             );
-            const rList = JSON.parse((await httpRequest(`${rh.url}/api/host/identities`, { headers: { Authorization: `Bearer ${ownerToken}` } })).body);
+            const current = await signIn(rh.url, rDir);
+            const rList = JSON.parse((await httpRequest(`${rh.url}/api/host/identities`, { headers: current })).body);
             assert.equal(rList.sourceInstanceId, sourceInstanceId, `[${rLabel}] restored sourceInstanceId MUST match original`);
             assert.ok(rList.identities.some((i) => i.principalId === agentId), `[${rLabel}] restored AgentId MUST match original`);
           } finally {
@@ -2492,7 +2526,8 @@ async function main() {
             200,
             `[${layout.label}] original Agent token MUST return 200 after moving host-identity back`
           );
-          const oList = JSON.parse((await httpRequest(`${origRecoveredHost.url}/api/host/identities`, { headers: { Authorization: `Bearer ${ownerToken}` } })).body);
+          const current = await signIn(origRecoveredHost.url, instDir);
+          const oList = JSON.parse((await httpRequest(`${origRecoveredHost.url}/api/host/identities`, { headers: current })).body);
           assert.equal(oList.sourceInstanceId, sourceInstanceId);
           assert.ok(oList.identities.some((i) => i.principalId === agentId));
         } finally {

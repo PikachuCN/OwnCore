@@ -10,10 +10,11 @@ type Props = {
   readonly label: (item: HostIdentityItemDto) => string;
   readonly scope: (item: HostIdentityItemDto) => ReactNode;
   readonly loading: boolean;
+  readonly keysOnly?: boolean;
   readonly onOpen: (id: string, mode: 'view' | 'edit') => void;
 };
 
-export function IdentityList({ identities, label, scope, loading, onOpen }: Props) {
+export function IdentityList({ identities, label, scope, loading, keysOnly, onOpen }: Props) {
   const { locale, t } = useI18n();
   const zh = locale === 'zh-CN';
   const [term, setTerm] = useState('');
@@ -39,18 +40,19 @@ export function IdentityList({ identities, label, scope, loading, onOpen }: Prop
   const typeLabel = zh ? '类型' : 'Type';
   const statusLabel = zh ? '状态' : 'Status';
   const resetLabel = zh ? '清空筛选' : 'Clear filters';
+  const view = keysOnly ? (zh ? '管理钥匙' : 'Manage keys') : (zh ? '查看' : 'View');
   const filterActive = Boolean(term || kind || status);
 
   return <>
     <WorkspaceFilterBar label={zh ? '筛选身份' : 'Filter identities'}>
       <WorkspaceSearch ref={search} label={filterLabel} testId="identity-search"
         value={term} onChange={value => { setTerm(value); setPage(0); }} />
-      <WorkspaceSelect compact label={typeLabel} testId="identity-kind" value={kind}
+      {!keysOnly && <WorkspaceSelect compact label={typeLabel} testId="identity-kind" value={kind}
         onChange={value => { setKind(value); setPage(0); }} options={[
           { value: '', label: zh ? '全部类型' : 'All types' },
           { value: 'Owner', label: t('identities.kindOwner') },
           { value: 'Agent', label: t('identities.kindAgent') },
-        ]} />
+        ]} />}
       <WorkspaceSelect compact label={statusLabel} testId="identity-status" value={status}
         onChange={value => { setStatus(value); setPage(0); }} options={[
           { value: '', label: zh ? '全部状态' : 'All statuses' },
@@ -97,11 +99,11 @@ export function IdentityList({ identities, label, scope, loading, onOpen }: Prop
         { key: 'actions', title: zh ? '操作' : 'Actions', mobileRole: 'actions', renderCell: item =>
           <div className="oc-inline-actions">
             <WorkspaceButton data-testid={'identity-row-' + item.principalId}
-              aria-label={`${zh ? '查看' : 'View'} ${label(item)}`}
+              aria-label={`${view} ${label(item)}`}
               aria-haspopup="dialog" onClick={() => onOpen(item.principalId, 'view')}>
-              {zh ? '查看' : 'View'}
+              {view}
             </WorkspaceButton>
-            {item.principalKind === 'Agent' && <WorkspaceButton data-testid={'identity-edit-' + item.principalId}
+            {!keysOnly && item.principalKind === 'Agent' && <WorkspaceButton data-testid={'identity-edit-' + item.principalId}
               aria-label={`${zh ? '编辑' : 'Edit'} ${label(item)}`}
               aria-haspopup="dialog" onClick={() => onOpen(item.principalId, 'edit')}>
               {zh ? '编辑' : 'Edit'}

@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using OwnCore.Core.Modules;
 using OwnCore.Core.Security;
 using OwnCore.Host;
+using OwnCore.Host.Operations;
 using OwnCore.Host.Configuration;
 using OwnCore.Host.Orchestration;
 using OwnCore.Host.Security;
@@ -88,7 +89,7 @@ internal static class MemoryC2Step6Tests
             CookieContainer preBackupOwnerCookies = new();
 
             // === 阶段 1：主实例运行，验 Owner Cookie Antiforgery、多主体全业务场景 ===
-            await using (var app1 = OwnCoreHostFactory.CreateApplication(
+            await using (var app1 = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -107,18 +108,19 @@ internal static class MemoryC2Step6Tests
                 try
                 {
                     var baseUri = new Uri(app1.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var ownerBearer = MemoryC2Step2Tests.CreateBearerClient(baseUri, ownerToken);
+                    using var ownerBearer = await OwnerTestHost.LoginAsync(baseUri);
                     using var ownerCookieHandler = new HttpClientHandler { CookieContainer = preBackupOwnerCookies, UseCookies = true };
                     using var ownerCookieClient = new HttpClient(ownerCookieHandler) { BaseAddress = baseUri };
+                    ownerCookieClient.DefaultRequestHeaders.Add("Origin", ownerCookieClient.BaseAddress.GetLeftPart(UriPartial.Authority));
 
                     // 1.1 Owner 浏览器 Cookie 登录 + Antiforgery CSRF 校验
                     var afDoc = await ownerCookieClient.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery");
                     var csrfHeader = afDoc.GetProperty("headerName").GetString()!;
                     var csrfToken = afDoc.GetProperty("requestToken").GetString()!;
 
-                    using var unlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock")
+                    using var unlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login")
                     {
-                        Content = JsonContent.Create(new { credential = ownerSecret })
+                        Content = JsonContent.Create(OwnerTestHost.Credentials(baseUri))
                     };
                     unlockReq.Headers.Add(csrfHeader, csrfToken);
                     var unlockRes = await ownerCookieClient.SendAsync(unlockReq);
@@ -307,7 +309,7 @@ internal static class MemoryC2Step6Tests
             }
 
             // === 阶段 2：原目录重启 Host，验证持久化、未来切换、撤权、拿审批票据并在同一停写窗口执行全量一致性备份 ===
-            await using (var app2 = OwnCoreHostFactory.CreateApplication(
+            await using (var app2 = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -326,12 +328,13 @@ internal static class MemoryC2Step6Tests
                 try
                 {
                     var baseUri = new Uri(app2.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var ownerBearer = MemoryC2Step2Tests.CreateBearerClient(baseUri, ownerToken);
+                    using var ownerBearer = await OwnerTestHost.LoginAsync(baseUri);
                     using var agt1Client = MemoryC2Step2Tests.CreateBearerClient(baseUri, agt1Token);
                     using var agt3Client = MemoryC2Step2Tests.CreateBearerClient(baseUri, agt3Token);
 
                     // 重启后未来时间切换（D8-1s 中文 -> D8+0s 英文）仍成立
                     clock.SetUtcNow(d8.AddSeconds(-1));
+                    await OwnerTestHost.LoginAgainAsync(ownerBearer);
                     var afterRestartD7 = await (await agt3Client.PostAsJsonAsync("/api/memory/recall", new { query = "沟通" })).Content.ReadFromJsonAsync<JsonElement>();
                     clock.SetUtcNow(d8);
                     var afterRestartD8 = await (await agt3Client.PostAsJsonAsync("/api/memory/recall", new { query = "沟通" })).Content.ReadFromJsonAsync<JsonElement>();
@@ -355,6 +358,16 @@ internal static class MemoryC2Step6Tests
                     ctx.AssertEqual(HttpStatusCode.Forbidden,
                         (await agt1Client.PostAsJsonAsync("/api/memory/recall", new { spaceIds = new[] { sharedSpaceId } })).StatusCode,
                         "C2-S6-7: 撤权后 Agent 访问原共享空间立即 403");
+
+                    // 撤权是备份后的实质变化，必须保全并重新取得最终副本。
+                    var stale = new OwnerTransfer(pkgDir);
+                    var refused = false;
+                    try { await stale.VerifyAsync(MakeOptions("c2-e2e-main", dataDir, stateDir, backupDir, true), null, default); }
+                    catch (InvalidDataException) { refused = true; }
+                    ctx.AssertTrue(refused, "C2-S6: 拒绝用撤权前的旧包覆盖新授权");
+                    using var final = await ownerBearer.PostAsJsonAsync("/api/system/maintenance/migration-backup", new { backupMode = "full-consistent" });
+                    final.EnsureSuccessStatusCode();
+                    pkgDir = (await final.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("packageDirectory").GetString()!;
                 }
                 finally
                 {
@@ -364,7 +377,7 @@ internal static class MemoryC2Step6Tests
 
             // === 阶段 3：两个独立空目录分别按路径 A（快照）与路径 B（删 db/ 纯 JSON）恢复并真实启服验证 ===
             var snapRestoreRoot = Path.Combine(tempRoot, "restore-path-a-snap");
-            var snapRes = await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(pkgDir, snapRestoreRoot, "c2-e2e-snap");
+            var snapRes = await OwnerTestHost.RestoreFromSnapshotOnlyAsync(pkgDir, snapRestoreRoot, "c2-e2e-snap");
             ctx.AssertTrue(snapRes.RestoredModuleCount == 2 && snapRes.CopiedAnySqliteDatabaseFile,
                 "C2-S6-8: 路径 A 快照恢复至空目录成功（host-identity -> memory）");
 
@@ -372,7 +385,7 @@ internal static class MemoryC2Step6Tests
             CopyDirectory(pkgDir, noDbPkgDir);
             Directory.Delete(Path.Combine(noDbPkgDir, "db"), recursive: true);
             var jsonRestoreRoot = Path.Combine(tempRoot, "restore-path-b-json");
-            var jsonRes = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(noDbPkgDir, jsonRestoreRoot, "c2-e2e-json");
+            var jsonRes = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(noDbPkgDir, jsonRestoreRoot, "c2-e2e-json");
             ctx.AssertTrue(jsonRes.RestoredModuleCount == 2 && !jsonRes.CopiedAnySqliteDatabaseFile,
                 "C2-S6-9: 路径 B 删除 db/ 后纯 Canonical JSON 重建 host-identity 与 memory 成功");
 
@@ -392,7 +405,7 @@ internal static class MemoryC2Step6Tests
                         $"C2-S6-10[{label}]: 恢复库瞬态表 review_confirm_tickets({ticketCnt}) 与 idempotency_records({idemCnt}) 均为 0");
                 }
 
-                await using var rApp = OwnCoreHostFactory.CreateApplication(
+                await using var rApp = OwnerTestHost.CreateApplication(
                     Array.Empty<string>(),
                     new OwnCoreHostOverrides
                     {
@@ -410,11 +423,12 @@ internal static class MemoryC2Step6Tests
                 try
                 {
                     var rBaseUri = new Uri(rApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var rOwnerBearer = MemoryC2Step2Tests.CreateBearerClient(rBaseUri, ownerToken);
+                    using var rOwnerBearer = await OwnerTestHost.LoginAsync(rBaseUri);
 
                     // 1. 旧 Owner Cookie 不得复活（401）
                     using var staleCookieHandler = new HttpClientHandler { CookieContainer = preBackupOwnerCookies, UseCookies = true };
                     using var staleCookieClient = new HttpClient(staleCookieHandler) { BaseAddress = rBaseUri };
+                    staleCookieClient.DefaultRequestHeaders.Add("Origin", staleCookieClient.BaseAddress.GetLeftPart(UriPartial.Authority));
                     ctx.AssertEqual(HttpStatusCode.Unauthorized, (await staleCookieClient.GetAsync("/api/memory/spaces")).StatusCode,
                         $"C2-S6-11[{label}]: 恢复副本拒绝备份前旧 Owner Cookie（401，会话不复活）");
 
@@ -481,7 +495,7 @@ internal static class MemoryC2Step6Tests
             File.Delete(Path.Combine(missingExportPkg, "export", "memory.export.json"));
             var missingTarget = Path.Combine(tempRoot, "restore-fail-missing");
             var missingFailed = false;
-            try { await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(missingExportPkg, missingTarget, "fail-missing"); }
+            try { await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(missingExportPkg, missingTarget, "fail-missing"); }
             catch (Exception) { missingFailed = true; }
             ctx.AssertTrue(missingFailed && !File.Exists(Path.Combine(missingTarget, "owncore.json")),
                 "C2-S6-16: 缺失 memory.export.json 时纯 JSON 恢复 Fail-Closed 拒绝且无 owncore.json");
@@ -492,7 +506,7 @@ internal static class MemoryC2Step6Tests
             await File.WriteAllTextAsync(Path.Combine(corruptExportPkg, "export", "memory.export.json"), "{ corrupted-json ");
             var corruptTarget = Path.Combine(tempRoot, "restore-fail-corrupt");
             var corruptFailed = false;
-            try { await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(corruptExportPkg, corruptTarget, "fail-corrupt"); }
+            try { await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(corruptExportPkg, corruptTarget, "fail-corrupt"); }
             catch (Exception) { corruptFailed = true; }
             ctx.AssertTrue(corruptFailed && !File.Exists(Path.Combine(corruptTarget, "owncore.json")),
                 "C2-S6-17: 损坏 memory.export.json 时纯 JSON 恢复 Fail-Closed 拒绝且无 owncore.json");
@@ -504,7 +518,7 @@ internal static class MemoryC2Step6Tests
 
             var mismatchSnapTarget = Path.Combine(tempRoot, "restore-fail-mismatch-snap");
             string? mismatchSnapErr = null;
-            try { await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(mismatchPkg, mismatchSnapTarget, "fail-mis-snap"); }
+            try { await OwnerTestHost.RestoreFromSnapshotOnlyAsync(mismatchPkg, mismatchSnapTarget, "fail-mis-snap"); }
             catch (Exception ex) { mismatchSnapErr = ex.Message; }
             ctx.AssertTrue(
                 mismatchSnapErr is not null
@@ -517,7 +531,7 @@ internal static class MemoryC2Step6Tests
             Directory.Delete(Path.Combine(mismatchNoDbPkg, "db"), recursive: true);
             var mismatchJsonTarget = Path.Combine(tempRoot, "restore-fail-mismatch-json");
             string? mismatchJsonErr = null;
-            try { await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(mismatchNoDbPkg, mismatchJsonTarget, "fail-mis-json"); }
+            try { await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(mismatchNoDbPkg, mismatchJsonTarget, "fail-mis-json"); }
             catch (Exception ex) { mismatchJsonErr = ex.Message; }
             ctx.AssertTrue(
                 mismatchJsonErr is not null
@@ -529,7 +543,7 @@ internal static class MemoryC2Step6Tests
             var c2SourceShaBeforeRollback = await SqliteSingleDbBackupService.ComputeSha256HexAsync(memoryDbPath);
             var c15SrcRoot = Path.Combine(tempRoot, "c15-rollback-src");
             string c15PkgDir;
-            await using (var c15App = OwnCoreHostFactory.CreateApplication(
+            await using (var c15App = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -543,7 +557,7 @@ internal static class MemoryC2Step6Tests
                 try
                 {
                     var c15Uri = new Uri(c15App.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var c15Owner = MemoryC2Step2Tests.CreateBearerClient(c15Uri, ownerToken);
+                    using var c15Owner = await OwnerTestHost.LoginAsync(c15Uri);
                     await MemoryC2Step2Tests.CreateAgentAsync(c15Owner, "C1.5 Agent", "assistant", new[] { "system.capabilities.read" }, "unrestricted_by_host", null);
                     var c15Bkp = await (await c15Owner.PostAsJsonAsync("/api/system/maintenance/migration-backup", new { backupMode = "full-consistent" }))
                         .Content.ReadFromJsonAsync<JsonElement>();
@@ -556,7 +570,7 @@ internal static class MemoryC2Step6Tests
             }
 
             var c15RollbackTarget = Path.Combine(tempRoot, "c15-rollback-restored");
-            var c15RestoreRes = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(c15PkgDir, c15RollbackTarget, "c15-rollback");
+            var c15RestoreRes = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(c15PkgDir, c15RollbackTarget, "c15-rollback");
             var c2SourceShaAfterRollback = await SqliteSingleDbBackupService.ComputeSha256HexAsync(memoryDbPath);
             ctx.AssertTrue(
                 c15RestoreRes.RestoredModuleCount == 1

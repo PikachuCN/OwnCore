@@ -24,9 +24,6 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
       - /app/tmp:rw,noexec,nosuid,size=128m
-    env_file:
-      - path: ${OWNCORE_SECRETS_FILE:-./instances/prod/secrets.env}
-        required: true
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       OWNCORE_CONFIG_PATH: /app/config/owncore.json

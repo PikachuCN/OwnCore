@@ -501,12 +501,14 @@ public sealed class HostIdentityStore : IHostCalendarTimezoneProvider
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
 
-    public async Task InitializeAsync(CancellationToken ct = default)
+    public Task InitializeAsync(CancellationToken ct = default) =>
+        InitializeAsync(IdentifierFormat.NewPrefixedVersion7Value(HostIdentityConstants.InstanceIdPrefix), ct);
+
+    internal async Task InitializeAsync(string generatedInstanceId, CancellationToken ct)
     {
         await SqliteMigrationRunner.ApplyMigrationsAsync(_sql, Migrations, ct).ConfigureAwait(false);
 
         var nowIso = _timeProvider.GetUtcNow().ToUniversalTime().ToString("O");
-        var generatedInstanceId = IdentifierFormat.NewPrefixedVersion7Value(HostIdentityConstants.InstanceIdPrefix);
 
         await _sql.ExecuteInTransactionAsync(async (session, token) =>
         {
@@ -883,7 +885,8 @@ public sealed class HostAuthStore
     public static readonly IReadOnlyList<IModuleMigration> Migrations = new IModuleMigration[]
     {
         new HostAuthMigrationV1(),
-        new HostAuthMigrationV2()
+        new HostAuthMigrationV2(),
+        new HostAuthMigrationV3()
     };
 
     private readonly IModuleSqlExecutor<HostAuthStorageMarker> _sql;
@@ -2982,6 +2985,9 @@ internal sealed class HostIdentityAndAuthHostedService : IHostedLifecycleService
 
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
+        var installation = _serviceProvider.GetRequiredService<LocalInstallation>();
+        var bound = await installation.VerifyAsync(true, cancellationToken) ?? throw installation.Reject();
+        _serviceProvider.GetRequiredService<SessionRevocationStore>().ReplaceGeneration(bound.Generation);
         InstancePathValidator.ValidateRuntimeOptionsLayout(_options);
 
         var dataDir = Path.GetFullPath(_options.DataDirectory);

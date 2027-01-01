@@ -13,6 +13,8 @@
  *    - 进程重启持久化（空间、记忆、身份、未撤凭据保留；旧 Cookie 与已吊销凭据均 401）
  *    - 禁用 Memory 模块时能力集隐藏与 API 真 404
  */
+import { ensureOwner, fixtureEnvironment } from './lib/owner-fixture.mjs';
+import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -63,84 +65,6 @@ function findFreePort() {
   });
 }
 
-function createOwnerCookieClient(baseUrl) {
-  const cookies = new Map();
-  let csrfToken = null;
-  let csrfHeader = 'X-CSRF-TOKEN';
-
-  function captureCookies(response) {
-    const setCookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
-    for (const raw of setCookies) {
-      const pair = raw.split(';')[0];
-      const eq = pair.indexOf('=');
-      if (eq > 0) {
-        const k = pair.slice(0, eq).trim();
-        const v = pair.slice(eq + 1).trim();
-        if (v === '') {
-          cookies.delete(k);
-        } else {
-          cookies.set(k, v);
-        }
-      }
-    }
-  }
-
-  function cookieHeader() {
-    return Array.from(cookies.entries())
-      .map(([k, v]) => `${k}=${v}`)
-      .join('; ');
-  }
-
-  async function request(method, urlPath, body = undefined, { requireCsrf = method !== 'GET' } = {}) {
-    if (requireCsrf && !csrfToken) {
-      await refreshCsrf();
-    }
-    const headers = { Accept: 'application/json' };
-    const ck = cookieHeader();
-    if (ck) {
-      headers.Cookie = ck;
-    }
-    if (body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-    }
-    if (requireCsrf && csrfToken) {
-      headers[csrfHeader] = csrfToken;
-    }
-    const res = await fetch(`${baseUrl}${urlPath}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      redirect: 'manual',
-    });
-    captureCookies(res);
-    const text = await res.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
-    }
-    return { status: res.status, ok: res.ok, json, text, headers: res.headers };
-  }
-
-  async function refreshCsrf() {
-    const res = await request('GET', '/api/auth/antiforgery', undefined, { requireCsrf: false });
-    assert.equal(res.status, 200, `antiforgery failed: ${res.status}`);
-    csrfHeader = res.json.headerName;
-    csrfToken = res.json.requestToken;
-  }
-
-  async function unlock(credential) {
-    await refreshCsrf();
-    const res = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
-    assert.equal(res.status, 200, `unlock failed: ${res.status} ${res.text}`);
-    csrfToken = null;
-    await refreshCsrf();
-    return res.json;
-  }
-
-  return { request, unlock, refreshCsrf };
-}
 
 async function waitForHealth(baseUrl, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
@@ -194,10 +118,10 @@ function startHostProcess({ instanceDir, port, secretFile, memoryEnabled = true 
   };
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 
+  ensureOwner(configPath, secretFile);
   const env = {
-    ...process.env,
+    ...fixtureEnvironment(),
     OWNCORE_CONFIG_PATH: configPath,
-    OWNCORE_OWNER_CREDENTIAL_FILE: secretFile,
     DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     DOTNET_NOLOGO: '1',
   };
@@ -531,8 +455,8 @@ await test('真实 OwnCore.Host C2.5 端到端闭环（双 Agent 独立 HTTP / 4
     assert.equal(api404Json.errorCode, 'NOT_FOUND');
 
     // B. Owner 浏览器会话解锁、创建 Agent A/B 与凭据、创建共享空间并仅授权给 A
-    const owner = createOwnerCookieClient(baseUrl);
-    await owner.unlock(ownerCred);
+    const owner = createOwnerClient(baseUrl);
+    await owner.login('SyntheticOwner', ownerCred);
 
     const capsRes = await owner.request('GET', '/api/system/capabilities');
     assert.equal(capsRes.status, 200);
@@ -763,8 +687,8 @@ await test('真实 OwnCore.Host C2.5 端到端闭环（双 Agent 独立 HTTP / 4
     const oldCookieCaps = await owner.request('GET', '/api/system/capabilities');
     assert.equal(oldCookieCaps.status, 401, '重启后旧浏览器 Cookie 必须失效');
 
-    const ownerAfterRestart = createOwnerCookieClient(baseUrl);
-    await ownerAfterRestart.unlock(ownerCred);
+    const ownerAfterRestart = createOwnerClient(baseUrl);
+    await ownerAfterRestart.login('SyntheticOwner', ownerCred);
 
     const spacesAfter = await ownerAfterRestart.request('GET', '/api/memory/spaces');
     assert.equal(spacesAfter.status, 200);
@@ -802,8 +726,8 @@ await test('真实 OwnCore.Host C2.5 端到端闭环（双 Agent 独立 HTTP / 4
     hostDisabled = startHostProcess({ instanceDir: tempDir, port: disabledPort, secretFile, memoryEnabled: false });
     await waitForHealth(disabledUrl);
 
-    const ownerDisabled = createOwnerCookieClient(disabledUrl);
-    await ownerDisabled.unlock(ownerCred);
+    const ownerDisabled = createOwnerClient(disabledUrl);
+    await ownerDisabled.login('SyntheticOwner', ownerCred);
     const capsDisabled = await ownerDisabled.request('GET', '/api/system/capabilities');
     assert.equal(capsDisabled.status, 200);
     assert.ok(!capsDisabled.json.enabledModules.includes('memory'), '禁用态 enabledModules 不可含 memory');

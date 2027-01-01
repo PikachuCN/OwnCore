@@ -217,14 +217,19 @@ internal static partial class BlogSuite
                 batch with { expectedTreeVersion = meta.GetProperty("treeVersion").GetInt32(), items = new[] { two with { version = visible }, one } }),
                 HttpStatusCode.NotFound, "不可见文章拒绝整批");
             ctx.AssertEqual(visible, (await Meta(b)).GetProperty("version").GetInt32(), "归属不符全量回滚");
+            // Restore the synthetic corruption before comparing the final backup with the stopped original.
+            ctx.AssertEqual(1, await db.ExecuteInTransactionAsync((tx, ct) => tx.ExecuteNonQueryAsync(
+                "UPDATE articles SET owner_id='owner:primary' WHERE article_id=@id AND owner_id='other'", [new("@id", a)], ct)),
+                "精确撤回越权测试写入，迁移前重新逐项核对");
+            await Verify(owner, services);
         });
         ArgumentException.ThrowIfNullOrEmpty(backup);
         var snap = Path.Combine(root, "managed-snap");
-        await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(backup, snap, "managed-snap");
+        await OwnerTestHost.RestoreFromSnapshotOnlyAsync(backup, snap, "managed-snap");
         await RunHostAsync(ctx, snap, true, Verify);
         Directory.Move(Path.Combine(backup, "db"), Path.Combine(root, "held-library"));
         var json = Path.Combine(root, "managed-json");
-        await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(backup, json, "managed-json");
+        await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(backup, json, "managed-json");
         await RunHostAsync(ctx, json, true, Verify);
     }
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Real stopped instances, no fixture importer and no restore hooks.
+import { approveTransfer, fixturePassword, loginFixture } from './lib/owner-fixture.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -28,23 +29,23 @@ const properties = id => library + '/articles/' + id;
 const logs = { log() {}, logError: console.error };
 
 async function serve(instanceDir, opts, run) {
-  const secret = randomUUID();
+  const legacy = Boolean(old && opts.hostDll === old);
+  const secret = fixturePassword(instanceDir);
   const port = await findFreePort();
-  const secretFile = path.join(instanceDir, 'secrets/owner.secret');
+  const secretFile = path.join(instanceDir, 'secrets/owner-credential.secret');
   fs.mkdirSync(path.dirname(secretFile), { recursive: true });
   fs.writeFileSync(secretFile, secret, { mode: 0o600 });
   const base = 'http://127.0.0.1:' + port;
-  const syntheticOwnerToken = randomUUID().replaceAll('-', '');
-  const host = startHostProcess({ instanceDir, port, secretFile, syntheticOwnerToken,
+  const host = startHostProcess({ instanceDir, port, secretFile, legacy,
     enableMemory: false, hostDll: current, ...opts });
   try {
     await waitForHealth(base);
     const owner = createOwnerClient(base);
-    await owner.unlock(secret);
+    await loginFixture(owner, secret, legacy);
     await run(owner, async (route, bytes) => {
       const response = await fetch(base + route, {
         method: bytes ? 'PUT' : 'GET', redirect: 'error',
-        headers: { authorization: 'Bearer ' + syntheticOwnerToken, 'content-type': 'application/octet-stream' }, body: bytes,
+        headers: { authorization: 'Bearer ' + legacy, 'content-type': 'application/octet-stream' }, body: bytes,
       });
       assert.equal(response.status, 200, 'file request');
       return bytes ? response.json() : Buffer.from(await response.arrayBuffer());
@@ -59,7 +60,7 @@ async function backup(instanceDir, name, hostDllPath = current) {
     outputDir: path.join(root, name + '-backup'), backupSource: 'cold-stopped', backupMode: 'full-consistent',
     skipStateUpdate: true });
   assert.equal(result.exitCode, 0, 'real cold backup ' + name);
-  return result;
+  return { ...result, original: instanceDir };
 }
 
 async function restore(source, name, mode, hostDllPath = current) {
@@ -70,6 +71,7 @@ async function restore(source, name, mode, hostDllPath = current) {
   assert.equal(result.exitCode, 0, mode + ' ' + name);
   assert.equal(result.copiedAnyDb, mode === 'snapshot');
   assert.ok(fs.existsSync(path.join(targetInstanceDir, 'owncore.json')));
+  if (hostDllPath === current) approveTransfer(source.original, source.backupDir, targetInstanceDir);
   return targetInstanceDir;
 }
 

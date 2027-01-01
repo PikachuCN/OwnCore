@@ -24,7 +24,7 @@ function printHelp() {
   validate-compose  静态安全校验 compose.yaml、脱敏配置、凭据模板与插件扩展示例
   deploy            一键部署（默认拒绝非空目标、禁止 :latest、支持 --dry-run / --init-only）
   upgrade           两阶段一键升级（升级前强制一致性备份；健康验收通过后才提交 verified；失败按结构兼容性安全回退并验证健康）
-  backup            一致性运维备份（--backup-source live-host|cold-stopped，--backup-mode full-consistent|snapshot-only）
+  backup            一致性运维备份（--backup-source cold-stopped，--backup-mode full-consistent|snapshot-only）
   restore           一键恢复（默认拒绝非空目标、先全量校验再写盘；--mode snapshot|json-export；json-export 需真实导入器并读回核验）
   rollback          两阶段安全回滚（结构不兼容或中断升级禁止仅切旧镜像，须配套备份恢复至空目录；禁止自动删卷）
 
@@ -74,8 +74,8 @@ async function runInteractiveMenu(repoRoot) {
     } else if (choice === '5') {
       const inst = (await promptLine('实例标识（默认 prod）: ')).trim() || 'prod';
       const mode = (await promptLine('备份模式 [full-consistent / snapshot-only]（默认 full-consistent）: ')).trim() || BACKUP_MODES.FULL_CONSISTENT;
-      const source = (await promptLine('备份来源 [auto / live-host / cold-stopped]（默认 auto）: ')).trim() || BACKUP_SOURCES.AUTO;
-      const hostUrl = source === 'live-host' ? (await promptLine('活机 Host 地址（如 http://127.0.0.1:5080）: ')).trim() : null;
+      const source = (await promptLine('备份来源 [auto / cold-stopped]（默认 auto）: ')).trim() || BACKUP_SOURCES.AUTO;
+      const hostUrl = null;
       const res = await runBackup({ repoRoot, instanceName: inst, backupMode: mode, backupSource: source, hostUrl });
       console.log(`结果退出码：${res.exitCode}`);
     } else if (choice === '6') {
@@ -167,7 +167,6 @@ async function main() {
         backupMode: typeof flags['backup-mode'] === 'string' ? flags['backup-mode'] : BACKUP_MODES.FULL_CONSISTENT,
         backupSource: typeof flags['backup-source'] === 'string' ? flags['backup-source'] : BACKUP_SOURCES.AUTO,
         hostUrl: typeof flags['host-url'] === 'string' ? flags['host-url'] : null,
-        apiToken: typeof flags['api-token'] === 'string' ? flags['api-token'] : null,
         hostDllPath: typeof flags['host-dll'] === 'string' ? flags['host-dll'] : null,
         coldBackupFixtureDll: typeof flags['cold-backup-fixture-dll'] === 'string' ? flags['cold-backup-fixture-dll'] : null,
         dryRun: Boolean(flags['dry-run']),
@@ -189,9 +188,7 @@ async function main() {
         hostDllPath: typeof flags['host-dll'] === 'string' ? flags['host-dll'] : null,
         jsonImporterDll: typeof flags['json-importer-dll'] === 'string' ? flags['json-importer-dll'] : null,
         verifyRestoredDll: typeof flags['verify-restored-dll'] === 'string' ? flags['verify-restored-dll'] : null,
-        verifyOwnerSecret: typeof flags['verify-owner-secret'] === 'string' ? flags['verify-owner-secret'] : 'fixture-owner-secret',
         verifyExpectedAlphaMin: flags['verify-expect-alpha-min'] !== undefined ? Number(flags['verify-expect-alpha-min']) : null,
-        verifyStaleCookie: typeof flags['verify-stale-cookie'] === 'string' ? flags['verify-stale-cookie'] : null,
         dryRun: Boolean(flags['dry-run']),
         nonInteractive: Boolean(flags['non-interactive']),
         confirmValue: typeof flags['confirm-restore'] === 'string' ? flags['confirm-restore'] : null,
@@ -209,7 +206,6 @@ async function main() {
         backupMode: typeof flags['backup-mode'] === 'string' ? flags['backup-mode'] : BACKUP_MODES.FULL_CONSISTENT,
         backupSource: typeof flags['backup-source'] === 'string' ? flags['backup-source'] : BACKUP_SOURCES.AUTO,
         hostUrl: typeof flags['host-url'] === 'string' ? flags['host-url'] : null,
-        apiToken: typeof flags['api-token'] === 'string' ? flags['api-token'] : null,
         hostDllPath: typeof flags['host-dll'] === 'string' ? flags['host-dll'] : null,
         coldBackupFixtureDll: typeof flags['cold-backup-fixture-dll'] === 'string' ? flags['cold-backup-fixture-dll'] : null,
         dryRun: Boolean(flags['dry-run']),

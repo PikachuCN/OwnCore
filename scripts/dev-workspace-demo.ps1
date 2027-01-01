@@ -1,9 +1,4 @@
-# OwnCore Workspace 第二批独立合成演示实例启动与安全重置入口（GBK / CP936 + CRLF，PowerShell 5.1 兼容）
-# 安全边界：
-# 1. 严格回环 127.0.0.1（默认端口 5090，与常规 dev-c25 的 5080 分离，绝不默认污染正常实例）；
-# 2. 独立目录 instances/dev-workspace-demo/，携带专用安全标记 .owncore-dev-workspace-demo-marker；
-# 3. R13-03 目录归属与活动实例门禁：仅允许在不存在或确认全空的目录初始化；已存在的非空目录在启动与重置任何写入/删除前均强制核验路径边界、非重解析点、精确归属标记内容、活动文件锁与配置端口健康在线状态，所有拒绝出口均位于探测 try/catch 之外（Fail-Closed）；
-# 4. 首次启动或 -Reset 后通过真实 HTTP API 初始化 120 个样例（100 条当前、10 条失效、10 条待审），并立即吊销全部临时 Agent 钥匙，零外部助理可读。
+# OwnCore 本机工作空间。首次设置由 Host 私人控制台接管，脚本不读写登录材料。
 param(
     [int]$Port = 5090,
     [switch]$Reset,
@@ -13,6 +8,9 @@ param(
     [switch]$Build,
     [switch]$NoBrowser,
     [switch]$CheckOnly,
+    [switch]$PrepareOnly,
+    [switch]$Recover,
+    [switch]$C25,
     [switch]$Help
 )
 
@@ -26,16 +24,9 @@ function Fail-DemoGate([string]$message, [int]$code = 2) {
 }
 
 if ($Help) {
-    Write-Host "用法: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev-workspace-demo.ps1 [-Port 5090] [-Reset] [-ResetOnly] [-Build] [-NoBrowser] [-CheckOnly]"
-    Write-Host ""
-    Write-Host "说明:"
-    Write-Host "  -Port <端口>         指定本地回环端口（默认 5090，仅监听 127.0.0.1）"
-    Write-Host "  -Reset               核验目录归属标记与非活动状态后清空 instances/dev-workspace-demo/ 并重建 120 个初始样例"
-    Write-Host "  -ResetOnly           核验目录归属标记与非活动状态后仅清空隔离演示目录并退出"
-    Write-Host "  -SeedAndVerifyExit   启动隔离实例完成 120 个样例初始化与对账后自动优雅停机退出（供自动化验收使用）"
-    Write-Host "  -Build               在源码仓库中先构建前端与 Release 后端再启动"
-    Write-Host "  -NoBrowser           启动后不自动打开系统浏览器"
-    Write-Host "  -CheckOnly           仅检查 .NET 10 / Node.js 前置条件与目录布局"
+    Write-Host "本机工作空间  [-Port 5090] [-NoBrowser] [-CheckOnly] [-PrepareOnly] [-Recover] [-Build]"
+    Write-Host "首次启动按本机控制台提示确认新装。恢复请先停机，使用 -Recover 和原机恢复码。"
+    Write-Host "旧实例请先只读检查、停机冷备和演练。更换空白体验库请另解压到新目录。"
     exit 0
 }
 
@@ -45,7 +36,6 @@ if ($Port -lt 1024 -or $Port -gt 65535) {
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = Split-Path -Parent $scriptDir
-$seedScript = Join-Path $scriptDir "core\workspace-synthetic-demo-seed.mjs"
 
 $pkgHostDll = Join-Path $rootDir "host\OwnCore.Host.dll"
 $pkgWwwRoot = Join-Path $rootDir "host\wwwroot"
@@ -84,22 +74,6 @@ if (($runtimesText -notmatch "Microsoft\.AspNetCore\.App 10\.") -or ($runtimesTe
     Fail-DemoGate "[BLOCKED] 未检测到 .NET 10 运行时（需要 Microsoft.AspNetCore.App 10.x 与 Microsoft.NETCore.App 10.x）。"
 }
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Fail-DemoGate "[BLOCKED] 合成演示种子需要 Node.js 24+，当前未检测到 node 命令。"
-}
-$nodeVer = & node -v
-if ($LASTEXITCODE -ne 0) {
-    Fail-DemoGate "[BLOCKED] 执行 node -v 失败（退出码 $LASTEXITCODE）。" $LASTEXITCODE
-}
-if (($nodeVer -notmatch '^v([0-9]+)\.') -or ([int]$Matches[1] -lt 24)) {
-    Fail-DemoGate "[BLOCKED] 合成演示种子需要 Node.js 24+，当前版本为 $nodeVer。"
-}
-Write-Host "[OK] 已检测到 .NET 10 运行时与 Node.js ($nodeVer)。"
-
-if (-not (Test-Path -LiteralPath $seedScript)) {
-    Fail-DemoGate "[FAIL] 未找到合成演示种子脚本：$seedScript"
-}
-
 if ($layout -eq "repo" -and $Build) {
     Push-Location $rootDir
     try {
@@ -127,7 +101,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $staticWebDir "index.html"))) {
 }
 
 if ($CheckOnly) {
-    Write-Host "[PASS] 独立合成演示环境前置检查通过（Host=$hostDll, Seed=$seedScript）。"
+    Write-Host "[PASS] 独立合成演示环境前置检查通过（Host=$hostDll）。"
     exit 0
 }
 
@@ -135,10 +109,17 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $expectedMarkerContent = "owncore-workspace-isolated-synthetic-demo-instance"
 $expectedInstanceName = "dev-workspace-demo"
 
+if ($C25) {
+    $expectedInstanceName = "dev-c25"
+    $expectedMarkerContent = "owncore-c25-isolated-dev-instance"
+}
 $resolvedRoot = [System.IO.Path]::GetFullPath($rootDir).TrimEnd('\', '/')
 $instancesParent = [System.IO.Path]::Combine($resolvedRoot, "instances")
 $instanceRoot = [System.IO.Path]::Combine($instancesParent, $expectedInstanceName)
 $markerPath = [System.IO.Path]::Combine($instanceRoot, ".owncore-dev-workspace-demo-marker")
+if ($C25) {
+    $markerPath = [System.IO.Path]::Combine($instanceRoot, ".owncore-dev-c25-marker")
+}
 
 function Test-IsReparsePoint([string]$targetPath) {
     $attrs = [System.IO.File]::GetAttributes($targetPath)
@@ -240,7 +221,7 @@ function Assert-ExistingNonEmptyDemoDirectoryOwnership([string]$actionLabel) {
         }
         $cfgInstName = [string]($parsedCfg.OwnCore.InstanceName)
         if ($cfgInstName -cne $expectedInstanceName) {
-            Fail-DemoGate "[FAIL] 拒绝${actionLabel}：$existingCfgPath 的 InstanceName='$cfgInstName' 不属于 $expectedInstanceName。"
+            Fail-DemoGate "[FAIL] 拒绝${actionLabel}：实例名称不属于 $expectedInstanceName。"
         }
     }
 }
@@ -273,7 +254,7 @@ function Assert-DemoInstanceNotActive([string]$actionLabel, [bool]$checkTargetPo
 
             # 拒绝出口严格置于所有 try/catch 之外，杜绝异常被捕获后继续删除或覆盖
             if ($lockBusy) {
-                Fail-DemoGate "[FAIL] 拒绝${actionLabel}：检测到独立合成演示实例正在运行（活动锁 $existingLockFile 未释放），请先停止运行中的实例。"
+                Fail-DemoGate "[FAIL] 拒绝${actionLabel}：检测到本机工作空间正在运行（活动锁 $existingLockFile 未释放），请先停止运行中的实例。"
             }
         }
 
@@ -296,7 +277,7 @@ function Assert-DemoInstanceNotActive([string]$actionLabel, [bool]$checkTargetPo
             $cfgHttpResponded = $false
             $cfgProbeUncertain = $false
             try {
-                $hResp = Invoke-WebRequest -Uri "http://127.0.0.1:$cfgPort/api/system/health" -UseBasicParsing -TimeoutSec 2
+                $hResp = Invoke-WebRequest -Uri "http://127.0.0.1:$cfgPort/api/system/health" -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 2
                 $cfgHttpResponded = $true
                 $cfgHealthStatus = [int]$hResp.StatusCode
             } catch [System.Net.WebException] {
@@ -349,52 +330,19 @@ function Assert-DemoInstanceNotActive([string]$actionLabel, [bool]$checkTargetPo
     }
 }
 
+
 Assert-DemoPathBoundary
-
-if ($Reset -or $ResetOnly) {
-    if (Test-Path -LiteralPath $instanceRoot) {
-        Assert-ExistingNonEmptyDemoDirectoryOwnership "重置"
-        Assert-DemoInstanceNotActive "重置" $false
-
-        $existingResetItems = @(Get-ChildItem -LiteralPath $instanceRoot -Force)
-        if (($existingResetItems.Count -gt 0) -and (-not $ConfirmReset)) {
-            $confirmToken = ""
-            if ([Environment]::UserInteractive -and (-not [Console]::IsInputRedirected)) {
-                Write-Host ""
-                Write-Host "[确认重置] 即将清空独立开发实例 instances\dev-workspace-demo 的当前数据并恢复初始示例基线。" -ForegroundColor Yellow
-                Write-Host "请输入大写 RESET 并按回车确认（其他任意输入取消）：" -NoNewline
-                try {
-                    $confirmToken = [string]([Console]::In.ReadLine())
-                } catch {
-                    $confirmToken = ""
-                }
-            } elseif ([Console]::IsInputRedirected) {
-                try {
-                    $confirmToken = [string]([Console]::In.ReadLine())
-                } catch {
-                    $confirmToken = ""
-                }
-            }
-
-            if ($confirmToken.Trim() -cne "RESET") {
-                Fail-DemoGate "[FAIL] 拒绝重置：未收到显式确认（交互式请输入大写 RESET，非交互自动化请显式传入 -ConfirmReset），现有目录内容保持不变。"
-            }
-        }
-
-        Write-Host "=== 正在安全清空独立开发示例目录 instances/dev-workspace-demo/ ==="
-        Remove-Item -LiteralPath $instanceRoot -Recurse -Force
-    }
-
-    if ($ResetOnly) {
-        Write-Host "[PASS] 已安全清空 instances/dev-workspace-demo/（下次启动将重新初始化 120 个标准样例）。"
-        exit 0
+Assert-ExistingNonEmptyDemoDirectoryOwnership "打开"
+foreach ($entry in @("data", "state", "attachments", "backups", "logs", "tmp")) {
+    $dir = Join-Path $instanceRoot $entry
+    if ((Test-Path -LiteralPath $dir) -and ((Test-IsReparsePoint $dir) -or (-not (Test-Path -LiteralPath $dir -PathType Container)))) {
+        Fail-DemoGate "[FAIL] 拒绝使用重解析点或异常路径。请核对实例目录。"
     }
 }
-
-# 普通启动（以及 -Reset 清空后重建前）必须再次核验：绝不自动接管无有效标记的非空目录，且配置端口与目标端口均无活动实例
-Assert-DemoPathBoundary
-Assert-ExistingNonEmptyDemoDirectoryOwnership "启动"
-Assert-DemoInstanceNotActive "启动" $true
+Assert-DemoInstanceNotActive "打开" $true
+if ($Reset -or $ResetOnly -or $ConfirmReset -or $SeedAndVerifyExit) {
+    Fail-DemoGate "[BLOCKED] 已禁用清空实例及自动登录。请解压到新的空目录，登录后可自选导入合成样例。"
+}
 
 $dataDir = Join-Path $instanceRoot "data"
 $stateDir = Join-Path $instanceRoot "state"
@@ -402,55 +350,6 @@ $attachmentsDir = Join-Path $instanceRoot "attachments"
 $backupsDir = Join-Path $instanceRoot "backups"
 $logsDir = Join-Path $instanceRoot "logs"
 $tmpDir = Join-Path $instanceRoot "tmp"
-$secretsDir = Join-Path $instanceRoot "secrets"
-$seededMarker = Join-Path $stateDir "demo-seeded.marker"
-$activeLockPath = Join-Path $stateDir "demo-host.lock"
-# 只有通过前置核验的空目录没有归属标记。旧实例即使清空了记忆也不重新领用。
-$newDemo = -not (Test-Path -LiteralPath $markerPath)
-$receipt = Join-Path $stateDir "demo-v3-new"
-
-if (-not (Test-Path -LiteralPath $instanceRoot)) {
-    New-Item -ItemType Directory -Path $instanceRoot -Force | Out-Null
-}
-if (-not (Test-Path -LiteralPath $markerPath)) {
-    [System.IO.File]::WriteAllText($markerPath, "$expectedMarkerContent`r`n", $utf8NoBom)
-}
-
-foreach ($d in @($dataDir, $stateDir, $attachmentsDir, $backupsDir, $logsDir, $tmpDir, $secretsDir)) {
-    if (-not (Test-Path -LiteralPath $d)) {
-        New-Item -ItemType Directory -Path $d -Force | Out-Null
-    }
-}
-
-if ($newDemo) {
-    [System.IO.File]::WriteAllText($receipt, "new-isolated-instance-v3", $utf8NoBom)
-}
-
-$secretFile = Join-Path $secretsDir "owner-credential.secret"
-$ownerCredential = ""
-if (Test-Path -LiteralPath $secretFile) {
-    $ownerCredential = ([System.IO.File]::ReadAllText($secretFile, $utf8NoBom)).Trim()
-}
-
-if ([string]::IsNullOrWhiteSpace($ownerCredential)) {
-    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-    try {
-        $randBytes = New-Object byte[] 24
-        $rng.GetBytes($randBytes)
-        $hex = ([System.BitConverter]::ToString($randBytes) -replace "-", "").ToLowerInvariant()
-        $ownerCredential = "oc-demo-$hex"
-    } finally {
-        $rng.Dispose()
-    }
-    [System.IO.File]::WriteAllText($secretFile, $ownerCredential, $utf8NoBom)
-
-    $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    & icacls $secretFile /inheritance:r /grant:r "${currentUser}:(M)" | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "收紧凭据文件权限失败（icacls 退出码 $LASTEXITCODE），请妥善保护 $secretFile。"
-    }
-}
-
 $configPath = Join-Path $instanceRoot "owncore.json"
 $configObj = [ordered]@{
     OwnCore = [ordered]@{
@@ -468,11 +367,8 @@ $configObj = [ordered]@{
             AllowContainerWildcardBind = $false
         }
         Security = [ordered]@{
-            SessionLifetimeMinutes = 120
+            SessionLifetimeMinutes = 60
             EnableRestrictedTestTokens = $false
-            OwnerCredentialEnvVar = "OWNCORE_OWNER_CREDENTIAL"
-            OwnerApiTokenEnvVar = "OWNCORE_OWNER_API_TOKEN"
-            RestrictedTestTokenEnvVar = "OWNCORE_TEST_RESTRICTED_TOKEN"
         }
         Logging = [ordered]@{
             EnableFileLogging = $true
@@ -489,191 +385,72 @@ $configObj = [ordered]@{
         }
     }
 }
-$useMemorySamples = $true
-# 仅首次创建的空实例启用 Blog。旧配置逐字保留，不回填开关、不改模块设置。
-if (Test-Path -LiteralPath $configPath) {
-    $configFile = Get-Item -LiteralPath $configPath -Force
-    if ($configFile.PSIsContainer -or ($configFile.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-        throw "[FAIL] 拒绝读取异常的体验配置路径。"
+
+$witness = Join-Path $instancesParent ("." + $expectedInstanceName + "-local")
+$first = -not (Test-Path -LiteralPath $markerPath)
+if ($first) {
+    if ($Recover -or (Test-Path -LiteralPath $witness)) {
+        Fail-DemoGate "[BLOCKED] 找不到先前的实例，请核对目录和卷。未创建替代身份。"
     }
-    $savedConfig = [System.IO.File]::ReadAllText($configPath, $utf8NoBom) | ConvertFrom-Json
-    # 只使用 Blog 的现有配置不依赖记忆样本。不要续写、删除或标记未完成的记忆初始化。
-    $useMemorySamples = [string]$savedConfig.OwnCore.Modules.memory.Enabled -ieq "true"
-    if ($savedConfig.OwnCore.InstanceName -cne $configObj.OwnCore.InstanceName) {
-        throw "[FAIL] 配置实例名不符，拒绝接管。"
+    # CreateNew 防并发启动和抢占。任何未完成的准备都要求人工核对，绝不接管。
+    [System.IO.Directory]::CreateDirectory($instancesParent) | Out-Null
+    $guard = [System.IO.File]::Open($witness, [System.IO.FileMode]::CreateNew)
+    $guard.Dispose()
+    [System.IO.Directory]::CreateDirectory($instanceRoot) | Out-Null
+    Assert-DemoPathBoundary
+    if (@(Get-ChildItem -LiteralPath $instanceRoot -Force).Count -ne 0) {
+        Fail-DemoGate "[FAIL] 目录内容发生变化，保留现场。"
+    }
+    foreach ($dir in @($dataDir, $stateDir, $attachmentsDir, $backupsDir, $logsDir, $tmpDir)) {
+        [System.IO.Directory]::CreateDirectory($dir) | Out-Null
+    }
+    $configObj.OwnCore.Modules["blog"] = [ordered]@{ Enabled = $true }
+    $configJson = $configObj | ConvertTo-Json -Depth 6
+    foreach ($pair in @(@{ Path = $configPath; Text = $configJson }, @{ Path = $markerPath; Text = $expectedMarkerContent })) {
+        $outFile = [System.IO.File]::Open($pair.Path, [System.IO.FileMode]::CreateNew)
+        try {
+            $bytes = $utf8NoBom.GetBytes($pair.Text + "`r`n")
+            $outFile.Write($bytes, 0, $bytes.Length)
+            $outFile.Flush($true)
+        } finally {
+            $outFile.Dispose()
+        }
     }
 } else {
-    if ($newDemo) {
-        $configObj.OwnCore.Modules["blog"] = [ordered]@{ Enabled = $true }
+    if ($PrepareOnly -or (-not (Test-Path -LiteralPath $configPath -PathType Leaf))) {
+        Fail-DemoGate "[BLOCKED] 此目录已有实例或配置缺失，请核对原目录。"
     }
-    $configJson = $configObj | ConvertTo-Json -Depth 6
-    [System.IO.File]::WriteAllText($configPath, $configJson + "`r`n", $utf8NoBom)
+    $saved = ([System.IO.File]::ReadAllText($configPath, $utf8NoBom) | ConvertFrom-Json).OwnCore
+    foreach ($field in @("DataDirectory", "StateDirectory", "AttachmentsDirectory", "BackupDirectory", "TempDirectory")) {
+        $location = [string]$saved.$field
+        if (($location -ine $configObj.OwnCore.$field) -or (-not (Test-Path -LiteralPath $location -PathType Container))) {
+            Fail-DemoGate "[BLOCKED] 存储路径改变或缺少卷。保留原配置，请先核对挂载。"
+        }
+    }
+    if (($saved.Logging.LogDirectory -ine $logsDir) -or ($saved.Network.BindAddress -cne "127.0.0.1") -or $saved.Network.AllowContainerWildcardBind) {
+        Fail-DemoGate "[BLOCKED] 日志路径或监听范围异常，拒绝启动。"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $dataDir ".owncore-local-auth.json") -PathType Leaf)) {
+        Fail-DemoGate "[BLOCKED] 旧版、恢复副本或未完成的准备。请先只读检查，按指南完成冷备与受控维护。"
+    }
 }
-
-# 体验目录移动与本次端口选择只作用于子进程。继续限制到本机、隔离目录和独立凭据。
-$env:OwnCore__Network__Port = [string]$Port
-$env:OwnCore__Network__BindAddress = "127.0.0.1"
-$env:OwnCore__Network__AllowContainerWildcardBind = "false"
-$env:OwnCore__Security__EnableRestrictedTestTokens = "false"
-$env:OwnCore__Security__OwnerCredentialEnvVar = "OWNCORE_OWNER_CREDENTIAL"
-$env:OwnCore__Security__OwnerApiTokenEnvVar = "OWNCORE_OWNER_API_TOKEN"
-$env:OwnCore__Security__RestrictedTestTokenEnvVar = "OWNCORE_TEST_RESTRICTED_TOKEN"
-$env:OwnCore__DataDirectory = $dataDir
-$env:OwnCore__StateDirectory = $stateDir
-$env:OwnCore__AttachmentsDirectory = $attachmentsDir
-$env:OwnCore__BackupDirectory = $backupsDir
-$env:OwnCore__TempDirectory = $tmpDir
-$env:OwnCore__Logging__LogDirectory = $logsDir
-$env:OwnCore__StaticWorkspaceDirectory = $staticWebDir
-
-$activeLockStream = $null
-$lockAcquireFailed = $false
+if ($PrepareOnly) {
+    Write-Host "[PASS] 已准备全新目录与配置。尚未初始化身份或导入样例。"
+    exit 0
+}
+$purpose = "open"
+if ($first) { $purpose = "create" }
+if ($Recover) { $purpose = "recover" }
+$hostArgs = @($hostDll, "--owner", $purpose, "--config", $configPath, "--port", [string]$Port)
+if (-not $NoBrowser) { $hostArgs += @("--open", "browser") }
+Write-Host "OwnCore 仅在本机运行。请勿共享屏幕或转发端口。按 Ctrl+C 停止。"
+Push-Location $rootDir
 try {
-    $activeLockStream = [System.IO.FileStream]::new(
-        $activeLockPath,
-        [System.IO.FileMode]::OpenOrCreate,
-        [System.IO.FileAccess]::ReadWrite,
-        [System.IO.FileShare]::None
-    )
-    $lockBytes = $utf8NoBom.GetBytes("pid=$PID`r`nport=$Port`r`n")
-    $activeLockStream.SetLength(0)
-    $activeLockStream.Write($lockBytes, 0, $lockBytes.Length)
-    $activeLockStream.Flush()
-} catch {
-    $lockAcquireFailed = $true
-}
-if ($lockAcquireFailed -or ($null -eq $activeLockStream)) {
-    if ($null -ne $activeLockStream) {
-        $activeLockStream.Dispose()
-    }
-    Fail-DemoGate "[FAIL] 无法获取独立合成演示实例独占活动锁 $activeLockPath，可能已有另一实例正在启动。"
-}
-
-try {
-    $seedStateFile = Join-Path $stateDir "demo-seed-state.json"
-    $seedCompleted = Test-Path -LiteralPath $seededMarker
-    if ((-not $seedCompleted) -and (Test-Path -LiteralPath $seedStateFile)) {
-        try {
-            $seedStateObj = ([System.IO.File]::ReadAllText($seedStateFile, $utf8NoBom)) | ConvertFrom-Json
-            if ($null -ne $seedStateObj -and ([string]$seedStateObj.status -ceq "completed")) {
-                $seedCompleted = $true
-            }
-        } catch {
-            $seedCompleted = $false
-        }
-    }
-
-    if ((-not (Test-Path -LiteralPath $receipt)) -and (-not (Test-Path -LiteralPath $seedStateFile))) {
-        $seedCompleted = $true
-    }
-    $shouldSeed = $useMemorySamples -and (-not $seedCompleted)
-    $baseUrl = "http://127.0.0.1:$Port"
-    Write-Host ""
-    Write-Host "========================================================================"
-    Write-Host " OwnCore 开发体验工作台（默认开箱预填示例数据，独立隔离真实读写）"
-    Write-Host "========================================================================"
-    Write-Host " 访问地址（仅本机回环） : $baseUrl/"
-    Write-Host " 独立隔离目录           : $instanceRoot"
-    if ((-not $SeedAndVerifyExit) -and (-not [Console]::IsOutputRedirected)) {
-        Write-Host " 本实例随机 Owner 口令  : $ownerCredential"
-    }
-    if (-not $shouldSeed) {
-        Write-Host " 已有实例原样保留，不再填入样本。"
-    } else {
-        Write-Host " 新实例使用 Mock V3，初始 100 条当前记忆、10 条历史、10 条待审。中断续传沿用原版本。"
-    }
-    Write-Host " 显式确认重置命令       : powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev-workspace-demo.ps1 -Reset"
-    Write-Host "========================================================================"
-    Write-Host ""
-
-    $ownerCredential = $null
-    $env:OWNCORE_CONFIG_PATH = $configPath
-    $env:OWNCORE_OWNER_CREDENTIAL_FILE = $secretFile
-    Remove-Item Env:\OWNCORE_OWNER_CREDENTIAL -ErrorAction SilentlyContinue
-    Remove-Item Env:\OWNCORE_OWNER_API_TOKEN -ErrorAction SilentlyContinue
-    Remove-Item Env:\OWNCORE_OWNER_API_TOKEN_FILE -ErrorAction SilentlyContinue
-    Remove-Item Env:\OWNCORE_TEST_RESTRICTED_TOKEN -ErrorAction SilentlyContinue
-    Remove-Item Env:\OWNCORE_TEST_RESTRICTED_TOKEN_FILE -ErrorAction SilentlyContinue
-
-    if ($SeedAndVerifyExit) {
-        $hostProc = Start-Process -FilePath "dotnet" -ArgumentList @("`"$hostDll`"") -PassThru -WindowStyle Hidden
-        try {
-            $healthy = $false
-            for ($i = 0; $i -lt 80; $i++) {
-                if ($hostProc.HasExited) {
-                    throw "OwnCore.Host 提前退出，退出码 $($hostProc.ExitCode)"
-                }
-                try {
-                    $resp = Invoke-WebRequest -Uri "$baseUrl/api/system/health" -UseBasicParsing -TimeoutSec 2
-                    if ($resp.StatusCode -eq 200) {
-                        $healthy = $true
-                        break
-                    }
-                } catch {
-                }
-                Start-Sleep -Milliseconds 200
-            }
-            if (-not $healthy) {
-                throw "等待 OwnCore.Host 健康检查超时：$baseUrl"
-            }
-
-            if ($shouldSeed) {
-                & node $seedScript --base-url $baseUrl --secret-file $secretFile
-                if ($LASTEXITCODE -ne 0) {
-                    exit $LASTEXITCODE
-                }
-            }
-            Write-Host "[PASS] 独立开发实例启动检查通过。"
-            exit 0
-        } finally {
-            if (-not $hostProc.HasExited) {
-                Stop-Process -Id $hostProc.Id -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
-    $hostProc = Start-Process -FilePath "dotnet" -ArgumentList @("`"$hostDll`"") -PassThru -NoNewWindow
-    try {
-        $healthy = $false
-        for ($i = 0; $i -lt 80; $i++) {
-            if ($hostProc.HasExited) {
-                exit $hostProc.ExitCode
-            }
-            try {
-                $r = Invoke-WebRequest -Uri "$baseUrl/api/system/health" -UseBasicParsing -TimeoutSec 2
-                if ($r.StatusCode -eq 200) {
-                    $healthy = $true
-                    break
-                }
-            } catch {
-            }
-            Start-Sleep -Milliseconds 200
-        }
-
-        if ($healthy -and $shouldSeed) {
-            Write-Host "=== 首次启动（或续传恢复）：正在预填工作台示例数据 ==="
-            & node $seedScript --base-url $baseUrl --secret-file $secretFile
-            if ($LASTEXITCODE -ne 0) {
-                exit $LASTEXITCODE
-            }
-        }
-
-        if ($healthy -and (-not $NoBrowser)) {
-            try {
-                Start-Process "$baseUrl/" | Out-Null
-            } catch {
-            }
-        }
-
-        $hostProc.WaitForExit()
-        exit $hostProc.ExitCode
-    } finally {
-        if (($null -ne $hostProc) -and (-not $hostProc.HasExited)) {
-            Stop-Process -Id $hostProc.Id -Force -ErrorAction SilentlyContinue
-        }
+    & dotnet @hostArgs
+    if ($LASTEXITCODE -ne 0) {
+        Fail-DemoGate "[BLOCKED] 无法确认本机身份或操作已取消。请保留数据并查阅指南。" $LASTEXITCODE
     }
 } finally {
-    if ($null -ne $activeLockStream) {
-        $activeLockStream.Dispose()
-    }
+    Pop-Location
 }
+exit 0

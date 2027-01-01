@@ -68,7 +68,7 @@ public static class MemoryTask0016FtsSuite
             "--Logging:LogLevel:Microsoft.Hosting.Lifetime=Warning"
         };
 
-        return OwnCoreHostFactory.CreateApplication(
+        return OwnerTestHost.CreateApplication(
             cliArgs,
             new OwnCoreHostOverrides
             {
@@ -104,7 +104,7 @@ public static class MemoryTask0016FtsSuite
             try
             {
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                using var ownerClient = MemoryC2Step2Tests.CreateBearerClient(baseUri, ownerToken);
+                using var ownerClient = await OwnerTestHost.LoginAsync(baseUri);
 
                 var sharedSpaceId = (await (await ownerClient.PostAsJsonAsync("/api/memory/spaces", new
                 {
@@ -318,7 +318,7 @@ public static class MemoryTask0016FtsSuite
                     $"T16-F1: Windows 同版 SQLite FTS5 能力实测通过（sqlite={caps.SqliteVersion}, fts5={caps.Fts5Enabled}, trigram={caps.TrigramEnabled}, contentless_delete={caps.ContentlessDeleteEnabled}）");
 
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                using var ownerClient = MemoryC2Step2Tests.CreateBearerClient(baseUri, ownerToken);
+                using var ownerClient = await OwnerTestHost.LoginAsync(baseUri);
 
                 var spacesDoc = await ownerClient.GetFromJsonAsync<JsonElement>("/api/memory/spaces");
                 var commonSpaceId = spacesDoc.GetProperty("spaces").EnumerateArray()
@@ -577,9 +577,11 @@ public static class MemoryTask0016FtsSuite
                 });
 
                 clock.SetUtcNow(d8.AddSeconds(-1));
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 var beforeD8New = (await (await agentAClient.PostAsJsonAsync("/api/memory/recall", new { query = "周五上午线上" }))
                     .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("totalCount").GetInt32();
                 clock.SetUtcNow(d8);
+                await OwnerTestHost.LoginAgainAsync(ownerClient);
                 var atD8New = (await (await agentAClient.PostAsJsonAsync("/api/memory/recall", new { query = "周五上午线上" }))
                     .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("totalCount").GetInt32();
                 var atD8Old = (await (await agentAClient.PostAsJsonAsync("/api/memory/recall", new { query = "周二下午会议室" }))
@@ -721,7 +723,7 @@ public static class MemoryTask0016FtsSuite
                 try
                 {
                     var seedUri = new Uri(seedApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = MemoryC2Step2Tests.CreateBearerClient(seedUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(seedUri);
 
                     commonSpaceId = (await owner.GetFromJsonAsync<JsonElement>("/api/memory/spaces"))
                         .GetProperty("spaces").EnumerateArray()
@@ -872,7 +874,7 @@ public static class MemoryTask0016FtsSuite
                 try
                 {
                     var expUri = new Uri(expandApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var owner = MemoryC2Step2Tests.CreateBearerClient(expUri, ownerToken);
+                    using var owner = await OwnerTestHost.LoginAsync(expUri);
                     var targetSpaces = new[] { travelSpaceId, familySpaceId, commonSpaceId };
 
                     for (var k = 0; k < 1080; k++)
@@ -965,8 +967,8 @@ public static class MemoryTask0016FtsSuite
             var uriOff = new Uri(appOff.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
             var uriOn = new Uri(appOn.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
 
-            using var ownerOff = MemoryC2Step2Tests.CreateBearerClient(uriOff, ownerToken);
-            using var ownerOn = MemoryC2Step2Tests.CreateBearerClient(uriOn, ownerToken);
+            using var ownerOff = await OwnerTestHost.LoginAsync(uriOff);
+            using var ownerOn = await OwnerTestHost.LoginAsync(uriOn);
             using var agentOff = MemoryC2Step2Tests.CreateBearerClient(uriOff, agentToken);
             using var agentOn = MemoryC2Step2Tests.CreateBearerClient(uriOn, agentToken);
 
@@ -1138,6 +1140,7 @@ public static class MemoryTask0016FtsSuite
     private static void CopyDirectoryRecursive(string sourceDir, string destinationDir)
     {
         Directory.CreateDirectory(destinationDir);
+        if (Path.GetFileName(sourceDir) == "state") LocalPermissions.Protect(destinationDir);
         foreach (var file in Directory.GetFiles(sourceDir))
         {
             File.Copy(file, Path.Combine(destinationDir, Path.GetFileName(file)), overwrite: true);

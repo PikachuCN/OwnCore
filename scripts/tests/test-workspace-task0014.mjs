@@ -18,6 +18,8 @@
  * 4. 真实浏览器记忆空间 WorkspaceDataList 列表化、跨第 2 页空空间往返还原、基本信息按需编辑（含契约只读边界）与独立成员权限弹窗；
  * 5. 五端视口（1920 / 1024 / 834 / 414 / 390）与连续拖动零溢出（支持 --screenshots-dir 采集真实运行截图）。
  */
+import { ensureOwner, fixtureEnvironment } from './lib/owner-fixture.mjs';
+import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import assert from 'node:assert/strict';
 import { createCdpClose } from './lib/workspace-browser.mjs';
 import { openSelect, chooseOption } from './lib/select-browser.mjs';
@@ -170,73 +172,6 @@ async function waitForHealth(baseUrl, timeoutMs = 20_000) {
   throw new Error(`OwnCore.Host at ${baseUrl} did not become healthy within ${timeoutMs}ms.`);
 }
 
-function createOwnerCookieClient(baseUrl) {
-  const cookies = new Map();
-  let csrfToken = null;
-  let csrfHeader = 'X-CSRF-TOKEN';
-
-  function captureCookies(response) {
-    const setCookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
-    for (const raw of setCookies) {
-      const pair = raw.split(';')[0];
-      const eq = pair.indexOf('=');
-      if (eq > 0) {
-        const k = pair.slice(0, eq).trim();
-        const v = pair.slice(eq + 1).trim();
-        if (v === '') cookies.delete(k);
-        else cookies.set(k, v);
-      }
-    }
-  }
-
-  async function request(method, urlPath, body = undefined, { requireCsrf = method !== 'GET' } = {}) {
-    if (requireCsrf && !csrfToken) {
-      await refreshCsrf();
-    }
-    const headers = { Accept: 'application/json' };
-    if (cookies.size > 0) {
-      headers.Cookie = Array.from(cookies.entries())
-        .map(([k, v]) => `${k}=${v}`)
-        .join('; ');
-    }
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (requireCsrf && csrfToken) headers[csrfHeader] = csrfToken;
-
-    const res = await fetch(`${baseUrl}${urlPath}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      redirect: 'manual',
-    });
-    captureCookies(res);
-    const text = await res.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
-    }
-    return { status: res.status, ok: res.ok, json, text };
-  }
-
-  async function refreshCsrf() {
-    const res = await request('GET', '/api/auth/antiforgery', undefined, { requireCsrf: false });
-    assert.equal(res.status, 200);
-    csrfHeader = res.json.headerName;
-    csrfToken = res.json.requestToken;
-  }
-
-  async function unlock(credential) {
-    await refreshCsrf();
-    const res = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
-    assert.equal(res.status, 200);
-    csrfToken = null;
-    await refreshCsrf();
-    return res.json;
-  }
-
-  return { request, unlock };
-}
 
 function startHostProcess({ instanceDir, instanceName, port, secretFile }) {
   const configPath = path.join(instanceDir, 'owncore.json');
@@ -271,10 +206,10 @@ function startHostProcess({ instanceDir, instanceName, port, secretFile }) {
   };
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 
+  ensureOwner(configPath, secretFile);
   const env = {
-    ...process.env,
+    ...fixtureEnvironment(),
     OWNCORE_CONFIG_PATH: configPath,
-    OWNCORE_OWNER_CREDENTIAL_FILE: secretFile,
     DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     DOTNET_NOLOGO: '1',
   };
@@ -601,8 +536,8 @@ if (!browserBin) {
       try {
         const prodUrl = `http://127.0.0.1:${prodPort}`;
         await waitForHealth(prodUrl);
-        const prodOwner = createOwnerCookieClient(prodUrl);
-        await prodOwner.unlock(prodCred);
+        const prodOwner = createOwnerClient(prodUrl);
+        await prodOwner.login('SyntheticOwner', prodCred);
 
         const [prodRecall, prodSpaces, prodIds] = await Promise.all([
           prodOwner.request('POST', '/api/memory/recall', { limit: 20, offset: 0 }),
@@ -637,6 +572,7 @@ if (!browserBin) {
             `() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`,
             'prod unlock input',
           );
+          await prodBrowser.setInputValue('login-name-input', 'SyntheticOwner');
           await prodBrowser.setInputValue('unlock-credential-input', prodCred);
           await prodBrowser.clickTestId('unlock-submit-btn');
           await prodBrowser.waitFor(
@@ -685,8 +621,8 @@ if (!browserBin) {
       try {
         const devUrl1 = `http://127.0.0.1:${devPort1}`;
         await waitForHealth(devUrl1);
-        const devOwner1 = createOwnerCookieClient(devUrl1);
-        await devOwner1.unlock(devCred);
+        const devOwner1 = createOwnerClient(devUrl1);
+        await devOwner1.login('SyntheticOwner', devCred);
 
         const fullCaps = [
           'system.capabilities.read',
@@ -828,8 +764,8 @@ if (!browserBin) {
         assert.equal(secondBootInfo.alreadyCompleted, true);
         assert.equal(secondBootInfo.currentMemories, 118, '重启后严禁把主人已删除的 2 条样本自动补回 120');
 
-        const devOwner2 = createOwnerCookieClient(devUrl2);
-        await devOwner2.unlock(devCred);
+        const devOwner2 = createOwnerClient(devUrl2);
+        await devOwner2.login('SyntheticOwner', devCred);
         const checkEdited = await devOwner2.request('POST', '/api/memory/recall', {
           query: '重启不覆盖不回退核验',
           limit: 10,
@@ -969,8 +905,8 @@ if (!browserBin) {
     assert.equal(seedSummary.nonEmptySpaceCount, 6);
     assert.equal(seedSummary.emptySpaceCount, 8);
 
-    const ownerApi = createOwnerCookieClient(baseUrl);
-    await ownerApi.unlock(ownerCred);
+    const ownerApi = createOwnerClient(baseUrl);
+    await ownerApi.login('SyntheticOwner', ownerCred);
 
     browser = await launchCdpBrowser(browserBin, chromeProfileDir);
 
@@ -981,6 +917,7 @@ if (!browserBin) {
         `() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`,
         'unlock input ready',
       );
+      await browser.setInputValue('login-name-input', 'SyntheticOwner');
       await browser.setInputValue('unlock-credential-input', ownerCred);
       await browser.clickTestId('unlock-submit-btn');
 
@@ -1589,6 +1526,7 @@ if (!browserBin) {
           `() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`,
           'browserB unlock input ready',
         );
+        await browserB.setInputValue('login-name-input', 'SyntheticOwner');
         await browserB.setInputValue('unlock-credential-input', ownerCred);
         await browserB.clickTestId('unlock-submit-btn');
         await browserB.waitFor(

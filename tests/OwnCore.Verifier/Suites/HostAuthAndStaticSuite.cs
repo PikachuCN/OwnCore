@@ -365,7 +365,7 @@ public static class HostAuthAndStaticSuite
 
         var testCreds = new RuntimeCredentials(ownerUnlockSecret, ownerApiToken, restrictedTestToken, restrictedTestTokensEnabled: true);
 
-        await using var app = OwnCoreHostFactory.CreateApplication(
+        await using var app = OwnerTestHost.CreateApplication(
             Array.Empty<string>(),
             new OwnCoreHostOverrides
             {
@@ -425,10 +425,10 @@ public static class HostAuthAndStaticSuite
             ctx.AssertTrue(restrictedDiagBody.Contains("FORBIDDEN_CAPABILITY", StringComparison.Ordinal),
                 "403 响应体明确携带 FORBIDDEN_CAPABILITY");
 
-            // 4.4 Owner Bearer 访问 + 能力目录无硬编码业务能力 + 零凭据泄漏 + 撤销
+            // 4.4 Owner 网页访问 + 能力目录无硬编码业务能力 + 零凭据泄漏 + 撤销
             using var ownerCapReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/capabilities");
-            ownerCapReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
-            var ownerCapRes = await plainClient.SendAsync(ownerCapReq);
+            using var ownerSession = await OwnerTestHost.LoginAsync(baseUri);
+            var ownerCapRes = await ownerSession.SendAsync(ownerCapReq);
             var ownerCapJson = await ownerCapRes.Content.ReadFromJsonAsync<JsonElement>();
             var ownerGrantedCaps = ownerCapJson.GetProperty("grantedCapabilities").EnumerateArray().Select(e => e.GetString()!).ToArray();
             ctx.AssertTrue(
@@ -439,10 +439,9 @@ public static class HostAuthAndStaticSuite
                 "宿主能力目录实测：无启用业务模块时 Owner 仅获授 4 项 system.* 能力（零 memory.*/blog.* 硬编码）");
 
             using var ownerDiagReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/diagnostics");
-            ownerDiagReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
-            var ownerDiagRes = await plainClient.SendAsync(ownerDiagReq);
+            var ownerDiagRes = await ownerSession.SendAsync(ownerDiagReq);
             var ownerDiagBody = await ownerDiagRes.Content.ReadAsStringAsync();
-            ctx.AssertEqual(HttpStatusCode.OK, ownerDiagRes.StatusCode, "Owner Bearer 令牌访问 /api/system/diagnostics 返回 200");
+            ctx.AssertEqual(HttpStatusCode.OK, ownerDiagRes.StatusCode, "Owner 网页访问 /api/system/diagnostics 返回 200");
             ctx.AssertTrue(
                 !ownerDiagBody.Contains(ownerApiToken, StringComparison.Ordinal)
                 && !ownerDiagBody.Contains(ownerUnlockSecret, StringComparison.Ordinal),
@@ -451,38 +450,41 @@ public static class HostAuthAndStaticSuite
             using var revokeBearerReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout");
             revokeBearerReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
             var revokeBearerRes = await plainClient.SendAsync(revokeBearerReq);
-            ctx.AssertEqual(HttpStatusCode.OK, revokeBearerRes.StatusCode, "Owner Bearer 令牌撤销成功");
+            ctx.AssertEqual(HttpStatusCode.Unauthorized, revokeBearerRes.StatusCode, "已退役 Owner Bearer 不能执行退出");
+            ctx.AssertEqual(HttpStatusCode.OK, (await ownerSession.PostAsync("/api/auth/logout", null)).StatusCode, "Owner 网页会话可主动撤销");
+            ctx.AssertEqual(HttpStatusCode.Unauthorized, (await ownerSession.GetAsync("/api/system/diagnostics")).StatusCode, "撤销后的网页会话被拒绝");
 
             using var replayBearerReq = new HttpRequestMessage(HttpMethod.Get, "/api/system/diagnostics");
             replayBearerReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
             var replayBearerRes = await plainClient.SendAsync(replayBearerReq);
             ctx.AssertEqual(HttpStatusCode.Unauthorized, replayBearerRes.StatusCode, "撤销后的 Bearer 令牌再次访问返回 401");
 
-            // 4.5 浏览器 Cookie + 防 Login CSRF（/api/auth/unlock 也强制 Antiforgery）+ 重复解锁撤销旧会话
+            // 4.5 浏览器 Cookie + 防 Login CSRF（/api/auth/login 也强制 Antiforgery）+ 重复解锁撤销旧会话
             var cookieContainer = new CookieContainer();
             using var browserHandler = new HttpClientHandler { CookieContainer = cookieContainer, UseCookies = true };
             using var browserClient = new HttpClient(browserHandler) { BaseAddress = baseUri };
+            browserClient.DefaultRequestHeaders.Add("Origin", browserClient.BaseAddress.GetLeftPart(UriPartial.Authority));
 
-            // 缺失 Antiforgery 直接 POST /api/auth/unlock -> 403 ANTIFORGERY_FAILED
-            var unlockNoCsrf = await browserClient.PostAsJsonAsync("/api/auth/unlock", new { credential = ownerUnlockSecret });
-            ctx.AssertEqual(HttpStatusCode.Forbidden, unlockNoCsrf.StatusCode, "Login CSRF 防护：缺少 Antiforgery Token 的 /api/auth/unlock 返回 403");
+            // 缺失 Antiforgery 直接 POST /api/auth/login -> 403 ANTIFORGERY_FAILED
+            var unlockNoCsrf = await browserClient.PostAsJsonAsync("/api/auth/login", OwnerTestHost.Credentials(baseUri));
+            ctx.AssertEqual(HttpStatusCode.Forbidden, unlockNoCsrf.StatusCode, "Login CSRF 防护：缺少 Antiforgery Token 的 /api/auth/login 返回 403");
 
             // 获取 Antiforgery Token 后测试错误口令与正确口令解锁
             var csrf1 = (await browserClient.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery")).GetProperty("requestToken").GetString()!;
 
-            using var badUnlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock") { Content = JsonContent.Create(new { credential = "wrong-secret" }) };
+            using var badUnlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login") { Content = JsonContent.Create(new { loginName = OwnerTestHost.Name, password = "wrong-secret" }) };
             badUnlockReq.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrf1);
             var badUnlock = await browserClient.SendAsync(badUnlockReq);
             ctx.AssertEqual(HttpStatusCode.Unauthorized, badUnlock.StatusCode, "错误口令解锁返回 401");
 
-            using var goodUnlockReq1 = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock") { Content = JsonContent.Create(new { credential = ownerUnlockSecret }) };
+            using var goodUnlockReq1 = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login") { Content = JsonContent.Create(OwnerTestHost.Credentials(baseUri)) };
             goodUnlockReq1.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrf1);
             var goodUnlock1 = await browserClient.SendAsync(goodUnlockReq1);
             ctx.AssertEqual(HttpStatusCode.OK, goodUnlock1.StatusCode, "携带 Antiforgery Token 与正确口令解锁返回 200");
 
             var setCookies = goodUnlock1.Headers.TryGetValues("Set-Cookie", out var scVals) ? string.Join("; ", scVals) : string.Empty;
             ctx.AssertTrue(
-                setCookies.Contains("owncore_session=", StringComparison.OrdinalIgnoreCase)
+                setCookies.Contains("owncore_session_", StringComparison.OrdinalIgnoreCase)
                 && setCookies.Contains("httponly", StringComparison.OrdinalIgnoreCase)
                 && setCookies.Contains("samesite=strict", StringComparison.OrdinalIgnoreCase),
                 "会话 Cookie 强制携带 HttpOnly 与 SameSite=Strict");
@@ -491,7 +493,7 @@ public static class HostAuthAndStaticSuite
 
             // 重复解锁必须立即撤销第一条旧会话
             var csrf2 = (await browserClient.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery")).GetProperty("requestToken").GetString()!;
-            using var goodUnlockReq2 = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock") { Content = JsonContent.Create(new { credential = ownerUnlockSecret }) };
+            using var goodUnlockReq2 = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login") { Content = JsonContent.Create(OwnerTestHost.Credentials(baseUri)) };
             goodUnlockReq2.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrf2);
             var goodUnlock2 = await browserClient.SendAsync(goodUnlockReq2);
             ctx.AssertEqual(HttpStatusCode.OK, goodUnlock2.StatusCode, "重复解锁成功签发新会话");
@@ -694,7 +696,7 @@ public static class HostAuthAndStaticSuite
             var notesMod1 = new VerifierNotesModule(new IModuleMigration[] { v1Run1 });
             var neverMod1 = new VerifierNeverEnabledModule();
 
-            await using (var app1 = OwnCoreHostFactory.CreateApplication(
+            await using (var app1 = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -727,8 +729,7 @@ public static class HostAuthAndStaticSuite
                         "真实 Host 启用建库：verifier-notes.db 在独立模块目录真实落盘且最高迁移版本为 1");
 
                     var baseUri1 = new Uri(app1.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var client1 = new HttpClient { BaseAddress = baseUri1 };
-                    client1.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                    using var client1 = await OwnerTestHost.LoginAsync(baseUri1);
 
                     var caps1 = await client1.GetFromJsonAsync<JsonElement>("/api/system/capabilities");
                     var enabledMods1 = caps1.GetProperty("enabledModules").EnumerateArray().Select(e => e.GetString()).ToArray();
@@ -782,7 +783,7 @@ public static class HostAuthAndStaticSuite
             // 5.3 Host #2：同一数据目录重启（模块仍启用）-> 迁移幂等跳过、原有数据完整可读
             var v1Run2 = new VerifierNotesMigrationV1();
             var notesMod2 = new VerifierNotesModule(new IModuleMigration[] { v1Run2 });
-            await using (var app2 = OwnCoreHostFactory.CreateApplication(
+            await using (var app2 = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -799,8 +800,7 @@ public static class HostAuthAndStaticSuite
                         "真实 Host 重启幂等：已应用迁移不重复执行 (V1 ApplyCalls=0)");
 
                     var baseUri2 = new Uri(app2.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var client2 = new HttpClient { BaseAddress = baseUri2 };
-                    client2.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                    using var client2 = await OwnerTestHost.LoginAsync(baseUri2);
 
                     var list2 = await client2.GetFromJsonAsync<JsonElement>("/api/verifier-notes/items");
                     var items2 = list2.GetProperty("items").EnumerateArray().Select(e => e.GetString()).ToArray();
@@ -821,7 +821,7 @@ public static class HostAuthAndStaticSuite
             var migrationAbortedStartup = false;
             int boundAddressesAfterFail;
 
-            await using (var app3 = OwnCoreHostFactory.CreateApplication(
+            await using (var app3 = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -868,7 +868,7 @@ public static class HostAuthAndStaticSuite
             var failingV2Run4 = new VerifierNotesFailingMigrationV2();
             var notesMod4 = new VerifierNotesModule(new IModuleMigration[] { v1Run4, failingV2Run4 });
 
-            await using (var app4 = OwnCoreHostFactory.CreateApplication(
+            await using (var app4 = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -890,8 +890,7 @@ public static class HostAuthAndStaticSuite
                         "禁用重启零激活：禁用后重启跳过 DI 绑定、跳过迁移（未触发 V2）且不挂载端点");
 
                     var baseUri4 = new Uri(app4.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                    using var client4 = new HttpClient { BaseAddress = baseUri4 };
-                    client4.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                    using var client4 = await OwnerTestHost.LoginAsync(baseUri4);
 
                     var disabledGetRes = await client4.GetAsync("/api/verifier-notes/items");
                     var disabledGetBody = await disabledGetRes.Content.ReadAsStringAsync();
@@ -981,7 +980,7 @@ public static class HostAuthAndStaticSuite
             Environment.SetEnvironmentVariable("OwnCore__Network__BindAddress", "0.0.0.0");
             Environment.SetEnvironmentVariable("OwnCore__Network__AllowContainerWildcardBind", "true");
 
-            await using var app = OwnCoreHostFactory.CreateApplication(
+            await using var app = OwnerTestHost.CreateApplication(
                 new[]
                 {
                     "--OwnCore:InstanceName=from-cli",
@@ -1044,7 +1043,7 @@ public static class HostAuthAndStaticSuite
         try
         {
             // Host #1：启用 verifier-notes + 禁用 verifier-never-enabled
-            await using (var app1 = OwnCoreHostFactory.CreateApplication(
+            await using (var app1 = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -1072,6 +1071,7 @@ public static class HostAuthAndStaticSuite
                     var cookieJar = new CookieContainer();
                     using var ownerHandler = new HttpClientHandler { CookieContainer = cookieJar, UseCookies = true };
                     using var ownerClient = new HttpClient(ownerHandler) { BaseAddress = baseUri };
+                    ownerClient.DefaultRequestHeaders.Add("Origin", ownerClient.BaseAddress.GetLeftPart(UriPartial.Authority));
 
                     // 1. 匿名访问 /api/host/identities -> 401
                     var anonIdRes = await plainClient.GetAsync("/api/host/identities");
@@ -1079,9 +1079,9 @@ public static class HostAuthAndStaticSuite
 
                     // 2. Owner 登录并验证 CSRF 防护 + 目录仅含真实启用能力
                     var csrfInit = (await ownerClient.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery")).GetProperty("requestToken").GetString()!;
-                    using (var unlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock")
+                    using (var unlockReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login")
                     {
-                        Content = JsonContent.Create(new { credential = ownerSecret })
+                        Content = JsonContent.Create(OwnerTestHost.Credentials(baseUri))
                     })
                     {
                         unlockReq.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrfInit);
@@ -1410,7 +1410,7 @@ public static class HostAuthAndStaticSuite
                 "C1 审计闭环：身份创建、凭据签发、轮换与撤销事件均结构化记入 audit.jsonl");
 
             // 13. Host #2：禁用全部业务模块重启（模拟无 Memory / 业务模块全禁用），核验实时能力降级与宿主身份管理完全可用
-            await using (var app2 = OwnCoreHostFactory.CreateApplication(
+            await using (var app2 = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -1453,10 +1453,11 @@ public static class HostAuthAndStaticSuite
                     var cookieJar2 = new CookieContainer();
                     using var ownerHandler2 = new HttpClientHandler { CookieContainer = cookieJar2, UseCookies = true };
                     using var ownerClient2 = new HttpClient(ownerHandler2) { BaseAddress = baseUri2 };
+                    ownerClient2.DefaultRequestHeaders.Add("Origin", ownerClient2.BaseAddress.GetLeftPart(UriPartial.Authority));
                     var csrf2a = (await ownerClient2.GetFromJsonAsync<JsonElement>("/api/auth/antiforgery")).GetProperty("requestToken").GetString()!;
-                    using (var unlock2 = new HttpRequestMessage(HttpMethod.Post, "/api/auth/unlock")
+                    using (var unlock2 = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login")
                     {
-                        Content = JsonContent.Create(new { credential = ownerSecret })
+                        Content = JsonContent.Create(OwnerTestHost.Credentials(baseUri2))
                     })
                     {
                         unlock2.Headers.Add(OwnCoreAuthConstants.AntiforgeryHeaderName, csrf2a);
@@ -1556,7 +1557,7 @@ public static class HostAuthAndStaticSuite
 
         try
         {
-            await using (var app = OwnCoreHostFactory.CreateApplication(
+            await using (var app = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -1573,8 +1574,7 @@ public static class HostAuthAndStaticSuite
             try
             {
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                using var ownerHttp = new HttpClient { BaseAddress = baseUri };
-                ownerHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ownerApiToken);
+                using var ownerHttp = await OwnerTestHost.LoginAsync(baseUri);
                 using var plainHttp = new HttpClient { BaseAddress = baseUri };
 
                 async Task<HttpResponseMessage> OwnerJsonAsync(HttpMethod method, string path, object? body = null)

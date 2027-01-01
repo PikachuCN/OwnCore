@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // 只在新建、有标记的测试目录中操作。旧版 Host 可选，未提供时明确跳过跨版本结论。
+import { approveTransfer, fixturePassword, loginFixture } from './lib/owner-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -36,21 +37,21 @@ const itemPath = (batch, i = 0) => S + '/batches/' + batch.batchId + '/items/' +
 const source = (name, data) => ({ originalName: name, byteLength: data.length, sha256: digest(data) });
 
 async function serve(instanceDir, enableStorage, fn, hostDll) {
-  const credential = randomUUID();
-  const secretFile = path.join(instanceDir, 'secrets/owner.secret');
+  const legacy = Boolean(baseline && hostDll === baseline);
+  const credential = fixturePassword(instanceDir);
+  const secretFile = path.join(instanceDir, 'secrets/owner-credential.secret');
   fs.mkdirSync(path.dirname(secretFile), { recursive: true });
   fs.writeFileSync(secretFile, credential, { mode: 0o600 });
   const port = await findFreePort();
   const url = 'http://127.0.0.1:' + port;
-  const syntheticOwnerToken = randomUUID().replaceAll('-', '');
-  const host = startHostProcess({ instanceDir, port, secretFile, hostDll, enableStorage, syntheticOwnerToken,
+  const host = startHostProcess({ instanceDir, port, secretFile, hostDll, enableStorage, legacy,
     enableFts: false, developerMode: false });
-  const authorization = 'Bearer ' + syntheticOwnerToken;
+  const client = createOwnerClient(url);
   async function request(method, route, body, expected = 200) {
     const raw = Buffer.isBuffer(body);
     const response = await fetch(url + route, {
       method, redirect: 'error', signal: AbortSignal.timeout(60_000),
-      headers: { authorization, 'content-type': raw ? 'application/octet-stream' : 'application/json' },
+      headers: { ...client.sessionHeaders(), 'content-type': raw ? 'application/octet-stream' : 'application/json' },
       body: raw ? body : JSON.stringify(body),
     });
     assert.equal(response.status, expected, method + ' ' + route + ' HTTP ' + response.status);
@@ -59,7 +60,8 @@ async function serve(instanceDir, enableStorage, fn, hostDll) {
   }
   try {
     await waitForHealth(url);
-    await fn({ host, url, authorization, request, credential });
+    await loginFixture(client, credential, legacy);
+    await fn({ host, url, headers: client.sessionHeaders(), request, credential });
   } finally {
     await host.stop();
   }
@@ -89,6 +91,7 @@ async function recover(backup, name, mode, shouldFail = false) {
   } else {
     assert.equal(result.exitCode, 0, mode + ' 恢复');
     assert.equal(result.copiedAnyDb, mode === 'snapshot');
+    if (name !== 'rollback-snapshot' && !values['read-fixture']) approveTransfer(live, backup.backupDir, targetInstanceDir);
   }
   return targetInstanceDir;
 }
@@ -112,7 +115,7 @@ async function readMemory(request) {
 }
 
 // 保持 PUT 的正文未结束。以实际出现非空暂存文件为前提，再对该测试进程做强制中断。
-async function interrupt({ host, url, request, authorization, credential }) {
+async function interrupt({ host, url, request, headers, credential }) {
   await readMemory(request);
   assert.equal((await request('GET', S + '/statistics')).files, 0);
   pass('已有 Memory 原 ID/正文不变，首次启用原件模块得到空库');
@@ -120,12 +123,12 @@ async function interrupt({ host, url, request, authorization, credential }) {
   const batch = await request('POST', S + '/batches', { items: [{ originalName: '中断测试.bin', byteLength: length }] });
   interrupted = batch;
   const client = createOwnerClient(url);
-  await client.unlock(credential);
+  await client.login('SyntheticOwner', credential);
   const denied = await client.request('PUT', itemPath(batch), {}, { requireCsrf: false });
   assert.ok([400, 403].includes(denied.status), 'Cookie 无防伪头不能上传');
   pass('主人 Cookie 缺少防伪头时不能写入原件');
   const upload = http.request(url + itemPath(batch), { method: 'PUT', headers: {
-    authorization, 'content-type': 'application/octet-stream', 'content-length': String(length),
+    ...headers, 'content-type': 'application/octet-stream', 'content-length': String(length),
   } });
   upload.on('error', () => {}); // 进程退出时连接按预期断开
   upload.write(Buffer.alloc(length / 2, 0x45));

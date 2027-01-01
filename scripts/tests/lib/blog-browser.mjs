@@ -75,6 +75,7 @@ async function session(app, run) {
   const unlock = async (route) => {
     if (route) await send('Page.navigate', { url: app.url + '/#' + route });
     await shown('unlock-credential-input');
+    await input('login-name-input', 'SyntheticOwner');
     await input('unlock-credential-input', app.credential);
     await click('unlock-submit-btn');
     await shown('logout-btn');

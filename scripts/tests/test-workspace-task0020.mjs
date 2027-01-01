@@ -66,6 +66,7 @@ async function run(app, browser, address, requests) {
   await viewport(1920, 1080);
   await browser.send('Page.navigate', { url: app.url + '/#/memory' });
   await wait('unlock-credential-input');
+  await type('login-name-input', 'SyntheticOwner');
   await type('unlock-credential-input', app.credential);
   await click('unlock-submit-btn');
   await wait('memory-resource-explorer');

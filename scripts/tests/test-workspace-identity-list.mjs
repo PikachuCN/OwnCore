@@ -47,6 +47,8 @@ async function exercise(app, ui, a, b) {
     await read('window.probe.hold=null');
   };
   await ui.unlock('/settings/access');
+  await shown('access-tab-identities');
+  await ui.click('access-tab-identities');
   await shown('identity-list-next-page');
   for (const name of ['identity-modal', 'edit-agent-name', 'create-agent-card', 'selected-identity-card']) {
     assert.equal(await present(name), false);
@@ -269,7 +271,7 @@ await withTopicInstance(all, async app => {
   for (let n = 0; n < 12; n++) await add({ ...profile, displayName: '测试分组' + n });
   await session(app, ui => exercise(app, ui, a, b));
   await session(app, async ui => {
-    await ui.unlock('/settings/access');
+    await ui.unlock('/identities');
     await ui.shown('identity-search');
     await ui.input('identity-search', sample);
     await ui.shown('identity-row-' + b);

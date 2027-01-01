@@ -79,6 +79,7 @@ export async function runStorageBrowser(app, screenshots, examples = writeOrigin
     await setViewport(1440, 960);
     await send('Page.navigate', { url: app.url + '/#/' });
     await wait('unlock-credential-input');
+    await type('login-name-input', 'SyntheticOwner');
     await type('unlock-credential-input', app.credential);
     await click('unlock-submit-btn');
     await wait('nav-storage');

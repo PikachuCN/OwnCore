@@ -1,0 +1,134 @@
+html[data-oc-private] body > :not(.oc-owner-shield),
+html[data-oc-private] body > :not(.oc-owner-shield) * {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.oc-owner-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--oc-space-4);
+  padding: var(--oc-space-5);
+  background: var(--oc-bg);
+  color: var(--oc-ink);
+}
+.oc-owner-entry,
+.oc-owner-form,
+.oc-owner-guide,
+.oc-owner-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oc-owner-entry {
+  display: grid;
+  gap: var(--oc-space-3);
+  box-shadow: var(--oc-shadow-card);
+}
+.oc-owner-entry .oc-auth-hero,
+.oc-owner-entry .oc-form-full {
+  margin: 0;
+}
+.oc-owner-entry .oc-auth-hero > div {
+  max-width: 78%;
+}
+.oc-owner-entry h1:focus {
+  outline: none;
+}
+.oc-owner-entry .oc-page-serif-title {
+  line-height: 1.32;
+  font-size: clamp(1.38rem, 4vw, 1.8rem);
+  text-wrap: balance;
+}
+.oc-owner-progress {
+  color: var(--oc-accent);
+  font-weight: 600;
+  margin: 0 0 var(--oc-space-2);
+  font-size: .85rem;
+}
+.oc-owner-input {
+  display: flex;
+  align-items: center;
+  gap: var(--oc-space-1);
+}
+.oc-owner-input > button { flex: none; }
+.oc-owner-input .oc-input {
+  font-size: 1rem;
+  min-height: 44px;
+}
+.oc-owner-entry button,
+.oc-owner-form button,
+.oc-owner-info button,
+.oc-access-nav button,
+[data-testid="access-sessions"] button,
+[data-testid="owner-change"] button {
+  min-height: 44px;
+  min-width: 44px;
+}
+.oc-owner-guide,
+.oc-owner-info,
+.oc-owner-code {
+  display: grid;
+  gap: var(--oc-space-3);
+  line-height: 1.6;
+}
+.oc-owner-guide p, .oc-owner-code p, .oc-owner-info p {
+  margin: 0;
+  color: var(--oc-ink-secondary);
+  font-size: .92rem;
+}
+.oc-owner-code code {
+  background: var(--oc-surface-sage);
+  border: 1px solid var(--oc-accent-border);
+  border-radius: var(--oc-radius-sm);
+  padding: var(--oc-space-4);
+  color: var(--oc-ink-strong);
+  font-size: clamp(1rem, 3vw, 1.2rem);
+  text-align: center;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.oc-access-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--oc-space-2);
+}
+.oc-access-nav button[aria-pressed="true"] {
+  background: var(--oc-selected-bg);
+  border-color: var(--oc-accent-border);
+  color: var(--oc-selected-ink);
+}
+.oc-owner-info .oc-owner-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--oc-space-4);
+  border-top: 1px solid var(--oc-divider-color);
+  padding-top: var(--oc-space-3);
+}
+.oc-owner-row > div { min-width: 0; }
+.oc-owner-row > button { flex: none; }
+.oc-owner-details summary {
+  padding-block: 10px;
+  min-height: 44px;
+  color: var(--oc-accent);
+  cursor: pointer;
+}
+.oc-owner-details summary:focus-visible {
+  outline: var(--oc-focus-width) solid var(--oc-focus);
+}
+@media (max-width: 679px) {
+  .oc-owner-info .oc-owner-row { flex-direction: column; align-items: stretch; }
+  .oc-access-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .oc-access-nav button { white-space: normal; overflow-wrap: anywhere; padding: 8px; }
+  .oc-auth-main { padding: var(--oc-space-3); }
+  .oc-owner-entry .oc-auth-hero { padding: var(--oc-space-4); }
+  .oc-owner-entry .oc-auth-hero > div { max-width: 90%; }
+}
+@media (max-width: 359px) {
+  .oc-owner-entry { padding: var(--oc-space-3); }
+  .oc-owner-entry .oc-auth-hero > div { max-width: 100%; }
+  .oc-owner-entry .oc-auth-hero svg { opacity: .26; }
+}

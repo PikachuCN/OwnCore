@@ -14,6 +14,8 @@
  * 用法：
  *   node scripts/tests/test-memory-task0016-tool-drill.mjs [--fts on|off|both] [--json]
  */
+import { ensureOwner, fixtureEnvironment } from './lib/owner-fixture.mjs';
+import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -134,10 +136,10 @@ function startIsolatedHost({ instanceDir, port, secretFile, enableFts }) {
   };
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 
+  ensureOwner(configPath, secretFile);
   const env = {
-    ...process.env,
+    ...fixtureEnvironment(),
     OWNCORE_CONFIG_PATH: configPath,
-    OWNCORE_OWNER_CREDENTIAL_FILE: secretFile,
     DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     DOTNET_NOLOGO: '1',
   };
@@ -180,75 +182,6 @@ function startIsolatedHost({ instanceDir, port, secretFile, enableFts }) {
   return { child, stop, getStderr: () => stderrBuf };
 }
 
-function createOwnerCookieClient(baseUrl) {
-  const cookies = new Map();
-  let csrfHeader = 'X-CSRF-TOKEN';
-  let csrfToken = null;
-
-  function captureCookies(res) {
-    const list = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
-    for (const raw of list) {
-      const pair = raw.split(';')[0];
-      const eq = pair.indexOf('=');
-      if (eq > 0) {
-        const k = pair.slice(0, eq).trim();
-        const v = pair.slice(eq + 1).trim();
-        if (!v) cookies.delete(k);
-        else cookies.set(k, v);
-      }
-    }
-  }
-
-  async function request(method, urlPath, body = undefined, { requireCsrf = method !== 'GET' } = {}) {
-    if (requireCsrf && !csrfToken) {
-      await refreshCsrf();
-    }
-    const headers = { Accept: 'application/json' };
-    if (cookies.size > 0) {
-      headers.Cookie = Array.from(cookies.entries())
-        .map(([k, v]) => `${k}=${v}`)
-        .join('; ');
-    }
-    if (body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-    }
-    if (requireCsrf && csrfToken) {
-      headers[csrfHeader] = csrfToken;
-    }
-    const res = await fetch(`${baseUrl}${urlPath}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      redirect: 'manual',
-    });
-    captureCookies(res);
-    const text = await res.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
-    }
-    return { status: res.status, ok: res.ok, json, text };
-  }
-
-  async function refreshCsrf() {
-    const r = await request('GET', '/api/auth/antiforgery', undefined, { requireCsrf: false });
-    assert.equal(r.status, 200, `获取 CSRF 失败: ${r.status}`);
-    csrfHeader = r.json.headerName;
-    csrfToken = r.json.requestToken;
-  }
-
-  async function unlock(credential) {
-    await refreshCsrf();
-    const r = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
-    assert.equal(r.status, 200, `Owner 解锁失败: ${r.status} ${r.text}`);
-    csrfToken = null;
-    await refreshCsrf();
-  }
-
-  return { request, unlock };
-}
 
 function createBearerToolClient(baseUrl, bearerToken) {
   return {
@@ -304,8 +237,8 @@ async function runSingleModeDrill(enableFts, jsonOutput) {
     host = startIsolatedHost({ instanceDir, port, secretFile, enableFts });
     await waitForHealth(baseUrl);
 
-    let owner = createOwnerCookieClient(baseUrl);
-    await owner.unlock(ownerCredential);
+    let owner = createOwnerClient(baseUrl);
+    await owner.login('SyntheticOwner', ownerCredential);
 
     // 1. 创建合成随想协作空间 + 两个独立普通 HTTP 客户端身份（Alpha 获授权、Beta 未获授权）
     const createSpaceRes = await owner.request('POST', '/api/memory/spaces', {
@@ -634,8 +567,8 @@ async function runSingleModeDrill(enableFts, jsonOutput) {
     host = startIsolatedHost({ instanceDir, port, secretFile, enableFts });
     await waitForHealth(baseUrl);
 
-    owner = createOwnerCookieClient(baseUrl);
-    await owner.unlock(ownerCredential);
+    owner = createOwnerClient(baseUrl);
+    await owner.login('SyntheticOwner', ownerCredential);
     alpha = createBearerToolClient(baseUrl, alphaToken);
     beta = createBearerToolClient(baseUrl, betaToken);
 

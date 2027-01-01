@@ -194,7 +194,8 @@ public static class InstancePathValidator
 
         foreach (var seg in segments)
         {
-            if (string.Equals(seg, "host-auth", StringComparison.OrdinalIgnoreCase)
+            if (seg.ToLowerInvariant() is ".owncore-local-auth.json" or ".owncore-restore.json" or "secrets.env" or "owner-credential.secret"
+                || string.Equals(seg, "host-auth", StringComparison.OrdinalIgnoreCase)
                 || seg.StartsWith("host-auth.", StringComparison.OrdinalIgnoreCase))
             {
                 return true;

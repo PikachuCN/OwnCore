@@ -16,6 +16,8 @@
  *                当前记忆 PrincipalPreviewSection 跨主体模拟预览乱序（正/反序）
  * - R10-03 (P1): 从当前记忆深链跳转空间后连续切换 + 授权写入/刷新读回/撤权、从首页普通入口进入后连续切换
  */
+import { ensureOwner, fixtureEnvironment } from './lib/owner-fixture.mjs';
+import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -127,76 +129,6 @@ async function waitForHealth(baseUrl, timeoutMs = 15_000) {
   throw new Error(`OwnCore.Host at ${baseUrl} did not become healthy within ${timeoutMs}ms.`);
 }
 
-function createOwnerCookieClient(baseUrl) {
-  const cookies = new Map();
-  let csrfToken = null;
-  let csrfHeader = 'X-CSRF-TOKEN';
-
-  function captureCookies(response) {
-    const setCookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
-    for (const raw of setCookies) {
-      const pair = raw.split(';')[0];
-      const eq = pair.indexOf('=');
-      if (eq > 0) {
-        const k = pair.slice(0, eq).trim();
-        const v = pair.slice(eq + 1).trim();
-        if (v === '') cookies.delete(k);
-        else cookies.set(k, v);
-      }
-    }
-  }
-
-  function cookieHeader() {
-    return Array.from(cookies.entries())
-      .map(([k, v]) => `${k}=${v}`)
-      .join('; ');
-  }
-
-  async function request(method, urlPath, body = undefined, { requireCsrf = method !== 'GET' } = {}) {
-    if (requireCsrf && !csrfToken) {
-      await refreshCsrf();
-    }
-    const headers = { Accept: 'application/json' };
-    const ck = cookieHeader();
-    if (ck) headers.Cookie = ck;
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (requireCsrf && csrfToken) headers[csrfHeader] = csrfToken;
-
-    const res = await fetch(`${baseUrl}${urlPath}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      redirect: 'manual',
-    });
-    captureCookies(res);
-    const text = await res.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
-    }
-    return { status: res.status, ok: res.ok, json, text };
-  }
-
-  async function refreshCsrf() {
-    const res = await request('GET', '/api/auth/antiforgery', undefined, { requireCsrf: false });
-    assert.equal(res.status, 200, `antiforgery failed: ${res.status}`);
-    csrfHeader = res.json.headerName;
-    csrfToken = res.json.requestToken;
-  }
-
-  async function unlock(credential) {
-    await refreshCsrf();
-    const res = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
-    assert.equal(res.status, 200, `unlock failed: ${res.status} ${res.text}`);
-    csrfToken = null;
-    await refreshCsrf();
-    return res.json;
-  }
-
-  return { request, unlock };
-}
 
 function startHostProcess({ instanceDir, port, secretFile }) {
   const configPath = path.join(instanceDir, 'owncore.json');
@@ -231,10 +163,10 @@ function startHostProcess({ instanceDir, port, secretFile }) {
   };
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 
+  ensureOwner(configPath, secretFile);
   const env = {
-    ...process.env,
+    ...fixtureEnvironment(),
     OWNCORE_CONFIG_PATH: configPath,
-    OWNCORE_OWNER_CREDENTIAL_FILE: secretFile,
     DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     DOTNET_NOLOGO: '1',
   };
@@ -734,8 +666,8 @@ try {
   await waitForHealth(baseUrl);
 
   // 准备纯合成双 Agent + 双共享空间（Apollo 仅授权 A，Orion 零授权）
-  const ownerApi = createOwnerCookieClient(baseUrl);
-  await ownerApi.unlock(ownerCred);
+  const ownerApi = createOwnerClient(baseUrl);
+  await ownerApi.login('SyntheticOwner', ownerCred);
 
   const agentACreated = await ownerApi.request('POST', '/api/host/identities', {
     displayName: '合成助理 A',
@@ -830,6 +762,7 @@ try {
   await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`, {
     label: 'unlock screen input',
   });
+  await browser.setInputValue('login-name-input', 'SyntheticOwner');
   await browser.setInputValue('unlock-credential-input', ownerCred);
   await browser.clickTestId('unlock-submit-btn');
   await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="overview-card"]'))`, {

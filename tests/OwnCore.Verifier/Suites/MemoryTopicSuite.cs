@@ -54,7 +54,7 @@ internal static class MemoryTopicSuite
         async Task InInstanceAsync(string folder, Func<HttpClient, Task> check)
         {
             var token = Guid.NewGuid().ToString("N");
-            await using var app = OwnCoreHostFactory.CreateApplication(["--Logging:LogLevel:Default=Warning"],
+            await using var app = OwnerTestHost.CreateApplication(["--Logging:LogLevel:Default=Warning"],
                 new OwnCoreHostOverrides
                 {
                     Credentials = new RuntimeCredentials(Guid.NewGuid().ToString("N"), token, null, false),
@@ -75,7 +75,7 @@ internal static class MemoryTopicSuite
             try
             {
                 var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
-                using var owner = MemoryC2Step2Tests.CreateBearerClient(new Uri(address), token);
+                using var owner = await OwnerTestHost.LoginAsync(new Uri(address));
                 diagnostics = app.Services.GetRequiredService<MemorySearchDiagnosticsService>();
                 await check(owner);
             }
@@ -166,7 +166,7 @@ internal static class MemoryTopicSuite
         });
 
         var snapshot = Path.Combine(root, "snapshot");
-        await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(package, snapshot, "topic-snapshot");
+        await OwnerTestHost.RestoreFromSnapshotOnlyAsync(package, snapshot, "topic-snapshot");
         await InInstanceAsync(snapshot, client => CheckContentAsync(client, "快照恢复"));
 
         // Physically exclude snapshots so the two recovery checks cannot use the same input.
@@ -178,7 +178,7 @@ internal static class MemoryTopicSuite
             File.Copy(source, target);
         }
         var json = Path.Combine(root, "json");
-        var restored = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(exportsOnly, json, "topic-json");
+        var restored = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(exportsOnly, json, "topic-json");
         ctx.AssertTrue(!restored.CopiedAnySqliteDatabaseFile, "Canonical JSON 恢复未复制 SQLite 文件");
         await InInstanceAsync(json, client => CheckContentAsync(client, "JSON 恢复"));
     }
@@ -285,6 +285,7 @@ internal static class MemoryTopicSuite
         });
         var topicId = approved.GetProperty("memoryId").GetString()!;
         clock.SetUtcNow(end);
+        await OwnerTestHost.LoginAgainAsync(owner);
         ctx.AssertTrue(await CountAsync(regular) == 1 && await CountAsync(temporary) == 0, "到期边界只恢复常规项");
         var inspect = $"{Items}/{topicId}?includePromotedFromRefs=true";
         var ordinary = await owner.GetFromJsonAsync<JsonElement>($"{Items}/{topicId}");

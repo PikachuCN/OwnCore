@@ -13,8 +13,6 @@ using OwnCore.Hosting.Storage;
 
 namespace OwnCore.Host.Endpoints;
 
-public sealed record UnlockRequest([property: JsonPropertyName("credential")] string Credential);
-
 public sealed record MaintenanceBackupRequest(
     [property: JsonPropertyName("backupMode")] string? BackupMode = null,
     [property: JsonPropertyName("subDirectory")] string? SubDirectory = null,
@@ -26,91 +24,7 @@ public static class SystemEndpoints
 {
     public static void MapSystemAndAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/api/system/health", () => Results.Ok(new
-        {
-            status = "ok",
-            stage = "C2-memory-core"
-        }));
-
-        endpoints.MapGet("/api/auth/antiforgery", (HttpContext httpContext, IAntiforgery antiforgery) =>
-        {
-            var tokens = antiforgery.GetAndStoreTokens(httpContext);
-            httpContext.Response.Headers.CacheControl = "no-store";
-            return Results.Ok(new
-            {
-                headerName = OwnCoreAuthConstants.AntiforgeryHeaderName,
-                requestToken = tokens.RequestToken
-            });
-        });
-
-        endpoints.MapPost("/api/auth/unlock", async (
-            UnlockRequest? request,
-            HttpContext httpContext,
-            RuntimeCredentials credentials,
-            SessionRevocationStore sessionStore,
-            TrustedCapabilityCatalog capabilityCatalog,
-            OwnCoreOptions options,
-            TimeProvider timeProvider,
-            OwnCoreAuditLogger auditLogger) =>
-        {
-            httpContext.Response.Headers.CacheControl = "no-store";
-            if (request is null
-                || string.IsNullOrWhiteSpace(request.Credential)
-                || !SessionRevocationStore.FixedTimeSecretEquals(request.Credential, credentials.OwnerUnlockCredential))
-            {
-                auditLogger.Record("auth.unlock", "denied", "Anonymous", OwnCoreAuthConstants.CookieScheme, "invalid_credential");
-                return Results.Json(new
-                {
-                    errorCode = "INVALID_CREDENTIAL",
-                    message = "Authentication failed."
-                }, statusCode: StatusCodes.Status401Unauthorized);
-            }
-
-            var nowUtc = timeProvider.GetUtcNow();
-
-            // 重复解锁时先撤销当前浏览器已有的旧会话，防止旧 sessionId 残留有效
-            var existingCookie = await httpContext.AuthenticateAsync(OwnCoreAuthConstants.CookieScheme).ConfigureAwait(false);
-            var existingSessionId = existingCookie.Principal?.FindFirstValue(OwnCoreAuthConstants.SessionIdClaim);
-            if (!string.IsNullOrEmpty(existingSessionId))
-            {
-                sessionStore.RevokeSession(existingSessionId, nowUtc);
-            }
-
-            var lifetime = TimeSpan.FromMinutes(options.Security.SessionLifetimeMinutes);
-            var session = sessionStore.CreateSession(
-                OwnCoreAuthConstants.OwnerPrincipalId,
-                lifetime,
-                nowUtc);
-
-            var claims = new[]
-            {
-                new Claim(ClaimTypes.NameIdentifier, session.PrincipalId),
-                new Claim(OwnCoreAuthConstants.SessionIdClaim, session.SessionId),
-                new Claim(OwnCoreAuthConstants.PrincipalKindClaim, nameof(PrincipalKind.Owner))
-            };
-            var identity = new ClaimsIdentity(claims, OwnCoreAuthConstants.CookieScheme);
-            var principal = new ClaimsPrincipal(identity);
-
-            await httpContext.SignInAsync(
-                OwnCoreAuthConstants.CookieScheme,
-                principal,
-                new AuthenticationProperties
-                {
-                    IsPersistent = false,
-                    IssuedUtc = nowUtc,
-                    ExpiresUtc = session.ExpiresAtUtc
-                }).ConfigureAwait(false);
-
-            auditLogger.Record("auth.unlock", "succeeded", nameof(PrincipalKind.Owner), OwnCoreAuthConstants.CookieScheme);
-
-            return Results.Ok(new
-            {
-                authenticated = true,
-                principalKind = nameof(PrincipalKind.Owner),
-                expiresAtUtc = session.ExpiresAtUtc,
-                capabilities = capabilityCatalog.OwnerAutoGrantedCapabilities.OrderBy(c => c, StringComparer.Ordinal).ToArray()
-            });
-        });
+        endpoints.MapOwnerAuthentication();
 
         endpoints.MapPost("/api/auth/logout", async (
             HttpContext httpContext,
@@ -162,8 +76,7 @@ public static class SystemEndpoints
                         .ConfigureAwait(false);
                 }
             }
-            else if (string.Equals(scheme, OwnCoreAuthConstants.BearerOwnerScheme, StringComparison.Ordinal)
-                     || string.Equals(scheme, OwnCoreAuthConstants.RestrictedTestScheme, StringComparison.Ordinal))
+            else if (string.Equals(scheme, OwnCoreAuthConstants.RestrictedTestScheme, StringComparison.Ordinal))
             {
                 var authHeader = httpContext.Request.Headers.Authorization.ToString();
                 if (authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))

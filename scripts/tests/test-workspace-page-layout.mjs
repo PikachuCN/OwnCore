@@ -2,7 +2,6 @@
 // Production modules on a real Host. The fixture suite separately exercises the registration contract.
 import assert from 'node:assert/strict';
 import { saveChanges, setLanguage } from './lib/settings-browser.mjs';
-import { randomUUID } from 'node:crypto';
 import { all, api, choose, id, openPost, pass, session } from './lib/blog-browser.mjs';
 import { openReadingList, seedResources } from './lib/resource-sample.mjs';
 import { withTopicInstance, expectStatus } from './lib/topic-instance.mjs';
@@ -158,13 +157,14 @@ async function checkSettings(ui, en) {
   const footer = await ui.text('about-owncore-attribution-card');
   assert.match(footer, /cookie/i);
   assert.match(footer, en ? /server/i : /服务端/);
-  await navigate(ui, '/settings/access', 'identity-list-card');
+  await navigate(ui, '/settings/access', 'access-tab-identities');
+  await ui.click('access-tab-identities');
+  await ui.shown('identity-list-card');
   for (const screen of widths) await at(ui, screen, 'access', 'management');
 }
 
-const token = randomUUID().replaceAll('-', '');
-await withTopicInstance({ ...all, syntheticOwnerToken: token }, async app => {
-  const sample = await seedResources(app, token);
+await withTopicInstance(all, async app => {
+  const sample = await seedResources(app);
   for (const en of [false, true]) await session(app, async ui => {
     const reference = new Map();
     await ui.unlock('/settings/appearance');

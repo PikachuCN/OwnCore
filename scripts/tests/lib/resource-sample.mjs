@@ -5,7 +5,7 @@ import { library, meta } from './blog-scale.mjs';
 import { expectStatus } from './topic-instance.mjs';
 
 // Synthetic field notes shared by directory, layout and reading checks.
-export async function seedResources(app, uploadToken) {
+export async function seedResources(app) {
   app.initialize('--dataset', 'v3');
   const { roots, folders, records } = app.readLedger();
   const post = (route, data, status) => expectStatus(app.owner, 'POST', route, data, status);
@@ -26,7 +26,7 @@ export async function seedResources(app, uploadToken) {
     for (const [index, item] of batch.items.entries()) {
       const response = await fetch(app.url + url + '/' + batch.batchId + '/items/' + item.itemId, {
         method: 'PUT', redirect: 'error', body: files[index].body,
-        headers: { authorization: 'Bearer ' + uploadToken, 'content-type': 'application/octet-stream' },
+        headers: { ...app.owner.sessionHeaders(), 'content-type': 'application/octet-stream' },
       });
       assert.equal(response.status, 200);
       assert.ok((await response.json()).resourceId);

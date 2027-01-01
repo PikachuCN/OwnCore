@@ -52,7 +52,7 @@ internal static class MemoryC2R9CounterexampleTests
                 }
             };
 
-            await using var app = OwnCoreHostFactory.CreateApplication(
+            await using var app = OwnerTestHost.CreateApplication(
                 Array.Empty<string>(),
                 new OwnCoreHostOverrides
                 {
@@ -66,7 +66,7 @@ internal static class MemoryC2R9CounterexampleTests
             try
             {
                 var baseUri = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
-                using var ownerClient = MemoryC2Step2Tests.CreateBearerClient(baseUri, ownerToken);
+                using var ownerClient = await OwnerTestHost.LoginAsync(baseUri);
 
                 await RunCase1SourceRestrictedInSharedSpaceAsync(ctx, baseUri, ownerClient, memoryDbPath).ConfigureAwait(false);
                 await RunCase2CrossSpaceZeroWriteAsync(ctx, baseUri, ownerClient, memoryDbPath).ConfigureAwait(false);
@@ -408,6 +408,7 @@ internal static class MemoryC2R9CounterexampleTests
 
         // 推进至原 24h 幂等到期前 1 秒执行 purge
         clock.Advance(TimeSpan.FromHours(24) - TimeSpan.FromSeconds(1));
+        await OwnerTestHost.LoginAgainAsync(ownerClient);
         var purgeTimeB = clock.GetUtcNow();
         var purgeResB = await ownerClient.PostAsync($"/api/memory/items/{memIdB}/purge", null);
         ctx.AssertEqual(HttpStatusCode.OK, purgeResB.StatusCode, "R9-03-C3b-2: 原到期前 1s 执行 purge 返回 200");
@@ -508,6 +509,7 @@ internal static class MemoryC2R9CounterexampleTests
 
         // 跨越 24h 过期窗口（再推进 24h）：普通未清除幂等键正常过期清理，同键可按新请求受理生成新 proposalId
         clock.Advance(TimeSpan.FromHours(24));
+        await OwnerTestHost.LoginAgainAsync(ownerClient);
         var beforeExpiredC = await MemoryC2Step2Tests.CountFourTablesAsync(dbPath);
         var replayExpiredC = await PostProposalWithKeyAsync(proposalJsonC, normalKeyC);
         var expiredPropIdC = (await replayExpiredC.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("proposalId").GetString()!;

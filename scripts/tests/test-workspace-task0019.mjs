@@ -23,6 +23,7 @@
  *    - 非法外链/脚本图标键服务端 422 INVALID_FOLDER_ICON_KEY 拒绝，浏览器零 localStorage/sessionStorage；
  * 6. WS-13 #6 多端视口（1920×1080、1024×1024、834×1112、390×844）零横向溢出、跨断点不丢草稿、鼠标双击/子按钮隔离/键盘/触屏单击验证。
  */
+import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import assert from 'node:assert/strict';
 import { sleep, findFreePort, findBrowserBinary, waitForHealth, startHostProcess, launchCdpBrowser } from './lib/workspace-browser.mjs';
 import crypto from 'node:crypto';
@@ -78,72 +79,6 @@ async function test(name, fn) {
   }
 }
 
-function createOwnerCookieClient(baseUrl) {
-  const cookies = new Map();
-  let csrfToken = null;
-  let csrfHeader = 'X-CSRF-TOKEN';
-
-  function captureCookies(response) {
-    const setCookies = response.headers.getSetCookie ? response.headers.getSetCookie() : [];
-    for (const raw of setCookies) {
-      const pair = raw.split(';')[0];
-      const eq = pair.indexOf('=');
-      if (eq > 0) {
-        const k = pair.slice(0, eq).trim();
-        const v = pair.slice(eq + 1).trim();
-        if (v === '') cookies.delete(k);
-        else cookies.set(k, v);
-      }
-    }
-  }
-
-  async function request(method, urlPath, body = undefined, { requireCsrf = method !== 'GET' } = {}) {
-    if (requireCsrf && !csrfToken) await refreshCsrf();
-    const headers = { Accept: 'application/json' };
-    if (cookies.size > 0) {
-      headers.Cookie = Array.from(cookies.entries())
-        .map(([k, v]) => `${k}=${v}`)
-        .join('; ');
-    }
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (requireCsrf && csrfToken) headers[csrfHeader] = csrfToken;
-
-    const res = await fetch(`${baseUrl}${urlPath}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15_000),
-    });
-    captureCookies(res);
-    const text = await res.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
-    }
-    return { status: res.status, ok: res.ok, json, text };
-  }
-
-  async function refreshCsrf() {
-    const res = await request('GET', '/api/auth/antiforgery', undefined, { requireCsrf: false });
-    assert.equal(res.status, 200);
-    csrfHeader = res.json.headerName;
-    csrfToken = res.json.requestToken;
-  }
-
-  async function unlock(credential) {
-    await refreshCsrf();
-    const res = await request('POST', '/api/auth/unlock', { credential }, { requireCsrf: true });
-    assert.equal(res.status, 200);
-    csrfToken = null;
-    await refreshCsrf();
-    return res.json;
-  }
-
-  return { request, unlock };
-}
 
 console.log('=== OwnCore TASK-0019 Workspace 第五批全链路真实浏览器端到端验收套件 ===');
 
@@ -191,8 +126,8 @@ try {
   );
   assert.equal(seedRes.status, 0, `合成演示实例播种失败:\n${seedRes.stderr || seedRes.stdout}`);
 
-  const ownerApi = createOwnerCookieClient(baseUrl);
-  await ownerApi.unlock(ownerCred);
+  const ownerApi = createOwnerClient(baseUrl);
+  await ownerApi.login('SyntheticOwner', ownerCred);
 
   browser = await launchCdpBrowser(browserBin, browserProfileDir, screenshotsDir);
   await browser.setViewport(1920, 1080, false);
@@ -202,6 +137,7 @@ try {
     `() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`,
     'unlock form ready',
   );
+  await browser.setInputValue('login-name-input', 'SyntheticOwner');
   await browser.setInputValue('unlock-credential-input', ownerCred);
   await browser.clickTestId('unlock-submit-btn');
   await browser.waitFor(
@@ -595,6 +531,8 @@ try {
 
     // 跳转「访问与安全」核验多行标题+描述 WorkspaceCheckbox 首行方框对齐
     await browser.send('Page.navigate', { url: `${baseUrl}/#/settings/access` });
+    await browser.waitFor(`() => !!document.querySelector('[data-testid="access-tab-identities"]')`, 'access tabs');
+    await browser.clickTestId('access-tab-identities');
     await browser.waitFor(
       `() => Boolean(document.querySelector('[data-testid="identities-page"]')) && Boolean(document.querySelector('[data-testid^="identity-row-agt_"]'))`,
       'identities page loaded',
@@ -917,8 +855,8 @@ try {
     host = startHostProcess({ instanceDir: tempInstanceDir, port, secretFile });
     await waitForHealth(baseUrl);
 
-    const restartedApi = createOwnerCookieClient(baseUrl);
-    await restartedApi.unlock(ownerCred);
+    const restartedApi = createOwnerClient(baseUrl);
+    await restartedApi.login('SyntheticOwner', ownerCred);
     const afterRestartTree = (await restartedApi.request('GET', '/api/memory/directory-tree')).json;
     const movedChecklistAfterRestart = afterRestartTree.folders.find((f) => f.folderId === travelChecklist.folderId);
     assert.ok(movedChecklistAfterRestart, 'Host 重启后移动与重命名的文件夹稳定 ID 必须存在');
@@ -934,6 +872,7 @@ try {
       `() => Boolean(document.querySelector('[data-testid="unlock-credential-input"]'))`,
       'unlock form after host restart',
     );
+    await browser.setInputValue('login-name-input', 'SyntheticOwner');
     await browser.setInputValue('unlock-credential-input', ownerCred);
     await browser.clickTestId('unlock-submit-btn');
     await browser.waitFor(

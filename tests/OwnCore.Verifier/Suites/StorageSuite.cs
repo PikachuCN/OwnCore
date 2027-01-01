@@ -66,7 +66,7 @@ internal static partial class StorageSuite
         bool memory = true, bool enableLogs = false)
     {
         var token = Guid.NewGuid().ToString("N");
-        await using var app = OwnCoreHostFactory.CreateApplication(["--Logging:LogLevel:Default=Warning"],
+        await using var app = OwnerTestHost.CreateApplication(["--Logging:LogLevel:Default=Warning"],
             new OwnCoreHostOverrides
             {
                 Credentials = new RuntimeCredentials(Guid.NewGuid().ToString("N"), token, null, false),
@@ -91,7 +91,7 @@ internal static partial class StorageSuite
         try
         {
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
-            using var owner = MemoryC2Step2Tests.CreateBearerClient(new Uri(address), token);
+            using var owner = await OwnerTestHost.LoginAsync(new Uri(address));
             await check(owner);
         }
         finally
@@ -172,15 +172,15 @@ internal static partial class StorageSuite
             full = (await JsonAsync(owner.PostAsJsonAsync(Backup, new { backupMode = "full-consistent" }))).Text("packageDirectory");
         });
         await InInstanceAsync(live, true, c => VerifyAsync(c, "重启后"));
+        var snapshot = Path.Combine(root, "snapshot");
+        await OwnerTestHost.RestoreFromSnapshotOnlyAsync(full, snapshot, "snapshot");
+        await InInstanceAsync(snapshot, true, c => VerifyAsync(c, "快照恢复"));
         await InInstanceAsync(live, false, async owner =>
         {
             using var missing = await owner.GetAsync(Api + "/folders");
             ctx.AssertEqual(HttpStatusCode.NotFound, missing.StatusCode, "停用原件业务路由");
             offline = (await JsonAsync(owner.PostAsJsonAsync(Backup, new { backupMode = "full-consistent" }))).Text("packageDirectory");
         });
-        var snapshot = Path.Combine(root, "snapshot");
-        await HostMigrationPackageService.RestoreFromSnapshotOnlyAsync(full, snapshot, "snapshot");
-        await InInstanceAsync(snapshot, true, c => VerifyAsync(c, "快照恢复"));
         var exports = Path.Combine(root, "exports");
         foreach (var source in Directory.EnumerateFiles(offline, "*", SearchOption.AllDirectories))
         {
@@ -191,7 +191,7 @@ internal static partial class StorageSuite
             File.Copy(source, target);
         }
         var json = Path.Combine(root, "json");
-        var restored = await HostMigrationPackageService.RestoreFromCanonicalJsonOnlyAsync(exports, json, "json");
+        var restored = await OwnerTestHost.RestoreFromCanonicalJsonOnlyAsync(exports, json, "json");
         ctx.AssertTrue(!restored.CopiedAnySqliteDatabaseFile, "禁用态导出恢复完全不依赖 SQLite 快照");
         await InInstanceAsync(json, true, c => VerifyAsync(c, "禁用态导出恢复"));
         await InvalidExportAsync(ctx, root, exports, versions[2], versions[1]);
