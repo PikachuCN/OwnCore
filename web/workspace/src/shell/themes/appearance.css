@@ -65,7 +65,11 @@
 }
 .oc-preference .oc-form-hint { margin-top: var(--oc-space-1); }
 .oc-appearance small { color: var(--oc-warn); }
-.oc-appearance :is(.oc-select, input) { min-height: var(--oc-size-touch); }
+/* A hybrid screen can report a fine primary pointer while still accepting touch. */
+.oc-appearance-page :is(.oc-select, button, input) {
+  min-height: var(--oc-size-touch);
+  min-width: var(--oc-size-touch);
+}
 .oc-appearance-preview {
   display: flex;
   position: relative;
@@ -90,7 +94,6 @@
   display: inline-flex;
   align-self: flex-start;
   align-items: center;
-  min-height: var(--oc-size-touch);
   gap: var(--oc-space-1);
 }
 @media (max-width: 679px) {

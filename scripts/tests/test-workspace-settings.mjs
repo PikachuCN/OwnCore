@@ -310,12 +310,12 @@ function settingsLayout() {
   if (!form || document.documentElement.scrollWidth > innerWidth + 1 ||
       !form.closest('.oc-stage[data-page-layout=form]')) return ['stage'];
   const problems = [];
-  for (const el of document.querySelectorAll('.oc-main,.oc-appearance,.oc-form-section,.oc-appearance input,.oc-appearance button,.oc-settings-links button')) {
+  for (const el of document.querySelectorAll('.oc-main,.oc-appearance,.oc-form-section,.oc-appearance-page input,.oc-appearance-page button,.oc-settings-links button')) {
     const r = el.getBoundingClientRect();
     if (r.width === 0) continue;
     if (r.left < -1 || r.right > innerWidth + 1 || (!(el instanceof HTMLInputElement) && el.scrollWidth > el.clientWidth + 1))
       problems.push([el.dataset.testid ?? el.className, 'overflow', r.width, el.scrollWidth]);
-    if (navigator.maxTouchPoints && el.matches('button,input') && (r.height < 44 || r.width < 44))
+    if (el.matches('button,input') && (r.height < 44 || r.width < 44))
       problems.push([el.dataset.testid ?? el.className, 'touch', r.width, r.height]);
   }
   return problems;

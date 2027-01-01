@@ -385,14 +385,33 @@ async function exercise() {
     await serve(off, all, check);
     console.log('[PASS] ' + mode + ' fresh directories, defaults, revisions, UTC, article history, layout, memory, original bytes and re-enable');
   }
-  stopped(source, 'blog', db => db.exec("UPDATE workspace_settings SET schema_version=99 WHERE group_id='writing'"), true);
+  const damaged = [
+    ['host-identity', 'region', { timeZone: 'UTC' }], ['memory', 'memory', { defaultView: 'grid' }],
+    ['storage', 'storage', { defaultView: 'list' }], ['blog', 'blog', { defaultAuthor: '新署名' }],
+  ];
+  for (const [dbName, key] of damaged) stopped(source, dbName, db => {
+    assert.equal(db.prepare('UPDATE workspace_settings SET schema_version=99 WHERE group_id=?').run(snapshot[key].groupId).changes, 1);
+  }, true);
+  const rejectedId = 'art_' + randomUUID().replaceAll('-', '');
   await serve(source, all, async owner => {
-    for (const response of [await expectStatus(owner, 'GET', paths.blog, undefined, 409),
-      await patch(owner, 'blog', 4, undefined, 409), await patch(owner, 'blog', 4, { defaultAuthor: '新署名' }, 409)])
-      assert.equal(response.errorCode, 'SETTING_UNAVAILABLE');
+    for (const [, key, change] of damaged) {
+      const { revision } = snapshot[key];
+      for (const response of [await expectStatus(owner, 'GET', paths[key], undefined, 409),
+        await patch(owner, key, revision, undefined, 409), await patch(owner, key, revision, change, 409)])
+        assert.equal(response.errorCode, 'SETTING_UNAVAILABLE');
+    }
+    const response = await expectStatus(owner, 'PUT', '/api/blog/v3/drafts/' + rejectedId,
+      { title: '不能按未知规则署名', markdown: '合成正文', expectedWorkVersion: 0, folder: null }, 503);
+    assert.deepEqual(response, { errorCode: 'SETTING_UNAVAILABLE' });
+    assert.equal((await get(owner, article(newPost))).author.displayName, '行舟人');
     assert.deepEqual(await get(owner, paths.profile), snapshot.profile);
+    assert.deepEqual(await get(owner, paths.appearance), snapshot.appearance);
   });
-  stopped(source, 'blog', db => assert.equal(db.prepare('SELECT schema_version FROM workspace_settings').get().schema_version, 99));
-  console.log('[PASS] Unsupported settings version cannot be overwritten or reset');
+  for (const [dbName, key] of damaged) stopped(source, dbName, db => {
+    const row = db.prepare('SELECT schema_version,revision FROM workspace_settings WHERE group_id=?').get(snapshot[key].groupId);
+    assert.deepEqual([row.schema_version, row.revision], [99, snapshot[key].revision]);
+    if (key === 'blog') assert.equal(db.prepare('SELECT 1 FROM articles WHERE article_id=?').get(rejectedId), undefined);
+  });
+  console.log('[PASS] Unsupported versions in four databases reject changes and resets, no article created, existing byline retained');
 }
 try { await exercise(); } finally { await safeRemoveMarkedTempDirAsync(parent, root); }

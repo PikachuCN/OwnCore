@@ -148,7 +148,7 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ app, browser,
   const ability = () => expectStatus(app.owner, 'GET', '/api/system/capabilities');
   const capabilities = await ability();
   const toggle = name => appearanceControls(browser).visit(async () => {
-    await chooseOption(browser, theme, name, await evaluate('navigator.maxTouchPoints > 0'));
+    await chooseOption(browser, theme, name, browser.touchEnabled());
     await ready('document.documentElement.dataset.theme === "' + name + '"', 'theme ' + name);
     await frames();
   });

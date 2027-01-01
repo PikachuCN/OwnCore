@@ -282,6 +282,18 @@ public static class OwnCoreHostFactory
             {
                 await next().ConfigureAwait(false);
             }
+            // A business operation (for example, creating a post) can depend on a
+            // setting it cannot safely interpret. Do not report a draft revision conflict.
+            catch (SettingsUnavailableException)
+            {
+                if (!ctx.Response.HasStarted)
+                {
+                    ctx.Response.Clear();
+                    ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    ctx.Response.Headers.CacheControl = "no-store";
+                    await ctx.Response.WriteAsJsonAsync(new { errorCode = "SETTING_UNAVAILABLE" }).ConfigureAwait(false);
+                }
+            }
             catch (BackupWritePausedException)
             {
                 if (!ctx.Response.HasStarted)

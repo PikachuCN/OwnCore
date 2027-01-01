@@ -212,7 +212,7 @@ async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) 
 }
 
 // A separate top-level window sharing only the temporary browser profile.
-export async function connectPage(child, debugPort, screenshotsDir, targetId) {
+export async function connectPage(child, debugPort, screenshotsDir, targetId, openerSend) {
   let target = null;
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
@@ -316,6 +316,8 @@ export async function connectPage(child, debugPort, screenshotsDir, targetId) {
     throw new Error(`Timed out waiting for: ${label} (diag=${JSON.stringify(diag)})`);
   }
 
+  // A hybrid desktop can report touch points even with CDP touch emulation off.
+  let emulatingTouch = false;
   async function setViewport(width, height, mobile = false) {
     await send('Emulation.setDeviceMetricsOverride', {
       width,
@@ -327,6 +329,7 @@ export async function connectPage(child, debugPort, screenshotsDir, targetId) {
       'Emulation.setTouchEmulationEnabled',
       mobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false },
     );
+    emulatingTouch = mobile;
     await evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
   }
 
@@ -418,12 +421,17 @@ export async function connectPage(child, debugPort, screenshotsDir, targetId) {
     return fullPath;
   }
 
+  // Request closure from the opener. The departing target may lose its
+  // WebSocket before it can acknowledge a command to close itself.
   const close = targetId
-    ? async () => { await send('Target.closeTarget', { targetId }); ws.close(); }
+    ? async () => {
+        try { await openerSend('Target.closeTarget', { targetId }); }
+        finally { ws.close(); }
+      }
     : createCdpClose(child, ws, nextId++);
   const newWindow = async () => {
     const next = await send('Target.createTarget', { url: 'about:blank', newWindow: true });
-    return connectPage(child, debugPort, screenshotsDir, next.targetId);
+    return connectPage(child, debugPort, screenshotsDir, next.targetId, send);
   };
 
   return {
@@ -431,6 +439,7 @@ export async function connectPage(child, debugPort, screenshotsDir, targetId) {
     evaluate,
     waitFor,
     setViewport,
+    touchEnabled: () => emulatingTouch,
     answerConfirm,
     clickTestId,
     doubleClickTestId,

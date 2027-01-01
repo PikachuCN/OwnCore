@@ -31,7 +31,7 @@ export function appearanceControls(browser) {
     await saveChanges(browser);
     const contents = await board();
     const focus = await evaluate(one(id('widget-open-library')) + ' ? "widget-open-library" : "widget-edit"');
-    await tap(id('appearance-home'), await evaluate('navigator.maxTouchPoints > 0'));
+    await tap(id('appearance-home'), browser.touchEnabled());
     await gone(id('appearance-page'));
     await checkHome();
     await ready('document.activeElement === ' + one(id(focus)), 'return to the correct home toolbar');

@@ -481,7 +481,7 @@ async function launchCdpBrowser(browserBin, userDataDir) {
 
   const newWindow = async () => {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank', newWindow: true });
-    return connectPage(child, debugPort, null, targetId);
+    return connectPage(child, debugPort, null, targetId, send);
   };
   return { send, evaluate, waitFor, setViewport, clickTestId, setInputValue, pressKey, newWindow, close };
 }
