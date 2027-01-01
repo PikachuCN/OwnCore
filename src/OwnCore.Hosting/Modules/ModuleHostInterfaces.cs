@@ -67,6 +67,9 @@ public interface IHttpEndpointModule : IOwnCoreModuleDescriptorProvider
 public interface IMaintenanceExportModule : IOwnCoreModuleDescriptorProvider
 {
     IModuleExportParticipant CreateMaintenanceExporter();
+
+    // A declaration only. Offline validation must never call a disabled module's business lifecycle.
+    SettingsSchema? PortableSettings => null;
 }
 
 /// <summary>

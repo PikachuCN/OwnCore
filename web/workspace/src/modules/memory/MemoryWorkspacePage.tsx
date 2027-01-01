@@ -13,6 +13,9 @@ import {
   formatPrincipalReference,
   formatSpaceReference,
 } from '../../shell/displayLabels';
+import { InitialBrowse } from '../../shell/settings/BrowseSettings';
+import { ModuleSettingsButton } from '../../shell/settings/moduleNavigation';
+import { browse } from './MemorySettings';
 import { useHashRoute } from '../../shell/hashRouter';
 import { useI18n } from '../../shell/i18n';
 import type { WorkspacePageProps } from '../../shell/moduleRegistry';
@@ -78,18 +81,24 @@ function resolveSpaceTreeIcon(space: MemorySpaceViewDto): ExplorerNodeIconKind {
   return 'folder-shared';
 }
 
-export default function MemoryWorkspacePage({
+export default function MemoryWorkspacePage(props: WorkspacePageProps) {
+  return <InitialBrowse group={browse}>{initialView => <MemoryBrowser {...props} initialView={initialView} />}</InitialBrowse>;
+}
+
+function MemoryBrowser({
+  pageRoute, initialView,
   capabilities,
   shellPendingState,
   onPendingCountChanged,
   beginPendingCountUpdate,
-}: WorkspacePageProps): React.JSX.Element {
+}: WorkspacePageProps & { initialView: 'grid' | 'list' }): React.JSX.Element {
   const { locale, t } = useI18n();
   const isZh = locale === 'zh-CN';
   const tRef = useRef(t);
   tRef.current = t;
 
-  const { route, navigate } = useHashRoute();
+  const { route: location, navigate } = useHashRoute();
+  const route = pageRoute ?? location;
   const { intent, clearIntent } = useNavigationIntent();
 
   const canReview = Boolean(capabilities?.grantedCapabilities.includes('memory.review'));
@@ -138,7 +147,7 @@ export default function MemoryWorkspacePage({
   }, [capabilities?.principalId, capabilities?.principalKind]);
 
   const rootPreferredViewModeRef = useRef<ExplorerViewMode>(
-    route === '/memory/spaces' ? 'list' : 'grid',
+    route === '/memory/spaces' ? 'list' : initialView,
   );
 
   const [explorerState, setExplorerState] = useState<ExplorerState>(() =>
@@ -146,7 +155,7 @@ export default function MemoryWorkspacePage({
       scopeKey: scopeIsolationKey,
       rootKey: 'root',
       initialViewMode:
-        initialEntry.viewScope === 'all_spaces' || route === '/memory/spaces' ? 'list' : 'grid',
+        initialEntry.viewScope === 'all_spaces' || route === '/memory/spaces' ? 'list' : initialView,
       initialBrowseScope: initialEntry.viewScope,
     }),
   );
@@ -939,6 +948,7 @@ export default function MemoryWorkspacePage({
       <div className="oc-page-heading-row">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="oc-page-serif-title">{t('memory.title')}</h1>
+          <ModuleSettingsButton />
         </div>
 
         <div className="oc-inline-actions">

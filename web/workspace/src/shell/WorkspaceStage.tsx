@@ -7,15 +7,17 @@ type SetLayout = (layout: WorkspacePageLayout | undefined) => void;
 const LayoutContext = createContext<SetLayout | null>(null);
 
 /** The route supplies the default. A page can temporarily switch purpose without remounting its content. */
-export function WorkspaceStage({ layout = 'standard', hidden, children }: {
+export function WorkspaceStage({ layout = 'standard', foregroundLayout, hidden, children }: {
   readonly layout?: WorkspacePageLayout;
+  /** A foreground form takes precedence while its source page stays mounted. */
+  readonly foregroundLayout?: WorkspacePageLayout;
   readonly hidden?: boolean;
   readonly children: ReactNode;
 }) {
   const [override, setOverride] = useState<WorkspacePageLayout>();
   return (
     <LayoutContext.Provider value={setOverride}>
-      <div className="oc-stage" data-page-layout={override ?? layout} aria-hidden={hidden || undefined}>
+      <div className="oc-stage" data-page-layout={foregroundLayout ?? override ?? layout} aria-hidden={hidden || undefined}>
         {children}
       </div>
     </LayoutContext.Provider>

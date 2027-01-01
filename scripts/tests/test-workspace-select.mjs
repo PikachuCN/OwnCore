@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Real Host, synthetic V3 data, CDP mouse/keyboard/touch. No select value setters.
 import assert from 'node:assert/strict';
+import { setLanguage } from './lib/settings-browser.mjs';
 import { appearanceControls } from './lib/appearance-browser.mjs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -268,7 +269,7 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
   await dismiss(theme);
   console.log('[PASS] Open popup follows tablet, landscape and phone rotation');
 
-  await click('lang-toggle-btn');
+  await setLanguage(browser, 'en-US');
   await ready(picker + '.getAttribute("aria-label") === "Workspace theme"', 'English labels');
   await appearance.back();
   for (const [w,h] of screens) {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { gridControls, id, one } from './grid-browser.mjs';
+import { saveChanges } from './settings-browser.mjs';
 import { assertSelectFit } from './select-browser.mjs';
 
 // Keep the real, unsaved board under test while exercising its settings page.
@@ -27,6 +28,7 @@ export function appearanceControls(browser) {
     }
   };
   const back = async () => {
+    await saveChanges(browser);
     const contents = await board();
     const focus = await evaluate(one(id('widget-open-library')) + ' ? "widget-open-library" : "widget-edit"');
     await tap(id('appearance-home'), await evaluate('navigator.maxTouchPoints > 0'));

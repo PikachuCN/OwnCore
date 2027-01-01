@@ -16,7 +16,8 @@ internal static class MemoryExportSchema
     public const int LegacyV1ExportSchemaVersion = 1;
     public const int LegacyV2ExportSchemaVersion = 2;
     public const int LegacyV3ExportSchemaVersion = 3;
-    public const int CurrentExportSchemaVersion = 4;
+    public const int LegacyV4ExportSchemaVersion = 4;
+    public const int CurrentExportSchemaVersion = 5;
 
     private static readonly FrozenSet<string> ExpectedV1MemoryItemColumns = new[]
     {
@@ -51,6 +52,7 @@ internal static class MemoryExportSchema
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = false,
+        AllowDuplicateProperties = false,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         DefaultIgnoreCondition = JsonIgnoreCondition.Never,
         WriteIndented = true
@@ -87,8 +89,8 @@ internal static class MemoryExportSchema
 
     /// <summary>
     /// 在只读快照上交叉核验 __owncore_migrations 最高版本、memory_items/memory_revisions/memory_proposals 列结构与 memory_folders 表存在性：
-    /// - 仅放行真实 V1（version=1）、V2（version=2）与 V3（version=3）；
-    /// - 缺失 __owncore_migrations、未知高版本（如 V4）或版本号与物理表列矛盾一律 Fail-Closed 抛出 InvalidOperationException。
+    /// 核对 V1 至 V5 业务表结构。独立设置表的版本与内容在同一快照导出时核对。
+    /// 缺失迁移记录、未知高版本或版本号与物理表列矛盾时拒绝导出。
     /// </summary>
     public static async Task<int> DetectAndValidateMemorySchemaVersionAsync(
         IModuleReadOnlySnapshotReader reader,
@@ -115,10 +117,10 @@ internal static class MemoryExportSchema
             ct).ConfigureAwait(false);
 
         var maxVersion = maxVersionRows.Count == 1 ? maxVersionRows[0] : 0;
-        if (maxVersion is not (1 or 2 or 3 or 4))
+        if (maxVersion is < 1 or > CurrentExportSchemaVersion)
         {
             throw new InvalidOperationException(
-                $"Unsupported or unknown OwnCore.Memory migration version '{maxVersion}' in '__owncore_migrations' (expected 1, 2, 3, or 4).");
+                $"Unsupported or unknown OwnCore.Memory migration version '{maxVersion}' in '__owncore_migrations' (expected 1 to 5).");
         }
 
         var spaceColumns = await reader.QueryAsync(
@@ -227,10 +229,10 @@ internal static class MemoryExportSchema
             || !folderTableSet.Contains("memory_folder_audit_logs"))
         {
             throw new InvalidOperationException(
-                "Contradictory OwnCore.Memory V4 schema: __owncore_migrations reports version 4, but columns/tables do not match V4 layout.");
+                $"Contradictory OwnCore.Memory V{maxVersion} schema: business columns or tables do not match.");
         }
 
-        return 4;
+        return maxVersion;
     }
 
     public static IReadOnlyList<ExportMemoryFolderDto> OrderFoldersTopologically(IReadOnlyList<ExportMemoryFolderDto> folders)
@@ -292,7 +294,8 @@ internal static class MemoryExportSchema
             throw new InvalidOperationException($"Expected module '{MemoryCapabilities.ModuleId}', got '{doc.Module}'.");
         }
 
-        if (doc.SchemaVersion is not (LegacyV1ExportSchemaVersion or LegacyV2ExportSchemaVersion or LegacyV3ExportSchemaVersion or CurrentExportSchemaVersion))
+        MemoryModule.Settings.Validate(doc.SchemaVersion, doc.Settings);
+        if (doc.SchemaVersion is not (LegacyV1ExportSchemaVersion or LegacyV2ExportSchemaVersion or LegacyV3ExportSchemaVersion or LegacyV4ExportSchemaVersion or CurrentExportSchemaVersion))
         {
             throw new InvalidOperationException($"Unsupported OwnCore.Memory export schemaVersion '{doc.SchemaVersion}'.");
         }
@@ -307,7 +310,7 @@ internal static class MemoryExportSchema
 
             if (s.IconKey is not null)
             {
-                if (doc.SchemaVersion < CurrentExportSchemaVersion)
+                if (doc.SchemaVersion < LegacyV4ExportSchemaVersion)
                 {
                     throw new InvalidOperationException($"Contradictory V{doc.SchemaVersion} memory export: space '{s.SpaceId}' cannot specify iconKey.");
                 }
@@ -380,7 +383,7 @@ internal static class MemoryExportSchema
 
                 if (f.IconKey is not null)
                 {
-                    if (doc.SchemaVersion < CurrentExportSchemaVersion)
+                    if (doc.SchemaVersion < LegacyV4ExportSchemaVersion)
                     {
                         throw new InvalidOperationException($"Contradictory V{doc.SchemaVersion} memory export: folder '{f.FolderId}' cannot specify iconKey.");
                     }
@@ -591,7 +594,8 @@ internal sealed record CanonicalMemoryExportDocument(
     IReadOnlyList<ExportSuppressedClaimDto> SuppressedClaims,
     IReadOnlyList<ExportRecallLogDto> MemoryRecallLogs,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ExportMemoryFolderDto>? Folders = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ExportMemoryFolderAuditLogDto>? FolderAuditLogs = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ExportMemoryFolderAuditLogDto>? FolderAuditLogs = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<StoredSetting>? Settings = null);
 
 internal sealed record ExportSpaceDto(
     string SpaceId,

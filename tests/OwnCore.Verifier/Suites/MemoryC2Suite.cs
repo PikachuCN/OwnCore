@@ -93,8 +93,8 @@ public static class MemoryC2Suite
                 {
                     ctx.AssertTrue(
                         File.Exists(memoryDbPath)
-                        && await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(memoryDbPath) == 4,
-                        "C2-S1-1: 启用 Memory 后 data/memory/memory.db 落盘且 __owncore_migrations 最高版本为 4");
+                        && await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(memoryDbPath) == 5,
+                        "C2-S1-1: 启用 Memory 后 data/memory/memory.db 落盘且 __owncore_migrations 最高版本为 5");
 
                     var baseUri = new Uri(app1.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First());
                     using var client = new HttpClient { BaseAddress = baseUri };

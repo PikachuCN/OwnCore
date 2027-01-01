@@ -208,6 +208,11 @@ async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) 
   const child = spawn(browserBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.resume();
   child.stderr.resume();
+  return connectPage(child, debugPort, screenshotsDir);
+}
+
+// A separate top-level window sharing only the temporary browser profile.
+export async function connectPage(child, debugPort, screenshotsDir, targetId) {
   let target = null;
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
@@ -215,7 +220,7 @@ async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) 
       const res = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
       if (res.ok) {
         const list = await res.json();
-        target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+        target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl && (!targetId || t.id === targetId));
         if (target) break;
       }
     } catch {
@@ -224,7 +229,7 @@ async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) 
     await sleep(120);
   }
   if (!target) {
-    child.kill();
+    if (!targetId) child.kill();
     throw new Error('Failed to start headless browser CDP.');
   }
 
@@ -413,7 +418,13 @@ async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) 
     return fullPath;
   }
 
-  const close = createCdpClose(child, ws, nextId++);
+  const close = targetId
+    ? async () => { await send('Target.closeTarget', { targetId }); ws.close(); }
+    : createCdpClose(child, ws, nextId++);
+  const newWindow = async () => {
+    const next = await send('Target.createTarget', { url: 'about:blank', newWindow: true });
+    return connectPage(child, debugPort, screenshotsDir, next.targetId);
+  };
 
   return {
     send,
@@ -426,6 +437,7 @@ async function launchCdpBrowser(browserBin, userDataDir, screenshotsDir = null) 
     setInputValue,
     pressKey,
     saveScreenshot,
+    newWindow,
     close,
   };
 }

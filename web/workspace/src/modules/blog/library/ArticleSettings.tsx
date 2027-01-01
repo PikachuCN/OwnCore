@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { AuthorField } from './AuthorField';
+import { useSpacePreferences } from '../../../shell/settings/spacePreferences';
 import { WorkspaceDateTimePicker } from '../../../shell/ui/WorkspaceDateTimePicker';
 import { WorkspaceAlert, WorkspaceFormHint, WorkspaceFormSection } from '../../../shell/ui/WorkspaceFeedback';
 import { useWorkspaceToast } from '../../../shell/ui/WorkspaceToast';
@@ -18,6 +19,7 @@ interface Props {
 
 export function ArticleSettings({ focusExport, id, title, revision, workVersion, blocked, canWrite, close, revoke }: Props) {
   const { t, locale } = useWords();
+  const { timeZone } = useSpacePreferences();
   const [catalog, setCatalog] = useState<Catalog>();
   const [base, setBase] = useState<Properties>();
   const [authors, setAuthors] = useState<Author[]>([]);
@@ -40,7 +42,7 @@ export function ArticleSettings({ focusExport, id, title, revision, workVersion,
   const mismatch = base && (base.revision !== revision || base.workVersion !== workVersion);
   const invalid = invalidDate || form && ((form.author?.kind === 'custom' && !form.author.displayName.trim())
     || invalidTerms(withPending(form.tags, tag)) || invalidTerms(withPending(form.keywords, keyword)));
-  const date = (value: string) => new Date(value).toLocaleString(locale);
+  const date = (value: string) => new Date(value).toLocaleString(locale, { timeZone: timeZone ?? 'UTC' });
   const tree = catalog && hierarchy(catalog, t);
   const mayUse = base && base.revision > 0 && !blocked && !mismatch && !dirty && !busy;
 
@@ -179,10 +181,12 @@ export function ArticleSettings({ focusExport, id, title, revision, workVersion,
               ? t(`候选修订 ${base.selectedRevision} · 属性 v${base.selectedVersion}`, `Selected r${base.selectedRevision} · properties v${base.selectedVersion}`)
               : t('私有草稿', 'Private draft')}</span>
             <WorkspaceDateTimePicker label={t('发布时间（可留空）', 'Publication date and time (optional)')} locale={locale}
-              testId="settings-date" value={form.dateUtc} onChange={dateUtc => patch({ dateUtc })} disabled={disabled}
+              testId="settings-date" timeZone={timeZone ?? 'UTC'} value={form.dateUtc}
+              onChange={dateUtc => patch({ dateUtc })} disabled={disabled || !timeZone}
               describedBy={description + '-time'} onInvalidChange={setInvalidDate} />
-            <WorkspaceFormHint id={description + '-time'}>{t('本地时间以 UTC 保存。仅作文章信息，不会定时发布。',
-              'Local time is saved in UTC. This does not schedule publication.')}</WorkspaceFormHint>
+            <WorkspaceFormHint id={description + '-time'}>{timeZone
+              ? t('按空间时区录入，以 UTC 保存。不会定时发布。', 'Enter time in the space time zone. Saved in UTC. No scheduled publication.')
+              : t('无法读取空间时区，暂按 UTC 只读显示。', 'Space time zone unavailable. Showing read-only UTC.')}</WorkspaceFormHint>
           </WorkspaceFormSection>
           <WorkspaceFormSection title={t('版本与导出', 'Versions and export')} ref={exportPanel} tabIndex={-1}>
             {protectedDraft && <WorkspaceAlert id={description + '-protect'} tone="warning" data-testid="settings-protect">

@@ -6,7 +6,7 @@ import { memoryModuleRegistration } from '../modules/memory/registration';
 import type { LocaleCode, SystemCapabilitiesResponse } from './contracts';
 import type { WidgetDefinition } from './home/widgetRegistry';
 import type { WorkspaceNavigationIntent } from './navigationIntents';
-import { appearanceNavigation, meetsRequirements, pluginNavigation } from './navigationTree';
+import { appearanceNavigation, meetsRequirements, pluginNavigation, profileNavigation, regionNavigation } from './navigationTree';
 import { loadHostIdentitiesMessages } from './identities/messages';
 import type {
   PendingCountState,
@@ -22,7 +22,15 @@ export type WorkspaceWidthTier = 'form' | 'content' | 'workspace' | 'diff';
 // 在发起未筛选的待审列表请求时取得回调，响应到达后只能更新同一轮角标。
 export type BeginPendingCountUpdate = () => ((count: number) => void) | undefined;
 
+export interface ModuleSettingsEntry {
+  readonly scope: 'owner';
+  readonly routePath: string;
+  readonly requiredCapabilities: readonly string[];
+  readonly loadPage: () => Promise<{ default: React.ComponentType<{ back: () => void }> }>;
+}
+
 export interface WorkspacePageProps {
+  readonly pageRoute?: string;
   readonly capabilities?: SystemCapabilitiesResponse;
   readonly onAccessDenied?: () => void;
   readonly directory?: {
@@ -110,7 +118,7 @@ export interface WorkspaceModuleRegistration extends WorkspaceNavModuleDescripto
   readonly revalidateOnFocus?: boolean;
   readonly widthTier?: WorkspaceWidthTier;
   readonly serviceId?: string;
-  readonly settingsEntry?: WorkspaceOverviewQuickLink;
+  readonly settingsEntry?: ModuleSettingsEntry;
   readonly pluginInfo?: Record<LocaleCode, { readonly name: string; readonly description: string }>;
   readonly requiredFeatures: readonly string[];
   readonly requiredCapabilities: readonly string[];
@@ -172,6 +180,14 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
     loadPage: () => import('./plugins/PluginDirectoryPage'),
   },
   {
+    ...profileNavigation, pageLayout: 'form', widthTier: 'form',
+    loadMessages: async () => ({}), loadPage: () => import('./settings/ProfilePage'),
+  },
+  {
+    ...regionNavigation, pageLayout: 'form', widthTier: 'form',
+    loadMessages: async () => ({}), loadPage: () => import('./settings/RegionPage'),
+  },
+  {
     ...appearanceNavigation,
     pageLayout: 'form',
     widthTier: 'form',
@@ -220,6 +236,16 @@ export function matchesModuleRoute(
     }
   }
   return false;
+}
+
+/** An entry cannot claim another module's URL or bypass its visibility requirements. */
+export function authorizedSettings(access: SystemCapabilitiesResponse, module: WorkspaceModuleRegistration) {
+  const entry = module.settingsEntry;
+  if (!entry || entry.scope !== 'owner' || entry.routePath !== '/settings/modules/' + module.moduleId ||
+      !access.enabledModules.includes(module.moduleId) || !meetsRequirements(access, module) ||
+      !meetsRequirements(access, { ownerOnly: true,
+        requiredCapabilities: ['system.capabilities.read', ...entry.requiredCapabilities] })) return undefined;
+  return entry;
 }
 
 export function getVisibleHostRoutes(

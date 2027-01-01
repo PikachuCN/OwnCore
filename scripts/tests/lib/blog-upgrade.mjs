@@ -119,11 +119,11 @@ export async function libraryUpgrade({ root, old, current, serve, backup, restor
   }
   await serve(instance, config, owner => verifyBefore(owner, false));
   const upgraded = inspect(root, instance);
-  assert.deepEqual(upgraded.migrations.map(row => row.version), [1, 2, 3]);
+  assert.deepEqual(upgraded.migrations.map(row => row.version), [1, 2, 3, 4]);
   assert.deepEqual(upgraded.revisions, previous.revisions);
   assert.deepEqual(upgraded.state, previous.state);
   assert.equal(upgraded.articles[0].selection, previous.articles[0].selection);
-  console.log('[PASS] v2 to v3: all history, frozen selection bytes, metadata, dates, tree and stable IDs preserved');
+  console.log('[PASS] v2 to v4: all history, frozen selection bytes, metadata, dates, tree and stable IDs preserved');
 
   const unfiled = 'art_' + randomUUID().replaceAll('-', '');
   const byline = { kind: 'custom', displayName: '江边的记录者', principalId: null };

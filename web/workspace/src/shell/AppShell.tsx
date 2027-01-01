@@ -1,11 +1,15 @@
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, OwnCoreApiError } from './apiClient';
 import type { SystemCapabilitiesResponse } from './contracts';
+import { ModuleNavigation, useModuleSettingsRoute } from './settings/moduleNavigation';
+import { SpacePreferences, useSpaceSession } from './settings/spacePreferences';
+import { WorkspaceAlert } from './ui/WorkspaceFeedback';
 import { WorkspaceStage } from './WorkspaceStage';
 import { OwnerPage, notifySessionEnd, useSessionEnd } from './OwnerPage';
 import { shouldBlockRouteNavigation, useHashRoute } from './hashRouter';
 import { useI18n } from './i18n';
 import {
+  authorizedSettings,
   getVisibleHostRoutes,
   getVisibleWorkspaceModules,
   HOST_BUILTIN_ROUTES,
@@ -109,13 +113,13 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
     apiClient
       .getCapabilities(controller.signal)
       .then((caps) => {
-        setCapabilities(caps);
+        if (!controller.signal.aborted) setCapabilities(caps);
       })
       .catch(() => {
-        setCapabilities(null);
+        if (!controller.signal.aborted) setCapabilities(null);
       })
       .finally(() => {
-        setCheckingSession(false);
+        if (!controller.signal.aborted) setCheckingSession(false);
       });
 
     return () => controller.abort();
@@ -331,16 +335,21 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
   }, [activeRoute, sessionAccess, appearance, desktop.ready]);
 
   const lockOwnerPage = useCallback(() => handleAccessChange(null), [handleAccessChange]);
+  const { preferences, loading: preparing, incomplete } = useSpaceSession(sessionAccess, lockOwnerPage);
+  const settings = useModuleSettingsRoute(visibleModules, sessionAccess);
+  const activeModule = settings.active;
+  const setting = activeModule?.settingsEntry;
+  const SettingsPage = useMemo(() => setting ? React.lazy(setting.loadPage) : null, [setting]);
   const unlocked = Boolean(capabilities) && logoutState === 'idle';
   useSessionEnd(unlocked, lockOwnerPage);
   const spaceName = useMemo(
     () =>
       resolveWorkspaceDisplayName({
         unlocked,
-        configuredName: capabilities?.workspaceDisplayName ?? null,
+        configuredName: preferences.displayName || capabilities?.workspaceDisplayName,
         fallbackName: t('shell.defaultSpaceName'),
       }),
-    [unlocked, capabilities?.workspaceDisplayName, t],
+    [unlocked, preferences.displayName, capabilities?.workspaceDisplayName, t],
   );
   const spaceMonogram = useMemo(
     () => resolveWorkspaceMonogram(spaceName, t('shell.defaultMonogram')),
@@ -354,13 +363,14 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
       return;
     }
     const currentCrumb = navActiveState.breadcrumbs[navActiveState.breadcrumbs.length - 1];
-    const pageLabel = currentCrumb ? t(currentCrumb.labelKey) : t('shell.home');
+    const pageLabel = settings.active ? t(settings.active.navLabelKey) + ' · ' + t('shell.settings')
+      : currentCrumb ? t(currentCrumb.labelKey) : t('shell.home');
     document.title = `${pageLabel} · ${spaceName}`;
-  }, [unlocked, navActiveState.breadcrumbs, spaceName, t]);
+  }, [unlocked, navActiveState.breadcrumbs, spaceName, t, settings.active]);
 
   const activeRouteItem = useMemo(
-    () => allVisibleRoutes.find((item) => matchesModuleRoute(item, activeRoute)) ?? null,
-    [allVisibleRoutes, activeRoute],
+    () => allVisibleRoutes.find((item) => matchesModuleRoute(item, settings.pageRoute)) ?? null,
+    [allVisibleRoutes, settings.pageRoute],
   );
 
   const directory = activeRouteItem?.moduleId === 'host-plugins' || activeRouteItem?.moduleId === 'host-about'
@@ -425,7 +435,8 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
 
       const nextRoutes = [...getVisibleWorkspaceModules(caps, modules), ...getVisibleHostRoutes(caps)];
       const routeStillAccessible =
-        activeRoute === '/' || nextRoutes.some((item) => matchesModuleRoute(item, activeRoute));
+        activeRoute === '/' || nextRoutes.some(item =>
+          matchesModuleRoute(item, activeRoute) || authorizedSettings(caps, item)?.routePath === activeRoute);
       if (!routeStillAccessible) {
         navigate('/', { replace: true });
       }
@@ -441,7 +452,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
   }
 
   async function handleLogout(): Promise<void> {
-    if ((activeRouteItem?.ownerOnly || activeRouteItem?.revalidateOnFocus) && shouldBlockRouteNavigation(activeRoute, '/')) return;
+    if ((setting || activeRouteItem?.ownerOnly || activeRouteItem?.revalidateOnFocus) && shouldBlockRouteNavigation(activeRoute, '/')) return;
     setLogoutState('logging_out');
     setLogoutErrorDetail(null);
     clearIntent();
@@ -686,6 +697,8 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
     );
   }
 
+  if (preparing) return <div className="oc-auth-stage" role="status">{t('shell.loading')}</div>;
+
   const topSections = navTree.sections.filter((s) => s.sectionId !== 'settings');
   const bottomSettingsSection = navTree.sections.find((s) => s.sectionId === 'settings') ?? null;
   const settingsTargetRoute = desktop.editing && appearance ? appearance.routePath
@@ -735,7 +748,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
             onClick={() => navigate('/')}
           >
             <span className="oc-space-monogram">{spaceMonogram}</span>
-            <span className="oc-space-name" data-testid="workspace-space-name">
+            <span className="oc-space-name" data-testid="workspace-space-name" title={spaceName}>
               {spaceName}
             </span>
           </button>
@@ -792,7 +805,8 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
       </aside>
 
       {/* 右侧统一工作区（单一稳定 Outlet 保证跨视口拖动或横竖切换绝不卸载页面组件、绝不丢草稿） */}
-      <WorkspaceStage layout={activeRoute === '/' ? 'dashboard' : activeRouteItem?.pageLayout} hidden={isTabletDrawerOpen}>
+      <WorkspaceStage layout={activeRoute === '/' ? 'dashboard' : activeRouteItem?.pageLayout}
+        foregroundLayout={setting ? 'form' : undefined} hidden={isTabletDrawerOpen}>
         <header className="oc-topbar" data-testid="workspace-topbar">
           <div className="oc-topbar-left">
             {isDesktopCollapsed && (
@@ -846,7 +860,15 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
               >
                 {spaceName}
               </button>
-              {navActiveState.breadcrumbs.map((crumb, idx) => (
+              {activeModule && <>
+                <span className="oc-breadcrumb-sep oc-tablet-root-crumb" aria-hidden="true">/</span>
+                <button type="button" className="oc-breadcrumb-link" onClick={() => navigate(activeModule.routePath)}>
+                  {t(activeModule.navLabelKey)}
+                </button>
+                <span className="oc-breadcrumb-sep" aria-hidden="true">/</span>
+                <span className="oc-breadcrumb-current" aria-current="page">{t('shell.settings')}</span>
+              </>}
+              {!setting && navActiveState.breadcrumbs.map((crumb, idx) => (
                 <React.Fragment key={crumb.id}>
                   <span
                     className={
@@ -876,7 +898,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
             </nav>
           </div>
 
-          {/* 顶栏右侧纯工具区：真实开发者模式不可点击小标签（普通模式无标签）、搜索、中英切换、锁定退出 */}
+          {/* 顶栏右侧纯工具区：真实开发者模式不可点击小标签（普通模式无标签）、搜索、锁定退出 */}
           <div className="oc-topbar-tools">
             {isDeveloperMode && (
               <span
@@ -902,16 +924,6 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
 
             <button
               type="button"
-              className="oc-tool-btn"
-              data-testid="lang-toggle-btn"
-              onClick={toggleLocale}
-            >
-              <span className="oc-desktop-tablet-inline">{t('shell.langToggle')}</span>
-              <span className="oc-mobile-inline">{t('shell.langToggleShort')}</span>
-            </button>
-
-            <button
-              type="button"
               className="oc-tool-btn oc-tool-btn-owner"
               data-testid="logout-btn"
               onClick={() => void handleLogout()}
@@ -925,7 +937,10 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
         </header>
 
         <main className="oc-main">
-          {viewportTier === 'mobile' && isSettingsActive && visibleHostRoutes.length > 1 && (
+          {incomplete && <WorkspaceAlert tone="warning" data-testid="settings-unavailable">
+            {t('shell.settingsUnavailable')}
+          </WorkspaceAlert>}
+          {viewportTier === 'mobile' && isSettingsActive && !setting && visibleHostRoutes.length > 1 && (
             <nav className="oc-settings-links" aria-label={t('shell.navSpaceSettings')}>
               {visibleHostRoutes.map(route => (
                 <button key={route.moduleId} type="button" data-testid={`settings-tab-${route.moduleId}`}
@@ -955,7 +970,11 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
               }}
             />
           )}
-          {activeRoute === '/' ? null : LazyRoutePage ? (
+          <ModuleNavigation.Provider value={{
+            entry: activeRouteItem ? authorizedSettings(capabilities, activeRouteItem) : undefined, open: settings.open,
+          }}>
+          <div hidden={!!setting} style={setting ? undefined : { display: 'contents' }}>
+          {activeRoute === '/' || (setting && settings.pageRoute === activeRoute) ? null : LazyRoutePage ? (
             <Suspense
               fallback={
                 <section className="oc-card">
@@ -965,13 +984,14 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
             >
               {activeRouteItem?.ownerOnly || activeRouteItem?.revalidateOnFocus ? (
                 <OwnerPage key={accessEpoch} capabilities={capabilities} onAccessChange={handleAccessChange}>
-                  <LazyRoutePage capabilities={capabilities} onAccessDenied={lockOwnerPage}
+                  <LazyRoutePage capabilities={capabilities} pageRoute={settings.pageRoute} onAccessDenied={lockOwnerPage}
                     directory={directory} />
                 </OwnerPage>
               ) : <LazyRoutePage
                 key={accessEpoch}
                 capabilities={capabilities}
                 directory={directory}
+                pageRoute={settings.pageRoute}
                 shellPendingState={memoryPendingState}
                 onPendingCountChanged={refreshGlobalPendingState}
                 beginPendingCountUpdate={beginPendingCountUpdate}
@@ -991,6 +1011,15 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
                 </button>
               </div>
             </section>
+          )}
+          </div>
+          </ModuleNavigation.Provider>
+          {SettingsPage && (
+            <OwnerPage key={accessEpoch} capabilities={capabilities} onAccessChange={handleAccessChange}>
+              <Suspense fallback={<section className="oc-card">{t('shell.loadingPage')}</section>}>
+                <SettingsPage back={settings.back} />
+              </Suspense>
+            </OwnerPage>
           )}
         </main>
 
@@ -1066,7 +1095,9 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
       </nav>
     </div>
   );
-  return <WorkspaceThemeProvider key={accessEpoch}>
-    <WorkspaceToastProvider>{shell}</WorkspaceToastProvider>
-  </WorkspaceThemeProvider>;
+  return <SpacePreferences.Provider value={preferences}>
+    <WorkspaceThemeProvider key={accessEpoch} saved={preferences.theme}>
+      <WorkspaceToastProvider>{shell}</WorkspaceToastProvider>
+    </WorkspaceThemeProvider>
+  </SpacePreferences.Provider>;
 }

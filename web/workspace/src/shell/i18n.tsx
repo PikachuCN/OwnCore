@@ -6,6 +6,7 @@ type ScopedLocaleMessages = Partial<Record<LocaleCode, Record<string, string>>>;
 
 interface I18nContextValue {
   readonly locale: LocaleCode;
+  readonly setWorkspaceLanguage: (value?: LocaleCode) => void;
   readonly toggleLocale: () => void;
   readonly t: (key: string, params?: Readonly<Record<string, string | number>>) => string;
   readonly mergeScopeMessages: (
@@ -28,7 +29,9 @@ function formatMessage(template: string, params?: Readonly<Record<string, string
 }
 
 export function I18nProvider({ children }: { children: React.ReactNode }): React.JSX.Element {
-  const [locale, setLocale] = useState<LocaleCode>('zh-CN');
+  const [entryLanguage, setLocale] = useState<LocaleCode>('zh-CN');
+  const [workspaceLanguage, setWorkspaceLanguage] = useState<LocaleCode>();
+  const locale = workspaceLanguage ?? entryLanguage;
   const [scopedMessages, setScopedMessages] = useState<Record<string, ScopedLocaleMessages>>({});
 
   useEffect(() => {
@@ -77,6 +80,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }): React
   const value = useMemo<I18nContextValue>(
     () => ({
       locale,
+      setWorkspaceLanguage,
       toggleLocale,
       t,
       mergeScopeMessages,

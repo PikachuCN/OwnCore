@@ -319,6 +319,7 @@ public static class OwnCoreHostFactory
         app.MapSystemAndAuthEndpoints();
         app.MapHostIdentityEndpoints();
         app.MapWorkspaceLayoutEndpoints();
+        app.MapSettings<HostIdentityStorageMarker>("/api/workspace/settings", WorkspaceSettings.Schema);
         app.MapPluginDirectory();
         foreach (var enabledModule in modulePlan.EnabledModulesInOrder)
         {

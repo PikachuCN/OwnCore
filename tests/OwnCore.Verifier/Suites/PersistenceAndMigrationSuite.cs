@@ -3225,7 +3225,7 @@ public static class PersistenceAndMigrationSuite
         }
 
         var (schemaA, colsA) = await InspectHostIdentitySchemaAsync(HostBackupOrchestrator.ResolveModuleDatabasePath(Path.Combine(emptyA, "data"), HostIdentityConstants.ModuleId)).ConfigureAwait(false);
-        ctx.AssertTrue(schemaA == 2 && colsA == 11, "V-M15-01D-R 路径 A：启动升级后目标库确为 __owncore_migrations=2 且 identities=11 列");
+        ctx.AssertTrue(schemaA == 3 && colsA == 11, "V-M15-01D-R 路径 A：启动升级后目标库确为 __owncore_migrations=3 且 identities=11 列");
 
         // 4. 路径 B（删 db/ 纯 V1 JSON 恢复至空目录 B -> 启动 C1.5 Host，零扩大）
         var v1JsonOnlyCopy = Path.Combine(c15Root, "v1-backup-json-only");
@@ -3280,7 +3280,8 @@ public static class PersistenceAndMigrationSuite
         var v2BackupDir = Directory.GetDirectories(Path.Combine(emptyA, "backups")).Single();
         using (var v2ExportDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(v2BackupDir, "export", "host-identity.export.json"))))
         {
-            ctx.AssertEqual(2, v2ExportDoc.RootElement.GetProperty("schemaVersion").GetInt32(), "V-M15-01D-R V2 导出 schemaVersion=2");
+            ctx.AssertEqual(3, v2ExportDoc.RootElement.GetProperty("schemaVersion").GetInt32(), "V-M15-01D-R 身份格式 V2 升级后导出 schemaVersion=3");
+            ctx.AssertEqual(0, v2ExportDoc.RootElement.GetProperty("settings").GetArrayLength(), "默认 UTC 保留为内置值，无多余覆盖");
         }
 
         var emptyC = Path.Combine(c15Root, "restore-v2-snap-C");
@@ -3323,7 +3324,7 @@ public static class PersistenceAndMigrationSuite
             }
         }
 
-        // 6. 负向 Fail-Closed 校验：未知高版本 V3、版本号与表列矛盾、缺失 __owncore_migrations、以及矛盾 V2 JSON 导入清理零残留
+        // 6. 负向 Fail-Closed 校验：未知高版本 V4、版本号与表列矛盾、缺失 __owncore_migrations、以及矛盾 V2 JSON 导入清理零残留
         async Task AssertCorruptSchemaRejectedAsync(string caseName, Func<string, Task> mutateDb)
         {
             var badInst = Path.Combine(c15Root, OperatingSystem.IsWindows() ? caseName : "bad-schema-" + caseName);
@@ -3372,13 +3373,13 @@ public static class PersistenceAndMigrationSuite
                 $"V-M15-01D-R 负向 Fail-Closed（{caseName}）：启动守卫与冷备均拒绝并报 HOST_IDENTITY_STORE_CORRUPT");
         }
 
-        await AssertCorruptSchemaRejectedAsync("unknown-v3", async dbPath =>
+        await AssertCorruptSchemaRejectedAsync("unknown-v4", async dbPath =>
         {
             var exec = new SqliteModuleSqlExecutor<HostIdentityStorageMarker>(dbPath, new WritePauseGate());
             await exec.ExecuteInTransactionAsync(async (tx, token) =>
             {
                 await tx.ExecuteNonQueryAsync(
-                    "INSERT INTO __owncore_migrations(version, description, applied_at_utc) VALUES (3, 'future-v3', '2026-12-22T00:00:00Z');",
+                    "INSERT INTO __owncore_migrations(version, description, applied_at_utc) VALUES (4, 'future-v4', '2026-12-22T00:00:00Z');",
                     Array.Empty<SqlParam>(), token).ConfigureAwait(false);
                 return 0;
             }).ConfigureAwait(false);
@@ -3424,7 +3425,7 @@ public static class PersistenceAndMigrationSuite
             ("unrestricted_by_host 夹带非空列表", $$"""{"module":"host-identity","schemaVersion":2,"sourceInstanceId":"{{v1SourceInstanceId}}","instanceMeta":[{"metaKey":"source_instance_id","metaValue":"{{v1SourceInstanceId}}","updatedAtUtc":"{{nowStr}}"}],"identities":[{"principalId":"owner:primary","principalKind":"Owner","displayName":"Owner","roleTag":"owner","allowedCapabilities":[],"allowedResourceIds":[],"resourceRestrictionMode":"owner_all_owned","isEnabled":true,"createdAtUtc":"{{nowStr}}","updatedAtUtc":"{{nowStr}}"},{"principalId":"{{legacyEmptyAgentId}}","principalKind":"Agent","displayName":"Bad","roleTag":null,"allowedCapabilities":[],"allowedResourceIds":["{{spc1}}"],"resourceRestrictionMode":"unrestricted_by_host","isEnabled":true,"createdAtUtc":"{{nowStr}}","updatedAtUtc":"{{nowStr}}"}]}"""),
             ("Owner 使用 explicit_set", $$"""{"module":"host-identity","schemaVersion":2,"sourceInstanceId":"{{v1SourceInstanceId}}","instanceMeta":[{"metaKey":"source_instance_id","metaValue":"{{v1SourceInstanceId}}","updatedAtUtc":"{{nowStr}}"}],"identities":[{"principalId":"owner:primary","principalKind":"Owner","displayName":"Owner","roleTag":"owner","allowedCapabilities":[],"allowedResourceIds":[],"resourceRestrictionMode":"explicit_set","isEnabled":true,"createdAtUtc":"{{nowStr}}","updatedAtUtc":"{{nowStr}}"}]}"""),
             ("V2 缺少 resourceRestrictionMode", $$"""{"module":"host-identity","schemaVersion":2,"sourceInstanceId":"{{v1SourceInstanceId}}","instanceMeta":[{"metaKey":"source_instance_id","metaValue":"{{v1SourceInstanceId}}","updatedAtUtc":"{{nowStr}}"}],"identities":[{"principalId":"owner:primary","principalKind":"Owner","displayName":"Owner","roleTag":"owner","allowedCapabilities":[],"allowedResourceIds":[],"isEnabled":true,"createdAtUtc":"{{nowStr}}","updatedAtUtc":"{{nowStr}}"}]}"""),
-            ("不支持的 schemaVersion=3", $$"""{"module":"host-identity","schemaVersion":3,"sourceInstanceId":"{{v1SourceInstanceId}}","instanceMeta":[{"metaKey":"source_instance_id","metaValue":"{{v1SourceInstanceId}}","updatedAtUtc":"{{nowStr}}"}],"identities":[]}""")
+            ("不支持的 schemaVersion=4", $$"""{"module":"host-identity","schemaVersion":4,"sourceInstanceId":"{{v1SourceInstanceId}}","instanceMeta":[{"metaKey":"source_instance_id","metaValue":"{{v1SourceInstanceId}}","updatedAtUtc":"{{nowStr}}"}],"identities":[]}""")
         };
         var badIdx = 0;
         foreach (var (label, json) in badJsonImports)

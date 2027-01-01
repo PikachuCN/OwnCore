@@ -6,7 +6,7 @@ using OwnCore.Memory.Domain;
 namespace OwnCore.Memory.Storage;
 
 /// <summary>
-/// OwnCore.Memory 引擎无关 Canonical JSON v1/v2 结构化导出与跨库主体引用核对参与者（导入委托给 MemoryCleanStoreImporter）。
+/// OwnCore.Memory 结构化导出与跨库主体引用核对。按原库版本保留字段，V5 增加主人浏览设置。
 /// - 对未迁移 V1 物理快照（如升级前无侵入冷备或禁用维护态）原样导出 schemaVersion=1（不含 V2 字段，确保旧版二进制严苛反序列化回退兼容）；
 /// - 对 V2 物理快照完整导出多级目录树 memory_folders、条目 folderId 与目录整理审计。
 /// </summary>
@@ -33,7 +33,7 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
             .DetectAndValidateMemorySchemaVersionAsync(snapshotReader, ct)
             .ConfigureAwait(false);
 
-        var spaceSelectSql = dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion
+        var spaceSelectSql = dbSchemaVersion >= MemoryExportSchema.LegacyV4ExportSchemaVersion
             ? SqliteMemoryRecordMappers.SelectSpaceColumns
             : SqliteMemoryRecordMappers.SelectSpaceColumnsV3;
 
@@ -44,7 +44,7 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                 r.GetString(0), r.GetString(1), r.GetString(2),
                 r.IsDBNull(3) ? null : r.GetString(3), r.GetString(4), r.GetString(5),
                 r.GetString(6), r.GetInt64(7) != 0, r.GetString(8), r.GetString(9),
-                dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion && r.FieldCount > 10 && !r.IsDBNull(10)
+                dbSchemaVersion >= MemoryExportSchema.LegacyV4ExportSchemaVersion && r.FieldCount > 10 && !r.IsDBNull(10)
                     ? MemoryFolderIconCatalog.NormalizeReadIconKeyOrNull(r.GetString(10))
                     : null),
             ct).ConfigureAwait(false);
@@ -88,7 +88,7 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
         }
         else
         {
-            var folderSelectSql = dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion
+            var folderSelectSql = dbSchemaVersion >= MemoryExportSchema.LegacyV4ExportSchemaVersion
                 ? SqliteMemoryRecordMappers.SelectFolderColumns
                 : SqliteMemoryRecordMappers.SelectFolderColumnsV3;
 
@@ -101,7 +101,7 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                     r.GetString(3), r.GetString(4),
                     r.GetInt32(5), r.GetInt64(6),
                     r.GetString(7), r.GetString(8), r.GetString(9),
-                    dbSchemaVersion >= MemoryExportSchema.CurrentExportSchemaVersion && r.FieldCount > 10 && !r.IsDBNull(10)
+                    dbSchemaVersion >= MemoryExportSchema.LegacyV4ExportSchemaVersion && r.FieldCount > 10 && !r.IsDBNull(10)
                         ? MemoryFolderIconCatalog.NormalizeReadIconKeyOrNull(r.GetString(10))
                         : null),
                 ct).ConfigureAwait(false);
@@ -241,17 +241,9 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
                 r.GetString(9), r.GetString(10), r.GetString(11)),
             ct).ConfigureAwait(false);
 
-        var exportSchemaVersion = dbSchemaVersion switch
-        {
-            MemoryExportSchema.LegacyV1ExportSchemaVersion => MemoryExportSchema.LegacyV1ExportSchemaVersion,
-            MemoryExportSchema.LegacyV2ExportSchemaVersion => MemoryExportSchema.LegacyV2ExportSchemaVersion,
-            MemoryExportSchema.LegacyV3ExportSchemaVersion => MemoryExportSchema.LegacyV3ExportSchemaVersion,
-            _ => MemoryExportSchema.CurrentExportSchemaVersion
-        };
-
         var doc = new CanonicalMemoryExportDocument(
             Module: MemoryCapabilities.ModuleId,
-            SchemaVersion: exportSchemaVersion,
+            SchemaVersion: dbSchemaVersion,
             Spaces: spaces,
             SpaceGrants: grants,
             FactKeyPolicies: factKeyPolicies,
@@ -265,7 +257,8 @@ internal sealed class MemoryExportParticipant : IModuleExportParticipant, IModul
             SuppressedClaims: suppressedClaims,
             MemoryRecallLogs: recallLogs,
             Folders: folders,
-            FolderAuditLogs: folderAuditLogs);
+            FolderAuditLogs: folderAuditLogs,
+            Settings: await MemoryModule.Settings.ExportAsync(snapshotReader, dbSchemaVersion, ct));
 
         MemoryExportSchema.ValidateDocument(doc);
         await JsonSerializer.SerializeAsync(utf8JsonOutput, doc, MemoryExportSchema.StrictExportJsonOptions, ct).ConfigureAwait(false);

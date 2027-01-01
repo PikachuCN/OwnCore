@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Compare real screens and computed roles in one document, with a saved board.
 import assert from 'node:assert/strict';
+import { setLanguage } from './lib/settings-browser.mjs';
 import { appearanceControls } from './lib/appearance-browser.mjs';
 import { assertSelectFit, chooseOption } from './lib/select-browser.mjs';
 import path from 'node:path';
@@ -160,7 +161,7 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ app, browser,
     return Math.min(...Object.values(scores));
   };
   const shape = () => evaluate('(' + visualRoles + ')()');
-  const apiCalls = () => evaluate('performance.getEntriesByType("resource").filter(r => new URL(r.name).pathname.startsWith("/api/")).length');
+  const apiCalls = () => evaluate('performance.getEntriesByType("resource").map(r => new URL(r.name).pathname).filter(p => p.startsWith("/api/"))');
   const before = await apiCalls();
   for (const [w,h] of [[1440,1060], [834,1112], [390,844]]) {
     const pine = await capture('pine', w, h);
@@ -184,11 +185,15 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ app, browser,
     console.log('[PASS] Same ordered IDs and spans, local theme roles and minimum text contrast', w,
       minimumPine.toFixed(2), minimumTide.toFixed(2));
   }
-  assert.equal(await apiCalls(), before, 'visual switching must not load or save business data');
+  const changes = (await apiCalls()).slice(before.length);
+  const group = '/api/workspace/settings/appearance';
+  assert.deepEqual(changes.filter(path => path !== group), ['/api/auth/antiforgery'],
+    'only one CSRF token request, no reads or writes of business data');
+  assert.equal((await expectStatus(app.owner, 'GET', group)).revision, 6, 'explicit saves across three viewport sizes');
   assert.deepEqual(await expectStatus(app.owner, 'GET', route), saved);
   assert.deepEqual(await ability(), capabilities);
   await toggle('tide');
-  await click('lang-toggle-btn');
+  await setLanguage(browser, 'en-US');
   await ready(one(id('home-recent-imports')) + '.textContent.includes("Recent imports")', 'English');
   for (const [w,h] of [[320,730], [360,800], [369,800], [370,810], [414,896], [680,920], [844,390], [1000,800]]) {
     await capture('tide-en', w, h);
@@ -250,5 +255,5 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ app, browser,
   await tap(id('mobile-quick-record'), true);
   await wait(id('manual-entry-card'));
   assert.equal(read().tickets, tickets);
-  console.log('[PASS] No API activity on theme change, same grants and draft, English, keyboard, touch and control states');
+  console.log('[PASS] Only appearance requests on theme change, same grants and draft, English, keyboard, touch and control states');
 });

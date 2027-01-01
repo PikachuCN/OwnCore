@@ -140,8 +140,18 @@ export const blogNavigation = {
   ownerOnly: true, requiredFeatures: ['blog.drafts'], requiredCapabilities: ['blog.draft.read'],
 } as const satisfies WorkspaceNavModuleDescriptor;
 
+export const profileNavigation = {
+  moduleId: 'host-profile', navLabelKey: 'shell.profile', routePath: '/settings/profile',
+  navSection: 'settings', extensionSlot: 'host-settings', icon: 'settings',
+  ownerOnly: true, requiredFeatures: [], requiredCapabilities: ['system.capabilities.read'],
+} as const satisfies WorkspaceNavModuleDescriptor;
+
+export const regionNavigation = {
+  ...profileNavigation, moduleId: 'host-region', navLabelKey: 'shell.region', routePath: '/settings/region',
+} as const satisfies WorkspaceNavModuleDescriptor;
+
 export const appearanceNavigation = {
-  moduleId: 'host-appearance', navLabelKey: 'shell.appearance', routePath: '/settings/appearance',
+  ownerOnly: true, moduleId: 'host-appearance', navLabelKey: 'shell.appearance', routePath: '/settings/appearance',
   navSection: 'settings', extensionSlot: 'host-settings', icon: 'settings',
   requiredFeatures: [], requiredCapabilities: ['system.capabilities.read'],
 } as const satisfies WorkspaceNavModuleDescriptor;
@@ -185,6 +195,8 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceNavModuleDescriptor[] = [
     requiredCapabilities: ['system.identities.manage'],
   },
   pluginNavigation,
+  profileNavigation,
+  regionNavigation,
   appearanceNavigation,
   {
     moduleId: 'host-about',

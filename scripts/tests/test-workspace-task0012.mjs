@@ -25,6 +25,8 @@
  *    - 中英切换仅改界面文案不改记忆正文；旧 #/identities 路由与浏览器前进后退正常；锁定退出彻底清理界面状态
  */
 import assert from 'node:assert/strict';
+import { connectPage } from './lib/workspace-browser.mjs';
+import { setLanguage } from './lib/settings-browser.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -477,7 +479,11 @@ async function launchCdpBrowser(browserBin, userDataDir) {
     }
   }
 
-  return { send, evaluate, waitFor, setViewport, clickTestId, setInputValue, pressKey, close };
+  const newWindow = async () => {
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank', newWindow: true });
+    return connectPage(child, debugPort, null, targetId);
+  };
+  return { send, evaluate, waitFor, setViewport, clickTestId, setInputValue, pressKey, newWindow, close };
 }
 
 console.log('=== OwnCore TASK-0012 暖白松绿工作台、多层导航与四端响应式回归套件 ===');
@@ -1539,7 +1545,7 @@ if (!browserBin) {
       }
 
       // 中英切换：界面文案切换为英文，但记忆与提议正文保持中文零篡改
-      await browser.clickTestId('lang-toggle-btn');
+      await setLanguage(browser, 'en-US');
       await browser.waitFor(`() => document.documentElement.lang === 'en-US'`, 'switched to en-US');
       const afterEn = await browser.evaluate(`(() => ({
         draftVal: document.querySelector('[data-testid="proposal-edit-statement"]')?.value,
@@ -1547,7 +1553,7 @@ if (!browserBin) {
       }))()`);
       assert.equal(afterEn.draftVal, draftText, '切换英文不得改写未提交草稿正文');
       assert.equal(afterEn.origStatement, '每周日晚上整理本周阅读摘录，保留原始出处定位。', '切换英文不得改写原始提议正文');
-      await browser.clickTestId('lang-toggle-btn');
+      await setLanguage(browser, 'zh-CN');
       await browser.waitFor(`() => document.documentElement.lang === 'zh-CN'`, 'switched back to zh-CN');
 
       // 先放弃并关闭待审浮窗，再测试旧路由 #/identities 与历史后退及 R12-01 壳层侧栏抽屉焦点隔离

@@ -97,11 +97,14 @@ internal sealed class DraftRepository(IModuleSqlExecutor<BlogMarker> db) : IDraf
             {
                 if (change.Folder is { } folder)
                     await LibraryRepository.CheckCategoryAsync(tx, owner, folder.CategoryId, folder.ExpectedTreeVersion, token);
+                // Snapshot the byline only on creation, in the same transaction as the first working copy.
+                var byline = (await BlogModule.WritingGroup.ValueAsync(tx, token)).DefaultAuthor;
+                var author = byline.Length == 0 ? null : LibraryRepository.Json(new Author("custom", byline, null));
                 var inserted = await tx.ExecuteNonQueryAsync("""
-                    INSERT INTO articles(article_id,owner_id,work_version,revision,category_id)
-                    VALUES(@id,@owner,1,@revision,@category) ON CONFLICT(article_id) DO NOTHING
+                    INSERT INTO articles(article_id,owner_id,work_version,revision,category_id,author)
+                    VALUES(@id,@owner,1,@revision,@category,@author) ON CONFLICT(article_id) DO NOTHING
                     """, [new("@id", id), new("@owner", owner), new("@revision", saveVersion ? 1 : 0),
-                        new("@category", change.Folder?.CategoryId)], token);
+                        new("@category", change.Folder?.CategoryId), new("@author", author)], token);
                 if (inserted != 1)
                 {
                     var exists = await tx.ExecuteScalarAsync(

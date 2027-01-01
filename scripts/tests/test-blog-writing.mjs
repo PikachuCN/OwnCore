@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Exercise the production UI and real HTTP endpoints with synthetic documents only.
 import assert from 'node:assert/strict';
+import { setLanguage } from './lib/settings-browser.mjs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { all, api, baseline, desktop, id, openPost, pass, phone, session } from './lib/blog-browser.mjs';
@@ -496,10 +497,10 @@ async function showWriting(ui) {
   await ui.tap('blog-focus');
   await ui.size(320, 680, true);
   await ui.fit();
-  await ui.tap('lang-toggle-btn');
+  await setLanguage(ui, 'en-US');
   await ui.wait(id('blog-save') + '.textContent === "Save version"', 'English');
   await ui.fit();
-  await ui.tap('lang-toggle-btn');
+  await setLanguage(ui, 'zh-CN');
   await ui.size(...desktop);
   await unchanged(ui, 0);
   pass('Desktop and touch views, draft list focus toggle, keyboard exit, selection, insert, preview, history comparison, touch move/undo, English at 320px');

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { WorkspacePopover } from './WorkspacePopover';
-import { localDateTime, localDay, shiftDay, toUtc } from './localDateTime';
+import { localDateTime, shiftDay, toUtc } from './localDateTime';
 
 interface Props {
   value: string | null;
@@ -10,6 +10,7 @@ interface Props {
   describedBy?: string;
   locale: 'zh-CN' | 'en-US';
   disabled?: boolean;
+  timeZone?: string;
   testId?: string;
 }
 
@@ -30,7 +31,7 @@ function revealFocusedDay(dates: HTMLElement) {
 }
 
 /** Optional UTC instant edited as local calendar date and time, without losing untouched precision. */
-export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, label, describedBy, locale, disabled, testId = 'date-time' }: Props) {
+export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, label, describedBy, locale, disabled, timeZone, testId = 'date-time' }: Props) {
   const zh = locale === 'zh-CN';
   const description = useId();
   const row = useRef<HTMLDivElement>(null);
@@ -40,18 +41,18 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
   const [invalid, setInvalid] = useState(false);
   const [cursor, setCursor] = useState('');
   const [invalidValue, setInvalidValue] = useState('');
-  const wall = invalid ? invalidValue : localDateTime(value);
-  const today = localDay(new Date());
+  const wall = invalid ? invalidValue : localDateTime(value, timeZone);
+  const today = localDateTime(new Date().toISOString(), timeZone).slice(0, 10);
   const selected = calendarDay(wall);
   const time = wall.split('T')[1]?.slice(0, 5) || '12:00';
   const current = cursor || selected || today;
   const first = current.slice(0, 8) + '01';
-  const firstDay = new Date(first + 'T12:00');
+  const firstDay = new Date(first + 'T12:00Z');
   const last = new Date(firstDay);
-  last.setMonth(last.getMonth() + 1, 0);
-  const firstColumn = (firstDay.getDay() + 6) % 7;
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const offset = new Intl.DateTimeFormat('en', { timeZoneName: 'longOffset' }).formatToParts(
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  const firstColumn = (firstDay.getUTCDay() + 6) % 7;
+  const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const offset = new Intl.DateTimeFormat('en', { timeZone, timeZoneName: 'longOffset' }).formatToParts(
     value ? new Date(value) : new Date()).find(p => p.type === 'timeZoneName')?.value.replace('GMT', 'UTC');
   const dismiss = useCallback(() => setOpen(false), []);
   useEffect(() => { if (disabled) dismiss(); }, [disabled, dismiss]);
@@ -65,7 +66,7 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
   }, [open]);
 
   function commit(input: string, badInput = false) {
-    const next = badInput ? undefined : toUtc(input, value);
+    const next = badInput ? undefined : toUtc(input, value, timeZone);
     setInvalid(next === undefined);
     onInvalidChange?.(next === undefined);
     setInvalidValue(input);
@@ -91,7 +92,7 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
   }
   function key(event: KeyboardEvent, day: string) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    const weekday = (new Date(day + 'T12:00').getDay() + 6) % 7;
+    const weekday = (new Date(day + 'T12:00Z').getUTCDay() + 6) % 7;
     const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: 7, ArrowUp: -7, Home: -weekday, End: 6 - weekday };
     const months = event.key === 'PageDown' ? 1 : event.key === 'PageUp' ? -1 : 0;
     if (!months && steps[event.key] === undefined) return;
@@ -126,20 +127,20 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
         data-testid={testId + '-clear'} onClick={() => { commit(''); close(); }}>{zh ? '清空' : 'Clear'}</button>
     </div>
     <small id={description}>{zone} · {offset}</small>
-    {invalid && <small id={description + '-error'} role="alert">{zh ? '请检查本地日期与时间，所选时刻可能不存在。' : 'Check the local date and time. This time may not exist.'}</small>}
+    {invalid && <small id={description + '-error'} role="alert">{zh ? '请检查日期和时间。夏令时跳过或重复的时段无法录入，请换一个时间。' : 'Check the date and time. Choose a time outside skipped or repeated hours.'}</small>}
     {open && !disabled && <WorkspacePopover className="oc-calendar" anchor={row} trigger={trigger}
       id={description + '-panel'} label={label} testId={testId + '-panel'} onDismiss={dismiss}>
       <div className="oc-calendar-bar">
         <button type="button" aria-label={zh ? '上个月' : 'Previous month'} onClick={() => setCursor(shiftDay(current, 0, -1))}>‹</button>
         <strong aria-live="polite">{zh ? <>
-          <span className="inline-block">{firstDay.getFullYear()}年</span><span className="inline-block">{firstDay.getMonth() + 1}月</span>
-        </> : firstDay.toLocaleDateString(locale, { year: 'numeric', month: 'long' })}</strong>
+          <span className="inline-block">{firstDay.getUTCFullYear()}年</span><span className="inline-block">{firstDay.getUTCMonth() + 1}月</span>
+        </> : firstDay.toLocaleDateString(locale, { year: 'numeric', month: 'long', timeZone: 'UTC' })}</strong>
         <button type="button" aria-label={zh ? '下个月' : 'Next month'} onClick={() => setCursor(shiftDay(current, 0, 1))}>›</button>
       </div>
       <div className="oc-calendar-grid" ref={grid} role="group" aria-label={zh ? '日期' : 'Date'}>
         {(zh ? ['一', '二', '三', '四', '五', '六', '日'] : ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']).map(weekday =>
           <small key={weekday} aria-hidden="true">{weekday}</small>)}
-        {Array.from({ length: last.getDate() }, (_, i) => {
+        {Array.from({ length: last.getUTCDate() }, (_, i) => {
           const day = first.slice(0, 8) + String(i + 1).padStart(2, '0');
           return <button type="button" key={day} data-day={day} tabIndex={day === current ? 0 : -1}
             style={i === 0 ? { gridColumnStart: firstColumn + 1 } : undefined}

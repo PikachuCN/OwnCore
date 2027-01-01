@@ -1,4 +1,4 @@
-import { useContext, useId } from 'react';
+import { useContext, useId, useLayoutEffect } from 'react';
 import { useI18n } from '../i18n';
 import { WorkspaceHeroArtwork, WorkspaceNavIcon } from '../WorkspaceIcons';
 import { MotionContext } from './MotionPreference';
@@ -33,13 +33,19 @@ export function ThemePreview({ theme }: { readonly theme: WorkspaceTheme }) {
   );
 }
 
-export function ThemePicker() {
+export function ThemePicker({ value, onChange, disabled }: {
+  value: string; onChange: (id: string) => void; disabled: boolean;
+}) {
   const { theme, select } = useContext(ThemeContext);
   const { t } = useI18n();
   const { motion, change, unavailable } = useContext(MotionContext);
   const hint = useId();
+  useLayoutEffect(() => {
+    select(value);
+    return () => select('');
+  }, [select, value]);
   return (
-    <div className="oc-appearance oc-card" role="group" aria-label={t('shell.appearance')}>
+    <>
       <div className="oc-preference">
         <div>
           <h2 className="oc-section-title">{t('shell.motion')}</h2>
@@ -61,7 +67,7 @@ export function ThemePicker() {
         </div>
         <WorkspaceSelect leading={<PaletteIcon />} className="oc-theme-picker"
           label={t('shell.theme')} describedBy={hint + '-theme'} testId="workspace-theme"
-          value={theme.id} onChange={select} options={themes.map(option => ({
+          value={value} onChange={onChange} disabled={disabled} options={themes.map(option => ({
             value: option.id,
             label: t(option.labelKey),
             description: option.descriptionKey && t(option.descriptionKey),
@@ -76,6 +82,6 @@ export function ThemePicker() {
         </div>
         <WorkspaceHeroArtwork />
       </div>
-    </div>
+    </>
   );
 }

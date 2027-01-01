@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { apiClient, OwnCoreApiError } from '../apiClient';
+import { useConfigurationLink } from '../settings/moduleNavigation';
 import { formatHashFromRoute } from '../hashRouter';
 import { useI18n } from '../i18n';
 import type { WorkspacePageProps } from '../moduleRegistry';
@@ -31,7 +32,8 @@ function Status({ entry }: { entry: Entry }) {
   return <WorkspaceStatus tone={tone}>{entry.status}</WorkspaceStatus>;
 }
 
-function Details({ entry, hostVersion, c, close }: {
+function Details({ entry, hostVersion, c, close, opener }: {
+  opener: HTMLElement | null;
   entry?: Entry;
   hostVersion: string;
   c: Labels;
@@ -39,12 +41,14 @@ function Details({ entry, hostVersion, c, close }: {
 }) {
   const { theme, select } = useContext(ThemeContext);
   const preview = entry?.theme;
+  const follow = useConfigurationLink();
   return <WorkspaceModal open={!!entry} title={entry?.name ?? ''} breadcrumb={c.heading} onClose={close}
     testId="plugin-details" isDirty={false} mobileFullscreen labels={{ closeAriaLabel: c.back }}
     footer={({ requestCancel }) => <>
       <WorkspaceButton data-testid="plugin-back" onClick={requestCancel}>{c.back}</WorkspaceButton>
       {entry?.settings && <a className="oc-btn oc-btn-primary" data-testid="plugin-settings"
-        href={formatHashFromRoute(entry.settings.route)}>{c.settings} · {entry.settings.label}</a>}
+        href={formatHashFromRoute(entry.settings.route)}
+        onClick={e => { if (follow(e, entry.settings!.route, opener)) requestCancel(); }}>{c.settings} · {entry.settings.label}</a>}
       {entry?.link && <a className={entry.settings ? 'oc-btn' : 'oc-btn oc-btn-primary'} data-testid="plugin-open"
         href={formatHashFromRoute(entry.link.route)}>{c.open} · {entry.link.label}</a>}
       {preview && theme.id !== preview.id && <WorkspaceButton variant="primary"
@@ -80,6 +84,8 @@ function Details({ entry, hostVersion, c, close }: {
 export default function PluginDirectoryPage({ capabilities, directory, onAccessDenied }: WorkspacePageProps) {
   const { locale, t } = useI18n();
   const { theme } = useContext(ThemeContext);
+  const follow = useConfigurationLink();
+  const opener = useRef<HTMLElement | null>(null);
   const c = labels[locale];
   const [attempt, setAttempt] = useState(0);
   const [catalog, setCatalog] = useState<PluginDirectory>();
@@ -174,7 +180,7 @@ export default function PluginDirectoryPage({ capabilities, directory, onAccessD
         </div>
         {pageItems.map(row => <div className="plugins-row" data-kind={row.kind} key={entryKey(row)}>
           <button className="plugins-line" type="button" data-testid={'plugin-' + row.id}
-            onClick={() => setSelection(entryKey(row))} aria-haspopup="dialog">
+            onClick={event => { opener.current = event.currentTarget; setSelection(entryKey(row)); }} aria-haspopup="dialog">
             <span className="plugins-summary"><Mark entry={row} />
               <span><strong>{row.name}</strong><small>{row.description}</small></span>
             </span>
@@ -184,7 +190,7 @@ export default function PluginDirectoryPage({ capabilities, directory, onAccessD
             <span className="plugins-details-link">{c.details}<WorkspaceToolIcon name="chevron" size={14} /></span>
           </button>
           {row.settings && <a className="plugins-config" href={formatHashFromRoute(row.settings.route)}
-            data-testid={'configure-' + row.id} aria-label={c.configure + ' · ' + row.name}>{c.configure}</a>}
+            onClick={e => follow(e, row.settings!.route)} data-testid={'configure-' + row.id} aria-label={c.configure + ' · ' + row.name}>{c.configure}</a>}
         </div>)}
         <WorkspacePagination testIdPrefix="plugins" totalCount={totalCount} pageIndex={safePageIndex}
           pageSize={pageSize} pageSizeOptions={[10, 20, 50]} onPageChange={go}
@@ -197,6 +203,6 @@ export default function PluginDirectoryPage({ capabilities, directory, onAccessD
         {(term || kind !== 'all') && <WorkspaceButton data-testid="plugin-clear" onClick={reset}>{c.clear}</WorkspaceButton>}
       </WorkspaceResult>}
     </section>
-    <Details entry={active} hostVersion={catalog.hostVersion} c={c} close={() => setSelection(undefined)} />
+    <Details opener={opener.current} entry={active} hostVersion={catalog.hostVersion} c={c} close={() => setSelection(undefined)} />
   </div>;
 }

@@ -66,12 +66,13 @@ export function WorkspaceStatus({ tone = 'neutral', children }: {
   return <span className="oc-status-badge" data-tone={tone}>{children}</span>;
 }
 
-export function WorkspacePageHeader({ title, description, children, className = '' }: {
+export function WorkspacePageHeader({ title, description, children, className = '', titleRef }: {
+  titleRef?: ComponentPropsWithRef<'h1'>['ref'];
   title: string; description?: ReactNode; children?: ReactNode; className?: string;
 }) {
   return <header className={`oc-page-heading-row oc-page-header ${className}`.trim()}>
     <div className="oc-page-heading">
-      <h1 className="oc-page-serif-title">{title}</h1>
+      <h1 className="oc-page-serif-title" ref={titleRef} tabIndex={titleRef ? -1 : undefined}>{title}</h1>
       {description && <p className="oc-muted">{description}</p>}
     </div>
     {children}

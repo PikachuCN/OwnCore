@@ -165,6 +165,12 @@ internal static partial class BlogSuite
             ("结构版本", doc => doc["schemaVersion"] = 99),
             ("新库降级冒充旧版", doc => doc["schemaVersion"] = 1),
             ("冒充旧文章库", doc => doc["schemaVersion"] = 2),
+            ("冒充无设置的工作稿库", doc => doc["schemaVersion"] = 3),
+            ("缺少设置集", doc => doc.AsObject().Remove("settings")),
+            ("错误设置版本", doc => doc["settings"] = new JsonArray(JsonNode.Parse("""
+                {"scope":"owner","subjectId":"owner:primary","groupId":"writing","schemaVersion":9,
+                "revision":1,"updatedAtUtc":"2027-01-01T00:00:00.0000000+00:00","values":{"defaultAuthor":"桌边"}}
+                """))),
             ("缺少工作稿集", doc => doc.AsObject().Remove("workingDrafts")),
             ("缺少工作稿", doc => doc["workingDrafts"]!.AsArray().RemoveAt(0)),
             ("重复工作稿", doc => doc["workingDrafts"]![0] = doc["workingDrafts"]![1]!.DeepClone()),

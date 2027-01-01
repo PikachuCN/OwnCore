@@ -1,3 +1,4 @@
+import { useSpacePreferences } from './settings/spacePreferences';
 import { useI18n } from './i18n';
 import type { WorkspacePageProps } from './moduleRegistry';
 import { resolveWorkspaceDisplayName } from './navigationTree';
@@ -7,7 +8,7 @@ export default function SettingsAboutPage({ capabilities, directory }: Workspace
   const { t, locale } = useI18n();
   const spaceName = resolveWorkspaceDisplayName({
     unlocked: Boolean(capabilities),
-    configuredName: capabilities?.workspaceDisplayName ?? null,
+    configuredName: useSpacePreferences().displayName || capabilities?.workspaceDisplayName,
     fallbackName: t('shell.defaultSpaceName'),
   });
   const names = (capabilities?.enabledModules ?? []).map(id => {

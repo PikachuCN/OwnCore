@@ -12,7 +12,8 @@ internal sealed class StorageArchive(IModuleSqlExecutor<StorageMarker>? target =
     : IModuleExportParticipant, IContentSnapshotParticipant
 {
     private sealed record Catalog(int SchemaVersion, Guid StoreId, IReadOnlyList<Folder> Folders,
-        IReadOnlyList<Resource> Resources, IReadOnlyList<VersionRow> Versions, IReadOnlyList<Batch> Batches);
+        IReadOnlyList<Resource> Resources, IReadOnlyList<VersionRow> Versions, IReadOnlyList<Batch> Batches,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<StoredSetting>? Settings = null);
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -47,6 +48,7 @@ internal sealed class StorageArchive(IModuleSqlExecutor<StorageMarker>? target =
         {
             if (await tx.ExecuteScalarAsync("SELECT 1 FROM folders UNION ALL SELECT 1 FROM resources UNION ALL SELECT 1 FROM batches LIMIT 1",
                 [], token) is not null) throw new InvalidDataException("拒绝向非空库导入原件。");
+            await StorageModule.Settings.ImportAsync(tx, catalog.SchemaVersion, catalog.Settings, token);
             await tx.ExecuteNonQueryAsync("UPDATE content_store SET store_id=@id WHERE singleton=1",
                 [new("@id", catalog.StoreId.ToString("N"))], token);
             foreach (var folder in catalog.Folders) await InsertAsync(tx, folder, token);
@@ -71,12 +73,17 @@ internal sealed class StorageArchive(IModuleSqlExecutor<StorageMarker>? target =
         var counts = (await reader.QueryAsync("SELECT (SELECT COUNT(*) FROM batches),(SELECT COUNT(*) FROM batch_items)", [],
             r => (Batches: r.GetInt32(0), Items: r.GetInt32(1)), ct)).Single();
         Require(counts.Batches == batches.Length && counts.Items == items.Count);
-        return new(1, store, folders, resources, versions, batches);
+        var migrations = await reader.QueryAsync("SELECT version FROM __owncore_migrations ORDER BY version", [],
+            r => r.GetInt32(0), ct);
+        Require(migrations.SequenceEqual([1]) || migrations.SequenceEqual([1, 2]));
+        return new(migrations.Count, store, folders, resources, versions, batches,
+            await StorageModule.Settings.ExportAsync(reader, migrations.Count, ct));
     }
 
     private static ContentInventory Validate(Catalog catalog)
     {
-        Require(catalog.SchemaVersion == 1 && catalog.StoreId != Guid.Empty);
+        StorageModule.Settings.Validate(catalog.SchemaVersion, catalog.Settings);
+        Require(catalog.StoreId != Guid.Empty);
         var folders = catalog.Folders.ToDictionary(f => f.FolderId, StringComparer.Ordinal);
         var resources = catalog.Resources.ToDictionary(r => r.ResourceId, StringComparer.Ordinal);
         var versions = catalog.Versions.ToDictionary(v => v.Version.VersionId, StringComparer.Ordinal);

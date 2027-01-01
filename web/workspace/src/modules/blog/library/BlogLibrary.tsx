@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useState } from 'react';
+import { ModuleSettingsButton } from '../../../shell/settings/moduleNavigation';
 import { useWorkspaceContextMenu } from '../../../shell/ui/WorkspaceContextMenu';
 import {
   WorkspaceButton, WorkspaceFilterBar, WorkspacePageHeader, WorkspaceSearch, WorkspaceToolIcon,
@@ -159,6 +160,7 @@ export function BlogLibrary({ active, returned, open, cancelOpen, revoke, create
       <WorkspaceToolIcon name="lock" size={15} />{t('我的博客 · 仅自己可见', 'My blog · Private')}
     </>}>
       {canWrite && <div className="blog-inline">
+        <ModuleSettingsButton />
         <WorkspaceButton data-testid="blog-terms" disabled={!ready} onClick={() => show('terms')}>
           {t('标签与关键词', 'Tags and keywords')}</WorkspaceButton>
         <WorkspaceButton variant="primary" disabled={!createDraft || (!ready && query.categoryId !== null)}

@@ -14,7 +14,8 @@ internal sealed class BlogArchive(string owner, IModuleSqlExecutor<BlogMarker>? 
         DateTimeOffset CreatedAtUtc, DateTimeOffset SavedAtUtc);
     private sealed record Archive(int SchemaVersion, IReadOnlyList<Article> Articles, IReadOnlyList<Draft> Revisions,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LibraryData? Library = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<StoredWork>? WorkingDrafts = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<StoredWork>? WorkingDrafts = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<StoredSetting>? Settings = null);
     private sealed record StoredCategory(string CategoryId, string OwnerId, string? ParentId, string Name,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Icon = null);
     private sealed record LibraryData(long Version, long TreeVersion, IReadOnlyList<StoredCategory> Categories,
@@ -45,7 +46,7 @@ internal sealed class BlogArchive(string owner, IModuleSqlExecutor<BlogMarker>? 
             ? snapshot.QueryAsync(sql, [], map, ct) : restored!.QueryAsync(sql, [], map, ct);
 
         var versions = await Read("SELECT version FROM __owncore_migrations ORDER BY version", r => r.GetInt32(0));
-        var hasWork = versions.SequenceEqual([1, 2, 3]);
+        var hasWork = versions.SequenceEqual([1, 2, 3]) || versions.SequenceEqual([1, 2, 3, 4]);
         var shape = (await Read("""
             SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('categories','library_state')),
                    (SELECT COUNT(*) FROM pragma_table_info('articles') WHERE name='property_version'),
@@ -84,7 +85,9 @@ internal sealed class BlogArchive(string owner, IModuleSqlExecutor<BlogMarker>? 
             catch (JsonException) { throw new InvalidDataException("Invalid Blog properties."); }
         }
         else Require(versions.SequenceEqual([1]) && shape == (0, 0, 0));
-        var archive = new Archive(versions.Count, articles, revisions, library, work);
+        var settings = snapshot is not null ? await BlogModule.Settings.ExportAsync(snapshot, versions.Count, ct)
+            : await BlogModule.Settings.ReadRestoredAsync(restored!, ct);
+        var archive = new Archive(versions.Count, articles, revisions, library, work, settings);
         Validate(archive, owner);
         return archive;
     }
@@ -109,6 +112,7 @@ internal sealed class BlogArchive(string owner, IModuleSqlExecutor<BlogMarker>? 
                 UNION ALL SELECT 1 FROM categories UNION ALL SELECT 1 FROM library_state
                 UNION ALL SELECT 1 FROM working_drafts LIMIT 1
                 """, [], token) is null);
+            await BlogModule.Settings.ImportAsync(tx, archive.SchemaVersion, archive.Settings, token);
             if (archive.Library is { } data)
                 foreach (var c in data.Categories)
                     await tx.ExecuteNonQueryAsync("""
@@ -149,8 +153,10 @@ internal sealed class BlogArchive(string owner, IModuleSqlExecutor<BlogMarker>? 
 
     private static void Validate(Archive archive, string owner)
     {
-        var hasWork = archive.SchemaVersion == 3;
-        Require(archive.SchemaVersion is 1 or 2 or 3 && (archive.Library is null) == (archive.SchemaVersion == 1)
+        try { BlogModule.Settings.Validate(archive.SchemaVersion, archive.Settings); }
+        catch (SettingsUnavailableException) { throw new InvalidDataException("Invalid Blog settings."); }
+        var hasWork = archive.SchemaVersion >= 3;
+        Require(archive.SchemaVersion is 1 or 2 or 3 or 4 && (archive.Library is null) == (archive.SchemaVersion == 1)
             && (archive.WorkingDrafts is not null) == hasWork
             && (!hasWork || archive.WorkingDrafts!.Count == archive.Articles.Count));
         var seen = new HashSet<string>(StringComparer.Ordinal);

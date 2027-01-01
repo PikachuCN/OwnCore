@@ -2,6 +2,7 @@
 // Start at the real home page with no categories or posts. Context actions never
 // derive a target from the last left click, the selected rows, or a CSS index.
 import assert from 'node:assert/strict';
+import { setLanguage } from './lib/settings-browser.mjs';
 import { all, choose, desktop, id, openPost, pass, phone, session } from './lib/blog-browser.mjs';
 import { defaults, library, meta } from './lib/blog-scale.mjs';
 import { expectStatus, withTopicInstance } from './lib/topic-instance.mjs';
@@ -282,7 +283,7 @@ async function mobile(ui) {
   await ui.tap('manage-close');
   await ui.gone('blog-manage');
   await ui.size(...desktop);
-  await ui.click('lang-toggle-btn');
+  await setLanguage(ui, 'en-US');
   await ui.wait(id('blog-system-info') + '?.innerText.includes("System")', 'English system guidance');
   await ui.size(320, 720, true);
   await ui.capture('phone-system-en');

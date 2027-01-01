@@ -19,6 +19,11 @@ public sealed class BlogMarker : IModuleStorageMarker
 public sealed class BlogModule(string ownerPrincipalId) : IModuleStorageDeclaration<BlogMarker>, IStorageMigrationModule,
     IServiceRegistrarModule, IHttpEndpointModule, IMaintenanceExportModule, ICleanStoreImportModule<BlogMarker>
 {
+    internal sealed record Writing(string DefaultAuthor);
+    internal static readonly SettingGroup<Writing> WritingGroup = new("writing", new(""),
+        p => p.DefaultAuthor == "" || new Author("custom", p.DefaultAuthor, null).Valid(""));
+    internal static readonly SettingsSchema Settings = new(4, WritingGroup);
+
     public ModuleDescriptor Descriptor { get; } = new(BlogMarker.ModuleId, "1.3.0", "1.0",
         declaredFeatures: ["blog.drafts"],
         declaredCapabilities: [
@@ -26,7 +31,7 @@ public sealed class BlogModule(string ownerPrincipalId) : IModuleStorageDeclarat
             new(DraftAccess.Write, ownerAutoGrant: true, agentGrantable: false)
         ]);
 
-    public IReadOnlyList<IModuleMigration> GetMigrations() => [new BlogMigration(), new LibraryMigration(), new WorkingDraftMigration()];
+    public IReadOnlyList<IModuleMigration> GetMigrations() => [new BlogMigration(), new LibraryMigration(), new WorkingDraftMigration(), Settings];
 
     public void RegisterServices(IServiceCollection services, IConfiguration moduleConfig)
     {
@@ -44,10 +49,13 @@ public sealed class BlogModule(string ownerPrincipalId) : IModuleStorageDeclarat
 
     public void MapEndpoints(IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapSettings<BlogMarker>("/api/blog/settings", Settings, DraftAccess.Read, DraftAccess.Write);
         DraftEndpoints.Map(endpoints);
         WorkingDraftEndpoints.Map(endpoints);
         LibraryEndpoints.Map(endpoints);
     }
+
+    SettingsSchema IMaintenanceExportModule.PortableSettings => Settings;
 
     public IModuleExportParticipant CreateMaintenanceExporter() => new BlogArchive(ownerPrincipalId);
     public IModuleExportParticipant CreateCleanStoreImporter(IModuleSqlExecutor<BlogMarker> cleanStoreExecutor) =>

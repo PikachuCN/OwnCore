@@ -25,12 +25,17 @@ public sealed class MemoryModule
       IMaintenanceExportModule,
       ICleanStoreImportModule<MemoryStorageMarker>
 {
+    private sealed record Browse(string DefaultView);
+    internal static readonly SettingsSchema Settings = new(5,
+        new SettingGroup<Browse>("browse", new("grid"), value => value.DefaultView is "grid" or "list"));
+
     private static readonly IReadOnlyList<IModuleMigration> Migrations = new IModuleMigration[]
     {
         new MemoryMigrationV1(),
         new MemoryMigrationV2(),
         new MemoryMigrationV3(),
-        new MemoryMigrationV4()
+        new MemoryMigrationV4(),
+        Settings
     };
 
     public ModuleDescriptor Descriptor { get; } = new(
@@ -72,11 +77,15 @@ public sealed class MemoryModule
 
     public void MapEndpoints(IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapSettings<MemoryStorageMarker>("/api/memory/settings", Settings,
+            MemoryCapabilities.Read, MemoryCapabilities.SpaceManage);
         endpoints.MapMemorySpaceEndpoints();
         endpoints.MapMemoryFolderEndpoints();
         endpoints.MapMemoryProposalEndpoints();
         endpoints.MapMemoryRecallEndpoints();
     }
+
+    SettingsSchema IMaintenanceExportModule.PortableSettings => Settings;
 
     public IModuleExportParticipant CreateMaintenanceExporter() => new MemoryExportParticipant();
 
@@ -94,6 +103,7 @@ public sealed class MemoryModule
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(restoredExecutor);
+        await Settings.ReadRestoredAsync(restoredExecutor, ct);
         await restoredExecutor.ExecuteInTransactionAsync(async (session, token) =>
         {
             await session.ExecuteNonQueryAsync("DELETE FROM review_confirm_tickets;", Array.Empty<SqlParam>(), token).ConfigureAwait(false);

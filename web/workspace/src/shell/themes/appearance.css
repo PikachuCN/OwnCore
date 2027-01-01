@@ -65,7 +65,7 @@
 }
 .oc-preference .oc-form-hint { margin-top: var(--oc-space-1); }
 .oc-appearance small { color: var(--oc-warn); }
-.oc-appearance .oc-select { min-height: var(--oc-size-touch); }
+.oc-appearance :is(.oc-select, input) { min-height: var(--oc-size-touch); }
 .oc-appearance-preview {
   display: flex;
   position: relative;

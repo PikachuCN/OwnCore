@@ -40,6 +40,7 @@ internal static class MemoryCleanStoreImporter
                 throw new InvalidOperationException("Refusing to import OwnCore.Memory canonical JSON into a non-empty memory store.");
             }
 
+            await MemoryModule.Settings.ImportAsync(session, doc.SchemaVersion, doc.Settings, token);
             await ImportSpacesFoldersAndItemsAsync(session, doc, token).ConfigureAwait(false);
             await ImportProposalsAndAuditAsync(session, doc, token).ConfigureAwait(false);
             return 0;

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Only synthetic data on the isolated loopback Host. No files from a real instance.
 import assert from 'node:assert/strict';
+import { setLanguage } from './lib/settings-browser.mjs';
 import { appearanceControls } from './lib/appearance-browser.mjs';
 import { assertSelectFit, chooseOption } from './lib/select-browser.mjs';
 import { createHash } from 'node:crypto';
@@ -217,7 +218,7 @@ async function runGridBrowser(app, browser, unlock, read) {
   assert.equal(left[4], right[4], 'independent panels share one tablet row');
   assert.notEqual(left[3], right[3], 'two distinct tablet columns');
   await grid(390, 844, true, 'phone');
-  await click('lang-toggle-btn');
+  await setLanguage(browser, 'en-US');
   await ready(one(imports) + '.textContent.includes("Recent imports")', 'English imports');
   await grid(390, 844, true, 'phone-en');
   await tap(id('widget-edit'), true);
@@ -238,7 +239,7 @@ async function runGridBrowser(app, browser, unlock, read) {
   await grid(1000, 800, false);
   await grid(1440, 1020, false, 'desktop-en');
   assert.deepEqual(await board(), kept);
-  await click('lang-toggle-btn');
+  await setLanguage(browser, 'zh-CN');
   await grid(390, 844, true);
   await click('widget-edit');
   await drag(widget('shell.welcome') + handle, widget('shell.actions'), true);

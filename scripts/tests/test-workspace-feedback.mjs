@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Real Host, browser and receipts. Only the timing/delivery of a live response is controlled.
 import assert from 'node:assert/strict';
+import { saveChanges, setLanguage } from './lib/settings-browser.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { all, api, choose, desktop, id, pass, phone, session } from './lib/blog-browser.mjs';
 import { defaults, library, meta } from './lib/blog-scale.mjs';
@@ -304,7 +305,8 @@ async function notifications(app, ui, articleId) {
   await ui.unlock('/settings/appearance');
   await choose(ui, 'workspace-motion', 'off');
   await choose(ui, 'workspace-theme', 'tide');
-  await click('lang-toggle-btn');
+  await saveChanges(ui);
+  await setLanguage(ui, 'en-US');
   await wait('document.documentElement.lang === "en-US"', 'English');
   await read('location.hash = "/blog"');
   await shown('blog-item');

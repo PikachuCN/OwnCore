@@ -16,14 +16,21 @@ try {
     repoRoot, outDir: path.join(root, 'dist'),
     capabilities: {
       principalId: 'owner:primary', principalKind: 'Owner', workspaceDisplayName: 'NorthernRiver'.repeat(3), enabledModules: ['atlas', 'journal'], disabledModules: [], activeFeatures: [],
-      grantedCapabilities: ['system.capabilities.read', 'atlas.open', 'journal.open'],
+      allowAllOwnedResources: true,
+      grantedCapabilities: ['system.capabilities.read', 'system.diagnostics.read', 'atlas.open', 'atlas.configure', 'journal.open'],
+    },
+    pluginDirectory: {
+      hostVersion: '1.0', identityServiceId: 'host-identity',
+      modules: ['atlas', 'journal'].map(id => ({
+        id, type: 'application', source: 'bundled', version: '1.0', contractVersion: '1.0', enabled: true, dependencies: [],
+      })),
     },
   });
   const binary = findBrowserBinary();
   assert.ok(binary, '[BLOCKED] Set OWNCORE_BROWSER_BIN to run Chromium');
   browser = await launchCdpBrowser(binary, path.join(root, 'browser'));
   const { send, evaluate: read, clickTestId: click, setViewport: size } = browser;
-  const { wait, frames } = gridControls(browser);
+  const { wait, ready, frames } = gridControls(browser);
   const layout = async (purpose, expected) => {
     await wait('.oc-stage[data-page-layout="' + purpose + '"]');
     await frames();
@@ -76,6 +83,37 @@ try {
   await click('nav-atlas');
   await wait(id('atlas-notes'));
   await layout('resources', 2112);
+  const samePage = async () => {
+    await wait(id('atlas-settings'));
+    assert.equal(await read('location.hash'), '#/settings/modules/atlas');
+    await wait('.oc-stage[data-page-layout="form"]');
+    await click('atlas-back');
+  };
+  await read('window.atlasNotes = ' + field + '; true');
+  await click('module-settings');
+  await samePage();
+  await ready('document.activeElement?.dataset.testid === "module-settings"', 'atlas settings focus');
+  assert.equal(await read('window.atlasNotes === ' + field), true);
+  await toggle();
+  await layout('writing', 1560);
+  await click('module-settings');
+  await samePage();
+  await layout('writing', 1560);
+  await ready('document.activeElement?.dataset.testid === "module-settings"', 'writing settings focus');
+  assert.equal(await read('window.atlasNotes === ' + field), true);
+  await read('location.hash="/settings/plugins"');
+  await wait(id('configure-atlas'));
+  assert.equal(await read('!!document.querySelector("[data-testid=configure-journal]")'), false);
+  await click('configure-atlas');
+  await samePage();
+  await ready('document.activeElement?.dataset.testid === "configure-atlas"', 'atlas directory focus');
+  await click('nav-journal');
+  await wait(id('journal-content'));
+  assert.equal(await read('!!document.querySelector("[data-testid=module-settings]")'), false);
+  await read('location.hash="/settings/modules/journal"');
+  await wait(id('route-not-found-card'));
+  assert.equal(await read('!!document.querySelector("[data-testid=journal-settings]")'), false);
+  console.log('[PASS] Isolated settings registration supplies both routes, gated actions and deep links');
   console.log('[PASS] Live purpose changes keep focus and selection, then clear the override on navigation');
   await read('location.hash="/settings/about"');
   await wait(id('about-space-profile-card'));

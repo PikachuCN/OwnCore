@@ -2,6 +2,7 @@
 // Real bundled host, a marked throwaway instance and fresh Chromium profiles.
 // Only synthetic drafts are used. No credentials, private content or response bodies in test output.
 import assert from 'node:assert/strict';
+import { setLanguage } from './lib/settings-browser.mjs';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -95,13 +96,13 @@ async function directory(app, ui) {
   await wait('document.activeElement === ' + id('plugin-host-identity'), 'keyboard focus restored');
   await click('plugin-memory');
   await shown(details);
-  assert.equal(await read(id('plugin-settings') + '.hash'), '#/memory/spaces');
+  assert.equal(await read(id('plugin-settings') + '.hash'), '#/settings/modules/memory');
   await click('plugin-back');
   await click('plugin-blog');
   await shown(details);
   const detail = await text(details);
   assert.ok(detail.includes(directory.hostVersion) && detail.includes('随主程序编译') && detail.includes('不依赖其他业务模块'));
-  assert.equal(await present('plugin-settings'), false);
+  assert.equal(await read(id('plugin-settings') + '.hash'), '#/settings/modules/blog');
   assert.equal(await read(id('plugin-open') + '.hash'), '#/blog');
   await capture('plugins-blog-detail');
   await click('plugin-back');
@@ -125,23 +126,23 @@ async function directory(app, ui) {
   await capture('plugins-phone-detail');
   await tap('plugin-back');
   await gone(details);
-  await tap('lang-toggle-btn');
+  await setLanguage(ui, 'en-US');
   await wait(id('plugins-page') + '.innerText.includes("Plugins")', 'English directory');
   await size(320, 680, true);
   await ui.fit();
   await tap('plugins-filter-theme');
   await wait(id('plugin-tide') + '?.innerText.includes("Previewing")', 'English preview');
   await size(...desktop);
-  await click('lang-toggle-btn');
+  await setLanguage(ui, 'zh-CN');
   assert.deepEqual(await expectStatus(app.owner, 'GET', layout), saved);
   assert.equal(config(), original);
   assert.equal(await read('probe.writes'), writes, 'No mutations from directory or theme preview');
   await click('plugins-filter-all');
   await click('plugin-memory');
   await click('plugin-settings');
-  await gone('plugins-page');
-  await shown('memory-resource-explorer');
-  assert.equal(await read('location.hash'), '#/memory/spaces');
+  await shown('group-browse');
+  assert.equal(await read(id('plugins-page') + '.getClientRects().length'), 0);
+  assert.equal(await read('location.hash'), '#/settings/modules/memory');
   await size(...phone);
   await tap('mobile-tab-settings');
   await tap('settings-tab-host-plugins');
@@ -386,7 +387,7 @@ async function isolated(app) {
     await exact(ui, 'blog-markdown', extra);
     await ui.size(...desktop);
     await ui.capture('blog-only-desktop');
-    await ui.click('lang-toggle-btn');
+    await setLanguage(ui, 'en-US');
     await ui.wait(id('blog-save') + '.innerText === "Save version"', 'English editor');
     await exact(ui, 'blog-markdown', extra);
     const resources = await ui.read('performance.getEntriesByType("resource").map(r => new URL(r.name).pathname)');

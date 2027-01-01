@@ -1,7 +1,7 @@
 import type { LocaleCode, SystemCapabilitiesResponse } from '../contracts';
 import type { WorkspacePageProps } from '../moduleRegistry';
-import { matchesModuleRoute } from '../moduleRegistry';
-import { meetsRequirements, type WorkspaceNavIconId } from '../navigationTree';
+import { authorizedSettings } from '../moduleRegistry';
+import { type WorkspaceNavIconId } from '../navigationTree';
 import { themes, type WorkspaceTheme } from '../themes/catalog';
 import { labels } from './messages';
 
@@ -81,7 +81,7 @@ export function buildEntries(catalog: PluginDirectory, registry: NonNullable<Wor
     const { id, enabled } = module;
     const provider = modules.find(m => m.moduleId === id);
     const route = enabled && routes.find(item => item.moduleId === id);
-    const setting = route && route.settingsEntry;
+    const setting = route && authorizedSettings(access, route);
     const dependency = module.dependencies.map(dep =>
       `${info(dep.moduleId)?.name ?? dep.moduleId} ≥ ${dep.minContractVersion} · ${dep.required ? c.requiredDep : c.optionalDep}`);
     entries.push({
@@ -90,8 +90,7 @@ export function buildEntries(catalog: PluginDirectory, registry: NonNullable<Wor
       version: module.version, contract: module.contractVersion, requires: dependency.join(' / ') || c.noDeps,
       provides: widgetNames(id),
       link: route ? { label: t(route.navLabelKey), route: route.routePath } : undefined,
-      settings: route && setting && meetsRequirements(access, setting) && matchesModuleRoute(route, setting.routePath)
-        ? { label: t(setting.labelKey), route: setting.routePath } : undefined,
+      settings: route && setting ? { label: t(route.navLabelKey), route: setting.routePath } : undefined,
     });
   }
   for (const theme of themes) {

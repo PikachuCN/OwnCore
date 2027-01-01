@@ -2,6 +2,7 @@
 // Production screens only. Use a separate profile and a clean local instance
 // for every session. Network throttling never supplies a substitute response.
 import assert from 'node:assert/strict';
+import { saveChanges, setLanguage } from './lib/settings-browser.mjs';
 import { all, api, choose, desktop, id, pass, phone, plugins, session } from './lib/blog-browser.mjs';
 import { contrast } from './lib/workspace-contrast.mjs';
 import { expectStatus, withTopicInstance } from './lib/topic-instance.mjs';
@@ -116,7 +117,7 @@ async function unavailablePreference(ui) {
     request.onerror = request.onblocked = () => reject(new Error('version upgrade failed'));
   })`);
   await ui.send('Page.reload');
-  await ui.wait('document.querySelector(".oc-appearance [role=status]")?.textContent.includes("无法记住")',
+  await ui.wait('document.documentElement.lang === "en-US" && document.querySelector(".oc-appearance [role=status]")?.textContent.includes("Could not save motion settings")',
     'unavailable local preference warning');
   await choose(ui, 'workspace-motion', 'off');
   await timed(ui, '.oc-appearance .oc-select', 'transitionDuration', 0);
@@ -220,6 +221,7 @@ async function layouts(ui, theme) {
   await route(ui, '/settings/appearance', 'workspace-theme');
   await ui.size(...desktop);
   await choose(ui, 'workspace-theme', theme);
+  await saveChanges(ui);
   const minimum = { text: 21, icon: 21, field: 21 };
   const counts = { text: 0, icon: 0, field: 0 };
   const audit = async (selector = 'body') => {
@@ -324,7 +326,7 @@ async function zoom(ui) {
 
 async function english(ui) {
   await route(ui, '/settings/plugins', 'plugin-memory');
-  await ui.click('lang-toggle-btn');
+  await setLanguage(ui, 'en-US');
   await ui.wait('document.documentElement.lang === "en-US"', 'English');
   await ui.size(320, 720, true);
   await ui.capture('plugins-320-en');

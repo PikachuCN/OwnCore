@@ -230,7 +230,7 @@ async function verifyBackups() {
   assert.ok(full.jsonRestoreCapable && !only.jsonRestoreCapable);
   for (const backup of [full, only]) {
     const storage = backup.manifest.modules.find((m) => m.moduleId === 'storage');
-    assert.ok(storage.enabled && storage.databaseExisted && storage.highestAppliedMigrationVersion === 1);
+    assert.ok(storage.enabled && storage.databaseExisted && storage.highestAppliedMigrationVersion === 2);
     assert.equal(storage.moduleVersion, '1.0.0');
     assert.equal(storage.contractVersion, '1.0');
   }

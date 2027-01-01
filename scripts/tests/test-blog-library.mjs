@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Real browser, Kestrel and disposable databases. The separate YAML reader is test-only.
 import assert from 'node:assert/strict';
+import { setLanguage } from './lib/settings-browser.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -114,7 +115,7 @@ async function properties(ui, app, folder, key, dir) {
   assert.equal(before.categoryId, folder.child);
   assert.equal(before.excerpt, excerpt);
   assert.ok(before.dateUtc);
-  assert.equal(Date.parse(before.dateUtc), await read('new Date("2027-05-20T07:15").getTime()'));
+  assert.equal(Date.parse(before.dateUtc), Date.parse('2027-05-20T07:15:00Z'));
   await click('settings-select');
   await shown('settings-export-selection');
   const selected = await metadata(app, key);
@@ -307,7 +308,7 @@ async function themeAndRevocation(ui, app, key) {
   await wait('document.documentElement.dataset.theme === "tide"', 'second theme');
   await click('nav-blog');
   await shown('blog-item');
-  await click('lang-toggle-btn');
+  await setLanguage(ui, 'en-US');
   await wait(id('blog-library') + '?.innerText.includes("Properties")', 'English');
   await capture('tide-en');
   await size(...phone);

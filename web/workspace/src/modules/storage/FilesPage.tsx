@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { InitialBrowse } from '../../shell/settings/BrowseSettings';
+import { ModuleSettingsButton } from '../../shell/settings/moduleNavigation';
+import { browse } from './FileSettings';
 import type { WorkspacePageProps } from '../../shell/moduleRegistry';
 import { useNavigationIntent } from '../../shell/navigationIntents';
 import { WorkspaceAlert } from '../../shell/ui/WorkspaceFeedback';
@@ -38,7 +41,9 @@ function navigation(folders: Folder[], stats: Stats, title: string) {
 }
 
 export default function FilesPage({ capabilities }: WorkspacePageProps) {
-  return <Browser key={capabilities?.principalId} />;
+  return <InitialBrowse group={browse} key={capabilities?.principalId}>
+    {initialViewMode => <Browser initialViewMode={initialViewMode} />}
+  </InitialBrowse>;
 }
 
 async function catalog(signal: AbortSignal) {
@@ -46,9 +51,9 @@ async function catalog(signal: AbortSignal) {
   return { folders, stats };
 }
 
-function Browser() {
+function Browser({ initialViewMode }: { initialViewMode: 'grid' | 'list' }) {
   const { tr, locale } = useWords();
-  const [state, setState] = useState(() => createInitialExplorerState({ rootKey: ROOT, scopeKey: 'storage' }));
+  const [state, setState] = useState(() => createInitialExplorerState({ rootKey: ROOT, scopeKey: 'storage', initialViewMode }));
   const [dialog, show] = useState<Dialog>();
   const { intent, clearIntent } = useNavigationIntent();
   useEffect(() => {
@@ -114,6 +119,7 @@ function Browser() {
       <div className="st-heading">
         <div className="st-row">
           <h1 className="oc-page-serif-title">{tr('我的文件', 'My files')}</h1>
+          <ModuleSettingsButton />
           <span className="st-private"><Glyph name="lock" />{tr('仅自己可见', 'Private')}</span>
         </div>
         <div data-testid="storage-stats" className="st-note">

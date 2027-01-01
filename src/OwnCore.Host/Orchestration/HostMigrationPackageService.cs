@@ -4,6 +4,7 @@ using OwnCore.Host.Configuration;
 using OwnCore.Host.Logging;
 using OwnCore.Host.Operations;
 using OwnCore.Host.Security;
+using OwnCore.Host.Workspace;
 using OwnCore.Hosting.Modules;
 using OwnCore.Hosting.Storage;
 using OwnCore.Storage.Sqlite;
@@ -828,6 +829,12 @@ public sealed class HostMigrationPackageService
             throw new InvalidOperationException("Config template SHA-256 mismatch with filesSha256 table.");
         }
 
+        // Preflight only the selected representation, before creating the target.
+        // Recheck the copied or imported rows afterwards as part of each module's restore.
+        var schemas = OwnCoreHostFactory.CreateDefaultModules().OfType<IMaintenanceExportModule>()
+            .ToDictionary(m => m.Descriptor.ModuleId, m => m.PortableSettings, StringComparer.Ordinal);
+        schemas.Add(HostIdentityConstants.ModuleId, WorkspaceSettings.Schema);
+
         // 逐模块核验清单一致性与导出 JSON 完整性
         foreach (var mod in manifest.Modules)
         {
@@ -838,6 +845,7 @@ public sealed class HostMigrationPackageService
 
             if (mod.DatabaseExisted)
             {
+                var schema = schemas.GetValueOrDefault(mod.ModuleId);
                 if (requireSnapshotsPresent)
                 {
                     if (string.IsNullOrWhiteSpace(mod.SnapshotRelativePath) || string.IsNullOrWhiteSpace(mod.SnapshotSha256))
@@ -849,6 +857,12 @@ public sealed class HostMigrationPackageService
                         || !string.Equals(snapSum, mod.SnapshotSha256, StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException($"Snapshot checksum mismatch for module '{mod.ModuleId}'.");
+                    }
+                    if (schema is not null)
+                    {
+                        await using var reader = SqliteSingleDbBackupService.OpenReadOnlySnapshot(
+                            mod.ModuleId, ResolveContainmentPath(fullPkgDir, mod.SnapshotRelativePath));
+                        _ = await schema.ExportAsync(reader, mod.HighestAppliedMigrationVersion, ct);
                     }
                 }
 
@@ -868,6 +882,11 @@ public sealed class HostMigrationPackageService
                     if (!string.Equals(validatedHash, mod.ExportSha256, StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException($"Canonical JSON export hash mismatch for module '{mod.ModuleId}'.");
+                    }
+                    if (schema is not null)
+                    {
+                        await using var source = File.OpenRead(exportFull);
+                        await schema.ValidateExportAsync(source, mod.HighestAppliedMigrationVersion, ct);
                     }
                 }
             }
@@ -957,6 +976,9 @@ public sealed class HostMigrationPackageService
                             allowWalStagingCopy: false,
                             ct: ct)
                         .ConfigureAwait(false);
+                    await using var settingsReader = SqliteSingleDbBackupService.OpenReadOnlySnapshot(mod.ModuleId, dstDb);
+                    var schema = await HostIdentitySerializationHelpers.DetectAndValidateHostIdentitySchemaVersionAsync(settingsReader, ct);
+                    _ = await WorkspaceSettings.Schema.ExportAsync(settingsReader, schema, ct);
                     HostIdentityLifecycleGuard.WriteDataIdentityMarkerAtomic(
                         dataDir,
                         restoredSourceInstanceId,

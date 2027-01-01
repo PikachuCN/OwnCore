@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Production modules on a real Host. The fixture suite separately exercises the registration contract.
 import assert from 'node:assert/strict';
+import { saveChanges, setLanguage } from './lib/settings-browser.mjs';
 import { randomUUID } from 'node:crypto';
 import { all, api, choose, id, openPost, pass, session } from './lib/blog-browser.mjs';
 import { openReadingList, seedResources } from './lib/resource-sample.mjs';
@@ -170,7 +171,8 @@ await withTopicInstance({ ...all, syntheticOwnerToken: token }, async app => {
     if (en) {
       await choose(ui, 'workspace-theme', 'tide');
       await choose(ui, 'workspace-motion', 'off');
-      await ui.click('lang-toggle-btn');
+      await saveChanges(ui);
+      await setLanguage(ui, 'en-US');
       await ui.wait('document.documentElement.lang === "en-US"', 'English');
     }
     await navigate(ui, '/memory', 'space-folder-grid');

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { saveChanges, setLanguage } from './lib/settings-browser.mjs';
 import { all, choose, desktop, id, layout, pass, phone, session } from './lib/blog-browser.mjs';
 import { expectStatus, withTopicInstance } from './lib/topic-instance.mjs';
 import { gridControls, id as selector, measureGrid, widget } from './lib/grid-browser.mjs';
@@ -77,6 +78,8 @@ async function navigate(ui) {
   await viaSettings(320,true,true);
   await choose(ui, 'workspace-motion', 'off');
   await choose(ui, 'workspace-theme', 'tide');
+  await ui.click('settings-cancel');
+  await ui.wait('document.documentElement.dataset.theme === "pine"', 'preview cancelled');
   await tap(selector('appearance-home'),true);
   await ui.shown('widget-open-library');
   assert.deepEqual(await board(), unsaved);
@@ -104,7 +107,8 @@ async function adaptive(app, ui, tide) {
     await route(ui, '/settings/appearance', 'workspace-theme');
     await choose(ui, 'workspace-motion', 'off');
     await choose(ui, 'workspace-theme', 'tide');
-    await ui.click('lang-toggle-btn');
+    await saveChanges(ui);
+    await setLanguage(ui, 'en-US');
     await ui.wait('document.documentElement.lang==="en-US"', 'English');
     await ui.click('appearance-home');
     await home(ui);

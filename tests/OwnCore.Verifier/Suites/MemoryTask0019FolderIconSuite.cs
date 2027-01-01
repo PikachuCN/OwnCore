@@ -675,8 +675,8 @@ public static class MemoryTask0019FolderIconSuite
                 await upgradedApp.StartAsync().ConfigureAwait(false);
                 try
                 {
-                    ctx.AssertEqual(4, await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(memoryDbPath).ConfigureAwait(false),
-                        "T19-U4: 真实 V3 memory.db 平滑升级至 V4 (__owncore_migrations=4)");
+                    ctx.AssertEqual(5, await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(memoryDbPath).ConfigureAwait(false),
+                        "T19-U4: 真实 V3 memory.db 平滑升级至 V5 (__owncore_migrations=5)");
 
                     var prePkgs = Directory.GetDirectories(preUpgradePath);
                     ctx.AssertEqual(1, prePkgs.Length, "T19-U5: 升级前自动在 backups/pre-upgrade/ 生成 1 份一致性 V3 备份包");
@@ -775,8 +775,8 @@ public static class MemoryTask0019FolderIconSuite
                 await oldV3BootApp.StartAsync().ConfigureAwait(false);
                 await oldV3BootApp.StopAsync().ConfigureAwait(false);
             }
-            ctx.AssertEqual(4, await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(memoryDbPath).ConfigureAwait(false),
-                "T19-U12: 空目录回退全过程绝不覆盖原 V4 实例库");
+            ctx.AssertEqual(5, await SqliteMigrationRunner.ReadHighestMigrationVersionReadOnlyAsync(memoryDbPath).ConfigureAwait(false),
+                "T19-U12: 空目录回退全过程绝不覆盖原 V5 实例库");
 
             var v3JsonOnlyPkg = Path.Combine(tempRoot, "v3-prepkg-json-only");
             CopyDirectoryRecursive(v3PrePkgDir, v3JsonOnlyPkg);
@@ -800,10 +800,11 @@ public static class MemoryTask0019FolderIconSuite
                 var expSpace = v4Doc.RootElement.GetProperty("spaces").EnumerateArray().Single(s => s.GetProperty("spaceId").GetString() == v3SpaceId);
                 var expFolder = v4Doc.RootElement.GetProperty("folders").EnumerateArray().Single(f => f.GetProperty("folderId").GetString() == v4NewFolderId);
                 ctx.AssertTrue(
-                    v4Doc.RootElement.GetProperty("schemaVersion").GetInt32() == 4
+                    v4Doc.RootElement.GetProperty("schemaVersion").GetInt32() == 5
+                    && v4Doc.RootElement.GetProperty("settings").GetArrayLength() == 0
                     && expSpace.GetProperty("iconKey").GetString() == "folder-study"
                     && expFolder.GetProperty("iconKey").GetString() == "folder-media",
-                    "T19-U15: V4 冷备 memory.export.json 严格为 schemaVersion=4，完整导出空间与子文件夹 iconKey");
+                    "T19-U15: V5 冷备 memory.export.json 严格为 schemaVersion=5，完整导出空间与子文件夹 iconKey");
             }
 
             var v4SnapRestoreDir = Path.Combine(tempRoot, "v4-restore-pathA");

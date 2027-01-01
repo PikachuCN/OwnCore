@@ -189,7 +189,9 @@
 }
 
 .oc-sidebar-bottom {
-  padding: 12px 12px 18px 12px;
+  padding: 12px 12px 18px;
+  max-height: 60vh;
+  overflow-y: auto;
   border-top: 1px solid var(--oc-sidebar-border);
 }
 
@@ -495,6 +497,7 @@
 }
 
 .oc-footer {
+  overflow-wrap: anywhere;
   width: 100%;
   max-width: var(--oc-width-workspace);
   margin: 0 auto;

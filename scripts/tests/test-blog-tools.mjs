@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Browser keyboard, pointer and touch input against a disposable Blog host.
 import assert from 'node:assert/strict';
+import { setLanguage, setTimeZone } from './lib/settings-browser.mjs';
 import { all, api, choose, desktop, id, openPost, pass, phone, session } from './lib/blog-browser.mjs';
 import { expectStatus, withTopicInstance } from './lib/topic-instance.mjs';
 import { library, meta } from './lib/blog-scale.mjs';
@@ -196,7 +197,9 @@ async function rows(app, ui, selected, target, folder) {
 }
 
 async function dates(app, ui, post, principalId) {
-  const timezone = timezoneId => ui.send('Emulation.setTimezoneOverride', { timezoneId });
+  // Keep the device in a third zone when changing the space preference.
+  await ui.send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/London' });
+  const timezone = zone => setTimeZone(ui, zone);
   const state = () => metadata(app, post);
   const read = await state();
   await timezone('Asia/Shanghai');
@@ -368,7 +371,7 @@ async function touch(ui, folder, post) {
   await ui.tap('settings-close');
   await ui.gone('article-settings');
   await ui.size(...desktop);
-  await ui.click('lang-toggle-btn');
+  await setLanguage(ui, 'en-US');
   await ui.wait(id('blog-library') + '?.innerText.includes("Properties")', 'English');
   await ui.size(320, 540, true);
   await ui.tap('blog-toggle-tree-btn');

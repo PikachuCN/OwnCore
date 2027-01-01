@@ -198,7 +198,8 @@ public sealed record CanonicalHostIdentityExportDocument(
     [property: JsonPropertyName("schemaVersion"), JsonRequired] int SchemaVersion,
     [property: JsonPropertyName("sourceInstanceId"), JsonRequired] string SourceInstanceId,
     [property: JsonPropertyName("instanceMeta"), JsonRequired] IReadOnlyList<HostInstanceMetaEntry> InstanceMeta,
-    [property: JsonPropertyName("identities"), JsonRequired] IReadOnlyList<CanonicalHostIdentityItem> Identities);
+    [property: JsonPropertyName("identities"), JsonRequired] IReadOnlyList<CanonicalHostIdentityItem> Identities,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<StoredSetting>? Settings = null);
 
 internal sealed class HostIdentityMigrationV1 : IModuleMigration
 {
@@ -308,6 +309,7 @@ internal static class HostIdentitySerializationHelpers
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = false,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties = false,
         AllowTrailingCommas = false,
         ReadCommentHandling = JsonCommentHandling.Disallow,
         WriteIndented = true
@@ -412,7 +414,7 @@ internal static class HostIdentitySerializationHelpers
 
     /// <summary>
     /// 在只读快照上交叉核验 __owncore_migrations 最高版本与 PRAGMA table_info(identities) 列结构，
-    /// 仅放行真实 V1（版本 1 且精确 9 列）与 V2（版本 2 且精确 11 列）；未知或矛盾版本一律 Fail-Closed。
+    /// V1 身份表有 9 列，V2/V3 有 11 列。V3 另有独立设置表。
     /// </summary>
     public static async Task<int> DetectAndValidateHostIdentitySchemaVersionAsync(
         IModuleReadOnlySnapshotReader reader,
@@ -439,12 +441,13 @@ internal static class HostIdentitySerializationHelpers
             ct).ConfigureAwait(false);
 
         var maxVersion = maxVersionRows.Count == 1 ? maxVersionRows[0] : 0;
-        if (maxVersion is not (1 or 2))
+        if (maxVersion is not (1 or 2 or 3))
         {
             throw new InvalidOperationException(
-                $"Unsupported or unknown host-identity migration version '{maxVersion}' in '__owncore_migrations' (expected 1 or 2).");
+                $"Unsupported or unknown host-identity migration version '{maxVersion}' in '__owncore_migrations' (expected 1, 2 or 3).");
         }
 
+        await WorkspaceSettings.Schema.CheckShapeAsync(reader, maxVersion, ct);
         var columns = await reader.QueryAsync(
             "PRAGMA table_info(identities);",
             Array.Empty<SqlParam>(),
@@ -466,10 +469,10 @@ internal static class HostIdentitySerializationHelpers
         if (columns.Count != ExpectedV2IdentityColumns.Count || !colSet.SetEquals(ExpectedV2IdentityColumns))
         {
             throw new InvalidOperationException(
-                $"Contradictory host-identity V2 schema: __owncore_migrations reports version 2, but identities has {columns.Count} columns ({string.Join(", ", columns)}).");
+                $"Contradictory host-identity V{maxVersion} schema: identities has {columns.Count} columns ({string.Join(", ", columns)}).");
         }
 
-        return 2;
+        return maxVersion;
     }
 
     public static bool IsStorageIoOrSqliteFailure(Exception ex) =>
@@ -485,7 +488,8 @@ public sealed class HostIdentityStore : IHostCalendarTimezoneProvider
     public static readonly IReadOnlyList<IModuleMigration> Migrations = new IModuleMigration[]
     {
         new HostIdentityMigrationV1(),
-        new HostIdentityMigrationV2()
+        new HostIdentityMigrationV2(),
+        new WorkspaceSettings()
     };
 
     private readonly IModuleSqlExecutor<HostIdentityStorageMarker> _sql;
@@ -512,16 +516,6 @@ public sealed class HostIdentityStore : IHostCalendarTimezoneProvider
                 {
                     new SqlParam("@k", HostIdentityConstants.SourceInstanceIdMetaKey),
                     new SqlParam("@v", generatedInstanceId),
-                    new SqlParam("@t", nowIso)
-                },
-                token).ConfigureAwait(false);
-
-            await session.ExecuteNonQueryAsync(
-                "INSERT OR IGNORE INTO instance_meta (meta_key, meta_value, updated_at_utc) VALUES (@k, @v, @t);",
-                new[]
-                {
-                    new SqlParam("@k", HostIdentityConstants.CalendarTimezoneMetaKey),
-                    new SqlParam("@v", HostIdentityConstants.DefaultCalendarTimezone),
                     new SqlParam("@t", nowIso)
                 },
                 token).ConfigureAwait(false);
@@ -568,39 +562,19 @@ public sealed class HostIdentityStore : IHostCalendarTimezoneProvider
         return Convert.ToString(value) ?? throw new InvalidOperationException("Missing source_instance_id in host-identity.db.");
     }
 
-    public async Task<string> GetCalendarTimezoneAsync(CancellationToken ct = default)
-    {
-        var value = await _sql.ExecuteScalarAsync(
-            "SELECT meta_value FROM instance_meta WHERE meta_key = @k;",
-            new[] { new SqlParam("@k", HostIdentityConstants.CalendarTimezoneMetaKey) },
-            ct).ConfigureAwait(false);
-        return string.IsNullOrWhiteSpace(Convert.ToString(value))
-            ? HostIdentityConstants.DefaultCalendarTimezone
-            : Convert.ToString(value)!;
-    }
+    public async Task<string> GetCalendarTimezoneAsync(CancellationToken ct = default) =>
+        (await WorkspaceSettings.RegionGroup.ValueAsync(_sql, ct)).TimeZone;
 
     public Task SetCalendarTimezoneAsync(string timezoneId, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(timezoneId))
+        ArgumentException.ThrowIfNullOrWhiteSpace(timezoneId);
+        var group = WorkspaceSettings.RegionGroup;
+        return _sql.ExecuteInTransactionAsync(async (tx, token) =>
         {
-            throw new ArgumentException("Calendar timezone cannot be empty.", nameof(timezoneId));
-        }
-
-        var nowIso = _timeProvider.GetUtcNow().ToUniversalTime().ToString("O");
-        return _sql.ExecuteInTransactionAsync(async (session, token) =>
-        {
-            await session.ExecuteNonQueryAsync("""
-                INSERT INTO instance_meta (meta_key, meta_value, updated_at_utc) VALUES (@k, @v, @t)
-                ON CONFLICT(meta_key) DO UPDATE SET meta_value = excluded.meta_value, updated_at_utc = excluded.updated_at_utc;
-                """,
-                new[]
-                {
-                    new SqlParam("@k", HostIdentityConstants.CalendarTimezoneMetaKey),
-                    new SqlParam("@v", timezoneId.Trim()),
-                    new SqlParam("@t", nowIso)
-                },
-                token).ConfigureAwait(false);
-            return 0;
+            var current = await group.ReadAsync(tx, token);
+            return await group.ChangeAsync(tx, current?.Revision ?? 0,
+                JsonSerializer.SerializeToElement(new { timeZone = timezoneId.Trim() }), _timeProvider.GetUtcNow(), token)
+                ?? throw new SettingsUnavailableException();
         }, ct);
     }
 
@@ -2682,7 +2656,7 @@ public sealed class HostIdentityExportParticipant : IModuleExportParticipant
         }
         else
         {
-            // V2 快照读取 10 个便携字段（不含本地并发计数 identity_version），校验一致性后按 schemaVersion=2 导出
+            // V2 和 V3 只导出 10 个便携身份字段，设置单列，本地并发计数不迁移。
             identities = await snapshotReader.QueryAsync("""
                 SELECT principal_id, principal_kind, display_name, role_tag,
                        allowed_capabilities_json, allowed_resource_ids_json,
@@ -2710,7 +2684,8 @@ public sealed class HostIdentityExportParticipant : IModuleExportParticipant
             SchemaVersion: schemaVersion,
             SourceInstanceId: sourceInstanceId!,
             InstanceMeta: metaRows,
-            Identities: identities);
+            Identities: identities,
+            Settings: await WorkspaceSettings.Schema.ExportAsync(snapshotReader, schemaVersion, ct));
 
         ValidateCanonicalExportDocument(doc);
 
@@ -2772,6 +2747,9 @@ public sealed class HostIdentityExportParticipant : IModuleExportParticipant
                         },
                         token).ConfigureAwait(false);
                 }
+
+                await WorkspaceSettings.Schema.ImportAsync(session, doc.SchemaVersion, doc.Settings, token);
+                if (doc.SchemaVersion < 3) await WorkspaceSettings.MigrateCalendarAsync(session, token);
 
                 foreach (var id in doc.Identities)
                 {
@@ -2843,7 +2821,7 @@ public sealed class HostIdentityExportParticipant : IModuleExportParticipant
             throw new InvalidOperationException($"Expected module '{HostIdentityConstants.ModuleId}', got '{doc.Module}'.");
         }
 
-        if (doc.SchemaVersion is not (1 or 2))
+        if (doc.SchemaVersion is not (1 or 2 or 3))
         {
             throw new InvalidOperationException($"Unsupported host-identity export schemaVersion '{doc.SchemaVersion}'.");
         }
@@ -2852,6 +2830,10 @@ public sealed class HostIdentityExportParticipant : IModuleExportParticipant
         {
             throw new InvalidOperationException($"Invalid sourceInstanceId '{doc.SourceInstanceId}' in host-identity export.");
         }
+
+        WorkspaceSettings.Schema.Validate(doc.SchemaVersion, doc.Settings);
+        if (doc.SchemaVersion >= 3 && doc.InstanceMeta.Any(m => m.MetaKey == HostIdentityConstants.CalendarTimezoneMetaKey))
+            throw new SettingsUnavailableException();
 
         var seenMeta = new HashSet<string>(StringComparer.Ordinal);
         string? metaSourceInstanceId = null;
