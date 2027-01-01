@@ -24,6 +24,9 @@ export function WorkspaceIconButton({ label, className = '', ...props }: Compone
 }
 
 const paths = {
+  success: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3.5 3.5 6.5-7',
+  info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v6m0-10v.1',
+  warning: 'M12 3 1.5 21h21L12 3ZM12 10v4m0 3v.1',
   plus: 'M12 5v14M5 12h14',
   refresh: 'M20 5v6h-6M20 11a8.3 8.3 0 1 0-1.3 6',
   folderPlus: 'M3 7V5h7l2 2h8a1 1 0 0 1 1 1v11H3V7Zm9 3v6m-3-3h6',

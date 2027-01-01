@@ -1,4 +1,4 @@
-.oc-home-root { gap: var(--oc-space-4); }
+.oc-home-root { gap: var(--oc-space-4); container: home / inline-size; }
 .oc-home-heading, .oc-edit-actions {
   display: flex;
   align-items: center;
@@ -19,20 +19,7 @@
 }
 .oc-editor-note { margin: 0; font-size: .88rem; color: var(--oc-ink-secondary); }
 .oc-layout-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex-basis: 100%; }
-.oc-layout-notice {
-  position: fixed;
-  z-index: 12;
-  bottom: calc(var(--oc-mobile-tabbar-height) + 14px);
-  left: 50%;
-  transform: translateX(-50%);
-  pointer-events: none;
-  background: var(--oc-success-soft);
-  color: var(--oc-success);
-  padding: 8px 16px;
-  font-size: .88rem;
-  border-radius: var(--oc-control-radius);
-  box-shadow: var(--oc-shadow-md);
-}
+.oc-home-root[hidden] { display: none; }
 .oc-editor-note strong { color: var(--oc-accent); }
 .oc-widget-tools button { scroll-margin-block: 160px 100px; }
 .oc-widget-grid {
@@ -104,62 +91,6 @@
   justify-content: space-between;
   gap: 10px;
 }
-.oc-appearance { display: flex; align-items: center; flex-wrap: wrap; gap: var(--oc-space-1); min-width: 0; }
-.oc-appearance small { flex-basis: 100%; color: var(--oc-warn); }
-.oc-appearance .oc-select { min-height: var(--oc-size-touch); }
-.oc-theme-picker {
-  min-height: 44px;
-  flex: none;
-  gap: 6px;
-  color: var(--oc-accent);
-  background: var(--oc-surface-warm);
-  border-color: var(--oc-field-edge);
-  font-size: var(--oc-text-body);
-}
-.oc-theme-preview {
-  position: relative;
-  width: 76px;
-  height: 52px;
-  overflow: hidden;
-  border-radius: var(--oc-radius-sm);
-  border: var(--oc-card-edge);
-  background: var(--oc-hero-bg) var(--oc-wallpaper) center / cover;
-}
-.oc-theme-preview .oc-hero-art { width: 94px; height: 46px; right: -4px; bottom: 0; }
-.oc-theme-sample-icon {
-  display: grid;
-  place-items: center;
-  position: absolute;
-  left: 5px;
-  top: 5px;
-  width: 40px;
-  height: 40px;
-  transform-origin: top left;
-  transform: scale(.6);
-  background: var(--oc-icon-bg);
-  color: var(--oc-icon-ink);
-  border-radius: var(--oc-icon-radius);
-  box-shadow: var(--oc-icon-shadow);
-  z-index: 2;
-}
-.oc-theme-sample-icon .oc-nav-icon { width: 26px; height: 26px; color: inherit; }
-.oc-theme-swatches {
-  position: absolute;
-  display: flex;
-  left: 5px;
-  bottom: 5px;
-  z-index: 2;
-}
-.oc-theme-swatches span {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  border: 1.5px solid var(--oc-surface);
-  background: var(--oc-accent);
-}
-.oc-theme-swatches span + span { margin-left: -2px; background: var(--oc-book-bg); }
-.oc-theme-swatches span:last-child { background: var(--oc-inbox-bg); }
-
 .oc-quick-actions {
   min-width: 0;
   display: flex;
@@ -323,6 +254,20 @@
   box-shadow: var(--oc-control-shadow);
 }
 
+/* Size the contents of each existing tile without changing its saved grid coordinates. */
+.oc-widget-body .oc-hero-desc { max-inline-size: 56em; }
+.oc-widget-body .oc-pending-highlight-title { max-inline-size: 44em; }
+.oc-widget-body .oc-warm-notice-card p { max-inline-size: 42em; }
+@container home (min-width: 96rem) {
+  .oc-widget-grid { gap: var(--oc-space-5); }
+  .oc-widget-body > .oc-card { padding-inline: 24px; }
+  .oc-widget-body .oc-space-link { padding: 12px; }
+}
+@container (min-width: 96rem) {
+  .oc-widget-body .oc-hero-banner { padding: 28px 36px; }
+  .oc-widget-body .oc-hero-art { width: 380px; height: 176px; }
+  .oc-widget-body .oc-hero-copy { max-width: calc(100% - 348px); }
+}
 @container (min-width: 900px) {
   .oc-space-links { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
@@ -366,11 +311,9 @@
   .oc-action-count { right: -4px; }
   .oc-mobile-quick-tile { border-radius: var(--oc-control-radius); }
   .oc-home-controls .oc-btn { padding-inline: 10px; min-height: 44px; }
-  .oc-theme-picker, .oc-home-controls .oc-text-link-btn { min-width: 44px; min-height: 44px; }
+  .oc-home-controls .oc-text-link-btn { min-width: 44px; min-height: 44px; }
   .oc-editor-guide { align-items: flex-start; flex-wrap: wrap; }
-  .oc-appearance { flex: none; }
   .oc-home-controls { flex-wrap: wrap; }
-  .oc-appearance:has(small) { flex-basis: 100%; }
   .oc-mobile-quick-tile { min-width: 0; }
   .oc-mobile-quick-label { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
   .oc-widget-tools button { min-width: 40px; min-height: 40px; }

@@ -5,8 +5,24 @@
 .oc-date .oc-date-row .oc-btn { padding: 8px; min-width: 38px; min-height: 40px; }
 .oc-date small { color: var(--oc-ink-muted); line-height: 1.5; overflow-wrap: anywhere; }
 .oc-date [role=alert] { color: var(--oc-danger); }
+.oc-popover {
+  position: fixed;
+  z-index: 85;
+  max-height: var(--oc-popover-room);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  box-shadow: var(--oc-card-shadow), var(--oc-shadow-drawer);
+  background: var(--oc-card-surface);
+  border: var(--oc-card-edge);
+  border-radius: var(--oc-radius-md);
+}
 .oc-calendar {
+  display: flex;
+  flex-direction: column;
+  width: 21rem;
   padding: 8px;
+  font: 500 var(--oc-text-body)/1.5 var(--oc-font-sans);
   border: 1px solid var(--oc-border);
   border-radius: var(--oc-control-radius);
   background: var(--oc-surface);
@@ -14,9 +30,19 @@
   font-variant-numeric: tabular-nums;
   min-width: 0;
 }
-.oc-calendar-bar { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; }
+.oc-calendar small { color: var(--oc-ink-secondary); }
+.oc-calendar-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; }
+.oc-calendar-bar:first-child { flex-wrap: nowrap; text-align: center; text-wrap: balance; overflow-wrap: anywhere; }
 .oc-calendar-bar .oc-input { width: auto; max-width: 100%; min-width: 0; padding-inline: 6px; font: inherit; }
-.oc-calendar-grid { margin-block: 6px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; }
+.oc-calendar-grid {
+  margin-block: 6px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  text-align: center;
+  min-height: var(--oc-size-touch);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
 .oc-calendar button {
   font: inherit;
   font-size: .86rem;
@@ -39,7 +65,12 @@
   outline-offset: -2px;
 }
 @media (pointer: coarse), (max-width: 679px) {
-  .oc-calendar button, .oc-date-row button { min-height: var(--oc-size-touch); touch-action: manipulation; }
+  .oc-calendar button, .oc-date .oc-date-row button.oc-btn, .oc-date-row .oc-text-link-btn {
+    min-height: var(--oc-size-touch);
+    touch-action: manipulation;
+  }
+  .oc-date .oc-date-row button, .oc-calendar-bar button { min-width: var(--oc-size-touch); }
+  .oc-calendar-bar .oc-input { min-height: var(--oc-size-touch); font-size: 1rem; }
 }
 
 .oc-menu {

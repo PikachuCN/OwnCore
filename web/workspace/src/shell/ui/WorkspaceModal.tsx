@@ -1,4 +1,5 @@
 import { WorkspaceIconButton, WorkspaceToolIcon } from './WorkspaceControls';
+import { useToastLayer } from './WorkspaceToast';
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { registerRouteNavigationBlocker, useHashRoute } from '../hashRouter';
 import { evaluateCloseAttempt, type CloseTriggerReason } from './dataListModel';
@@ -115,6 +116,7 @@ export function WorkspaceModal({
   const { navigate } = useHashRoute();
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  useToastLayer(open, dialogRef);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const imeComposingRef = useRef(false);
 

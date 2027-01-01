@@ -6,7 +6,7 @@ import type { SystemCapabilitiesResponse } from './contracts';
  * - my-space: 我的空间核心领域（当前挂载：记忆中心；预留：我的助理 agents、我的文件 files、数据中心 data-center）
  * - pinned-apps: 常用固定应用（预留给用户固定的业务插件）
  * - apps: 扩展应用与多级插件目录（支持接入大量业务插件及其二级/三级子菜单）
- * - settings: 底部空间设置与宿主治理（当前挂载：访问与安全、插件管理、关于与空间信息）
+ * - settings: 底部空间设置与宿主治理（当前挂载：访问与安全、插件管理、外观与个性化、关于与空间信息）
  */
 export type WorkspaceNavSectionId =
   | 'primary'
@@ -140,6 +140,12 @@ export const blogNavigation = {
   ownerOnly: true, requiredFeatures: ['blog.drafts'], requiredCapabilities: ['blog.draft.read'],
 } as const satisfies WorkspaceNavModuleDescriptor;
 
+export const appearanceNavigation = {
+  moduleId: 'host-appearance', navLabelKey: 'shell.appearance', routePath: '/settings/appearance',
+  navSection: 'settings', extensionSlot: 'host-settings', icon: 'settings',
+  requiredFeatures: [], requiredCapabilities: ['system.capabilities.read'],
+} as const satisfies WorkspaceNavModuleDescriptor;
+
 export const pluginNavigation = {
   moduleId: 'host-plugins', navLabelKey: 'shell.navPlugins', routePath: '/settings/plugins',
   navSection: 'settings', extensionSlot: 'host-settings', icon: 'plugin',
@@ -179,6 +185,7 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceNavModuleDescriptor[] = [
     requiredCapabilities: ['system.identities.manage'],
   },
   pluginNavigation,
+  appearanceNavigation,
   {
     moduleId: 'host-about',
     navLabelKey: 'shell.navAboutSpace',

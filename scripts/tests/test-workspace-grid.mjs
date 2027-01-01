@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Only synthetic data on the isolated loopback Host. No files from a real instance.
 import assert from 'node:assert/strict';
+import { appearanceControls } from './lib/appearance-browser.mjs';
 import { assertSelectFit, chooseOption } from './lib/select-browser.mjs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -60,7 +61,7 @@ async function runGridBrowser(app, browser, unlock, read) {
     if (name) await captured(name);
     assert.deepEqual(await evaluate('(' + measureGrid + ')()'),
       { columns, overlap: false, clipped: [], overflow: 0, distinct: true }, 'grid at ' + w + 'x' + h);
-    await assertSelectFit(browser, 'workspace-theme', { palette: true });
+    await appearanceControls(browser).visit(() => assertSelectFit(browser, 'workspace-theme', { palette: true }));
   };
   const choice = async (selector, value) => {
     await settings(selector);

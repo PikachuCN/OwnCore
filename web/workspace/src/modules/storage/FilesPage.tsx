@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { WorkspacePageProps } from '../../shell/moduleRegistry';
 import { useNavigationIntent } from '../../shell/navigationIntents';
+import { WorkspaceAlert } from '../../shell/ui/WorkspaceFeedback';
 import { ExplorerFolderGridTile, ResourceExplorer } from '../../shell/ui/ResourceExplorer';
 import { WorkspaceDataList } from '../../shell/ui/WorkspaceDataList';
 import { ExplorerFolderGlyph } from '../../shell/ui/WorkspaceTreeView';
@@ -132,9 +133,8 @@ function Browser() {
         </button>
       </div>
     </header>
-    {notice && <div className="st-success st-row st-between" role="status">
-      <span>{notice}</span><button className="st-link" onClick={() => setNotice('')}>{tr('关闭', 'Close')}</button>
-    </div>}
+    {notice && <WorkspaceAlert tone="success" dismissLabel={tr('关闭保存位置提示', 'Dismiss saved location')}
+      onDismiss={() => setNotice('')}>{notice}</WorkspaceAlert>}
     <ResourceExplorer testId="storage-explorer" actionPrefix="storage" treeTestIdPrefix="storage-tree"
       index={index} state={state} labels={labels} locale={locale} showViewModeToggle
       onToggleTreeCollapsed={() => setState((s) => setExplorerTreeCollapsed(s, !s.treeCollapsed))}

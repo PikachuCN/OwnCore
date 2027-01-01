@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { popoverHost } from './popoverPosition';
 import { revealOption, trackSelectPopup } from './selectPopup';
 
 export interface WorkspaceSelectOption {
@@ -161,7 +162,7 @@ export function WorkspaceSelect({
             </div>
           ))}
         </div>,
-        trigger.current!.closest('[role="dialog"]') ?? document.body,
+        popoverHost(trigger.current!),
       )}
     </>
   );

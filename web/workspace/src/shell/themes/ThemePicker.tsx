@@ -1,7 +1,8 @@
-import { useContext } from 'react';
+import { useContext, useId } from 'react';
 import { useI18n } from '../i18n';
 import { WorkspaceHeroArtwork, WorkspaceNavIcon } from '../WorkspaceIcons';
 import { MotionContext } from './MotionPreference';
+import { WorkspaceFormHint } from '../ui/WorkspaceFeedback';
 import { WorkspaceToolIcon } from '../ui/WorkspaceControls';
 import { WorkspaceSelect } from '../ui/WorkspaceSelect';
 import { themes, type WorkspaceTheme } from './catalog';
@@ -36,24 +37,45 @@ export function ThemePicker() {
   const { theme, select } = useContext(ThemeContext);
   const { t } = useI18n();
   const { motion, change, unavailable } = useContext(MotionContext);
+  const hint = useId();
   return (
-    <div className="oc-appearance" role="group" aria-label={t('shell.appearance')}>
-      <WorkspaceSelect compact collapseLabel leading={<WorkspaceToolIcon name="motion" size={19} />}
-        label={t('shell.motion')} title={t('shell.motionHint')} testId="workspace-motion"
-        value={motion} onChange={value => change(value === 'off' ? 'off' : 'system')}
-        options={[
-          { value: 'system', label: t('shell.motionSystem'), description: t('shell.motionHint') },
-          { value: 'off', label: t('shell.motionOff') },
-        ]} />
-      <WorkspaceSelect compact collapseLabel leading={<PaletteIcon />} className="oc-theme-picker"
-        label={t('shell.theme')} title={t('shell.themeHint')} testId="workspace-theme"
-        value={theme.id} onChange={select} options={themes.map(option => ({
-          value: option.id,
-          label: t(option.labelKey),
-          description: option.descriptionKey && t(option.descriptionKey),
-          leading: <ThemePreview theme={option} />,
-        }))} />
-      {unavailable && <small role="status">{t('shell.motionUnavailable')}</small>}
+    <div className="oc-appearance oc-card" role="group" aria-label={t('shell.appearance')}>
+      <div className="oc-preference">
+        <div>
+          <h2 className="oc-section-title">{t('shell.motion')}</h2>
+          <WorkspaceFormHint id={hint + '-motion'}>{t('shell.motionHint')}</WorkspaceFormHint>
+          {unavailable && <small role="status">{t('shell.motionUnavailable')}</small>}
+        </div>
+        <WorkspaceSelect leading={<WorkspaceToolIcon name="motion" size={19} />}
+          label={t('shell.motion')} describedBy={hint + '-motion'} testId="workspace-motion"
+          value={motion} onChange={value => change(value === 'off' ? 'off' : 'system')}
+          options={[
+            { value: 'system', label: t('shell.motionSystem'), description: t('shell.motionHint') },
+            { value: 'off', label: t('shell.motionOff') },
+          ]} />
+      </div>
+      <div className="oc-preference">
+        <div>
+          <h2 className="oc-section-title">{t('shell.theme')}</h2>
+          <WorkspaceFormHint id={hint + '-theme'}>{t('shell.themeHint')}</WorkspaceFormHint>
+        </div>
+        <WorkspaceSelect leading={<PaletteIcon />} className="oc-theme-picker"
+          label={t('shell.theme')} describedBy={hint + '-theme'} testId="workspace-theme"
+          value={theme.id} onChange={select} options={themes.map(option => ({
+            value: option.id,
+            label: t(option.labelKey),
+            description: option.descriptionKey && t(option.descriptionKey),
+            leading: <ThemePreview theme={option} />,
+          }))} />
+      </div>
+      <div className="oc-appearance-preview">
+        <div>
+          <span>{t('shell.themePreview')}</span>
+          <strong>{t(theme.labelKey)}</strong>
+          {theme.descriptionKey && <span>{t(theme.descriptionKey)}</span>}
+        </div>
+        <WorkspaceHeroArtwork />
+      </div>
     </div>
   );
 }

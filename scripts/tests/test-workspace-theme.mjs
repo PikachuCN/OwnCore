@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Compare real screens and computed roles in one document, with a saved board.
 import assert from 'node:assert/strict';
+import { appearanceControls } from './lib/appearance-browser.mjs';
 import { assertSelectFit, chooseOption } from './lib/select-browser.mjs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -22,7 +23,7 @@ const host = old ? {
 const route = '/api/workspace/layouts/default';
 const theme = 'workspace-theme';
 const action = id('overview-entries-card');
-const choice = id(theme);
+const choice = id('widget-edit');
 
 function visualRoles() {
   const el = s => document.querySelector(s);
@@ -114,7 +115,7 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ app, browser,
     await frames();
     assert.deepEqual(await evaluate('(' + measureGrid + ')()'),
       { columns, overlap: false, clipped: [], overflow: 0, distinct: true }, name + ' ' + w);
-    if (!old) await assertSelectFit(browser, theme, { palette: true });
+    if (!old) await appearanceControls(browser).visit(() => assertSelectFit(browser, theme, { palette: true }));
     if (!old && w < 680) {
       const issues = await evaluate('(' + mobileFit + ')()');
       assert.deepEqual(issues, [], name + ' ' + w + ' ' + issues.join(', '));
@@ -145,12 +146,14 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ app, browser,
   await frames();
   const ability = () => expectStatus(app.owner, 'GET', '/api/system/capabilities');
   const capabilities = await ability();
-  const toggle = async name => {
+  const toggle = name => appearanceControls(browser).visit(async () => {
     await chooseOption(browser, theme, name, await evaluate('navigator.maxTouchPoints > 0'));
     await ready('document.documentElement.dataset.theme === "' + name + '"', 'theme ' + name);
     await frames();
-  };
+  });
   const contrasts = async () => {
+    await frames();
+    await evaluate('Promise.allSettled(document.getAnimations().map(a => a.finished)).then(() => true)');
     const scores = await evaluate('(' + inspectContrast + ')()');
     assert.ok(Object.keys(scores).length >= 6);
     for (const [name, score] of Object.entries(scores)) assert.ok(score >= 4.5, name + ' contrast ' + score);
@@ -216,7 +219,8 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ app, browser,
   await tap(id('widget-cancel'), true);
   await wait(id('widget-edit'));
   assert.deepEqual(await expectStatus(app.owner, 'GET', route), saved);
-  await gone('.oc-layout-notice');
+  await wait('.oc-toast' + id('layout-notice'));
+  await gone(id('layout-notice'));
   await capture('pine-en', 320, 730);
   await capture('pine-en', 390, 844);
   await capture('pine-en', 1440, 1060);

@@ -15,7 +15,7 @@
     --oc-motion-normal: 160ms;
     --oc-motion-panel: 200ms;
   }
-  :root[data-motion=system] :is(.oc-menu, .oc-select-list, .oc-calendar, .oc-nav-children, .oc-expand-content) {
+  :root[data-motion=system] :is(.oc-menu, .oc-select-list, .oc-popover, .oc-toast, .oc-alert, .oc-nav-children, .oc-expand-content) {
     animation: oc-reveal var(--oc-motion-normal) var(--oc-motion-ease);
   }
   /* A transform on the dialog would offset viewport-positioned pickers

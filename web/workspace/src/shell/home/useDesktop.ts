@@ -9,7 +9,7 @@ import {
   HOST_BUILTIN_ROUTES, matchesModuleRoute,
   type WorkspaceModuleRegistration, type WorkspaceOverviewQuickLink,
 } from '../moduleRegistry';
-import { meetsRequirements } from '../navigationTree';
+import { appearanceNavigation, meetsRequirements } from '../navigationTree';
 import { createDesktop, editDesktop, type Desktop, type DesktopEdit } from './layout';
 import { collectWidgets, type WidgetDefinition } from './widgetRegistry';
 
@@ -61,7 +61,8 @@ function homeRegistry(
     mod.widgets?.length && !access?.enabledModules.includes(mod.moduleId));
   const restricted = modules.some(mod => access?.enabledModules.includes(mod.moduleId) &&
     mod.widgets?.some(widget => !types.has(widget.typeId)));
-  return { types, actions, defaults, provider, disabled, restricted, access };
+  const canPreview = routes.some(route => route.moduleId === appearanceNavigation.moduleId);
+  return { types, actions, defaults, provider, disabled, restricted, access, canPreview };
 }
 
 export function useHomeRegistry(
@@ -86,11 +87,13 @@ interface LayoutState {
   readonly draft?: Draft;
 }
 
-function useUnsavedGuard(active: boolean, saving: boolean) {
+function useUnsavedGuard(active: boolean, saving: boolean, canPreview: boolean) {
   const { t } = useI18n();
   useLayoutEffect(() => {
     if (!active) return;
-    const block = registerRouteNavigationBlocker(() => saving || !window.confirm(t('shell.layoutDiscard')));
+    // Appearance previews retain this draft. All other departures still require confirmation.
+    const block = registerRouteNavigationBlocker(next => saving ||
+      (next !== '/' && !(canPreview && next === appearanceNavigation.routePath) && !window.confirm(t('shell.layoutDiscard'))));
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = '';
@@ -100,7 +103,7 @@ function useUnsavedGuard(active: boolean, saving: boolean) {
       block();
       window.removeEventListener('beforeunload', warn);
     };
-  }, [active, saving, t]);
+  }, [active, saving, canPreview, t]);
 }
 
 // Only a verified visit may mount or load widgets. On a visibility recheck
@@ -119,7 +122,7 @@ export function useDesktop(
   const tier = draft?.tier ?? viewport;
   const path = '/api/workspace/layouts/' + defaults.desktopId;
 
-  useUnsavedGuard(!!draft?.dirty || saving, saving);
+  useUnsavedGuard(!!draft?.dirty || saving, saving, registry.canPreview);
   useLayoutEffect(() => () => {
     write.current?.abort();
     write.current = null;

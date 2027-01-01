@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import '../src/shell/tailwind.css';
+import './harness.css';
 import { I18nProvider } from '../src/shell/i18n';
 import { MemoryFixtureSandboxModal } from './MemoryFixtureSandboxModal';
 import { WidgetFixture } from './WidgetFixture';
+import { FeedbackFixture } from './FeedbackFixture';
 import { SelectFixture } from './SelectFixture';
 
 function IsolatedHarnessApp(): React.JSX.Element {
@@ -13,6 +14,7 @@ function IsolatedHarnessApp(): React.JSX.Element {
     'datalist_fixture',
   );
 
+  if (location.hash === '#feedback') return <FeedbackFixture />;
   if (widgets) return <WidgetFixture />;
   return (
     <main

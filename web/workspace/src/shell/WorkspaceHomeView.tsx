@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { SystemCapabilitiesResponse } from './contracts';
 import { WorkspaceButton, WorkspacePageHeader, WorkspaceResult, WorkspaceToolIcon } from './ui/WorkspaceControls';
 import { useI18n } from './i18n';
 import type { WorkspaceModuleOverviewSnapshot } from './moduleRegistry';
 import type { HomeVisit } from './useWorkspaceOverview';
 import { WorkspaceNavIcon } from './WorkspaceIcons';
-import { ThemePicker } from './themes/ThemePicker';
+import { useWorkspaceToast } from './ui/WorkspaceToast';
 import type { HomeDesktop } from './home/useDesktop';
 import type { WidgetProps } from './home/widgetRegistry';
 import { placeWidgets, type DesktopEdit } from './home/layout';
@@ -14,6 +14,8 @@ import { WidgetLibrary, WidgetSettings, WidgetTools } from './home/WidgetEditor'
 import { useWidgetViews, WidgetView } from './home/WidgetView';
 
 interface WorkspaceHomeViewProps {
+  readonly hidden: boolean;
+  readonly editAction: RefObject<HTMLButtonElement | null>;
   readonly capabilities: SystemCapabilitiesResponse;
   readonly spaceName: string;
   readonly desktop: HomeDesktop;
@@ -26,27 +28,22 @@ interface WorkspaceHomeViewProps {
 }
 
 export function WorkspaceHomeView({
-  capabilities, spaceName, desktop, columns, snapshot, visit, refresh, retryPreview, navigate,
+  hidden: previewing, editAction, capabilities, spaceName, desktop, columns, snapshot, visit, refresh, retryPreview, navigate,
 }: WorkspaceHomeViewProps) {
   const { t } = useI18n();
+  const toast = useWorkspaceToast();
   const { board, editing, types, actions, provider } = desktop;
   const [library, setLibrary] = useState(false);
   const [settings, setSettings] = useState<string>();
-  const [announcement, setAnnouncement] = useState<{ key: string; position?: number; tier?: string }>();
-  const editAction = useRef<HTMLButtonElement>(null);
+  const [announcement, setAnnouncement] = useState<number>();
   const wasEditing = useRef(editing);
   // A save or conflict reload may finish before React mounts the next toolbar.
   useLayoutEffect(() => {
     if (!desktop.ready || wasEditing.current === editing) return;
     wasEditing.current = editing;
     editAction.current?.focus();
-  }, [desktop.ready, editing]);
+  }, [desktop.ready, editing, editAction]);
 
-  useEffect(() => {
-    if (!announcement || editing) return;
-    const timer = window.setTimeout(() => setAnnouncement(undefined), 4000);
-    return () => window.clearTimeout(timer);
-  }, [announcement, editing]);
   const selected = board.items.find(item => item.id === settings);
   const hidden = board.items.filter(item => item.hidden).length;
   const boxes = placeWidgets(board, types, columns);
@@ -70,7 +67,7 @@ export function WorkspaceHomeView({
     desktop.edit(change);
     if (change.kind === 'swap') {
       const index = boxes.findIndex(box => box.id === change.target);
-      setAnnouncement({ key: 'shell.widgetMoved', position: index + 1 });
+      setAnnouncement(index + 1);
       focusItem(change.id);
     }
   }
@@ -79,13 +76,17 @@ export function WorkspaceHomeView({
     if (apply) {
       if (!await desktop.apply()) return;
     } else desktop.cancel();
-    setAnnouncement({ key: apply ? 'shell.widgetApplied' : 'shell.widgetCanceled', tier: desktop.tier });
+    setAnnouncement(undefined);
+    toast.show({
+      key: 'workspace.layout:' + desktop.tier, testId: 'layout-notice', tone: apply ? 'success' : 'info',
+      message: t(apply ? 'shell.widgetApplied' : 'shell.widgetCanceled', { tier: t('shell.layoutTier.' + desktop.tier) }),
+    });
   }
 
   if (!desktop.ready) {
     const denied = !visit && snapshot.pending.status === 'error';
     return (
-      <div className="oc-home-root">
+      <div className="oc-home-root" hidden={previewing} inert={previewing}>
         <WorkspacePageHeader title={spaceName} />
         {denied || desktop.loadFailed ? (
           <WorkspaceResult kind="error" testId="layout-unavailable" message={t(denied ? 'shell.widgetAccessError' : 'shell.layoutReadError')}>
@@ -100,7 +101,7 @@ export function WorkspaceHomeView({
   const error = desktop.status === 'error' || desktop.status === 'capacity';
   const tierLabel = t('shell.layoutTier.' + desktop.tier);
   return (
-    <div className="oc-home-root">
+    <div className="oc-home-root" hidden={previewing} inert={previewing}>
       <WorkspacePageHeader title={spaceName} className={'oc-home-heading' + (editing ? ' oc-home-editing' : '')}>
         {editing ? (
           <div className="oc-edit-actions">
@@ -120,7 +121,6 @@ export function WorkspaceHomeView({
           </div>
         ) : (
           <div className="oc-home-controls">
-            <ThemePicker />
             <WorkspaceButton variant="text" data-testid="widget-refresh"
               title={t('shell.widgetRefresh')} aria-label={t('shell.widgetRefresh')} onClick={refresh}>
               <WorkspaceToolIcon name="refresh" size={18} />
@@ -154,12 +154,9 @@ export function WorkspaceHomeView({
         <p className="oc-editor-note">
           <strong>{t('shell.widgetHint', { tier: tierLabel })}</strong> {t('shell.widgetGuide')}
         </p>
-        <ThemePicker />
       </div>}
-      <div aria-live="polite" className={!editing && announcement ? 'oc-layout-notice' : 'sr-only'}>
-        {announcement && t(announcement.key, {
-          position: announcement.position ?? '', tier: announcement.tier ? t('shell.layoutTier.' + announcement.tier) : '',
-        })}
+      <div aria-live="polite" className="sr-only">
+        {editing && announcement && t('shell.widgetMoved', { position: announcement })}
       </div>
       {boxes.length === 0 && (
         <div className="oc-card text-center">

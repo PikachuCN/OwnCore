@@ -934,7 +934,7 @@ export default function MemoryWorkspacePage({
   );
 
   return (
-    <div className="oc-page-stack" data-testid="memory-workspace-page">
+    <div className="oc-page-stack oc-memory-workspace" data-testid="memory-workspace-page">
       {/* 简洁页头：唯一主页面「我的记忆」+ 低干扰示例标识 + 隔离多级原型入口 */}
       <div className="oc-page-heading-row">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -989,18 +989,12 @@ export default function MemoryWorkspacePage({
             </button>
           ) : null}
 
-          {canReview && (
+          {isAtRootFolders && canReview && (
             <button
               type="button"
               className="oc-btn oc-btn-primary"
               data-testid="header-new-memory-btn"
-              onClick={() => {
-                if (isAtRootFolders) {
-                  setRootManualModalOpen(true);
-                } else {
-                  setManualRecordNonce((n) => n + 1);
-                }
-              }}
+              onClick={() => setRootManualModalOpen(true)}
             >
               {t('memory.headerNewMemoryBtn')}
             </button>
@@ -1048,7 +1042,7 @@ export default function MemoryWorkspacePage({
           <div
             role="group"
             aria-label={isZh ? '浏览与检索范围' : 'Browse & Search Scope'}
-            className="inline-flex overflow-hidden rounded-oc-sm border border-oc-border bg-oc-surface p-0.5"
+            className="oc-memory-scope inline-flex overflow-hidden rounded-oc-sm border border-oc-border bg-oc-surface p-0.5"
           >
             <button
               type="button"

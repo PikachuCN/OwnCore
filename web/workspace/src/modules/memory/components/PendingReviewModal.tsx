@@ -16,6 +16,7 @@ import {
   formatPrincipalReference,
   formatSpaceReference,
 } from '../../../shell/displayLabels';
+import { WorkspaceAlert } from '../../../shell/ui/WorkspaceFeedback';
 import { useI18n } from '../../../shell/i18n';
 import type { BeginPendingCountUpdate } from '../../../shell/moduleRegistry';
 import { TechnicalDetails, type TechnicalDetailItem } from '../../../shell/TechnicalDetails';
@@ -1090,15 +1091,11 @@ export function PendingReviewModal({
     >
       <div className="flex flex-col gap-4" data-testid="memory-pending-tab">
         {errorBanner && (
-          <div className="oc-alert-error" role="alert" data-testid="pending-error-banner">
-            {errorBanner}
-          </div>
+          <WorkspaceAlert tone="danger" data-testid="pending-error-banner">{errorBanner}</WorkspaceAlert>
         )}
         {statusBanner && (
-          <div
-            className="oc-alert-success"
-            role="status"
-            data-testid="pending-status-banner"
+          <WorkspaceAlert tone="success" onDismiss={() => setStatusBanner(null)}
+            dismissLabel={t('shell.dismissResult')} data-testid="pending-status-banner"
             data-proposal-id={statusBanner.proposalId}
             data-memory-id={statusBanner.memoryId}
           >
@@ -1106,7 +1103,7 @@ export function PendingReviewModal({
             {statusBanner.techItems && statusBanner.techItems.length > 0 && (
               <TechnicalDetails compact items={statusBanner.techItems} />
             )}
-          </div>
+          </WorkspaceAlert>
         )}
 
         {viewStep === 'list' ? (

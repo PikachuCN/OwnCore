@@ -5,7 +5,7 @@ import { memoryModuleRegistration } from '../modules/memory/registration';
 import type { LocaleCode, SystemCapabilitiesResponse } from './contracts';
 import type { WidgetDefinition } from './home/widgetRegistry';
 import type { WorkspaceNavigationIntent } from './navigationIntents';
-import { meetsRequirements, pluginNavigation } from './navigationTree';
+import { appearanceNavigation, meetsRequirements, pluginNavigation } from './navigationTree';
 import { loadHostIdentitiesMessages } from './identities/messages';
 import type {
   PendingCountState,
@@ -164,6 +164,12 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
     widthTier: 'workspace',
     loadMessages: async () => ({}),
     loadPage: () => import('./plugins/PluginDirectoryPage'),
+  },
+  {
+    ...appearanceNavigation,
+    widthTier: 'form',
+    loadMessages: async () => ({}),
+    loadPage: () => import('./themes/AppearancePage'),
   },
   {
     moduleId: 'host-about',

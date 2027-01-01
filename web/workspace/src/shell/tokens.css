@@ -140,6 +140,7 @@
   --oc-width-form: 520px;
   --oc-width-content: 1080px;
   --oc-width-workspace: 1560px;
+  --oc-width-board: 132rem;
   --oc-width-diff: 1560px;
   --oc-max-width: var(--oc-width-workspace);
 }

@@ -1,0 +1,80 @@
+.oc-toasts {
+  position: fixed;
+  z-index: 75;
+  inset-block-start: max(10px, env(safe-area-inset-top));
+  inset-inline: 0;
+  display: grid;
+  justify-items: center;
+  gap: var(--oc-space-2);
+  pointer-events: none;
+}
+.oc-toast, .oc-alert {
+  --oc-feedback-ink: var(--oc-accent);
+  --oc-feedback-bg: var(--oc-surface-sage);
+  display: flex;
+  gap: var(--oc-space-2);
+  align-items: center;
+  min-width: 0;
+  border: 1px solid color-mix(in srgb, var(--oc-feedback-ink) 30%, var(--oc-surface));
+  border-radius: var(--oc-control-radius);
+  color: var(--oc-ink-strong);
+  font: 500 var(--oc-text-body)/var(--oc-leading) var(--oc-font-sans);
+  overflow-wrap: anywhere;
+}
+:is(.oc-toast, .oc-alert)[data-tone=success] {
+  --oc-feedback-ink: var(--oc-success);
+  --oc-feedback-bg: var(--oc-success-soft);
+}
+.oc-alert[data-tone=warning] {
+  --oc-feedback-ink: var(--oc-warn);
+  --oc-feedback-bg: var(--oc-warn-soft);
+}
+.oc-alert[data-tone=danger] {
+  --oc-feedback-ink: var(--oc-danger);
+  --oc-feedback-bg: var(--oc-danger-soft);
+}
+:is(.oc-toast, .oc-alert) > svg { flex: none; color: var(--oc-feedback-ink); }
+:is(.oc-toast, .oc-alert) > .oc-icon-button { flex: none; color: var(--oc-ink-secondary); }
+.oc-toast {
+  pointer-events: auto;
+  background: var(--oc-surface);
+  padding: 3px 5px 3px 14px;
+  max-width: min(26rem, calc(100vw - 24px));
+  box-shadow: var(--oc-card-shadow);
+}
+@media (max-width: 679px) {
+  .oc-dialog .oc-toasts { inset-inline: 10px 74px; justify-items: stretch; }
+}
+.oc-alert {
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--oc-feedback-bg) 63%, var(--oc-surface));
+}
+.oc-alert:has(> .oc-icon-button) { padding-block: 4px; padding-inline-end: 5px; }
+.oc-alert + .oc-alert { margin-block-start: var(--oc-space-2); }
+.oc-toast > span, .oc-alert-content { flex: 1; min-width: 0; }
+.oc-alert-content > button { margin-inline-start: var(--oc-space-2); }
+.oc-form-hint {
+  display: block;
+  color: var(--oc-ink-secondary);
+  font: 400 var(--oc-text-meta)/var(--oc-leading) var(--oc-font-sans);
+  overflow-wrap: anywhere;
+}
+.oc-form-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--oc-space-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oc-form-section > h3 {
+  margin: 0;
+  color: var(--oc-ink-strong);
+  font: var(--oc-heading-weight) 1rem/1.5 var(--oc-font-sans);
+}
+.oc-form-section + .oc-form-section {
+  border-top: 1px solid var(--oc-divider-color);
+  padding-top: var(--oc-space-4);
+}
+@media (pointer: coarse), (max-width: 679px) {
+  .oc-toast, .oc-alert { font-size: var(--oc-text-touch); }
+}

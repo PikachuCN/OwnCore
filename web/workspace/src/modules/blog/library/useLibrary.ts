@@ -132,6 +132,6 @@ export function useLibrary(active: boolean, returned: ReturnPoint | undefined, r
     });
   }
 
-  return { query, page, loading, error: resolved?.error, catalog, selection, noticeId, locate, change,
+  return { query, page, loading, error: resolved?.error, catalog, selection, noticeId, dismissNotice: () => setNoticeId(undefined), locate, change,
     remember, refresh, check, clear: () => setSelection(new Map()) };
 }

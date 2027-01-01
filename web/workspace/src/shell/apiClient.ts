@@ -39,6 +39,12 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 export class OwnCoreApiClient {
   private csrfHeaderName = 'X-CSRF-TOKEN';
   private csrfToken: string | null = null;
+  private readonly accessListeners = new Set<() => void>();
+
+  onAccessDenied(listener: () => void) {
+    this.accessListeners.add(listener);
+    return () => { this.accessListeners.delete(listener); };
+  }
 
   async ensureAntiforgeryToken(signal?: AbortSignal): Promise<void> {
     if (this.csrfToken) {
@@ -265,6 +271,9 @@ export class OwnCoreApiClient {
         signal: controller.signal,
       });
 
+      if (response.status === 401 || response.status === 403) {
+        for (const listener of this.accessListeners) listener();
+      }
       const contentType = response.headers.get('content-type') ?? '';
       const isJson = contentType.includes('application/json');
       const parsed = isJson ? ((await response.json()) as unknown) : null;

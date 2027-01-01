@@ -42,7 +42,7 @@
   grid-auto-rows: max-content;
   gap: 3px;
   width: max-content;
-  max-height: min(24rem, var(--oc-select-room));
+  max-height: min(24rem, var(--oc-popover-room));
   padding: 5px;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -98,7 +98,7 @@
 @media (max-width: 679px) {
   .oc-select-collapse { width: 44px; justify-content: center; }
   .oc-select-collapse .oc-select-value, .oc-select-collapse .oc-select-arrow { display: none; }
-  .oc-select-list { --oc-select-bottom: var(--oc-mobile-tabbar-height); }
+  .oc-select-list { --oc-popover-bottom: var(--oc-mobile-tabbar-height); }
 }
 @media (forced-colors: active) {
   .oc-select-option[aria-selected=true] { border-color: Highlight; }

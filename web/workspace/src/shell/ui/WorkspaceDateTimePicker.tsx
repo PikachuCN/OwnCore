@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { WorkspacePopover } from './WorkspacePopover';
 import { localDateTime, localDay, shiftDay, toUtc } from './localDateTime';
 
 interface Props {
@@ -6,6 +7,7 @@ interface Props {
   onChange: (value: string | null) => void;
   onInvalidChange?: (invalid: boolean) => void;
   label: string;
+  describedBy?: string;
   locale: 'zh-CN' | 'en-US';
   disabled?: boolean;
   testId?: string;
@@ -17,11 +19,21 @@ function calendarDay(wall: string) {
   return /^(?!0000)\d{4}-\d{2}-\d{2}T/.test(wall) ? wall.slice(0, 10) : '';
 }
 
+// Scroll only the days, keeping month navigation, time and Done visible.
+function revealFocusedDay(dates: HTMLElement) {
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLButtonElement) || !dates.contains(focused)) return;
+  const row = focused.getBoundingClientRect();
+  const bounds = dates.getBoundingClientRect();
+  if (row.top < bounds.top) dates.scrollTop += row.top - bounds.top - 2;
+  else if (row.bottom > bounds.bottom) dates.scrollTop += row.bottom - bounds.bottom + 2;
+}
+
 /** Optional UTC instant edited as local calendar date and time, without losing untouched precision. */
-export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, label, locale, disabled, testId = 'date-time' }: Props) {
+export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, label, describedBy, locale, disabled, testId = 'date-time' }: Props) {
   const zh = locale === 'zh-CN';
   const description = useId();
-  const root = useRef<HTMLDivElement>(null);
+  const row = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -41,15 +53,16 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const offset = new Intl.DateTimeFormat('en', { timeZoneName: 'longOffset' }).formatToParts(
     value ? new Date(value) : new Date()).find(p => p.type === 'timeZoneName')?.value.replace('GMT', 'UTC');
-  useEffect(() => {
-    if (!open) return;
-    if (disabled) { setOpen(false); return; }
-    const outside = (e: PointerEvent) => {
-      if (e.target instanceof Node && !root.current?.contains(e.target)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', outside, true);
-    return () => document.removeEventListener('pointerdown', outside, true);
-  }, [disabled, open]);
+  const dismiss = useCallback(() => setOpen(false), []);
+  useEffect(() => { if (disabled) dismiss(); }, [disabled, dismiss]);
+
+  useLayoutEffect(() => {
+    const dates = grid.current;
+    if (!open || !dates) return;
+    const observer = new ResizeObserver(() => revealFocusedDay(dates));
+    observer.observe(dates);
+    return () => observer.disconnect();
+  }, [open]);
 
   function commit(input: string, badInput = false) {
     const next = badInput ? undefined : toUtc(input, value);
@@ -60,7 +73,13 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
   }
   function focusDay(day: string) {
     setCursor(day);
-    requestAnimationFrame(() => grid.current?.querySelector<HTMLButtonElement>('[data-day="' + day + '"]')?.focus());
+    requestAnimationFrame(() => {
+      const dates = grid.current;
+      const button = dates?.querySelector<HTMLButtonElement>('[data-day="' + day + '"]');
+      if (!button || !dates) return;
+      button.focus({ preventScroll: true });
+      revealFocusedDay(dates);
+    });
   }
   function pick(day: string) {
     setCursor(day);
@@ -81,18 +100,12 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
     focusDay(shiftDay(day, steps[event.key] ?? 0, months * (event.shiftKey ? 12 : 1)));
   }
 
-  return <div ref={root} className="oc-field oc-date" onBlur={e => {
-    // Keep focus transitions inside the calendar, including a day grid re-render.
-    if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
-  }} onKeyDown={e => {
-    if (open && e.key === 'Escape' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-      e.stopPropagation(); e.preventDefault(); close();
-    }
-  }}>
+  return <div className="oc-field oc-date">
     <label className="oc-field-label" htmlFor={description + '-input'}>{label}</label>
-    <div className="oc-date-row">
+    <div className="oc-date-row" ref={row}>
       <input type="datetime-local" className="oc-input" min="0001-01-01T00:00" max="9999-12-31T23:59"
-        id={description + '-input'} data-testid={testId} disabled={disabled} aria-describedby={description}
+        id={description + '-input'} data-testid={testId} disabled={disabled}
+        aria-describedby={[description, describedBy, invalid && description + '-error'].filter(Boolean).join(' ')}
         aria-invalid={invalid} value={wall} onChange={e => {
           const local = e.currentTarget.value;
           setCursor(calendarDay(local));
@@ -113,12 +126,14 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
         data-testid={testId + '-clear'} onClick={() => { commit(''); close(); }}>{zh ? '清空' : 'Clear'}</button>
     </div>
     <small id={description}>{zone} · {offset}</small>
-    {invalid && <small role="alert">{zh ? '请检查本地日期与时间，所选时刻可能不存在。' : 'Check the local date and time. This time may not exist.'}</small>}
-    {open && !disabled && <div className="oc-calendar" id={description + '-panel'} role="dialog" aria-label={label}
-      data-testid={testId + '-panel'}>
+    {invalid && <small id={description + '-error'} role="alert">{zh ? '请检查本地日期与时间，所选时刻可能不存在。' : 'Check the local date and time. This time may not exist.'}</small>}
+    {open && !disabled && <WorkspacePopover className="oc-calendar" anchor={row} trigger={trigger}
+      id={description + '-panel'} label={label} testId={testId + '-panel'} onDismiss={dismiss}>
       <div className="oc-calendar-bar">
         <button type="button" aria-label={zh ? '上个月' : 'Previous month'} onClick={() => setCursor(shiftDay(current, 0, -1))}>‹</button>
-        <strong aria-live="polite">{firstDay.toLocaleDateString(locale, { year: 'numeric', month: 'long' })}</strong>
+        <strong aria-live="polite">{zh ? <>
+          <span className="inline-block">{firstDay.getFullYear()}年</span><span className="inline-block">{firstDay.getMonth() + 1}月</span>
+        </> : firstDay.toLocaleDateString(locale, { year: 'numeric', month: 'long' })}</strong>
         <button type="button" aria-label={zh ? '下个月' : 'Next month'} onClick={() => setCursor(shiftDay(current, 0, 1))}>›</button>
       </div>
       <div className="oc-calendar-grid" ref={grid} role="group" aria-label={zh ? '日期' : 'Date'}>
@@ -138,8 +153,8 @@ export function WorkspaceDateTimePicker({ value, onChange, onInvalidChange, labe
           value={time} onChange={e => {
             if (e.target.value) commit((selected || current) + 'T' + e.target.value);
           }} />
-        <button type="button" onClick={close}>{zh ? '完成' : 'Done'}</button>
+        <button type="button" onClick={close} data-testid={testId + '-done'}>{zh ? '完成' : 'Done'}</button>
       </div>
-    </div>}
+    </WorkspacePopover>}
   </div>;
 }

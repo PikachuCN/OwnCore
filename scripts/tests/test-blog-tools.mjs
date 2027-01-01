@@ -51,7 +51,10 @@ async function openSettings(ui, article) {
 async function saveFields(ui) {
   await ui.click('settings-save');
   await ui.shown('settings-notice');
-  await ui.wait(id('settings-save') + '.disabled', 'settings clean');
+  // A second save can reuse the visible toast. Busy also disables Save.
+  await ui.wait(id('settings-save') + '.disabled && !' + id('settings-close') + '.disabled', 'settings clean and request settled');
+  assert.ok(!await ui.present('settings-error'));
+  assert.equal(await ui.text('settings-notice'), '文章属性已保存。');
 }
 
 async function folders(app, ui, folder) {

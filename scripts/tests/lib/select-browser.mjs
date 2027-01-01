@@ -28,16 +28,15 @@ function inspectSelect(testId, { palette, expanded, focused }) {
   const label = button.querySelector('.oc-select-value');
   if (palette) {
     const icon = button.querySelector('.oc-select-leading svg');
-    if (!painted(icon) || !inside(icon.getBoundingClientRect(), box) || !hit(button, icon.getBoundingClientRect())) issues.push('icon');
+    if (!painted(icon) || !inside(icon.getBoundingClientRect(), box) || !hit(button, icon.getBoundingClientRect()) ||
+        (label?.getClientRects().length && icon.getBoundingClientRect().right > label.getBoundingClientRect().left + 1)) issues.push('icon');
     for (const peer of button.parentElement.children) {
       if (peer === button) continue;
       const r = peer.getBoundingClientRect();
       if (r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top) issues.push('overlap');
     }
   }
-  if (!palette || innerWidth >= 680 || label?.getClientRects().length) {
-    if (!textFits(label, box)) issues.push('trigger text');
-  }
+  if (!textFits(label, box)) issues.push('trigger text');
   const list = document.getElementById(button.getAttribute('aria-controls'));
   if (!expanded) return list?.getClientRects().length ? [...issues, 'unexpected popup'] : issues;
   if (!list?.matches('[role=listbox]') || !painted(list)) return [...issues, 'missing listbox'];

@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { WorkspaceAlert } from '../../shell/ui/WorkspaceFeedback';
 import { WorkspaceModal } from '../../shell/ui/WorkspaceModal';
 import { TechnicalDetails } from '../../shell/TechnicalDetails';
 import type { ExplorerNodeIndex } from '../../shell/ui/resourceExplorerModel';
@@ -109,8 +110,9 @@ export function FileDialog({ resourceId, versionId, index, close, edit, add, cha
           </button>
         </div>
       </div>
-      {message && <div role="status" className="st-success">{message}</div>}
-      {error && <div role="alert" className="st-alert">{error}</div>}
+      {message && <WorkspaceAlert tone="success" onDismiss={() => setMessage('')}
+        dismissLabel={tr('关闭恢复结果', 'Dismiss restore result')}>{message}</WorkspaceAlert>}
+      {error && <WorkspaceAlert tone="danger">{error}</WorkspaceAlert>}
       <div className="st-versions">
         <label className="oc-field">
           <span className="oc-field-label">{tr('版本记录', 'Version history')}</span>

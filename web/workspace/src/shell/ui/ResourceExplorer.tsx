@@ -752,6 +752,7 @@ export function ResourceExplorer({
               >
                 <button
                   type="button"
+                  aria-label={labels.viewGridLabel}
                   data-testid={`${actionPrefix}-view-grid-btn`}
                   aria-pressed={state.viewMode === 'grid'}
                   className={[
@@ -762,10 +763,11 @@ export function ResourceExplorer({
                   ].join(' ')}
                   onClick={() => onChangeViewMode('grid')}
                 >
-                  ⊞ {labels.viewGridLabel}
+                  <span aria-hidden="true">⊞</span> <span className="oc-view-label">{labels.viewGridLabel}</span>
                 </button>
                 <button
                   type="button"
+                  aria-label={labels.viewListLabel}
                   data-testid={`${actionPrefix}-view-list-btn`}
                   aria-pressed={state.viewMode === 'list'}
                   className={[
@@ -776,7 +778,7 @@ export function ResourceExplorer({
                   ].join(' ')}
                   onClick={() => onChangeViewMode('list')}
                 >
-                  ☰ {labels.viewListLabel}
+                  <span aria-hidden="true">☰</span> <span className="oc-view-label">{labels.viewListLabel}</span>
                 </button>
               </div>
             )}

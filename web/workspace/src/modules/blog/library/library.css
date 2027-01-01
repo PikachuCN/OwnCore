@@ -161,7 +161,7 @@
 }
 .blog-jump { flex-wrap: nowrap; gap: 4px; }
 .blog-jump .oc-input { max-width: 60px; padding: 4px 5px; font-size: .82rem; min-height: 34px; }
-.blog-notice, .blog-warning {
+.blog-warning {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -190,7 +190,23 @@
 }
 .blog-panel h3 { margin: 0; font-size: .84rem; color: var(--oc-ink-secondary); }
 .blog-panel strong { font-size: 1rem; color: var(--oc-ink-strong); }
-.blog-field-pair { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,3fr); gap: 12px; }
+.blog-field-pair { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; align-items: start; }
+.blog-field-pair .oc-field { min-width: 0; }
+.blog-field-pair .blog-form-stack { gap: 6px; }
+.blog-publication {
+  padding: var(--oc-space-4);
+  background: var(--oc-surface-warm);
+  border-radius: var(--oc-radius-md);
+}
+.blog-private {
+  color: var(--oc-selected-ink);
+  font-size: var(--oc-text-body);
+  font-weight: var(--oc-heading-weight);
+}
+.blog-publication + .oc-form-section { border-top: 0; padding: 4px 0; }
+.blog-form .oc-form-section:focus-visible { outline: var(--oc-focus-ring); outline-offset: 3px; }
+.blog-form .oc-form-section .oc-field-label { font-size: var(--oc-text-meta); }
+.blog-form .blog-stamps { padding-top: var(--oc-space-3); border-top: 1px solid var(--oc-divider-color); }
 .blog-terms {
   border-radius: var(--oc-control-radius);
   border: 1px solid var(--oc-border-strong);
@@ -199,12 +215,12 @@
   background: var(--oc-surface);
 }
 .blog-terms:focus-within { border-color: var(--oc-accent); }
-.blog-terms input { flex: 1 1 150px; background: transparent; color: var(--oc-ink); font-size: .87rem; min-width: 0; border: 0; }
+.blog-terms input { flex: 1 1 124px; background: transparent; color: var(--oc-ink); font-size: .87rem; min-width: 0; border: 0; }
 .blog-terms button:not(:disabled) { cursor: pointer; }
 .blog-invalid { color: var(--oc-danger); font-size: .8rem; }
 
 @media (pointer: coarse), (max-width: 679px) {
-  .blog-library .oc-explorer :is(button, .oc-btn, .oc-checkbox, .oc-text-link-btn), .blog-panel .oc-btn, .blog-terms button {
+  .blog-library .oc-explorer :is(button, .oc-btn, .oc-checkbox, .oc-text-link-btn), .blog-panel .oc-btn, .blog-form .oc-form-section button, .blog-terms button {
     min-height: var(--oc-size-touch);
     min-width: var(--oc-size-touch);
   }

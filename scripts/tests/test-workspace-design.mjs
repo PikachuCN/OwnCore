@@ -56,6 +56,10 @@ async function blogMotion(ui, enabled) {
 async function motion(ui) {
   await reduce(ui, false);
   await ui.unlock('/');
+  await ui.shown('widget-edit');
+  await ui.gone('workspace-theme');
+  await ui.gone('workspace-motion');
+  await route(ui, '/settings/appearance', 'workspace-motion');
   const appearance = 'workspace-motion';
   const check = async value => {
     await ui.wait('document.documentElement.dataset.motion === "' + value + '" && ' +
@@ -70,7 +74,7 @@ async function motion(ui) {
   await ui.pressKey('Tab', 'Tab', 9);
   await focus(ui, 'workspace-theme');
   await blogMotion(ui, true);
-  await route(ui, '/', appearance);
+  await route(ui, '/settings/appearance', appearance);
   const before = await ui.read('probe.writes');
   for (const value of ['off', 'system', 'off']) {
     await choose(ui, appearance, value);
@@ -82,7 +86,7 @@ async function motion(ui) {
   await ui.wait('performance.getEntriesByType("navigation")[0]?.type === "reload"', 'fresh document');
   await check('off');
   await blogMotion(ui, false);
-  await route(ui, '/', appearance);
+  await route(ui, '/settings/appearance', appearance);
   await reduce(ui, true);
   await choose(ui, appearance, 'system');
   await check('system');
@@ -104,7 +108,7 @@ async function unavailablePreference(ui) {
   // An existing newer store is a real IndexedDB error. It must not be
   // overwritten, prevent a session-only choice, or block the application.
   await reduce(ui, false);
-  await ui.unlock('/');
+  await ui.unlock('/settings/appearance');
   await ui.shown('workspace-motion');
   await ui.read(`new Promise((resolve, reject) => {
     const request = indexedDB.open('owncore.appearance', 2);
@@ -213,7 +217,7 @@ async function touchSize(ui, selector) {
 }
 
 async function layouts(ui, theme) {
-  await route(ui, '/', 'workspace-theme');
+  await route(ui, '/settings/appearance', 'workspace-theme');
   await ui.size(...desktop);
   await choose(ui, 'workspace-theme', theme);
   const minimum = { text: 21, icon: 21, field: 21 };
@@ -229,7 +233,12 @@ async function layouts(ui, theme) {
   };
   for (const [width, height, touch] of [[1920,1080,false], [834,1112,true], phone, [320,720,true]]) {
     await ui.size(width, height, touch);
+    await route(ui, '/settings/appearance', 'workspace-theme');
+    await audit();
+    if (touch) await touchSize(ui, '.oc-appearance-page button, .oc-settings-links button');
     await route(ui, '/', 'widget-edit');
+    await ui.gone('workspace-theme');
+    await ui.gone('workspace-motion');
     await audit();
     if (touch) await touchSize(ui, '.oc-home-controls button, .oc-topbar-tools button, .oc-mobile-tab');
     if (width === 834) await ui.capture(theme + '-tablet-home');

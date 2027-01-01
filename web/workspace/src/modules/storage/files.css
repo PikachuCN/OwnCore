@@ -48,7 +48,7 @@
   gap: 12px; text-align: center; color: var(--oc-ink-secondary); font-size: .9rem; padding: 34px 16px; }
 .st-empty { min-height: 318px; }
 .st-empty h2 { font-size: 1.1rem; color: var(--oc-ink); }
-.st-success, .st-confirm, .st-alert { color: var(--oc-success); border-radius: var(--oc-radius-sm);
+.st-confirm, .st-alert { color: var(--oc-success); border-radius: var(--oc-radius-sm);
   background: var(--oc-surface-sage); padding: 10px 14px; font-size: .9rem; overflow-wrap: anywhere; }
 .st-confirm p { margin-bottom: 10px; }
 .st-alert { background: var(--oc-danger-soft); color: var(--oc-danger); }

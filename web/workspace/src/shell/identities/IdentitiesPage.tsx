@@ -8,6 +8,7 @@ import type {
   UpdateAgentIdentityRequestDto,
 } from '../contracts';
 import { buildPrincipalDisplayMap, describeCapability } from '../displayLabels';
+import { WorkspaceAlert } from '../ui/WorkspaceFeedback';
 import { useI18n } from '../i18n';
 import { TechnicalDetails, type TechnicalDetailItem } from '../TechnicalDetails';
 import { WorkspaceCheckbox } from '../ui/WorkspaceCheckbox';
@@ -42,6 +43,7 @@ type ExpiryMode = 'never' | '7d' | '30d' | 'custom';
 
 interface IdentityStatusBannerState {
   readonly text: string;
+  readonly tone?: 'info' | 'success';
   readonly techItems?: readonly TechnicalDetailItem[];
 }
 
@@ -240,7 +242,7 @@ export default function IdentitiesPage(): React.JSX.Element {
     setEditDraft(next.draft);
     setPendingWidening(next.pendingWidening);
     if (next.invalidatedWidening) {
-      setStatusBanner({ text: t('identities.wideningInvalidatedByEdit') });
+      setStatusBanner({ tone: 'info', text: t('identities.wideningInvalidatedByEdit') });
     }
   }
 
@@ -515,7 +517,7 @@ export default function IdentitiesPage(): React.JSX.Element {
     if (selectedIdentity) {
       setEditDraft(createDraftFromIdentity(selectedIdentity));
     }
-    setStatusBanner({ text: t('identities.wideningCanceled') });
+    setStatusBanner({ tone: 'info', text: t('identities.wideningCanceled') });
   }
 
   async function handleToggleEnabled(targetEnabled: boolean): Promise<void> {
@@ -706,17 +708,15 @@ export default function IdentitiesPage(): React.JSX.Element {
         )}
 
         {errorBanner && (
-          <div className="oc-alert-error" role="alert">
-            {errorBanner}
-          </div>
+          <WorkspaceAlert tone="danger">{errorBanner}</WorkspaceAlert>
         )}
         {statusBanner && (
-          <div className="oc-alert-success" role="status">
+          <WorkspaceAlert tone={statusBanner.tone ?? 'success'} onDismiss={() => setStatusBanner(null)} dismissLabel={t('shell.dismissResult')}>
             <div>{statusBanner.text}</div>
             {statusBanner.techItems && statusBanner.techItems.length > 0 && (
               <TechnicalDetails compact items={statusBanner.techItems} />
             )}
-          </div>
+          </WorkspaceAlert>
         )}
       </section>
 

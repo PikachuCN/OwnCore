@@ -15,6 +15,7 @@ import {
   buildSpaceDisplayMap,
   formatSpaceReference,
 } from '../../shell/displayLabels';
+import { WorkspaceAlert } from '../../shell/ui/WorkspaceFeedback';
 import { useI18n } from '../../shell/i18n';
 import { TechnicalDetails, type TechnicalDetailItem } from '../../shell/TechnicalDetails';
 import { buildPaginationModel } from '../../shell/ui/dataListModel';
@@ -1229,7 +1230,7 @@ export function CurrentMemoriesTab({
         key: 'statement',
         title: isZh ? '标题与记忆内容' : 'Title & Statement',
         mobileRole: 'primary',
-        headerClassName: 'min-w-[260px]',
+        headerClassName: 'oc-memory-statement min-w-[260px]',
         renderCell: (item) => {
           const concise = deriveMemoryConcisePresentation(item);
           return (
@@ -1242,7 +1243,7 @@ export function CurrentMemoriesTab({
                   type="button"
                   data-testid={`memory-open-detail-${item.memoryId}`}
                   disabled={isModalSaving || loadingList}
-                  className="m-0 block w-full cursor-pointer border-0 bg-transparent p-0 text-left font-medium leading-relaxed break-words text-oc-ink-strong hover:text-oc-accent focus-visible:rounded-oc-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent disabled:cursor-not-allowed"
+                  className="oc-memory-excerpt m-0 block w-full cursor-pointer border-0 bg-transparent p-0 text-left font-medium leading-relaxed break-words text-oc-ink-strong hover:text-oc-accent focus-visible:rounded-oc-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-oc-accent disabled:cursor-not-allowed"
                   onClick={(e) => {
                     e.stopPropagation();
                     openDetailModalForItem(item, 'row-statement');
@@ -1303,8 +1304,8 @@ export function CurrentMemoriesTab({
         key: 'space',
         title: isZh ? '所在路径' : 'Folder Path',
         mobileRole: 'meta',
-        headerClassName: 'whitespace-nowrap',
-        cellClassName: 'whitespace-nowrap text-oc-ink-secondary',
+        headerClassName: 'oc-memory-path',
+        cellClassName: 'oc-memory-path text-oc-ink-secondary',
         renderCell: (item) => {
           const itemPathLabel = formatItemDirectoryPath(item.spaceId, item.folderId);
           const targetLocationKey = item.folderId ?? item.spaceId;
@@ -1452,10 +1453,12 @@ export function CurrentMemoriesTab({
     <div ref={rootRef} className="flex flex-col gap-4" data-testid="memory-current-tab">
       {/* 顶部紧凑查询筛选栏（支持单目录直属浏览与全局范围检索） */}
       <section className="rounded-oc-lg border border-oc-border bg-oc-surface-warm/50 p-3.5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="oc-directory-actions mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="contents tablet:flex tablet:flex-wrap tablet:items-center tablet:gap-2">
             <h2
-              className="m-0 font-serif text-base font-bold text-oc-ink-strong"
+              className={activeFilteredSpace && effectiveBrowseScope === 'directory'
+                ? 'sr-only'
+                : 'm-0 font-serif text-base font-bold text-oc-ink-strong'}
               data-testid="current-directory-heading"
             >
               {activeFilteredSpace && effectiveBrowseScope !== 'all_spaces'
@@ -1483,7 +1486,7 @@ export function CurrentMemoriesTab({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="contents tablet:flex tablet:flex-wrap tablet:items-center tablet:gap-2">
             {activeFilteredSpace &&
               effectiveBrowseScope !== 'all_spaces' &&
               canManageSpaces &&
@@ -1591,14 +1594,14 @@ export function CurrentMemoriesTab({
                 disabled={isModalSaving}
                 onClick={() => setShowManualModal(true)}
               >
-                {isZh ? '+ 记一条' : '+ Record Memory'}
+                {t('memory.headerNewMemoryBtn')}
               </button>
             )}
           </div>
         </div>
 
         <form
-          className="flex flex-wrap items-center gap-2.5"
+          className="oc-memory-filters flex flex-wrap items-center gap-2.5"
           onSubmit={(e) => {
             e.preventDefault();
             const submittedQuery = draftQueryInput;
@@ -1714,10 +1717,8 @@ export function CurrentMemoriesTab({
         </form>
 
         {statusBanner && (
-          <div
-            className="oc-alert-success mt-3"
-            role="status"
-            aria-live="polite"
+          <WorkspaceAlert tone="success" className="mt-3"
+            onDismiss={() => setStatusBanner(null)} dismissLabel={t('shell.dismissResult')}
             tabIndex={-1}
             data-testid={
               statusBanner.movedOutMemoryId ? 'memory-moved-out-notice' : 'memory-status-banner'
@@ -1749,13 +1750,11 @@ export function CurrentMemoriesTab({
             {statusBanner.techItems && statusBanner.techItems.length > 0 && (
               <TechnicalDetails compact items={statusBanner.techItems} />
             )}
-          </div>
+          </WorkspaceAlert>
         )}
 
         {errorBanner && !listLoadError && (
-          <div className="oc-alert-error mt-3" role="alert">
-            {errorBanner}
-          </div>
+          <WorkspaceAlert tone="danger" className="mt-3">{errorBanner}</WorkspaceAlert>
         )}
       </section>
 
@@ -1789,7 +1788,7 @@ export function CurrentMemoriesTab({
                 data-testid="directory-child-folders-grid"
                 role="listbox"
                 aria-label={isZh ? '当前目录直属子文件夹' : 'Direct subfolders'}
-                className="grid grid-cols-1 gap-3 p-3.5 tablet:grid-cols-2 wide:grid-cols-3"
+                className="oc-memory-grid grid gap-3 p-3.5"
               >
                 {directChildFolders.map((folderDesc) => {
                   const fDto = foldersById.get(folderDesc.nodeKey);
@@ -2044,7 +2043,7 @@ export function CurrentMemoriesTab({
           ) : (
             <div
               data-testid="memory-card-grid"
-              className="grid grid-cols-1 gap-3 p-3.5 tablet:grid-cols-2 wide:grid-cols-3"
+              className="oc-memory-grid grid gap-3 p-3.5"
             >
               {items.map((item) => {
                 const concise = deriveMemoryConcisePresentation(item);
@@ -2218,7 +2217,7 @@ export function CurrentMemoriesTab({
                 className="oc-btn oc-btn-primary"
                 onClick={() => setShowManualModal(true)}
               >
-                {isZh ? '+ 记一条' : '+ Record Memory'}
+                {t('memory.headerNewMemoryBtn')}
               </button>
             )}
           </div>

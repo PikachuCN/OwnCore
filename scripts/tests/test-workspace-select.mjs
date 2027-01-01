@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Real Host, synthetic V3 data, CDP mouse/keyboard/touch. No select value setters.
 import assert from 'node:assert/strict';
+import { appearanceControls } from './lib/appearance-browser.mjs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { expectStatus } from './lib/topic-instance.mjs';
@@ -25,13 +26,14 @@ const screens = [[1440, 1000], [390, 844], [320, 730]];
 await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app, unlock, read }) => {
   const { send, setViewport, evaluate, saveScreenshot, clickTestId: click, pressKey } = browser;
   const { wait, ready, gone, frames, board, tap, add } = gridControls(browser);
+  const appearance = appearanceControls(browser);
   const server = () => expectStatus(app.owner, 'GET', '/api/workspace/layouts/default');
   const skin = () => evaluate('document.documentElement.dataset.theme');
   const focus = name => evaluate('document.activeElement === ' + one(id(name)));
   const value = name => evaluate(one(id(name)) + '.value');
   const esc = () => pressKey('Escape', 'Escape', 27);
   const home = async () => {
-    await wait(id(theme));
+    await appearance.checkHome();
     await wait(id('home-pending-card') + '[data-pending-state=ready]');
     await wait('.oc-space-link');
     await gone('[data-widget-status]');
@@ -91,8 +93,11 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
       await evaluate('document.getElementById("damage").remove()');
     }
   };
+  await appearance.open();
   await reject('.oc-theme-picker .oc-select-value{width:6px;overflow:hidden;white-space:nowrap}', 'trigger text');
+  await appearance.back();
   await resize(390,844);
+  await appearance.open();
   await reject('.oc-theme-picker .oc-select-leading{transform:translateX(38px)}', 'icon');
   const overlay = 'body::before{content:"";position:fixed;inset:0;z-index:9999;background:white}';
   await reject(overlay, 'trigger hit');
@@ -103,7 +108,9 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
   await dismiss(theme);
   console.log('[PASS] Actual clipping, displaced icon/panel and blocked trigger/rows are detected');
 
+  await appearance.back();
   await resize(...screens[0]);
+  await appearance.open();
   const list = await popup(theme, false);
   const pos = await evaluate(`(() => {
     const r = ${one(list + ' [data-value=tide]')}.getBoundingClientRect();
@@ -126,7 +133,11 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
   await shot('keyboard');
   await pressKey('Tab', 'Tab', 9);
   await gone('[role=listbox]');
-  assert.ok(await focus('widget-refresh'));
+  assert.ok(await focus('appearance-home'));
+  await pressKey('Enter', 'Enter', 13);
+  await home();
+  assert.ok(await focus('widget-edit'));
+  await appearance.open();
   assert.equal(await skin(), 'pine');
   await evaluate(picker + '.focus()');
   await pressKey('Enter', 'Enter', 13);
@@ -137,6 +148,7 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
   await pressKey('Home', 'Home', 36);
   await pressKey(' ', 'Space', 32);
   assert.equal(await skin(), 'pine');
+  await appearance.back();
   assert.deepEqual(await board(), original);
   assert.deepEqual(await server(), saved);
   console.log('[PASS] Hover and active differ from selected, Tab cancels, keyboard confirmation preserves the board');
@@ -146,6 +158,7 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
     await resize(w,h);
     for (const name of ['pine','tide']) {
       const prefix = name + '-' + w + '-';
+      await appearance.open();
       await ensure(name, touch);
       await nameInTree('工作台主题');
       await assertSelectFit(browser, theme, { palette: true });
@@ -160,11 +173,12 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
         await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{x:2,y:160}] });
         await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       } else {
-        await tap('.oc-page-serif-title');
+        await tap('.oc-appearance-page .oc-page-serif-title');
       }
       await gone(card);
       assert.equal(await skin(), name);
 
+      await appearance.back();
       await tap(id('widget-edit'), touch);
       await wait(id('widget-open-library'));
       const before = await add('shell.shortcut');
@@ -187,8 +201,10 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
       await frames();
       assert.ok(await evaluate(one(before) + '.contains(document.activeElement)'));
       const draft = await board();
+      await appearance.open();
       await popup(theme, touch);
       await dismiss(theme);
+      await appearance.back();
       assert.deepEqual(await board(), draft);
       await tap(id('widget-cancel'), touch);
       await home();
@@ -242,6 +258,7 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
   }
 
   await home();
+  await appearance.open();
   await popup(theme, true);
   for (const [w,h] of [[834,1112], [844,390], [680,920], [390,844]]) {
     await setViewport(w,h,true);
@@ -253,6 +270,7 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
 
   await click('lang-toggle-btn');
   await ready(picker + '.getAttribute("aria-label") === "Workspace theme"', 'English labels');
+  await appearance.back();
   for (const [w,h] of screens) {
     const touch = w < 680;
     await resize(w,h);
@@ -262,11 +280,13 @@ await withPendingBrowser(host, values['screenshots-dir'], async ({ browser, app,
         await wait(id('widget-open-library'));
       }
       for (const name of ['pine','tide']) {
+        await appearance.open();
         await ensure(name, touch);
         await nameInTree('Workspace theme');
-        assert.deepEqual((await evaluate('(' + measureGrid + ')()')).clipped, []);
         await popup(theme, touch, name + '-' + w + (editing ? '-edit-en' : '-en'));
         await dismiss(theme);
+        await appearance.back();
+        assert.deepEqual((await evaluate('(' + measureGrid + ')()')).clipped, []);
       }
       if (editing) {
         await tap(id('widget-cancel'), touch);

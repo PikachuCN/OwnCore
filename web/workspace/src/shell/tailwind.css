@@ -12,19 +12,24 @@
 @import "./shell.css" layer(components);
 @import "./ui/select.css" layer(components);
 @import "./ui/controls.css" layer(components);
+@import "./ui/feedback.css" layer(components);
 @import "./ui/workspace.css" layer(components);
 @import "./home/widgets.css" layer(components);
+@import "./themes/appearance.css" layer(components);
 @import "../modules/storage/files.css" layer(components);
 @import "../modules/blog/blog.css" layer(components);
 @import "./plugins/plugins.css" layer(components);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @import "../modules/blog/library/library.css" layer(utilities);
+@import "../modules/memory/memory.css" layer(utilities);
 @import "./themes/motion.css" layer(utilities);
 
 /* 明确工作台模板范围，避免在没有 Git 忽略规则的源码包中扫描依赖和旧构建。 */
 @source "../../index.html";
 @source "../**/*.{ts,tsx}";
-@source "../../test-harness/**/*.{html,ts,tsx}";
+/* These bare words occur as DOM events, array methods and variable names.
+ * No component uses the corresponding global effects or container utility. */
+@source not inline("blur filter transform container");
 
 @theme {
   /* 与 AppShell / shell.css 完全对齐的工作台多端断点 */
@@ -80,8 +85,9 @@
   --radius-oc-md: var(--oc-radius-md);
   --radius-oc-lg: var(--oc-radius-lg);
   --radius-oc-xl: var(--oc-radius-xl);
-
-  --shadow-oc-sm: var(--oc-shadow-sm);
-  --shadow-oc-md: var(--oc-shadow-md);
-  --shadow-oc-drawer: var(--oc-shadow-drawer);
 }
+
+/* These semantic shadows are complete values. Focus is rendered by the shared outline. */
+@utility shadow-oc-sm { box-shadow: var(--oc-shadow-sm); }
+@utility shadow-oc-md { box-shadow: var(--oc-shadow-md); }
+@utility shadow-oc-drawer { box-shadow: var(--oc-shadow-drawer); }

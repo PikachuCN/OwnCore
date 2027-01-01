@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, OwnCoreApiError } from './apiClient';
 import type { SystemCapabilitiesResponse } from './contracts';
 import { OwnerPage, notifySessionEnd } from './OwnerPage';
@@ -15,6 +15,7 @@ import {
 } from './moduleRegistry';
 import { useNavigationIntent } from './navigationIntents';
 import {
+  appearanceNavigation,
   buildWorkspaceNavigationTree,
   resolveNavigationActiveState,
   resolvePendingCountBadgeState,
@@ -28,6 +29,7 @@ import type { LayoutTier } from './home/layoutProfiles';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
 import { WorkspaceButton, WorkspaceIconButton, WorkspaceToolIcon } from './ui/WorkspaceControls';
 import { WorkspaceThemeProvider } from './themes/ThemeProvider';
+import { WorkspaceToastProvider } from './ui/WorkspaceToast';
 import {
   ChevronIcon,
   HamburgerIcon,
@@ -285,6 +287,14 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
   }, [allVisibleRoutes, locale, mergeScopeMessages]);
 
   const sessionAccess = logoutState === 'idle' ? capabilities : null;
+  // A local preview opened from Home may return to the same verified board,
+  // including an unsaved arrangement. Deep links never start a background board.
+  const [homeAccess, setHomeAccess] = useState<SystemCapabilitiesResponse | null>(null);
+  const appearance = visibleHostRoutes.find(item => item.moduleId === appearanceNavigation.moduleId);
+  const preview = !!sessionAccess && homeAccess === sessionAccess && activeRoute === appearance?.routePath;
+  useLayoutEffect(() => {
+    if (!preview) setHomeAccess(activeRoute === '/' ? sessionAccess : null);
+  }, [activeRoute, preview, sessionAccess]);
   const registry = useHomeRegistry(sessionAccess, modules, allVisibleRoutes);
   const handleAccessChange = useCallback((next: SystemCapabilitiesResponse | null) => {
     apiClient.clearClientState();
@@ -302,9 +312,22 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
   } = useWorkspaceOverview(
     registry,
     viewportTier,
-    activeRoute,
+    preview ? '/' : activeRoute,
     handleAccessChange,
   );
+
+  // A direct settings link has no mounted home. Wait for the verified toolbar
+  // in that case as well as when returning to an in-progress arrangement.
+  const editAction = useRef<HTMLButtonElement>(null);
+  const returningHome = useRef(false);
+  useLayoutEffect(() => {
+    if (activeRoute !== '/' || !sessionAccess) {
+      returningHome.current = !!sessionAccess && activeRoute === appearance?.routePath;
+    } else if (returningHome.current && desktop.ready && editAction.current) {
+      returningHome.current = false;
+      editAction.current.focus();
+    }
+  }, [activeRoute, sessionAccess, appearance, desktop.ready]);
 
   const lockOwnerPage = useCallback(() => handleAccessChange(null), [handleAccessChange]);
   const unlocked = Boolean(capabilities) && logoutState === 'idle';
@@ -526,7 +549,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
               if (hasChildren && !expanded) {
                 setManualExpandOverrides((prev) => ({ ...prev, [node.id]: true }));
               }
-              navigate(node.routePath);
+              navigate(node.id === 'settings-root' && desktop.editing ? settingsTargetRoute : node.routePath);
             }}
           >
             {depth === 0 && <WorkspaceNavIcon icon={node.icon} />}
@@ -660,7 +683,8 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
 
   const topSections = navTree.sections.filter((s) => s.sectionId !== 'settings');
   const bottomSettingsSection = navTree.sections.find((s) => s.sectionId === 'settings') ?? null;
-  const settingsTargetRoute = canManageIdentities ? '/settings/access' : '/settings/about';
+  const settingsTargetRoute = desktop.editing && appearance ? appearance.routePath
+    : canManageIdentities ? '/settings/access' : '/settings/about';
   const isSettingsActive =
     activeRoute.startsWith('/settings') || activeRoute.startsWith('/identities');
 
@@ -905,9 +929,11 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
               ))}
             </nav>
           )}
-          {activeRoute === '/' ? (
+          {(activeRoute === '/' || preview) && (
             <WorkspaceHomeView
               key={accessEpoch}
+              hidden={preview}
+              editAction={editAction}
               capabilities={capabilities}
               spaceName={spaceName}
               desktop={desktop}
@@ -923,7 +949,8 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
                 navigate(route);
               }}
             />
-          ) : LazyRoutePage ? (
+          )}
+          {activeRoute === '/' ? null : LazyRoutePage ? (
             <Suspense
               fallback={
                 <section className="oc-card">
@@ -1034,5 +1061,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
       </nav>
     </div>
   );
-  return <WorkspaceThemeProvider key={accessEpoch}>{shell}</WorkspaceThemeProvider>;
+  return <WorkspaceThemeProvider key={accessEpoch}>
+    <WorkspaceToastProvider>{shell}</WorkspaceToastProvider>
+  </WorkspaceThemeProvider>;
 }

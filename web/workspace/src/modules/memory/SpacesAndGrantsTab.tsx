@@ -14,6 +14,7 @@ import {
   formatSpaceReference,
   normalizeVisualCollisionKey,
 } from '../../shell/displayLabels';
+import { WorkspaceAlert } from '../../shell/ui/WorkspaceFeedback';
 import { useI18n } from '../../shell/i18n';
 import { TechnicalDetails } from '../../shell/TechnicalDetails';
 import { buildPaginationModel, type SortDirection } from '../../shell/ui/dataListModel';
@@ -731,7 +732,6 @@ export function SpacesAndGrantsTab({
         principal: formatPrincipal(targetPrincipal),
       });
       setModalBanner({ kind: 'status', text: msg });
-      setStatusBanner(msg);
     } catch (err) {
       if (
         gen !== mutationReqGenRef.current ||
@@ -782,7 +782,6 @@ export function SpacesAndGrantsTab({
         principal: formatPrincipal(grant.principalId),
       });
       setModalBanner({ kind: 'status', text: msg });
-      setStatusBanner(msg);
     } catch (err) {
       if (
         gen !== mutationReqGenRef.current ||
@@ -1153,7 +1152,7 @@ export function SpacesAndGrantsTab({
       {/* 空间文件夹查询与四用途筛选栏 */}
       <section className="rounded-oc-lg border border-oc-border bg-oc-surface-warm/50 p-3.5">
         <form
-          className="flex flex-wrap items-end justify-between gap-2.5"
+          className="oc-memory-filters flex flex-wrap items-end justify-between gap-2.5"
           onSubmit={(e) => {
             e.preventDefault();
             onQueryStateChange({ queryText: draftQueryInput, pageIndex: 0 });
@@ -1224,28 +1223,16 @@ export function SpacesAndGrantsTab({
               </button>
             </div>
           </div>
-
-          {canManageSpaces && (
-            <button
-              type="button"
-              className="oc-btn oc-btn-primary py-1.5 text-sm"
-              data-testid="spaces-toolbar-new-space-btn"
-              onClick={() => setShowCreateSpaceModal(true)}
-            >
-              {t('memory.headerNewSpaceBtn')}
-            </button>
-          )}
         </form>
 
         {errorBanner && (
-          <div className="oc-alert-error mt-3" role="alert" data-testid="spaces-error-banner">
-            {errorBanner}
-          </div>
+          <WorkspaceAlert tone="danger" className="mt-3" data-testid="spaces-error-banner">{errorBanner}</WorkspaceAlert>
         )}
         {statusBanner && (
-          <div className="oc-alert-success mt-3" role="status" data-testid="spaces-status-banner">
+          <WorkspaceAlert tone="success" className="mt-3" data-testid="spaces-status-banner"
+            dismissLabel={t('shell.dismissResult')} onDismiss={() => setStatusBanner(null)}>
             {statusBanner}
-          </div>
+          </WorkspaceAlert>
         )}
       </section>
 
@@ -1310,7 +1297,7 @@ export function SpacesAndGrantsTab({
               role="listbox"
               aria-label={isZh ? '记忆空间文件夹网格' : 'Memory Space Folders Grid'}
               data-testid="space-folder-grid"
-              className="grid grid-cols-1 gap-3 p-3.5 tablet:grid-cols-2 wide:grid-cols-3"
+              className="oc-memory-grid grid gap-3 p-3.5"
             >
               {listResult.pageItems.map((s) => {
                 const spaceDisp = spaceDisplayMap.get(s.spaceId);
@@ -1734,14 +1721,11 @@ export function SpacesAndGrantsTab({
               </div>
             )}
 
-            {modalBanner && (
-              <div
-                className={modalBanner.kind === 'error' ? 'oc-alert-error' : 'oc-alert-success'}
-                role={modalBanner.kind === 'error' ? 'alert' : 'status'}
-              >
-                {modalBanner.text}
-              </div>
-            )}
+            {modalBanner?.kind === 'error' && <WorkspaceAlert tone="danger">{modalBanner.text}</WorkspaceAlert>}
+            {modalBanner?.kind === 'status' && <WorkspaceAlert tone="success"
+              dismissLabel={t('shell.dismissResult')} onDismiss={() => setModalBanner(null)}>
+              {modalBanner.text}
+            </WorkspaceAlert>}
 
             <div className="grid grid-cols-1 gap-4 wide:grid-cols-2">
               <section

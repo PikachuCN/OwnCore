@@ -3,6 +3,7 @@ import { useWorkspaceContextMenu } from '../../../shell/ui/WorkspaceContextMenu'
 import {
   WorkspaceButton, WorkspaceFilterBar, WorkspacePageHeader, WorkspaceSearch, WorkspaceToolIcon,
 } from '../../../shell/ui/WorkspaceControls';
+import { WorkspaceAlert } from '../../../shell/ui/WorkspaceFeedback';
 import { text } from '../messages';
 import { ExplorerFolderGridTile, ResourceExplorer } from '../../../shell/ui/ResourceExplorer';
 import { WorkspaceCheckbox } from '../../../shell/ui/WorkspaceCheckbox';
@@ -255,18 +256,19 @@ export function BlogLibrary({ active, returned, open, cancelOpen, revoke, create
             context={createFolderHandlers(folder.nodeKey)} locale={locale} countUnitZh="篇" countUnitEn="posts"
             openLabel={labels.openFolderLabel} testId={'folder-' + folder.nodeKey} openButtonTestId={'open-' + folder.nodeKey} />)}
         </div>}
-        {error === 'CATEGORY_NOT_FOUND' && <div className="blog-warning">
+        {error === 'CATEGORY_NOT_FOUND' && <WorkspaceAlert tone="warning">
           {problem(error, t)} <WorkspaceButton onClick={() => navigate(rootKey)}>{t('全部文章', 'All posts')}</WorkspaceButton>
-        </div>}
-        {message && <div className="blog-notice" role="status">{message}
-          <WorkspaceButton variant="text" onClick={() => inform('')}>{t('知道了', 'Dismiss')}</WorkspaceButton></div>}
-        {noticeId && page && <div className="blog-notice" role="status">
+        </WorkspaceAlert>}
+        {message && <WorkspaceAlert tone="success" data-testid="blog-result" onDismiss={() => inform('')}
+          dismissLabel={t('关闭操作结果', 'Dismiss result')}>{message}</WorkspaceAlert>}
+        {noticeId && page && <WorkspaceAlert data-testid="blog-location" onDismiss={store.dismissNotice}
+          dismissLabel={t('关闭文章位置提示', 'Dismiss post location')}>
           {page.locatedPage ? <>
             <span>{page.locatedPage === page.page ? t('已返回原页', 'Back on the same page') :
               t(`文章现在位于第 ${page.locatedPage} 页`, `The post is now on page ${page.locatedPage}`)}</span>
             <WorkspaceButton variant="text" data-testid="blog-locate" onClick={store.locate}>{t('定位文章', 'Locate post')}</WorkspaceButton>
           </> : t('刚才的文章不在当前筛选范围内。', 'The edited post is outside these filters.')}
-        </div>}
+        </WorkspaceAlert>}
         {canWrite && selection.size > 0 && <div className="blog-batch" role="group" aria-label={t('批量管理', 'Bulk actions')}>
           <span data-testid="blog-selected">{t(`跨页已选 ${selection.size} 篇，本页 ${selectedHere} 篇`,
             `${selection.size} selected across pages, ${selectedHere} here`)}</span>

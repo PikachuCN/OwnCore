@@ -26,13 +26,13 @@ export function useOperation(revoke: () => void) {
   return { run, busy, error, setError };
 }
 
-export function Choice({ name, value, label, options, disabled, change }: {
-  name: string; value: string; label: string; disabled?: boolean;
+export function Choice({ name, value, label, options, disabled, change, describedBy }: {
+  name: string; value: string; label: string; disabled?: boolean; describedBy?: string;
   options: { value: string; label: string }[]; change: (value: string) => void;
 }) {
   return <div className="oc-field">
     <span className="oc-field-label">{label}</span>
-    <WorkspaceSelect testId={name} label={label} value={value} options={options} onChange={change} disabled={disabled} />
+    <WorkspaceSelect testId={name} label={label} describedBy={describedBy} value={value} options={options} onChange={change} disabled={disabled} />
   </div>;
 }
 
@@ -63,7 +63,7 @@ export function Terms({ name, label, options, values, change, pending, setPendin
       {values.map((v, i) => <button type="button" key={v} className="blog-chip" disabled={disabled}
         onClick={() => change(values.filter((_, n) => i !== n))} aria-label={t('移除 ', 'Remove ') + v}>{v} ×</button>)}
       <input autoComplete="off" list={name + '-options'} value={pending} onChange={e => setPending(e.target.value)}
-        id={name} data-testid={name} maxLength={64} disabled={disabled} aria-invalid={invalid}
+        id={name} data-testid={name} maxLength={64} disabled={disabled} aria-invalid={invalid} aria-describedby={invalid ? name + '-error' : undefined}
         placeholder={t('输入或选择，回车添加', 'Type or choose, press Enter')}
         onKeyDown={e => {
           if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -74,6 +74,6 @@ export function Terms({ name, label, options, values, change, pending, setPendin
       <button className="oc-text-link-btn" type="button" data-testid={name + '-add'} disabled={disabled || !pending.trim() || invalid}
         onClick={add}>{t('添加', 'Add')}</button>
     </div>
-    {invalid && <span role="alert" className="blog-invalid">{t('请勿重复添加，每篇最多 32 项。', 'Use unique names, up to 32 per post.')}</span>}
+    {invalid && <span role="alert" id={name + '-error'} className="blog-invalid">{t('请勿重复添加，每篇最多 32 项。', 'Use unique names, up to 32 per post.')}</span>}
   </div>;
 }
