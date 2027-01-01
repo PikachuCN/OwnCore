@@ -15,6 +15,9 @@ const catalog = app => expectStatus(app.owner, 'GET', library + '/catalog');
 const draft = (app, key, n) => expectStatus(app.owner, 'GET', api + '/' + key + (n ? '/revisions/' + n : ''));
 const ready = ui => ui.wait(id('blog-list') + '?.getAttribute("aria-busy") === "false"', 'current page');
 const disabled = (ui, name) => ui.read(id(name) + '.disabled');
+const propertiesSaved = `${id('settings-notice')}?.textContent === "文章属性已保存。" &&
+  ${id('settings-notice')}.getClientRects().length > 0 &&
+  ${id('settings-close')}?.disabled === false && ${id('settings-save')}?.disabled === true && !${id('settings-error')}`;
 const title = '清晨 "风": 湖边 🌅';
 const excerpt = '第一行: "清晨" \\ 归途\n---\npublished: true\n第二行 🌱';
 const body = '# 山间\r\n\r\n---\r\n\r\n```yaml\r\n---\r\ntitle: 样例\r\n---\r\n```\r\n\r\n{{ 2 + 2 }}\r\n';
@@ -105,19 +108,32 @@ async function properties(ui, app, folder, key, dir) {
   assert.ok(await disabled(ui, 'settings-export'));
   await click('settings-save');
   await shown('settings-notice');
+  await wait(propertiesSaved, 'first property save acknowledged and form clean');
   const before = await metadata(app, key);
+  assert.equal(before.articleId, key);
   assert.equal(before.categoryId, folder.child);
   assert.equal(before.excerpt, excerpt);
   assert.ok(before.dateUtc);
   assert.equal(Date.parse(before.dateUtc), await read('new Date("2027-05-20T07:15").getTime()'));
   await click('settings-select');
   await shown('settings-export-selection');
+  const selected = await metadata(app, key);
+  assert.equal(selected.version, before.version + 1);
   await capture('properties');
   await click('settings-export');
   await shown('settings-replace');
   await capture('header-confirm');
   assert.deepEqual(fs.readdirSync(dir), []);
   await click('settings-replace');
+  // Keep the real export toast alive across the dialog change, even on a slow runner.
+  const exported = '已生成私稿文件，未发布。';
+  await wait(id('settings-notice') + '?.textContent === ' + JSON.stringify(exported), 'private export confirmed');
+  const point = await read(`(() => {
+    const r = ${id('settings-notice')}.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await ui.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+  await wait(id('settings-notice') + '?.matches(":hover")', 'hovering the export notice');
   const expected = await download(dir, key + '-r1-v3.md', body);
   assert.equal(Date.parse(expected.created), Date.parse(before.createdAtUtc));
   assert.equal(Date.parse(expected.updated), Date.parse(before.updatedAtUtc));
@@ -131,22 +147,49 @@ async function properties(ui, app, folder, key, dir) {
   assert.equal((await draft(app, key)).markdown, original);
   pass('Unsaved text and properties protected. UTF-8 download parsed independently with PyYAML, original header and code preserved');
 
-  // Delay the live autosave receipt while writing independent properties in the modal.
+  // Each request captures its own gate. Hold both real JSON receipts independently.
   await click('blog-mode-source');
   await shown('blog-markdown');
-  await read('probe.hold = { path: ' + JSON.stringify('/api/blog/v3/drafts/' + key) + ' }');
+  await read('probe.hold = probe.autosave = { path: ' + JSON.stringify('/api/blog/v3/drafts/' + key) + ' }; true');
   await input('blog-title', '冬天的码头');
   await input('blog-markdown', '冬日新正文');
-  await wait('probe.hold.entered', 'autosave committed before delivery');
+  await wait('probe.autosave.entered', 'autosave committed before delivery');
   await click('blog-properties');
   await shown('settings-protect');
   await input('settings-excerpt', '另一份摘要');
+  const propertyPath = library + '/articles/' + key;
+  const priorWrites = await read('probe.saves.length');
+  await read('probe.hold = probe.properties = { path: ' + JSON.stringify(propertyPath) + ' }; true');
   await click('settings-save');
+  await wait('probe.properties.entered', 'property PUT committed before delivery');
+  assert.deepEqual(await read(`probe.saves.slice(${priorWrites})`), [{ method: 'PUT', path: propertyPath }]);
+  const committed = await metadata(app, key);
+  assert.equal(committed.articleId, key);
+  assert.equal(committed.version, selected.version + 1);
+  assert.equal(committed.excerpt, '另一份摘要');
+  assert.equal(committed.selectedRevision, selected.selectedRevision);
+  assert.equal(committed.selectedVersion, selected.selectedVersion);
+
+  // The old visibility-only check passes here, but neither receipt has reached the UI.
   await shown('settings-notice');
+  assert.equal(await ui.text('settings-notice'), exported);
+  assert.ok(await read('!probe.properties.completed && !probe.autosave.completed'));
+  assert.ok(await disabled(ui, 'settings-close') && await disabled(ui, 'settings-save'));
+  assert.equal(await ui.text('settings-save'), '处理中…');
+  assert.equal(await read(propertiesSaved), false);
+  await capture('properties-pending');
+
+  await read('probe.properties.release()');
+  await wait('probe.properties.completed && ' + propertiesSaved, 'current property save acknowledged and form clean');
+  assert.equal(await ui.text('settings-notice'), '文章属性已保存。');
+  assert.deepEqual(await metadata(app, key), committed);
+  assert.ok(await read('!probe.autosave.completed'));
+  assert.ok(await ui.present('settings-protect'));
   assert.ok(await disabled(ui, 'settings-select'));
   await capture('properties-race');
-  await read('probe.hold.release()');
-  await wait('probe.hold.completed && !' + id('settings-protect'), 'receipts reconciled');
+  await ui.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+  await read('probe.autosave.release()');
+  await wait('probe.autosave.completed && !' + id('settings-protect'), 'receipts reconciled');
   await click('settings-close');
   const work = await expectStatus(app.owner, 'GET', '/api/blog/v3/drafts/' + key);
   assert.deepEqual([work.markdown, work.revision, work.hasUnversionedChanges], ['冬日新正文', 1, true]);
