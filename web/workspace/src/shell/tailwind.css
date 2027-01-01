@@ -20,6 +20,7 @@
 @import "../modules/blog/blog.css" layer(components);
 @import "./plugins/plugins.css" layer(components);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
+@import "./ui/explorer.css" layer(utilities);
 @import "../modules/blog/library/library.css" layer(utilities);
 @import "../modules/memory/memory.css" layer(utilities);
 @import "./themes/motion.css" layer(utilities);
@@ -27,9 +28,9 @@
 /* 明确工作台模板范围，避免在没有 Git 忽略规则的源码包中扫描依赖和旧构建。 */
 @source "../../index.html";
 @source "../**/*.{ts,tsx}";
-/* These bare words occur as DOM events, array methods and variable names.
- * No component uses the corresponding global effects or container utility. */
-@source not inline("blur filter transform container");
+/* The scanner also matches event names, prose, tags and editor commands.
+ * None of these bare utilities are used in component classes. */
+@source not inline("blur filter transform container static grow visible resize italic table");
 
 @theme {
   /* 与 AppShell / shell.css 完全对齐的工作台多端断点 */

@@ -217,10 +217,12 @@ async function run(app, browser, address, requests) {
   await read(id);
   await click('memory-body-toggle');
   assert.equal(await content('memory-detail-statement'), revised);
-  await click('memory-detail-history-summary-toggle');
+  await click('memory-detail-more');
+  await wait('memory-revision-body-2');
   assert.equal(await content('memory-revision-body-1'), original);
   assert.equal(await content('memory-revision-details-1'), context);
   assert.equal(await content('memory-revision-body-2'), revised);
+  await click('memory-more-back');
   await close();
   // The list carries the full statement, but details come from a second request.
   await ready(id);
@@ -265,9 +267,11 @@ async function run(app, browser, address, requests) {
   assert.equal(await evaluate(select('toggle-edit-revision-btn') + ' === null'), true);
   await click('memory-body-toggle');
   assert.equal(await content('memory-detail-statement'), before);
-  await click('memory-detail-history-summary-toggle');
+  await click('memory-detail-more');
+  await wait('memory-revision-body-2');
   assert.equal(await content('memory-revision-body-2'), after);
   await capture('08-history');
+  await click('memory-more-back');
   await close();
   await click('history-back-active-btn');
   await read(shelf.memoryId);

@@ -1,3 +1,4 @@
+import { useCompactContainer } from './useCompactContainer';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   buildExplorerBreadcrumbs,
@@ -472,7 +473,10 @@ export function ResourceExplorer({
   labels,
   children,
 }: ResourceExplorerProps): React.JSX.Element {
-  const [tier, setTier] = useState<ExplorerTier>(() => detectExplorerTier());
+  const root = useRef<HTMLDivElement>(null);
+  const compact = useCompactContainer(root, 900);
+  const [viewport, setViewport] = useState<ExplorerTier>(detectExplorerTier);
+  const tier = compact && viewport === 'desktop' ? 'tablet' : viewport;
   const [tabletTreeOpen, setTabletTreeOpen] = useState(false);
   const dragStartRef = useRef<{ readonly startX: number; readonly startW: number } | null>(null);
   const lastPointerDownRef = useRef<{
@@ -481,17 +485,15 @@ export function ResourceExplorer({
   } | null>(null);
 
   useEffect(() => {
-    const sync = () => {
-      const next = detectExplorerTier();
-      setTier((prev) => (prev === next ? prev : next));
-      if (next === 'desktop' || (next === 'mobile' && !mobileTreeDrawer)) {
-        setTabletTreeOpen(false);
-      }
-    };
+    const sync = () => setViewport(detectExplorerTier());
     sync();
     window.addEventListener('resize', sync);
     return () => window.removeEventListener('resize', sync);
-  }, [mobileTreeDrawer]);
+  }, []);
+
+  useEffect(() => {
+    if (tier === 'desktop' || (tier === 'mobile' && !mobileTreeDrawer)) setTabletTreeOpen(false);
+  }, [mobileTreeDrawer, tier]);
 
   const treeToggle = useRef<HTMLButtonElement>(null);
   const treeDrawer = useRef<HTMLElement>(null);
@@ -649,6 +651,7 @@ export function ResourceExplorer({
 
   return (
     <div
+      ref={root}
       data-testid={testId}
       data-location-key={state.currentLocationKey}
       data-browse-scope={state.browseScope}
@@ -657,134 +660,140 @@ export function ResourceExplorer({
       data-explorer-tier={tier}
       className="oc-explorer flex flex-col overflow-clip rounded-oc-xl border border-oc-border bg-oc-surface shadow-oc-sm"
     >
-      {/* 1. 路径工具栏：左树展开/收起、后退、前进、上一级、可点击面包屑与右侧主动作 */}
-      <div className="oc-explorer-path flex flex-wrap items-center justify-between gap-2.5 border-b border-oc-divider bg-oc-surface-warm/75 px-3.5 py-2.5 tablet:px-4">
-        <div className="oc-explorer-nav flex min-w-[220px] flex-1 flex-wrap items-center gap-1.5">
-          {(!isMobileSingleLayer || mobileTreeDrawer) && (
-            <WorkspaceButton
-              ref={treeToggle}
-              data-testid={`${actionPrefix}-toggle-tree-btn`}
-              aria-expanded={tier === 'desktop' ? !state.treeCollapsed : tabletTreeOpen}
-              title={
-                (tier === 'desktop' ? state.treeCollapsed : !tabletTreeOpen)
-                  ? labels.toggleTreeShowLabel
-                  : labels.toggleTreeHideLabel
-              }
-              className="oc-tree-toggle px-2.5 py-1.5 text-xs"
-              onClick={() => {
-                if (tier !== 'desktop') {
-                  setTabletTreeOpen((prev) => !prev);
-                } else {
-                  onToggleTreeCollapsed();
+      <div className="oc-explorer-bar">
+        {/* 1. 路径工具栏：左树展开/收起、后退、前进、上一级、可点击面包屑与右侧主动作 */}
+        <div className="oc-explorer-path flex flex-wrap items-center justify-between gap-2.5 border-b border-oc-divider bg-oc-surface-warm/75 px-3.5 py-2.5 tablet:px-4">
+          <div className="oc-explorer-nav flex min-w-[220px] flex-1 flex-wrap items-center gap-1.5">
+            {(!isMobileSingleLayer || mobileTreeDrawer) && (
+              <WorkspaceButton
+                ref={treeToggle}
+                data-testid={`${actionPrefix}-toggle-tree-btn`}
+                aria-expanded={tier === 'desktop' ? !state.treeCollapsed : tabletTreeOpen}
+                title={
+                  (tier === 'desktop' ? state.treeCollapsed : !tabletTreeOpen)
+                    ? labels.toggleTreeShowLabel
+                    : labels.toggleTreeHideLabel
                 }
-              }}
-            >
-              <WorkspaceToolIcon name="tree" />
-              {(tier === 'desktop' ? state.treeCollapsed : !tabletTreeOpen) ? labels.toggleTreeShowLabel : labels.toggleTreeHideLabel}
-            </WorkspaceButton>
-          )}
+                className="oc-tree-toggle px-2.5 py-1.5 text-xs"
+                onClick={() => {
+                  if (tier !== 'desktop') {
+                    setTabletTreeOpen((prev) => !prev);
+                  } else {
+                    onToggleTreeCollapsed();
+                  }
+                }}
+              >
+                <WorkspaceToolIcon name="tree" />
+                {(tier === 'desktop' ? state.treeCollapsed : !tabletTreeOpen) ? labels.toggleTreeShowLabel : labels.toggleTreeHideLabel}
+              </WorkspaceButton>
+            )}
 
-          <div className="oc-explorer-history inline-flex items-center gap-1">
-            <WorkspaceIconButton data-testid={`${actionPrefix}-back-btn`} label={labels.backLabel}
-              disabled={!state.canGoBack} onClick={onGoBack}><WorkspaceToolIcon name="back" /></WorkspaceIconButton>
-            <WorkspaceIconButton data-testid={`${actionPrefix}-forward-btn`} label={labels.forwardLabel}
-              disabled={!state.canGoForward} onClick={onGoForward}><WorkspaceToolIcon name="forward" /></WorkspaceIconButton>
-            <WorkspaceIconButton data-testid={`${actionPrefix}-up-btn`} label={labels.upLabel}
-              disabled={!upEnabled} onClick={onGoUp}><WorkspaceToolIcon name="up" /></WorkspaceIconButton>
+            <div className="oc-explorer-history inline-flex items-center gap-1">
+              <WorkspaceIconButton data-testid={`${actionPrefix}-back-btn`} label={labels.backLabel}
+                disabled={!state.canGoBack} onClick={onGoBack}><WorkspaceToolIcon name="back" /></WorkspaceIconButton>
+              <WorkspaceIconButton data-testid={`${actionPrefix}-forward-btn`} label={labels.forwardLabel}
+                disabled={!state.canGoForward} onClick={onGoForward}><WorkspaceToolIcon name="forward" /></WorkspaceIconButton>
+              <WorkspaceIconButton data-testid={`${actionPrefix}-up-btn`} label={labels.upLabel}
+                disabled={!upEnabled} onClick={onGoUp}><WorkspaceToolIcon name="up" /></WorkspaceIconButton>
+            </div>
+
+            <nav
+              aria-label={labels.breadcrumbsAriaLabel}
+              data-testid={`${actionPrefix}-breadcrumbs`}
+              className="oc-explorer-crumbs flex min-w-[148px] flex-1 flex-wrap items-center gap-1 rounded-oc-sm border border-oc-border bg-oc-surface px-2.5 py-1 text-xs"
+            >
+              {breadcrumbs.map((crumb, idx) => (
+                <React.Fragment key={crumb.nodeKey}>
+                  {idx > 0 && (
+                    <span aria-hidden="true" className="text-oc-ink-muted">
+                      /
+                    </span>
+                  )}
+                  {crumb.isCurrent ? (
+                    <span
+                      data-testid={`${actionPrefix}-crumb-current`}
+                      aria-current="location"
+                      className="truncate font-semibold text-oc-ink-strong"
+                    >
+                      {crumb.label}
+                      {crumb.disambiguationHint ? `（${crumb.disambiguationHint}）` : ''}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`${actionPrefix}-crumb-${crumb.nodeKey}`}
+                      className="cursor-pointer truncate rounded border-0 bg-transparent px-1 py-0.5 text-xs font-medium text-oc-accent hover:bg-oc-accent-soft hover:underline"
+                      onClick={() => onNavigateLocation(crumb.nodeKey)}
+                    >
+                      {crumb.label}
+                      {crumb.disambiguationHint ? `（${crumb.disambiguationHint}）` : ''}
+                    </button>
+                  )}
+                </React.Fragment>
+              ))}
+            </nav>
           </div>
 
-          <nav
-            aria-label={labels.breadcrumbsAriaLabel}
-            data-testid={`${actionPrefix}-breadcrumbs`}
-            className="oc-explorer-crumbs flex min-w-[148px] flex-1 flex-wrap items-center gap-1 rounded-oc-sm border border-oc-border bg-oc-surface px-2.5 py-1 text-xs"
-          >
-            {breadcrumbs.map((crumb, idx) => (
-              <React.Fragment key={crumb.nodeKey}>
-                {idx > 0 && (
-                  <span aria-hidden="true" className="text-oc-ink-muted">
-                    /
-                  </span>
-                )}
-                {crumb.isCurrent ? (
-                  <span
-                    data-testid={`${actionPrefix}-crumb-current`}
-                    aria-current="location"
-                    className="truncate font-semibold text-oc-ink-strong"
-                  >
-                    {crumb.label}
-                    {crumb.disambiguationHint ? `（${crumb.disambiguationHint}）` : ''}
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid={`${actionPrefix}-crumb-${crumb.nodeKey}`}
-                    className="cursor-pointer truncate rounded border-0 bg-transparent px-1 py-0.5 text-xs font-medium text-oc-accent hover:bg-oc-accent-soft hover:underline"
-                    onClick={() => onNavigateLocation(crumb.nodeKey)}
-                  >
-                    {crumb.label}
-                    {crumb.disambiguationHint ? `（${crumb.disambiguationHint}）` : ''}
-                  </button>
-                )}
-              </React.Fragment>
-            ))}
-          </nav>
+          {pathBarRightSlot && (
+            <div className="oc-explorer-actions flex flex-wrap items-center gap-2">{pathBarRightSlot}</div>
+          )}
         </div>
 
-        {pathBarRightSlot && (
-          <div className="oc-explorer-actions flex flex-wrap items-center gap-2">{pathBarRightSlot}</div>
-        )}
-      </div>
+        {/* 2. 内容筛选与视图切换工具栏 */}
+        {(toolbarFilterSlot || toolbarActionsSlot || showViewModeToggle) && (
+          <div className="oc-explorer-tools flex flex-wrap items-center justify-between gap-2.5 border-b border-oc-divider bg-oc-surface px-3.5 py-2.5 tablet:px-4">
+            {toolbarFilterSlot && (
+              <div className="flex min-w-0 flex-1 basis-44 flex-wrap items-center gap-2">
+                {toolbarFilterSlot}
+              </div>
+            )}
 
-      {/* 2. 内容筛选与视图切换工具栏 */}
-      {(toolbarFilterSlot || toolbarActionsSlot || showViewModeToggle) && (
-        <div className="oc-explorer-tools flex flex-wrap items-center justify-between gap-2.5 border-b border-oc-divider bg-oc-surface px-3.5 py-2.5 tablet:px-4">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            {toolbarFilterSlot}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {toolbarActionsSlot}
-            {showViewModeToggle && (
-              <div
-                role="group"
-                aria-label="View Mode"
-                className="inline-flex overflow-hidden rounded-oc-sm border border-oc-border bg-oc-surface-warm p-0.5"
-              >
-                <button
-                  type="button"
-                  aria-label={labels.viewGridLabel}
-                  data-testid={`${actionPrefix}-view-grid-btn`}
-                  aria-pressed={state.viewMode === 'grid'}
-                  className={[
-                    'cursor-pointer rounded-oc-xs border-0 px-2.5 py-1 text-xs font-medium transition-colors',
-                    state.viewMode === 'grid'
-                      ? 'bg-oc-accent text-white'
-                      : 'bg-transparent text-oc-ink-secondary hover:text-oc-ink-strong',
-                  ].join(' ')}
-                  onClick={() => onChangeViewMode('grid')}
-                >
-                  <span aria-hidden="true">⊞</span> <span className="oc-view-label">{labels.viewGridLabel}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label={labels.viewListLabel}
-                  data-testid={`${actionPrefix}-view-list-btn`}
-                  aria-pressed={state.viewMode === 'list'}
-                  className={[
-                    'cursor-pointer rounded-oc-xs border-0 px-2.5 py-1 text-xs font-medium transition-colors',
-                    state.viewMode === 'list'
-                      ? 'bg-oc-accent text-white'
-                      : 'bg-transparent text-oc-ink-secondary hover:text-oc-ink-strong',
-                  ].join(' ')}
-                  onClick={() => onChangeViewMode('list')}
-                >
-                  <span aria-hidden="true">☰</span> <span className="oc-view-label">{labels.viewListLabel}</span>
-                </button>
+            {(toolbarActionsSlot || showViewModeToggle) && (
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                {toolbarActionsSlot}
+                {showViewModeToggle && (
+                  <div
+                    role="group"
+                    aria-label="View Mode"
+                    className="inline-flex overflow-hidden rounded-oc-sm border border-oc-border bg-oc-surface-warm p-0.5"
+                  >
+                    <button
+                      type="button"
+                      aria-label={labels.viewGridLabel}
+                      data-testid={`${actionPrefix}-view-grid-btn`}
+                      aria-pressed={state.viewMode === 'grid'}
+                      className={[
+                        'cursor-pointer rounded-oc-xs border-0 px-2.5 py-1 text-xs font-medium transition-colors',
+                        state.viewMode === 'grid'
+                          ? 'bg-oc-accent text-white'
+                          : 'bg-transparent text-oc-ink-secondary hover:text-oc-ink-strong',
+                      ].join(' ')}
+                      onClick={() => onChangeViewMode('grid')}
+                    >
+                      <span aria-hidden="true">⊞</span> <span className="oc-view-label">{labels.viewGridLabel}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={labels.viewListLabel}
+                      data-testid={`${actionPrefix}-view-list-btn`}
+                      aria-pressed={state.viewMode === 'list'}
+                      className={[
+                        'cursor-pointer rounded-oc-xs border-0 px-2.5 py-1 text-xs font-medium transition-colors',
+                        state.viewMode === 'list'
+                          ? 'bg-oc-accent text-white'
+                          : 'bg-transparent text-oc-ink-secondary hover:text-oc-ink-strong',
+                      ].join(' ')}
+                      onClick={() => onChangeViewMode('list')}
+                    >
+                      <span aria-hidden="true">☰</span> <span className="oc-view-label">{labels.viewListLabel}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* 3. 主体工作区：左树（宽屏可调宽 / 平板抽屉）+ 当前目录内容区 + 可选宽屏右侧预览栏 */}
       <div className="relative flex min-h-[380px] flex-1 items-stretch">

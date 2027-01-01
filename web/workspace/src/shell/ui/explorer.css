@@ -1,0 +1,13 @@
+/* Use the explorer's allocated width, independent of navigation or plugin. */
+.oc-explorer { container: explorer / inline-size; }
+@container explorer (min-width: 68rem) {
+  .oc-explorer-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(52%);
+  }
+  .oc-explorer-bar > div { background: var(--oc-surface-warm); }
+  .oc-explorer-tools { padding-left: 0; }
+}
+@container explorer (min-width: 100rem) {
+  .oc-explorer-body { padding: var(--oc-space-5); }
+}

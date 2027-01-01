@@ -11,6 +11,8 @@ interface MemorySourceListProps {
   readonly testIdPrefix: 'proposal' | 'memory';
   readonly emptyMessage: string;
   readonly defaultExpandVisibleExcerpts?: boolean;
+  /** Omit per-source disclosures when the reader groups identifiers in a single inspector. */
+  readonly showSourceIdentifiers?: boolean;
   readonly canSoftDelete?: boolean;
   readonly busy?: boolean;
   readonly onSoftDeleteSource?: (sourceId: string, humanLabel: string) => Promise<void>;
@@ -30,6 +32,7 @@ export function MemorySourceList({
   testIdPrefix,
   emptyMessage,
   defaultExpandVisibleExcerpts = false,
+  showSourceIdentifiers = true,
   canSoftDelete = false,
   busy = false,
   onSoftDeleteSource,
@@ -157,11 +160,13 @@ export function MemorySourceList({
               </div>
             )}
 
-            <TechnicalDetails
-              compact
-              testId={`${testIdPrefix}-source-tech-${src.sourceId}`}
-              items={[{ label: t('memory.tech.sourceId'), value: src.sourceId }]}
-            />
+            {showSourceIdentifiers && (
+              <TechnicalDetails
+                compact
+                testId={`${testIdPrefix}-source-tech-${src.sourceId}`}
+                items={[{ label: t('memory.tech.sourceId'), value: src.sourceId }]}
+              />
+            )}
           </div>
         );
       })}

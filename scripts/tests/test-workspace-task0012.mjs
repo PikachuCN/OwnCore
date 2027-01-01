@@ -1327,27 +1327,31 @@ if (!browserBin) {
       );
       await browser.evaluate(`(() => document.querySelector('[data-testid^="memory-open-detail-"]')?.click())()`);
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-card"]'))`, 'memory detail modal 1920');
-      await browser.clickTestId('memory-detail-history-summary-toggle');
+      const readerWidth = await browser.evaluate(`document.querySelector('[data-testid="memory-detail-card"]').getBoundingClientRect().width`);
+      assert.ok(readerWidth >= 500, '详情主体宽度须至少 500px');
+      await browser.clickTestId('memory-detail-more');
+      await browser.waitFor(`() => !!document.querySelector('[data-testid="load-recall-logs-btn"]')`, 'authorized recall log control');
       await browser.clickTestId('load-recall-logs-btn');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="recall-logs-table"]'))`, 'recall logs loaded');
-      await browser.clickTestId('memory-detail-simulation-summary-toggle');
+      await browser.clickTestId('memory-more-simulation');
+      await browser.waitFor(`() => !!document.querySelector('[data-testid="memory-preview-section"]')`, 'simulation in More');
 
       // TASK-0014 / TASK-0015 布局演进等效断言（保留全部导航/侧栏/零溢出/留痕行为断言）：
-      // 主区采用 ResourceExplorer 承载查询表格且页底无常驻详情；点击行弹出简洁详情浮窗，历史召回与可见性模拟按需折叠展开。
+      // 主区采用 ResourceExplorer 承载查询表格且页底无常驻详情；点击行弹出简洁详情浮窗，历史召回与可见性模拟从更多进入。
       const wideMetrics = await browser.evaluate(`(() => {
         const sidebar = document.querySelector('[data-testid="workspace-sidebar"]');
         const sRect = sidebar.getBoundingClientRect();
         const listCard = document.querySelector('[data-testid="memory-list-card"]').getBoundingClientRect();
-        const detailCard = document.querySelector('[data-testid="memory-detail-card"]').getBoundingClientRect();
+        const moreCard = document.querySelector('[data-testid="memory-more-modal"]').getBoundingClientRect();
         const previewCard = document.querySelector('[data-testid="memory-preview-section"]').getBoundingClientRect();
         const topbarNavBtns = document.querySelectorAll('[data-testid="workspace-topbar"] [data-testid^="nav-"]').length;
         return {
           overflowX: document.documentElement.scrollWidth - window.innerWidth,
           sidebarVisible: sRect.width >= 200 && sRect.right > 0,
           sidebarBg: getComputedStyle(sidebar).backgroundColor,
-          primaryTableFullWidthAndModalConciseFolds:
+          primaryTableFullWidthAndModalTools:
             listCard.width >= 1100 &&
-            detailCard.width >= 500 &&
+            moreCard.width >= 500 &&
             previewCard.width >= 450,
           topbarNavBtns,
           breadcrumbText: document.querySelector('[data-testid="workspace-breadcrumbs"]')?.textContent || '',
@@ -1357,7 +1361,7 @@ if (!browserBin) {
       assert.equal(wideMetrics.sidebarVisible, true, '1920×1080 左栏必须常驻可见');
       assert.equal(wideMetrics.sidebarBg, 'rgb(242, 239, 231)', '侧栏背景必须为 #f2efe7');
       assert.equal(
-        wideMetrics.primaryTableFullWidthAndModalConciseFolds,
+        wideMetrics.primaryTableFullWidthAndModalTools,
         true,
         '1920×1080 大屏必须以宽查询表格占主位，并在简洁详情浮窗中完整渲染详情与按需展开的可见性模拟面板',
       );
@@ -1365,6 +1369,7 @@ if (!browserBin) {
       assert.ok(wideMetrics.breadcrumbText.includes('我的记忆'), '顶栏必须展示当前层级面包屑');
 
       // 先关闭详情浮窗以验证左侧导航与 834 抽屉 Esc 行为，再在 414/390 手机视口打开详情浮窗核验全屏与召回日志卡片化
+      await browser.clickTestId('memory-more-back');
       await browser.clickTestId('memory-detail-modal-close-btn');
       await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, 'detail modal closed before drawer checks');
 
@@ -1447,7 +1452,8 @@ if (!browserBin) {
 
         await browser.evaluate(`(() => document.querySelector('[data-testid^="memory-open-detail-"]')?.click())()`);
         await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-card"]'))`, `detail modal ${w}`);
-        await browser.clickTestId('memory-detail-history-summary-toggle');
+        await browser.clickTestId('memory-detail-more');
+        await browser.waitFor(`() => !!document.querySelector('[data-testid="load-recall-logs-btn"]')`, 'mobile recall log control');
         await browser.clickTestId('load-recall-logs-btn');
         await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="recall-logs-table"]'))`, `recall logs ${w}`);
         const memMobileCheck = await browser.evaluate(`(() => {
@@ -1460,6 +1466,7 @@ if (!browserBin) {
         })()`);
         assert.ok(memMobileCheck.overflowX <= 0, `${w}×${h} 记忆详情浮窗不得横向溢出: ${memMobileCheck.overflowX}`);
         assert.notEqual(memMobileCheck.cellDisplay, 'table-cell', `${w}×${h} 手机视口不得直接缩放挤压 6 列桌面表格`);
+        await browser.clickTestId('memory-more-back');
         await browser.clickTestId('memory-detail-modal-close-btn');
         await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, `detail closed ${w}`);
       }
@@ -1555,15 +1562,19 @@ if (!browserBin) {
       // 旧路由 #/identities 与新路由 #/settings/access 完整兼容且保留新建 Agent 能力 + 历史后退
       await browser.send('Page.navigate', { url: `${baseUrl}/#/identities` });
       await browser.waitFor(
-        `() => Boolean(document.querySelector('[data-testid="identities-page"]') && document.querySelector('[data-testid="create-agent-card"]'))`,
+        `() => Boolean(document.querySelector('[data-testid="identities-page"]') && document.querySelector('[data-testid="identity-create"]:enabled'))`,
         'legacy identities route works',
       );
-      // 同时验证签发一次性凭据弹窗/横幅在手机窄屏 390px 下可正常操作且无横向溢出
+      assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="create-agent-card"]')`), false);
+      await browser.clickTestId('identity-create');
+      await browser.waitFor(`() => !!document.querySelector('[data-testid="create-agent-card"]')`, 'new agent form opens separately');
       await browser.setViewport(390, 844, true);
       const mobileIdentitiesOverflow = await browser.evaluate(
         `(() => document.documentElement.scrollWidth - window.innerWidth)()`,
       );
       assert.ok(mobileIdentitiesOverflow <= 0, `390×844 访问与安全页零横向溢出: ${mobileIdentitiesOverflow}`);
+      assert.equal(await browser.evaluate(`document.querySelector('[data-testid="identity-modal"]').scrollWidth <= innerWidth`), true);
+      await browser.clickTestId('identity-close');
       await browser.setViewport(1920, 1080, false);
       const breadcrumbOnLegacy = await browser.evaluate(
         `(() => document.querySelector('[data-testid="workspace-breadcrumbs"]')?.textContent || '')()`,
@@ -1992,7 +2003,7 @@ if (!browserBin) {
           exposesMemId: memId ? text.includes(memId) : false,
           exposesRawSrc: text.includes('1 src'),
           selectAppearance: selectStyle.appearance,
-          techOpen: document.querySelector('[data-testid="memory-tech-details"]')?.hasAttribute('open'),
+          techOpen: Boolean(document.querySelector('[data-testid="memory-tech-details"]')),
         };
       })()`);
       assert.ok(currentMemWs05.memId.startsWith('mem_'), '当前记忆卡片应携带结构化 data-memory-id');
@@ -2004,6 +2015,8 @@ if (!browserBin) {
       await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, 'detail modal closed');
 
       await browser.send('Page.navigate', { url: `${baseUrl}/#/settings/access` });
+      await browser.waitFor(`() => !!document.querySelector('[data-testid^="identity-edit-agt_"]')`, 'edit action available for an agent');
+      await browser.evaluate(`document.querySelector('[data-testid^="identity-edit-agt_"]').click()`);
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="selected-identity-card"]'))`, 'identities page loaded');
       const identitiesWs05 = await browser.evaluate(`(() => {
         const text = document.querySelector('main').innerText;
@@ -2023,6 +2036,7 @@ if (!browserBin) {
       assert.equal(identitiesWs05.exposesRawInst, false, '访问与安全默认界面不得直接铺开实例技术编号 inst_');
       assert.equal(identitiesWs05.hasReadableZhCap && identitiesWs05.hasReadableEnCap, true, '能力复选框必须同时呈现易懂中文与对应英文说明');
       assert.equal(identitiesWs05.checkboxAppearance, 'none', '原生 checkbox 必须套用统一松绿自定义外观');
+      await browser.clickTestId('identity-close');
 
       // --- R12-02 专项真实浏览器回归：审批与否决（2 -> 1 -> 0）后左栏、顶栏、页内标签与手机底栏待审数无需整页刷新即时同步 ---
       const secondPropRes = await fetch(`${baseUrl}/api/memory/proposals`, {

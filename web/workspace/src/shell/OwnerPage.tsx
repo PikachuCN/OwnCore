@@ -13,6 +13,16 @@ export function notifySessionEnd() {
   channel.close();
 }
 
+/** All open views must drop their session together, including module dialogs. */
+export function useSessionEnd(active: boolean, lock: () => void) {
+  useLayoutEffect(() => {
+    if (!active || typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel(sessionChannel);
+    channel.onmessage = event => { if (event.data === 'lock') lock(); };
+    return () => channel.close();
+  }, [active, lock]);
+}
+
 interface Props {
   readonly capabilities: SystemCapabilitiesResponse;
   readonly onAccessChange: (next: SystemCapabilitiesResponse | null) => void;
@@ -45,13 +55,6 @@ export function OwnerPage({ capabilities, onAccessChange, children }: Props) {
         else setState('offline');
       });
     };
-    const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(sessionChannel);
-    if (channel) channel.onmessage = event => {
-      if (event.data === 'lock') {
-        hide();
-        onAccessChange(null);
-      }
-    };
     const restore = (event: PageTransitionEvent) => { if (event.persisted) verify(); };
     document.addEventListener('visibilitychange', verify);
     window.addEventListener('pagehide', hide);
@@ -59,7 +62,6 @@ export function OwnerPage({ capabilities, onAccessChange, children }: Props) {
     if (retry) verify();
     return () => {
       active?.abort();
-      channel?.close();
       document.removeEventListener('visibilitychange', verify);
       window.removeEventListener('pagehide', hide);
       window.removeEventListener('pageshow', restore);

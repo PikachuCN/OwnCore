@@ -52,9 +52,58 @@ return <>
 - 首页组件加载失败和重试、插件目录的计数与查询状态、关于页的诊断信息、锁定和退出遮盖继续由原组件管理。普通结果不再在弹窗和下层页面重复播报。
 - 独立夹具 `node scripts/tests/test-workspace-feedback-fixture.mjs` 检查多条关闭顺序、排队、暂停和焦点。真实请求用 `node scripts/tests/test-workspace-feedback.mjs` 验证，覆盖未收到回执、冲突、撤权、正文版本和日历。
 
-## 宽屏与窄屏
+## 页面布局契约
 
-首页和我的记忆共享有上限的多列工作区。提高空间利用率时保持字号、正文行长和已存布局独立。记忆网格按目录树之外的容器从一列增至四列，目录正文预览限制在 46em 内。路径、筛选和视图切换按可用空间换行。编辑器、属性弹窗和设置页各自控制阅读宽度。使用 `node scripts/tests/test-workspace-adaptive.mjs` 核对 2560×1271 到 320 px 的布局、触控、授权后可见项目和设置回焦。
+[页面注册表](../web/workspace/src/shell/moduleRegistry.ts) 的 `pageLayout` 声明页面用途。[WorkspaceStage](../web/workspace/src/shell/WorkspaceStage.tsx) 在当前舞台写入 `data-page-layout`，标题、内容与页脚取得相同的宽度上限。新模块沿用壳层的 `--oc-page-inset` 和 `--oc-page-gap`。已有导航元数据 `widthTier` 保持兼容。省略 `pageLayout` 时使用 `standard`，无需注册业务选择器。
+
+| 用途 | 舞台内的内容上限（含内边距） | 内层安排 |
+| --- | --- | --- |
+| `dashboard` | `--oc-width-board`，132rem | 按保存的组件尺寸和位置排布首页，切换视口保留布局 |
+| `resources` | `--oc-width-board`，132rem | 目录树和列表共用一层外框，名称、摘要列优先利用新增宽度 |
+| `management` | `--oc-width-page`，1260px | 列表先行，按 ID 打开只读详情或独立表单 |
+| `overview`、`form` | `--oc-width-content`，1080px | 概要通栏，短说明并排或换行，输入字段另限宽 |
+| `writing`、`standard` | 默认 `--oc-width-workspace`，1560px | 编辑器自己控制纸张与行长。旧页面保留默认边界 |
+
+### 注册和视图切换
+
+下面是一个图册模块的注册片段。模块仍需通过现有启用、特性和能力检查。布局声明不赋予任何权限。
+
+```ts
+import type { WorkspaceModuleRegistration } from '../../shell/moduleRegistry';
+
+export const atlas: WorkspaceModuleRegistration = {
+  moduleId: 'atlas',
+  routePath: '/atlas',
+  navLabelKey: 'atlas.title',
+  pageLayout: 'resources',
+  requiredFeatures: [],
+  requiredCapabilities: ['atlas.open'],
+  loadMessages: async locale => ({ 'atlas.title': locale === 'zh-CN' ? '图册' : 'Atlas' }),
+  loadPage: () => import('./AtlasPage'),
+};
+```
+
+有独立编辑器的页面，在活动页根组件无条件调用一次 `useWorkspacePageLayout`。把正在编辑的状态作为输入。回到列表时传入 `undefined`，退出页面时由钩子清理。切换宽度时保持组件键稳定，保留查询、选中条目与光标，避免借保存或重新挂载刷新布局。
+
+```tsx
+import { useWorkspacePageLayout } from '../../shell/WorkspaceStage';
+
+// AtlasPage 组件内，editor 由本模块管理
+useWorkspacePageLayout(editor ? 'writing' : undefined);
+```
+
+### 新页面验收表
+
+| 检查项 | 通过条件 |
+| --- | --- |
+| 插件接入 | 新注册只增加模块声明，未声明布局的旧页沿用默认宽度。切换路由不会继承前页的临时用途 |
+| 内容宽度 | 同样本和导航状态下比对标题行、工具区、外框、树、列表、首列的左右边界与宽度。拖动或收起目录树后按实际容器重排。正文预览可独立限行长，例如记忆摘要的 46em |
+| 导航与输入 | 桌面有界目录树，窄屏可打开目录抽屉。进入详情再返回时，恢复筛选、页码、滚动与触发行。写作切换不触发保稿或存版 |
+| 信息密度 | 空结果、密集列表、长名称、横向并排和纵向换行都能看到操作。检查卡片与控件内部是否截断。触摸和键盘均能完成同一动作 |
+| 管理与阅读 | 列表按稳定 ID 打开只读查看，显式进入编辑，新建独立打开。扩大范围和危险操作单独确认，敏感回执只在专用视图显示。阅读工具按需加载，同一时刻只有一层可操作弹窗 |
+| 失效恢复 | 用两个同名对象和延迟响应核对读写归属。切换对象、撤权或锁定后，旧数据与旧响应均不得进入新视图 |
+
+用 `node scripts/tests/test-workspace-page-layout-fixture.mjs` 验证[隔离注册示例](../web/workspace/test-harness/PageLayoutFixture.tsx)。生产页面使用 `test-workspace-page-layout.mjs`、`test-workspace-adaptive.mjs`、`test-workspace-identity-list.mjs` 和 `test-workspace-reading-tools.mjs` 逐项核对。检查 2560×1271、1920、1440、1366、834、390 和 320 px，补充真实页面缩放与下方合入前检查。
 
 ## 受控查询
 

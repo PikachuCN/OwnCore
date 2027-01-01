@@ -372,7 +372,7 @@
 
 .oc-topbar {
   height: var(--oc-topbar-height);
-  padding: 0 var(--oc-space-6);
+  padding: 0 var(--oc-page-inset);
   border-bottom: 1px solid var(--oc-divider-color);
   background: color-mix(in srgb, var(--oc-bg) 94%, transparent);
   backdrop-filter: blur(8px);
@@ -473,9 +473,15 @@
   font-weight: 500;
 }
 
-/* Multi-column surfaces may use more of the stage. Keep reading views at their own measure. */
-.oc-stage:has(.oc-home-root:not([hidden]), .oc-memory-workspace) {
+.oc-stage:is([data-page-layout="dashboard"], [data-page-layout="resources"]) {
   --oc-width-workspace: var(--oc-width-board);
+}
+
+.oc-stage[data-page-layout="management"] { --oc-width-workspace: var(--oc-width-page); }
+.oc-stage:is([data-page-layout="overview"], [data-page-layout="form"]) { --oc-width-workspace: var(--oc-width-content); }
+
+@media (min-width: 1000px) {
+  html { scrollbar-gutter: stable; }
 }
 
 .oc-main {
@@ -484,7 +490,7 @@
   width: 100%;
   max-width: var(--oc-width-workspace);
   margin: 0 auto;
-  padding: var(--oc-space-5) var(--oc-space-6);
+  padding: var(--oc-space-5) var(--oc-page-inset);
   min-width: 0;
 }
 
@@ -492,7 +498,7 @@
   width: 100%;
   max-width: var(--oc-width-workspace);
   margin: 0 auto;
-  padding: var(--oc-space-3) var(--oc-space-6) var(--oc-space-5);
+  padding: var(--oc-space-3) var(--oc-page-inset) var(--oc-space-5);
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -541,7 +547,7 @@
 .oc-page-stack {
   display: flex;
   flex-direction: column;
-  gap: var(--oc-space-5);
+  gap: var(--oc-page-gap);
   min-width: 0;
 }
 
@@ -738,10 +744,11 @@
 
 .oc-boundary-list {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   gap: var(--oc-space-3);
-  margin-top: var(--oc-space-3);
+  margin-block: var(--oc-space-3);
 }
+.oc-boundary-list > div { flex: 1 1 13rem; min-width: 0; }
 
 .oc-boundary-item {
   padding: var(--oc-space-3) var(--oc-space-4);
@@ -893,26 +900,11 @@
   text-decoration: underline;
 }
 
-.oc-workspace-split {
-  display: grid;
-  grid-template-columns: minmax(280px, 345px) minmax(0, 1fr);
-  gap: var(--oc-space-4);
-  align-items: start;
-}
-
 .oc-detail-inner-wide {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(270px, 0.85fr);
   gap: var(--oc-space-5);
   align-items: start;
-}
-
-.oc-workspace-sidebar,
-.oc-workspace-detail {
-  display: flex;
-  flex-direction: column;
-  gap: var(--oc-space-4);
-  min-width: 0;
 }
 
 .oc-meta-strip {
@@ -973,7 +965,6 @@
 .oc-nav-chevron-btn:focus-visible,
 .oc-breadcrumb-link:focus-visible,
 .oc-text-link-btn:focus-visible,
-.oc-identity-row:focus-visible,
 .oc-mobile-tab:focus-visible,
 .oc-mobile-quick-tile:focus-visible {
   outline: var(--oc-focus-width) solid var(--oc-focus);
@@ -1484,34 +1475,6 @@ select.oc-input:disabled {
   user-select: all;
 }
 
-/* 列表行（保留 oc-identity-row / oc-identity-row-active 类名以 100% 兼容既有浏览器回归） */
-.oc-identity-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--oc-space-2);
-  margin-top: var(--oc-space-2);
-}
-
-.oc-identity-row {
-  text-align: left;
-  width: 100%;
-  padding: 12px 14px;
-  border: 1px solid var(--oc-border);
-  border-radius: var(--oc-radius-md);
-  background: var(--oc-surface-warm);
-  color: var(--oc-ink);
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  transition: border-color var(--oc-motion-fast) ease, background-color var(--oc-motion-fast) ease;
-}
-
-.oc-identity-row:hover {
-  border-color: var(--oc-accent-border);
-  background: var(--oc-surface-subtle);
-}
-
 .oc-identity-row-active {
   border-color: var(--oc-accent);
   background: var(--oc-surface-sage);
@@ -1529,14 +1492,6 @@ select.oc-input:disabled {
   font-size: 0.93rem;
   color: var(--oc-ink-strong);
   word-break: break-word;
-}
-
-.oc-identity-row-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 0.8rem;
-  color: var(--oc-ink-secondary);
 }
 
 .oc-cred-list {
@@ -1746,12 +1701,7 @@ select.oc-input:disabled {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .oc-main,
-  .oc-topbar,
-  .oc-footer {
-    padding-left: var(--oc-space-5);
-    padding-right: var(--oc-space-5);
-  }
+  .oc-stage { --oc-page-inset: var(--oc-space-5); }
 
   .oc-detail-inner-wide {
     grid-template-columns: minmax(0, 1fr);
@@ -1797,9 +1747,6 @@ select.oc-input:disabled {
     box-shadow: var(--oc-shadow-drawer);
   }
 
-  .oc-workspace-split {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 /* C. 手机独立任务视口（<= 679px，覆盖 414×896 与 390×844）：
@@ -1841,19 +1788,19 @@ select.oc-input:disabled {
     display: inline;
   }
 
+  .oc-stage { --oc-page-inset: var(--oc-space-4); }
   .oc-topbar {
     height: 54px;
     gap: 6px;
-    padding: 0 var(--oc-space-4);
   }
 
   .oc-main {
-    padding: var(--oc-space-4) var(--oc-space-4) var(--oc-space-3);
+    padding-block: var(--oc-space-4) var(--oc-space-3);
   }
 
   .oc-footer {
     justify-content: center;
-    padding: var(--oc-space-3) var(--oc-space-4) calc(var(--oc-mobile-tabbar-height) + 18px);
+    padding-bottom: calc(var(--oc-mobile-tabbar-height) + 18px);
   }
 
   .oc-hero-banner {

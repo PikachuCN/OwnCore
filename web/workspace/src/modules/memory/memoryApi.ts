@@ -280,9 +280,13 @@ export const memoryApi = {
   },
 
   async getItemDetail(
-    memoryId: string, signal?: AbortSignal, includePromotedFromRefs = false,
+    memoryId: string, signal?: AbortSignal,
+    { includePromotedFromRefs = false, includeRevisions = true } = {},
   ): Promise<MemoryItemDetailResponse> {
-    const query = includePromotedFromRefs ? '?includePromotedFromRefs=true' : '';
+    const params = new URLSearchParams();
+    if (includePromotedFromRefs) params.set('includePromotedFromRefs', 'true');
+    if (!includeRevisions) params.set('includeRevisions', 'false');
+    const query = params.size ? `?${params}` : '';
     return apiClient.requestJson<MemoryItemDetailResponse>(
       `/api/memory/items/${encodeURIComponent(memoryId)}${query}`,
       { method: 'GET', signal },

@@ -846,18 +846,24 @@ if (!browserBin) {
         return {
           hasWhatRemembered: Boolean(document.querySelector('[data-testid="memory-detail-statement"]')),
           hasReadableSources: Boolean(document.querySelector('[data-testid="memory-sources-section"]')),
-          histClosedByDefault: Boolean(histFold && histFold.open === false),
-          simClosedByDefault: Boolean(simFold && simFold.open === false),
-          techClosedByDefault: Boolean(techFold && techFold.open === false),
+          histClosedByDefault: !histFold && !document.querySelector('[data-testid="memory-history-summary"]'),
+          simClosedByDefault: !simFold && !document.querySelector('[data-testid="memory-preview-section"]'),
+          techClosedByDefault: !techFold,
           marksOriginalExcerpt: modalText.includes('原文摘录'),
         };
       })()`);
       assert.equal(conciseAudit.hasWhatRemembered && conciseAudit.hasReadableSources, true);
-      assert.equal(conciseAudit.histClosedByDefault, true, '版本与历史记录默认必须折叠');
-      assert.equal(conciseAudit.simClosedByDefault, true, '按主体模拟可见性高级工具默认必须折叠');
-      assert.equal(conciseAudit.techClosedByDefault, true, '内部技术标识默认必须折叠');
+      assert.equal(conciseAudit.histClosedByDefault, true, '版本与历史记录默认不得出现');
+      assert.equal(conciseAudit.simClosedByDefault, true, '按主体模拟可见性高级工具默认不得出现');
+      assert.equal(conciseAudit.techClosedByDefault, true, '内部技术标识默认不得出现');
       assert.equal(conciseAudit.marksOriginalExcerpt, true, '仅有摘录的可见来源必须明确标注“原文摘录”');
       await browser.saveScreenshot('03-concise-memory-detail-1920x1080.png');
+      await browser.clickTestId('memory-detail-more');
+      for (const [panel, target] of [['history', 'memory-history-summary'], ['simulation', 'memory-preview-section'], ['technical', 'memory-tech-details']]) {
+        await browser.clickTestId('memory-more-' + panel);
+        await browser.waitFor(`() => !!document.querySelector('[data-testid="${target}"]')`, panel + ' is reachable');
+      }
+      await browser.clickTestId('memory-more-back');
 
       await browser.clickTestId('memory-detail-modal-close-btn');
       await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, 'concise detail closed');

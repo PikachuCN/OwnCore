@@ -13,6 +13,8 @@ interface TechnicalDetailsProps {
   readonly summaryLabel?: string;
   readonly testId?: string;
   readonly compact?: boolean;
+  /** The enclosing view already has its own disclosure and heading. */
+  readonly inline?: boolean;
 }
 
 /**
@@ -26,6 +28,7 @@ export function TechnicalDetails({
   summaryLabel,
   testId,
   compact = false,
+  inline = false,
 }: TechnicalDetailsProps): React.JSX.Element | null {
   const { t } = useI18n();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -47,6 +50,34 @@ export function TechnicalDetails({
     }
   }
 
+  const body = (
+    <div className="oc-tech-body">
+      {visibleItems.map((item) => {
+        const rowKey = `${item.label}:${item.value}`;
+        return (
+          <div key={rowKey} className="oc-tech-row">
+            <span className="oc-tech-key">{item.label}</span>
+            <div className="oc-tech-val-group">
+              <code className="oc-tech-code" data-testid={item.valueTestId}>
+                {item.value}
+              </code>
+              {item.copyable !== false && (
+                <button
+                  type="button"
+                  className="oc-tech-copy-btn"
+                  onClick={() => void handleCopy(rowKey, item.value)}
+                >
+                  {copiedKey === rowKey ? t('shell.techCopied') : t('shell.techCopy')}
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+  if (inline) return <div data-testid={testId}>{body}</div>;
+
   return (
     <details
       className={compact ? 'oc-tech-details oc-tech-details-compact' : 'oc-tech-details'}
@@ -55,30 +86,7 @@ export function TechnicalDetails({
       <summary className="oc-tech-summary">
         <span>{summaryLabel ?? t('shell.techDetailsLabel')}</span>
       </summary>
-      <div className="oc-tech-body">
-        {visibleItems.map((item) => {
-          const rowKey = `${item.label}:${item.value}`;
-          return (
-            <div key={rowKey} className="oc-tech-row">
-              <span className="oc-tech-key">{item.label}</span>
-              <div className="oc-tech-val-group">
-                <code className="oc-tech-code" data-testid={item.valueTestId}>
-                  {item.value}
-                </code>
-                {item.copyable !== false && (
-                  <button
-                    type="button"
-                    className="oc-tech-copy-btn"
-                    onClick={() => void handleCopy(rowKey, item.value)}
-                  >
-                    {copiedKey === rowKey ? t('shell.techCopied') : t('shell.techCopy')}
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      {body}
     </details>
   );
 }

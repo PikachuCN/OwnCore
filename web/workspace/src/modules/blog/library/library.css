@@ -4,7 +4,7 @@
   min-width: 0;
   gap: 12px;
 }
-.blog-library { gap: var(--oc-space-4); max-width: var(--oc-width-page); margin: 0 auto; width: 100%; }
+.blog-library { gap: var(--oc-page-gap); }
 .blog-library .oc-explorer { border-radius: var(--oc-radius-md); }
 .blog-library .oc-explorer-nav { min-width: min(100%, 410px); }
 .blog-library .oc-explorer-crumbs {
@@ -40,6 +40,10 @@
 }
 .blog-library .oc-search-field { flex: 1 1 240px; min-width: 190px; max-width: 430px; }
 .blog-filter-row { width: 100%; }
+@container explorer (min-width: 68rem) {
+  .blog-library .oc-explorer-bar { grid-template-columns: minmax(0, 1fr) min(54%, 50rem); }
+  .blog-filter-row { justify-content: flex-end; }
+}
 .blog-library .blog-filter-toggle { display: none; }
 .blog-filter-row .oc-select { max-width: 180px; }
 .blog-filter-row .oc-select-value { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }

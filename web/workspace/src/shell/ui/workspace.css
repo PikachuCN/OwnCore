@@ -180,6 +180,7 @@
   cursor: default;
 }
 @media (pointer: coarse), (max-width: 679px) {
+  .oc-data-list .oc-btn, .oc-explorer-tools button, .oc-folder-footer button,
   .oc-icon-button, .oc-page-header button:is(.oc-text-link-btn, .oc-btn), .oc-pagination .oc-btn, .oc-filter-controls button, .oc-appearance button,
   .oc-topbar-tools .oc-tool-btn, .oc-dialog :is(.oc-btn, .oc-checkbox, .oc-select, .oc-input), .oc-result button {
     min-width: var(--oc-size-touch);

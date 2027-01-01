@@ -1010,7 +1010,7 @@ export default function MemoryWorkspacePage({
 
       {/* 通用 Windows 资源管理器式「我的记忆」主视图 */}
       <ResourceExplorer
-        testId="memory-resource-explorer"
+        testId="memory-resource-explorer" mobileTreeDrawer
         actionPrefix="explorer"
         treeTestIdPrefix="memory-tree"
         state={explorerState}

@@ -1396,10 +1396,14 @@ try {
     })()`);
     assert.ok(firstMemOpenId && secondMemOpenId, '当前记忆列表应至少有 2 条已确认记忆');
     await browser.clickTestId(firstMemOpenId);
-    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-simulation-summary-toggle"]'))`, {
-      label: 'concise detail modal simulation fold toggle visible',
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-more"]'))`, {
+      label: 'concise detail modal More button visible',
     });
-    await browser.clickTestId('memory-detail-simulation-summary-toggle');
+    await browser.clickTestId('memory-detail-more');
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-more-simulation"]'))`, {
+      label: 'simulation tab is available in More',
+    });
+    await browser.clickTestId('memory-more-simulation');
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-preview-section"]'))`, {
       label: 'current memories preview section visible in detail modal',
     });
@@ -1455,15 +1459,20 @@ try {
     await browser.clickTestId('run-principal-preview-btn');
     await browser.waitForGateArrived('r1002-mem-preview-late-fail');
 
+    await browser.clickTestId('memory-more-back');
     await browser.clickTestId('memory-detail-modal-close-btn');
     await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, {
       label: 'first memory detail modal closed',
     });
     await browser.clickTestId(secondMemOpenId);
-    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-simulation-summary-toggle"]'))`, {
-      label: 'second memory detail modal simulation fold toggle visible',
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-detail-more"]'))`, {
+      label: 'second memory detail modal More button visible',
     });
-    await browser.clickTestId('memory-detail-simulation-summary-toggle');
+    await browser.clickTestId('memory-detail-more');
+    await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-more-simulation"]'))`, {
+      label: 'simulation tab is available in More',
+    });
+    await browser.clickTestId('memory-more-simulation');
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-preview-section"]'))`, {
       label: 'second memory detail modal opened',
     });

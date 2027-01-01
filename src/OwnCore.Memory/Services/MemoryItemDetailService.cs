@@ -34,6 +34,7 @@ internal sealed class MemoryItemDetailService
         AccessContext actor,
         string rawMemoryId,
         bool includePromotedFromRefs,
+        bool includeRevisions,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(actor);
@@ -126,7 +127,9 @@ internal sealed class MemoryItemDetailService
 
         var calendarTimezone = await _timezoneProvider.GetCalendarTimezoneAsync(ct).ConfigureAwait(false);
 
-        var revisionDtos = canReadHistory
+        // Only narrow the projection. Evaluating the timeline and authorizing the
+        // current or historical record above never depend on the query option.
+        var revisionDtos = canReadHistory && includeRevisions
             ? revisions.Select(r => new MemoryRevisionDetailDto(
                 Revision: r.Revision,
                 BaseRevision: r.BaseRevision,

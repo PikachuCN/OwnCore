@@ -34,7 +34,7 @@ export function BlogLibrary({ active, returned, open, cancelOpen, revoke, create
   const store = useLibrary(active, returned, revoke);
   const { query, change, page, selection, catalog, loading, error, noticeId, refresh } = store;
   const [state, setState] = useState(() => createInitialExplorerState({
-    scopeKey: 'blog', rootKey, initialViewMode: 'list', initialTreeWidthPx: 240,
+    scopeKey: 'blog', rootKey, initialViewMode: 'list',
   }));
   const [dialog, setDialog] = useState<Management>();
   const [target, setTarget] = useState<{ category?: Category; topLevel?: boolean; action?: CategoryAction; row?: ArticleRow }>();

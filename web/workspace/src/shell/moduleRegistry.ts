@@ -1,4 +1,5 @@
 import type React from 'react';
+import type { WorkspacePageLayout } from './WorkspaceStage';
 import { blogModuleRegistration } from '../modules/blog/registration';
 import { storageModuleRegistration } from '../modules/storage/registration';
 import { memoryModuleRegistration } from '../modules/memory/registration';
@@ -105,6 +106,8 @@ export interface WorkspaceModuleRegistration extends WorkspaceNavModuleDescripto
   readonly extensionSlot?: WorkspaceExtensionSlot;
   readonly icon?: WorkspaceNavIconId;
   readonly navChildren?: readonly WorkspaceNavChildDeclaration[];
+  readonly pageLayout?: WorkspacePageLayout;
+  readonly revalidateOnFocus?: boolean;
   readonly widthTier?: WorkspaceWidthTier;
   readonly serviceId?: string;
   readonly settingsEntry?: WorkspaceOverviewQuickLink;
@@ -128,6 +131,8 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
     serviceId: 'host-identity',
     navLabelKey: 'shell.navAccessSecurity',
     routePath: '/settings/access',
+    pageLayout: 'management',
+    revalidateOnFocus: true,
     legacyRouteAliases: ['/identities'],
     navSection: 'settings',
     extensionSlot: 'host-settings',
@@ -161,12 +166,14 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
   },
   {
     ...pluginNavigation,
+    pageLayout: 'management',
     widthTier: 'workspace',
     loadMessages: async () => ({}),
     loadPage: () => import('./plugins/PluginDirectoryPage'),
   },
   {
     ...appearanceNavigation,
+    pageLayout: 'form',
     widthTier: 'form',
     loadMessages: async () => ({}),
     loadPage: () => import('./themes/AppearancePage'),
@@ -175,6 +182,7 @@ export const HOST_BUILTIN_ROUTES: readonly WorkspaceModuleRegistration[] = [
     moduleId: 'host-about',
     navLabelKey: 'shell.navAboutSpace',
     routePath: '/settings/about',
+    pageLayout: 'overview',
     navSection: 'settings',
     extensionSlot: 'host-settings',
     icon: 'info',

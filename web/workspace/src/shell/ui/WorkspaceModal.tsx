@@ -49,6 +49,8 @@ export interface WorkspaceModalProps {
   readonly breadcrumb?: string;
   readonly title: string;
   readonly subtitle?: string;
+  readonly headerActions?: React.ReactNode;
+  readonly bodyRef?: React.Ref<HTMLDivElement>;
   readonly isDirty: boolean;
   readonly isSaving?: boolean;
   readonly onClose: () => void;
@@ -81,7 +83,7 @@ function getFocusableElements(root: HTMLElement | null): HTMLElement[] {
   );
   return Array.from(nodes).filter((el) => {
     const st = window.getComputedStyle(el);
-    return st.display !== 'none' && st.visibility !== 'hidden';
+    return el.tabIndex >= 0 && el.getClientRects().length > 0 && st.visibility !== 'hidden';
   });
 }
 
@@ -96,6 +98,8 @@ export function WorkspaceModal({
   breadcrumb,
   title,
   subtitle,
+  headerActions,
+  bodyRef,
   isDirty,
   isSaving = false,
   onClose,
@@ -398,10 +402,13 @@ export function WorkspaceModal({
             </h2>
             {subtitle && <p className="mt-1 mb-0 text-xs text-oc-ink-secondary">{subtitle}</p>}
           </div>
-          <WorkspaceIconButton label={mergedLabels.closeAriaLabel} data-testid={`${testId}-close-btn`}
-            disabled={isSaving} onClick={() => attemptClose('close_button')}>
-            <WorkspaceToolIcon name="close" size={18} />
-          </WorkspaceIconButton>
+          <div className="flex shrink-0 items-center gap-2">
+            {headerActions}
+            <WorkspaceIconButton label={mergedLabels.closeAriaLabel} data-testid={`${testId}-close-btn`}
+              disabled={isSaving} onClick={() => attemptClose('close_button')}>
+              <WorkspaceToolIcon name="close" size={18} />
+            </WorkspaceIconButton>
+          </div>
         </header>
 
         {/* 未保存关闭确认保护条 */}
@@ -437,7 +444,7 @@ export function WorkspaceModal({
         )}
 
         {/* 第 2–4 层：主要输入、次要设置、影响范围与确认说明（窄屏可独立纵向滚动） */}
-        <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div ref={bodyRef} className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
 
         {/* 第 5 层：底部操作栏 */}
         {footer && (

@@ -1,5 +1,5 @@
 /* 原件工作区沿用工作台色板、表单、目录树及弹窗。 */
-.st-page { min-width: 0; }
+.st-page .oc-data-list table { table-layout: fixed; }
 .st-page :is(p, h2, dl, dd, ul) { margin: 0; }
 .st-page :is(strong, p, dd, small, h2, h3) { overflow-wrap: anywhere; }
 .st-page a { text-decoration: none; }
@@ -82,13 +82,17 @@
 .st-batch li + li { border-top: 1px solid var(--oc-divider-color); }
 .st-batch li[data-status="failed"] small { color: var(--oc-danger); }
 .st-batch li[data-status="succeeded"] small { color: var(--oc-success); }
+@media (pointer: coarse), (max-width: 679px) {
+  .st-page :is(.oc-btn, .oc-input, .st-link, .st-download) {
+    min-width: var(--oc-size-touch);
+    min-height: var(--oc-size-touch);
+  }
+}
 @media (max-width: 679px) {
   .st-page { gap: 14px; }
   .st-main-actions { width: 100%; display: grid; grid-template-columns: auto auto auto; gap: 6px; }
-  .st-main-actions .oc-btn { font-size: .82rem; padding: 9px 4px; gap: 4px; min-height: 42px; }
+  .st-main-actions .oc-btn { font-size: .82rem; padding: 9px 4px; gap: 4px; }
   .st-page .st-batch .oc-btn { font-size: .8rem; padding: 8px; }
-  .st-search { min-width: 148px; }
-  .st-tile-meta .st-download { width: 38px; height: 38px; }
   .st-batch li { gap: 8px; }
   .st-batch .st-glyph { width: 32px; height: 36px; }
 }

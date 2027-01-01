@@ -1,7 +1,8 @@
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, OwnCoreApiError } from './apiClient';
 import type { SystemCapabilitiesResponse } from './contracts';
-import { OwnerPage, notifySessionEnd } from './OwnerPage';
+import { WorkspaceStage } from './WorkspaceStage';
+import { OwnerPage, notifySessionEnd, useSessionEnd } from './OwnerPage';
 import { shouldBlockRouteNavigation, useHashRoute } from './hashRouter';
 import { useI18n } from './i18n';
 import {
@@ -331,6 +332,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
 
   const lockOwnerPage = useCallback(() => handleAccessChange(null), [handleAccessChange]);
   const unlocked = Boolean(capabilities) && logoutState === 'idle';
+  useSessionEnd(unlocked, lockOwnerPage);
   const spaceName = useMemo(
     () =>
       resolveWorkspaceDisplayName({
@@ -361,6 +363,9 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
     [allVisibleRoutes, activeRoute],
   );
 
+  const directory = activeRouteItem?.moduleId === 'host-plugins' || activeRouteItem?.moduleId === 'host-about'
+    ? { modules, routes: allVisibleRoutes, widgets: registry.types }
+    : undefined;
   const LazyRoutePage = useMemo(
     () => (activeRouteItem ? React.lazy(activeRouteItem.loadPage) : null),
     [activeRouteItem],
@@ -436,7 +441,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
   }
 
   async function handleLogout(): Promise<void> {
-    if (activeRouteItem?.ownerOnly && shouldBlockRouteNavigation(activeRoute, '/')) return;
+    if ((activeRouteItem?.ownerOnly || activeRouteItem?.revalidateOnFocus) && shouldBlockRouteNavigation(activeRoute, '/')) return;
     setLogoutState('logging_out');
     setLogoutErrorDetail(null);
     clearIntent();
@@ -787,7 +792,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
       </aside>
 
       {/* 右侧统一工作区（单一稳定 Outlet 保证跨视口拖动或横竖切换绝不卸载页面组件、绝不丢草稿） */}
-      <div className="oc-stage" aria-hidden={isTabletDrawerOpen ? true : undefined}>
+      <WorkspaceStage layout={activeRoute === '/' ? 'dashboard' : activeRouteItem?.pageLayout} hidden={isTabletDrawerOpen}>
         <header className="oc-topbar" data-testid="workspace-topbar">
           <div className="oc-topbar-left">
             {isDesktopCollapsed && (
@@ -958,15 +963,15 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
                 </section>
               }
             >
-              {activeRouteItem?.ownerOnly ? (
+              {activeRouteItem?.ownerOnly || activeRouteItem?.revalidateOnFocus ? (
                 <OwnerPage key={accessEpoch} capabilities={capabilities} onAccessChange={handleAccessChange}>
                   <LazyRoutePage capabilities={capabilities} onAccessDenied={lockOwnerPage}
-                    directory={activeRouteItem.moduleId === 'host-plugins'
-                      ? { modules, routes: allVisibleRoutes, widgets: registry.types } : undefined} />
+                    directory={directory} />
                 </OwnerPage>
               ) : <LazyRoutePage
                 key={accessEpoch}
                 capabilities={capabilities}
+                directory={directory}
                 shellPendingState={memoryPendingState}
                 onPendingCountChanged={refreshGlobalPendingState}
                 beginPendingCountUpdate={beginPendingCountUpdate}
@@ -1001,7 +1006,7 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
             {t('shell.footerAttribution')}
           </button>
         </footer>
-      </div>
+      </WorkspaceStage>
 
       {/* 手机独立底部触控任务导航栏（< 680px 显示，>= 680px display:none 自动排除焦点） */}
       <nav

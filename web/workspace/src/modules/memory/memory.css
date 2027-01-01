@@ -18,9 +18,6 @@
   .oc-memory-statement { width: 49%; }
   .oc-memory-path { width: 25%; }
 }
-@container memory (min-width: 100rem) {
-  .oc-memory-workspace .oc-explorer-body { padding: var(--oc-space-5); }
-}
 
 .oc-memory-path { overflow-wrap: anywhere; }
 .oc-memory-excerpt { max-inline-size: 46em; }
@@ -28,26 +25,13 @@
 .oc-memory-filters label:first-child { min-width: min(100%, 12rem); }
 
 @container memory (min-width: 68rem) {
-  .oc-memory-workspace .oc-explorer {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .oc-memory-workspace .oc-explorer > :not(.oc-explorer-path, .oc-explorer-tools) {
-    grid-column: 1 / -1;
-  }
-  .oc-memory-workspace .oc-explorer-tools {
-    background: var(--oc-surface-warm);
-    padding-left: 0;
-  }
-  .oc-memory-workspace .oc-explorer-tools > :first-child:empty { display: none; }
-  .oc-memory-workspace .oc-explorer-path { background: var(--oc-surface-warm); }
   .oc-memory-workspace :is(.oc-explorer-tools, .oc-memory-scope) button { min-height: 30px; }
 }
 
 @media (max-width: 679px), (pointer: coarse) {
   .oc-memory-workspace .oc-btn,
   .oc-memory-workspace .oc-input,
-  .oc-memory-workspace :is(.oc-explorer-tools, .oc-folder-footer, .oc-memory-scope) button {
+  .oc-memory-workspace :is(.oc-explorer-tools, .oc-memory-scope) button {
     min-width: var(--oc-size-touch);
     min-height: var(--oc-size-touch);
   }
@@ -56,10 +40,10 @@
   .oc-page-heading-row { gap: 8px; }
   .oc-inline-actions .oc-btn { padding-inline: 8px; font-size: .8rem; }
   .oc-directory-actions .oc-btn { flex: auto; padding-inline: 6px; }
+  .oc-data-list .oc-pill { white-space: normal; }
   .oc-memory-filters .oc-input { width: 100%; }
   .oc-memory-filters label:has(.oc-input) { flex: 1 1 7rem; }
   .oc-memory-filters label:first-child { flex-basis: 100%; }
-  .oc-explorer-tools > :first-child:empty { display: none; }
   .oc-explorer-tools { justify-content: flex-end; padding-block: 6px; }
   .oc-explorer-actions,
   .oc-memory-scope { width: 100%; }
@@ -67,16 +51,12 @@
   .oc-explorer-crumbs { min-width: min(100%, 9rem); }
 }
 @container memory (min-width: 21rem) and (max-width: 38rem) {
-  .oc-explorer {
+  .oc-explorer-bar {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
   }
   .oc-explorer-path { display: contents; }
-  .oc-explorer-nav,
-  .oc-explorer > :not(.oc-explorer-path, .oc-explorer-tools) {
-    grid-column: 1 / -1;
-  }
-  .oc-explorer-nav { padding: 10px 12px 0; }
+  .oc-explorer-nav { grid-column: 1 / -1; padding: 10px 12px 0; }
   .oc-explorer-actions {
     padding: 8px 0 8px 12px;
     border-bottom: 1px solid var(--oc-divider-color);

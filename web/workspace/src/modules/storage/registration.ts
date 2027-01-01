@@ -7,6 +7,7 @@ export const storageModuleRegistration: WorkspaceModuleRegistration = {
     'zh-CN': { name: '文件', description: '保存文件原件，按目录浏览并查看每一次导入的版本。' },
     'en-US': { name: 'Files', description: 'Keep original files, browse folders and inspect imported versions.' },
   },
+  pageLayout: 'resources',
   widthTier: 'workspace',
   mobileTab: { id: 'files', labelKey: 'storage.navLabel' },
   loadMessages: async (locale) => ({

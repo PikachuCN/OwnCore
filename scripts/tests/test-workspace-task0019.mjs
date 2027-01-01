@@ -603,6 +603,9 @@ try {
       `document.querySelector('[data-testid^="identity-row-agt_"]')?.getAttribute('data-testid')`,
     );
     await browser.clickTestId(firstAgentRowTid);
+    await browser.waitFor(`() => !!document.querySelector('[data-testid="identity-start-edit"]')`, 'read-only identity opened');
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid^="edit-cap-"]')`), false);
+    await browser.clickTestId('identity-start-edit');
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid^="edit-cap-"]'))`, 'identity capabilities checkboxes rendered');
     const capAlignDelta = await browser.evaluate(`(() => {
       const cb = document.querySelector('[data-testid^="edit-cap-"]');

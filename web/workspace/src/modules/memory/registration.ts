@@ -19,6 +19,7 @@ export const memoryModuleRegistration: WorkspaceModuleRegistration = {
   mobileTab: { id: 'find', labelKey: 'shell.mobileTabFind' },
   extensionSlot: 'memory-governance',
   icon: 'memory',
+  pageLayout: 'resources',
   widthTier: 'workspace',
   settingsEntry: { id: 'memory.spaces', routePath: '/memory/spaces', labelKey: 'shell.homeSpacesManageLink',
     requiredCapabilities: ['memory.space.manage'] },

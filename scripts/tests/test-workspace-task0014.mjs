@@ -1069,7 +1069,12 @@ if (!browserBin) {
       }))()`);
       assert.equal(detailSnap.dialogCount, 1);
       assert.equal(detailSnap.stmt, middleExpectedStmt);
-      assert.equal(detailSnap.hasSpace && detailSnap.hasSources && detailSnap.hasHistory && detailSnap.hasEditBtn, true);
+      assert.equal(detailSnap.hasSpace && detailSnap.hasSources && detailSnap.hasEditBtn, true);
+      assert.equal(detailSnap.hasHistory, false);
+      await browser.clickTestId('memory-detail-more');
+      await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-history-summary"]'))`, 'history in More');
+      await browser.clickTestId('memory-more-back');
+      await browser.waitFor(`() => document.activeElement?.dataset.testid === 'memory-detail-more'`, 'reading focus restored');
 
       await browser.setViewport(1920, 1080, false);
       await browser.saveScreenshot('03-memory-detail-modal-1920x1080.png');

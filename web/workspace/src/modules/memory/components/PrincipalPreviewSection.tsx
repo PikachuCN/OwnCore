@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { OwnCoreApiError } from '../../../shell/apiClient';
 import type {
   HostIdentityItemDto,
@@ -109,8 +109,10 @@ export function PrincipalPreviewSection({
   const logsReqGenRef = useRef(0);
   const logsAbortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
+      previewReqGenRef.current += 1;
+      logsReqGenRef.current += 1;
       previewAbortRef.current?.abort();
       logsAbortRef.current?.abort();
     };
@@ -133,16 +135,21 @@ export function PrincipalPreviewSection({
     setLoadingLogs(false);
   }, []);
 
-  useEffect(() => {
-    if (!principalId && agentIdentities.length > 0) {
-      const first = agentIdentities[0]?.principalId ?? '';
-      principalIdRef.current = first;
-      setPrincipalId(first);
+  useLayoutEffect(() => {
+    const agent = agentIdentities.find(row => row.principalId === principalIdRef.current);
+    if (!agent) {
+      principalIdRef.current = agentIdentities[0]?.principalId ?? '';
+      setPrincipalId(principalIdRef.current);
     }
-  }, [agentIdentities, principalId]);
+    if (!agent?.credentials.some(key => key.status === 'active' && key.credentialId === credentialIdRef.current)) {
+      credentialIdRef.current = '';
+      setCredentialId('');
+    }
+    invalidatePreview();
+  }, [agentIdentities, invalidatePreview]);
 
   // 切换记忆或发生撤权后立即作废在途请求并清空旧模拟预览与留痕缓存
-  useEffect(() => {
+  useLayoutEffect(() => {
     invalidatePreview();
     invalidateLogs();
   }, [memoryId, revocationEpoch, invalidatePreview, invalidateLogs]);
@@ -211,7 +218,9 @@ export function PrincipalPreviewSection({
         memoryIdRef.current !== targetMemoryId ||
         principalIdRef.current !== targetPrincipalId ||
         credentialIdRef.current !== targetCredentialId ||
-        res.targetPrincipalId !== targetPrincipalId
+        res.targetPrincipalId !== targetPrincipalId ||
+        (res.resolvedCredentialId ?? '') !== targetCredentialId ||
+        [...res.items, ...res.uncertainStartItems].some(item => item.memoryId !== targetMemoryId)
       ) {
         return;
       }
@@ -263,6 +272,7 @@ export function PrincipalPreviewSection({
       if (gen !== logsReqGenRef.current || memoryIdRef.current !== targetMemoryId) {
         return;
       }
+      if (logs.some(entry => entry.log.memoryId !== targetMemoryId)) return;
       setLogsState({ memoryId: targetMemoryId, logs });
     } catch (err) {
       if (gen !== logsReqGenRef.current || memoryIdRef.current !== targetMemoryId || isAbortError(err)) {

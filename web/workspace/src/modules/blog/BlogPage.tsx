@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useWorkspacePageLayout } from '../../shell/WorkspaceStage';
 import { useI18n } from '../../shell/i18n';
 import type { WorkspacePageProps } from '../../shell/moduleRegistry';
 import { BlogLibrary } from './library/BlogLibrary';
@@ -27,6 +28,7 @@ function BlogWorkspace({ capabilities, onAccessDenied }: WorkspacePageProps) {
   const [settings, setSettings] = useState(false);
   const [returned, setReturned] = useState<{ id?: string }>();
   const [revoked, setRevoked] = useState(false);
+  useWorkspacePageLayout(editor ? 'writing' : undefined);
   const creating = Boolean(editor && !editor.base);
   const characters = useMemo(() => {
     const source = editor?.markdown ?? '';

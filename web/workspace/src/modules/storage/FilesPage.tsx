@@ -135,7 +135,7 @@ function Browser() {
     </header>
     {notice && <WorkspaceAlert tone="success" dismissLabel={tr('关闭保存位置提示', 'Dismiss saved location')}
       onDismiss={() => setNotice('')}>{notice}</WorkspaceAlert>}
-    <ResourceExplorer testId="storage-explorer" actionPrefix="storage" treeTestIdPrefix="storage-tree"
+    <ResourceExplorer mobileTreeDrawer testId="storage-explorer" actionPrefix="storage" treeTestIdPrefix="storage-tree"
       index={index} state={state} labels={labels} locale={locale} showViewModeToggle
       onToggleTreeCollapsed={() => setState((s) => setExplorerTreeCollapsed(s, !s.treeCollapsed))}
       onResizeTreeWidth={(width) => setState((s) => setExplorerTreeWidth(s, width))}
@@ -198,15 +198,15 @@ function Browser() {
             </article>)}
           </div>
           <Pager data={files} page={page} change={setPage} />
-        </> : <WorkspaceDataList<FileSummary> testIdPrefix="storage-list" items={files.items}
+        </> : <WorkspaceDataList<FileSummary> compactBelow={680} testIdPrefix="storage-list" items={files.items}
           totalCount={files.totalCount} pageIndex={page - 1} pageSize={files.pageSize} onPageChange={(n) => setPage(n + 1)}
           labels={listWords(tr, files.totalCount)} getRowKey={(f) => f.resourceId}
           columns={[
             { key: 'name', title: tr('文件名', 'Name'), mobileRole: 'primary', renderCell: fileButton },
-            { key: 'version', title: tr('版本', 'Version'), mobileRole: 'badge', renderCell: (f) => <span className="st-ver">V{f.current.number}</span> },
-            { key: 'size', title: tr('大小', 'Size'), mobileRole: 'meta', renderCell: (f) => bytes(f.current.byteLength) },
-            { key: 'date', title: tr('添加时间', 'Added'), mobileRole: 'date', renderCell: (f) => date(f.current.createdAtUtc, locale) },
-            { key: 'download', title: tr('下载', 'Download'), mobileRole: 'actions', renderCell: download },
+            { key: 'version', headerClassName: 'w-24', title: tr('版本', 'Version'), mobileRole: 'badge', renderCell: (f) => <span className="st-ver">V{f.current.number}</span> },
+            { key: 'size', headerClassName: 'w-28', title: tr('大小', 'Size'), mobileRole: 'meta', renderCell: (f) => bytes(f.current.byteLength) },
+            { key: 'date', headerClassName: 'w-48', title: tr('添加时间', 'Added'), mobileRole: 'date', renderCell: (f) => date(f.current.createdAtUtc, locale) },
+            { key: 'download', headerClassName: 'w-28', title: tr('下载', 'Download'), mobileRole: 'actions', renderCell: download },
           ]} />}
       </div>}
     </ResourceExplorer>

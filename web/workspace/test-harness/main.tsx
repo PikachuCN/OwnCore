@@ -3,11 +3,13 @@ import { createRoot } from 'react-dom/client';
 import './harness.css';
 import { I18nProvider } from '../src/shell/i18n';
 import { MemoryFixtureSandboxModal } from './MemoryFixtureSandboxModal';
+import { PageLayoutFixture } from './PageLayoutFixture';
 import { WidgetFixture } from './WidgetFixture';
 import { FeedbackFixture } from './FeedbackFixture';
 import { SelectFixture } from './SelectFixture';
 
 function IsolatedHarnessApp(): React.JSX.Element {
+  const [pages, setPages] = useState(false);
   const [widgets, setWidgets] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [sandboxTab, setSandboxTab] = useState<'explorer_proto' | 'datalist_fixture'>(
@@ -15,6 +17,7 @@ function IsolatedHarnessApp(): React.JSX.Element {
   );
 
   if (location.hash === '#feedback') return <FeedbackFixture />;
+  if (pages) return <PageLayoutFixture />;
   if (widgets) return <WidgetFixture />;
   return (
     <main
@@ -29,6 +32,9 @@ function IsolatedHarnessApp(): React.JSX.Element {
           本页独立挂载通用列表夹具与多级目录/图文预览原型，仅用于测试通用前端组件交互与容错边界，不暴露于任何用户界面。
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
+          <button type="button" data-testid="open-page-fixture" onClick={() => setPages(true)}>
+            页面布局注册
+          </button>
           <button type="button" data-testid="open-widget-fixture" onClick={() => setWidgets(true)}>
             组件注册与故障隔离
           </button>

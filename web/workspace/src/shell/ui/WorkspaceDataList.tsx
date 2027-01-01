@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import { useCompactContainer } from './useCompactContainer';
+import React, { useEffect, useRef, useState } from 'react';
 import { WorkspaceButton, WorkspaceResult } from './WorkspaceControls';
 import { WorkspacePagination, type PaginationLabels } from './WorkspacePagination';
 export { PageSizeSelect } from './WorkspacePagination';
@@ -42,6 +43,8 @@ export interface WorkspaceDataListLabels extends PaginationLabels {
 
 export interface WorkspaceDataListProps<TItem> {
   readonly testIdPrefix?: string;
+  /** Also switch to cards when a side pane leaves less than this width in pixels. */
+  readonly compactBelow?: number;
   readonly items: readonly TItem[];
   readonly totalCount: number;
   readonly getRowKey: (item: TItem) => string;
@@ -86,6 +89,7 @@ function detectCompactMobileViewport(): boolean {
  */
 export function WorkspaceDataList<TItem>({
   testIdPrefix = 'data-list',
+  compactBelow = 0,
   items,
   totalCount,
   getRowKey,
@@ -114,12 +118,15 @@ export function WorkspaceDataList<TItem>({
   emptyAction,
   labels,
 }: WorkspaceDataListProps<TItem>): React.JSX.Element {
-  const [isMobileCard, setIsMobileCard] = useState<boolean>(() => detectCompactMobileViewport());
+  const root = useRef<HTMLElement>(null);
+  const compact = useCompactContainer(root, compactBelow);
+  const [mobileViewport, setMobileViewport] = useState<boolean>(() => detectCompactMobileViewport());
+  const isMobileCard = compact || mobileViewport;
 
   useEffect(() => {
     const syncViewport = () => {
       const next = detectCompactMobileViewport();
-      setIsMobileCard((prev) => (prev === next ? prev : next));
+      setMobileViewport((prev) => (prev === next ? prev : next));
     };
     syncViewport();
     window.addEventListener('resize', syncViewport);
@@ -145,7 +152,7 @@ export function WorkspaceDataList<TItem>({
   };
 
   return (
-    <section
+    <section ref={root}
       data-oc-blank="true"
       className="oc-data-list overflow-hidden rounded-oc-lg border border-oc-border bg-oc-surface shadow-oc-sm"
       data-testid={`${testIdPrefix}-card`}
