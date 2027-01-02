@@ -1,16 +1,23 @@
 <!doctype html>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OwnCore · Optional samples</title>
-<style>body{font:16px system-ui;max-width:42rem;margin:3rem auto;padding:1rem}button{padding:.7rem 1rem}#status{white-space:pre-wrap}</style>
-<h1>Optional synthetic samples</h1>
-<p>This page is available only on the isolated developer instance. It never displays or stores a password or recovery code.</p>
-<p>Sign in to the workspace first, then confirm the explicit import in the launcher or return to settings.</p>
-<button id="check">Check my session</button><p id="status"></p>
-<script>
-const status=document.querySelector('#status');
-document.querySelector('#check').onclick=async()=>{status.textContent='Checking…';try{
- const r=await fetch('/api/auth/session',{credentials:'same-origin',cache:'no-store'});
- if(!r.ok){status.textContent='Please sign in again.';return}
- const s=await r.json();status.textContent=s.sessionVersion?'Signed in. Synthetic sample import remains an explicit owner action in this isolated package.':'No active session.';
-}catch{status.textContent='Connection interrupted. No action was taken.'}};
-</script>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OwnCore · 合成样例</title>
+<style>
+  :root { color-scheme: light dark }
+  body { font: 1rem/1.75 system-ui; max-width: 39rem; padding: 1.25rem; margin: 5vh auto }
+  li { margin-block: 1rem }
+  a { display: inline-block; padding-block: .75rem }
+</style>
+<main>
+  <h1>在空体验库里试用样例</h1>
+  <p>样例完全可选。导入后有 100 条当前记忆、10 条已结束记忆和 10 条待审核提议。请只在新解压的空体验库中使用。</p>
+  <ol>
+    <li>完成本机登录设置并单独保管恢复码。保存编辑，在启动窗口按 Ctrl+C 停机。</li>
+    <li>安装 Node.js 24 或更新版本后，双击体验包里的「导入-Workspace合成样例.cmd」。核对目录，输入 IMPORT，再用本机登录名和密码验证。输入不回显。</li>
+    <li>等控制台完成对账，再双击「启动-C2.5开发体验.cmd」登录查看。重启不会补写已删除或已修改的内容。</li>
+  </ol>
+  <p>已有资料、来源不明或目录缺失时，请保留原件，另解压到新的空目录。不要删除任何标记。</p>
+  <a href="/">返回工作空间</a>
+</main>
+</html>

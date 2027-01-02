@@ -168,7 +168,7 @@ export async function packageC25DevExperience({
 
     const rootWrappers = [
       '启动-C2.5开发体验.cmd',
-      '重置-Workspace合成演示数据.cmd',
+      '导入-Workspace合成样例.cmd',
       '运行-C2.5双Agent演练.cmd',
     ];
     for (const cmdName of rootWrappers) {
@@ -196,6 +196,8 @@ export async function packageC25DevExperience({
       path.join(repoRoot, 'scripts', 'core', 'workspace-synthetic-demo-seed.mjs'),
       path.join(scriptsCoreOutDir, 'workspace-synthetic-demo-seed.mjs'),
     );
+    fs.copyFileSync(path.join(repoRoot, 'scripts/core/import-workspace-samples.mjs'),
+      path.join(scriptsCoreOutDir, 'import-workspace-samples.mjs'));
     const demoDir = path.join(scriptsCoreOutDir, 'demo');
     fs.mkdirSync(demoDir);
     for (const file of ['portrait.mjs', 'seed-v3.mjs']) {
@@ -230,7 +232,9 @@ export async function packageC25DevExperience({
       packageKind: 'windows-dev-experience-framework-dependent',
       isC4SelfContainedDemoLauncher: false,
       stage: 'C2.5',
-      initialDataset: 'v3',
+      initialDataset: 'empty',
+      optionalDataset: 'v3',
+      optionalDatasetEntry: '导入-Workspace合成样例.cmd',
       commitSha,
       shortSha,
       sourceClean,
@@ -238,7 +242,7 @@ export async function packageC25DevExperience({
       prerequisites: {
         os: 'Windows 10/11 (PowerShell 5.1)',
         dotnetRuntime: '.NET 10 ASP.NET Core & .NET Runtime (e.g. SDK 11.0.101 / Runtime 10.0.16)',
-        nodejs: 'Node.js 24+ (for initial sample data and the optional walkthrough)',
+        nodejs: 'Node.js 24+ (optional sample import and Agent walkthrough only)',
       },
       archiveFile: zipFileName,
       archiveSizeBytes: zipSizeBytes,
@@ -249,7 +253,8 @@ export async function packageC25DevExperience({
         loopbackOnly: true,
         isolatedInstanceDirectory: 'instances/dev-workspace-demo/',
         productionDefaultAutoSeed: false,
-        randomOwnerCredentialFileEnv: 'OWNCORE_OWNER_CREDENTIAL_FILE',
+        ownerSetup: 'private-local-console',
+        autoSeed: false,
         zeroCliTokenArgs: true,
         zeroProductionMockBypass: true,
       },

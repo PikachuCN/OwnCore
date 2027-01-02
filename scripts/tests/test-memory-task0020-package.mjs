@@ -1,19 +1,19 @@
 #!/usr/bin/env node
 // Run only against the development archive built from this checkout.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
-  createMarkedTempDir, findRepoRoot, runCommand, runGit, safeRemoveMarkedTempDir,
+  createMarkedTempDir, findRepoRoot, runCommand, runGit, safeRemoveMarkedTempDirAsync,
   sha256File, verifySha256Sums,
 } from '../core/lib/common.mjs';
 import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import { findFreePort, waitForHealth } from './lib/workspace-browser.mjs';
 import { runStorageBrowser } from './test-workspace-storage.mjs';
+import { demoPath, importSamples, launch, loginName, sampleEntry } from './lib/windows-launcher.mjs';
+import { manageLogin, setupDemo } from './lib/owner-package.mjs';
 import { runTopicBrowser } from './test-workspace-task0020.mjs';
 
 const { values } = parseArgs({ options: {
@@ -30,7 +30,9 @@ const dir = path.resolve(values.dir);
 const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package-manifest.json'), 'utf8'));
 assert.equal(manifest.commitSha, runGit(root, ['rev-parse', 'HEAD']).stdout.trim());
 assert.equal(manifest.sourceClean, true, 'Rebuild the development package from a clean checkout');
-assert.equal(manifest.initialDataset, 'v3');
+assert.equal(manifest.initialDataset, 'empty');
+assert.equal(manifest.optionalDataset, 'v3');
+assert.equal(manifest.optionalDatasetEntry, sampleEntry);
 assert.equal(manifest.manualStorageExamples, '示例文件/2026-12-31/');
 assert.equal(manifest.archiveFile, 'owncore-c25-win-dev-' + manifest.commitSha.slice(0, 12) + '.zip');
 assert.equal(manifest.defaultStartupEntry, '启动-C2.5开发体验.cmd');
@@ -41,7 +43,7 @@ assert.equal(fs.statSync(archive).size, manifest.archiveSizeBytes);
 assert.equal(await sha256File(archive), manifest.archiveSha256);
 
 // Run the same flow against the actual archive, using only the just-created demo instance.
-async function checkPublishedWorkspace(unpacked, instanceDir, initial, screenshots) {
+async function checkPublishedWorkspace(unpacked, instanceDir, initial, screenshots, credential) {
   const configPath = path.join(instanceDir, 'owncore.json');
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8')).OwnCore;
   const webRoot = path.join(unpacked, 'host/wwwroot');
@@ -54,33 +56,47 @@ async function checkPublishedWorkspace(unpacked, instanceDir, initial, screensho
   }
 
   const url = 'http://127.0.0.1:' + config.Network.Port;
-  const secretFile = path.join(instanceDir, 'secrets/owner-credential.secret');
-  const env = { ...process.env, OWNCORE_CONFIG_PATH: configPath, OWNCORE_OWNER_CREDENTIAL_FILE: secretFile };
-  delete env.OWNCORE_OWNER_CREDENTIAL;
-  delete env.OWNCORE_OWNER_API_TOKEN;
-  delete env.OWNCORE_TEST_RESTRICTED_TOKEN;
-  delete env.OWNCORE_OWNER_API_TOKEN_FILE;
-  delete env.OWNCORE_TEST_RESTRICTED_TOKEN_FILE;
-  const host = spawn('dotnet', [path.join(unpacked, 'host/OwnCore.Host.dll')], {
-    cwd: unpacked, windowsHide: true, env, stdio: 'ignore',
-  });
+  const host = launch(unpacked, config.Network.Port);
   try {
     await waitForHealth(url);
-    assert.equal(host.exitCode, null, 'Packaged Host exited');
+    assert.equal(host.child.exitCode, null, 'Packaged Host exited');
     const owner = createOwnerClient(url);
-    const credential = fs.readFileSync(secretFile, 'utf8').trim();
-    await owner.unlock(credential);
+    await owner.login(loginName, credential);
     await runTopicBrowser({ owner, credential, url, instanceDir, readLedger: () => initial }, screenshots);
     await runStorageBrowser({ owner, credential, url, instanceDir }, path.join(screenshots, 'storage'),
       path.join(unpacked, manifest.manualStorageExamples));
     console.log('[PASS] Packaged Host, matching frontend files and real browser flow for Memory and Storage');
   } finally {
-    if (host.exitCode === null) {
-      const done = once(host, 'exit');
-      host.kill();
-      await done;
-    }
+    await host.stop();
   }
+}
+
+async function checkPreparation(root) {
+  const port = await findFreePort();
+  const config = path.join(demoPath(root), 'owncore.json');
+  const cp = path.join(demoPath(root), 'data/.owncore-local-auth.json');
+  let cmd = launch(root, port, '-PrepareOnly');
+  try { assert.equal(await cmd.exit(), 0); } finally { await cmd.stop(); }
+  const pristine = await sha256File(config);
+  assert.equal(fs.existsSync(cp), false);
+  cmd = launch(root, port);
+  try {
+    await cmd.until(/Type CREATE to confirm/, 'fresh setup after -PrepareOnly');
+    cmd.type('CREATE');
+    await cmd.until(/Setup code/, 'setup after -PrepareOnly');
+    assert.equal((await fetch('http://127.0.0.1:' + port + '/api/auth/entry')).status, 200);
+    assert.ok(JSON.parse(fs.readFileSync(cp, 'utf8')).prepared);
+  } finally { await cmd.stop(); }
+  assert.equal(await sha256File(config), pristine);
+  // Simulate a missing mount on a known disposable copy. Keep the displaced file.
+  fs.renameSync(cp, cp + '.saved');
+  const digest = await sha256File(cp + '.saved');
+  cmd = launch(root, port);
+  try { assert.ok((await cmd.exit()) > 0); } finally { await cmd.stop(); }
+  assert.equal(fs.existsSync(cp), false);
+  assert.equal(await sha256File(cp + '.saved'), digest);
+  assert.equal(await sha256File(config), pristine);
+  console.log('[PASS] Prepare-only re-entry and missing checkpoint refusal without replacement');
 }
 
 const temp = createMarkedTempDir(os.tmpdir(), 'owncore-check');
@@ -106,53 +122,49 @@ try {
   for (const f of ['host/OwnCore.Host.dll', 'host/OwnCore.Blog.dll', 'host/OwnCore.Storage.dll', 'host/OwnCore.Storage.Contracts.dll',
     '示例文件/2026-12-31/河湾手记.txt', '示例文件/2026-12-31/修订/河湾手记.txt',
     '示例文件/2026-12-31/试音信号.wav', '示例文件/2026-12-31/色点样张.png', '示例文件/2026-12-31/器材清单.rtf',
-    'host/wwwroot/index.html', 'scripts/core/demo/seed-v3.mjs',
+    'host/wwwroot/index.html', sampleEntry, 'scripts/core/import-workspace-samples.mjs', 'scripts/core/demo/seed-v3.mjs',
     'scripts/core/demo/portrait.mjs', 'README-C2.5开发体验指南.md', manifest.defaultStartupEntry]) {
     assert.ok(fs.existsSync(path.join(unpacked, f)), 'Missing ' + f);
   }
   console.log('[PASS] Archive integrity and contents, sourceClean=' + manifest.sourceClean);
 
-  const demo = path.join(unpacked, 'instances/dev-workspace-demo');
+  const prepared = path.join(temp, '单独准备');
+  fs.cpSync(unpacked, prepared, { recursive: true, force: false, errorOnExist: true });
+  await checkPreparation(prepared);
+  const screenshots = path.resolve(values['screenshots-dir'] ?? path.join(temp, 'screenshots'));
+  const demo = demoPath(unpacked);
   const ledger = path.join(demo, 'state/demo-seed-state.json');
   const configFile = path.join(demo, 'owncore.json');
   const blogDb = path.join(demo, 'data/blog/blog.db');
-  async function launch(blogOnly = false) {
-    const before = fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : null;
+  const account = await setupDemo(unpacked, temp, screenshots);
+  const password = await manageLogin(unpacked, temp, account, screenshots);
+  assert.equal(fs.existsSync(ledger), false);
+  const initial = await importSamples(unpacked, password);
+  assert.deepEqual(await importSamples(unpacked, password), initial);
+  console.log('[PASS] Empty by default, explicit import twice, V3 ledger unchanged, no temporary Agent keys');
+  async function restart(blogOnly = false) {
+    const before = fs.readFileSync(configFile, 'utf8');
     let port = await findFreePort();
-    while (before && port === JSON.parse(before).OwnCore.Network.Port) port = await findFreePort();
-    const result = runCommand('cmd.exe', ['/d', '/c', manifest.defaultStartupEntry, '-NoBrowser',
-      '-Port', String(port), '-SeedAndVerifyExit'], {
-      cwd: unpacked, allowFailure: true, timeoutMs: 120_000,
-      env: { ...process.env, OWNCORE_OWNER_API_TOKEN_FILE: path.join(temp, 'unused-api-token'),
-        OWNCORE_TEST_RESTRICTED_TOKEN_FILE: path.join(temp, 'unused-restricted-token') },
-    });
-    assert.equal(result.status, 0, 'Startup wrapper failed with status ' + result.status);
-    assert.ok(!/oc-demo-[a-f0-9]{32,}/i.test(result.stdout + result.stderr), 'Unexpected credential output');
+    while (port === account.port) port = await findFreePort();
+    const host = launch(unpacked, port);
+    const url = 'http://127.0.0.1:' + port;
+    try {
+      await waitForHealth(url);
+      await host.until(new RegExp('127[.]0[.]0[.]1:' + port), 'requested port');
+      const owner = createOwnerClient(url);
+      await owner.login(loginName, password);
+      assert.equal((await owner.request('GET', '/api/system/capabilities')).status, 200);
+    } finally { await host.stop(); }
     const current = fs.readFileSync(configFile, 'utf8');
     const config = JSON.parse(current).OwnCore;
     assert.equal(config.Network.BindAddress, '127.0.0.1');
-    assert.ok(result.stdout.includes('127.0.0.1:' + port), 'The startup probe must use the requested port');
-    if (before === null) {
-      assert.equal(config.Network.Port, port);
-      assert.equal(config.Modules.blog.Enabled, true);
-      assert.ok(fs.existsSync(blogDb), 'New packaged instance must activate Blog');
-    } else {
-      assert.ok(current === before, 'An alternate launch port must not rewrite the saved configuration');
-    }
+    assert.ok(current === before, 'An alternate launch port must not rewrite the saved configuration');
     assert.equal(config.DeveloperMode, true);
     assert.equal(config.Modules.storage.Enabled, !blogOnly);
     assert.equal(config.Modules.memory.Enabled, !blogOnly);
-    const state = JSON.parse(fs.readFileSync(ledger, 'utf8'));
-    assert.equal(state.status, 'completed');
-    assert.equal(state.datasetVersion, 'v3');
-    assert.equal(new Set(Object.values(state.records)).size, 120);
-    const summary = state.summary;
-    assert.deepEqual([summary.currentMemories, summary.endedMemories, summary.pendingProposalsCount,
-      summary.activeAgentCredentialsRemaining], [100, 10, 10, 0]);
-    return state;
+    assert.deepEqual(JSON.parse(fs.readFileSync(ledger, 'utf8')), initial);
   }
-  const initial = await launch();
-  assert.deepEqual(await launch(), initial);
+  await restart();
   const fresh = fs.readFileSync(configFile, 'utf8');
   const legacy = JSON.parse(fresh);
   delete legacy.OwnCore.Modules.blog;
@@ -162,7 +174,7 @@ try {
   for (const setting of [undefined, { Enabled: false }]) {
     if (setting) legacy.OwnCore.Modules.blog = setting;
     fs.writeFileSync(configFile, JSON.stringify(legacy, null, 4));
-    assert.deepEqual(await launch(), initial);
+    await restart();
     assert.equal(await sha256File(blogDb), original, 'Dormant draft database must not change');
   }
   const single = JSON.parse(fresh);
@@ -173,16 +185,14 @@ try {
     dormant.set(db, await sha256File(db));
   }
   fs.writeFileSync(configFile, JSON.stringify(single));
-  assert.deepEqual(await launch(true), initial);
+  await restart(true);
   for (const [db, digest] of dormant) assert.equal(await sha256File(db), digest, 'Disabled modules must remain dormant');
   console.log('[PASS] Blog-only wrapper preserved dormant Memory and Storage databases, ignored external token files');
   fs.writeFileSync(configFile, fresh);
-  assert.deepEqual(await launch(), initial);
+  await restart();
   console.log('[PASS] Alternate ports, absent and disabled Blog, preserved module and security settings, exact dormant database');
   console.log('[PASS] Windows wrapper started twice in an empty path containing spaces and Chinese, V3 ledger unchanged');
-  if (values['screenshots-dir']) {
-    await checkPublishedWorkspace(unpacked, demo, initial, values['screenshots-dir']);
-  }
+  await checkPublishedWorkspace(unpacked, demo, initial, screenshots, password);
 } finally {
-  safeRemoveMarkedTempDir(os.tmpdir(), temp);
+  await safeRemoveMarkedTempDirAsync(os.tmpdir(), temp);
 }

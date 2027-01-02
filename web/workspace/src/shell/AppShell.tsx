@@ -1046,7 +1046,8 @@ export function AppShell({ modules = REGISTERED_WORKSPACE_MODULES }: {
   );
   return <SpacePreferences.Provider value={preferences}>
     <WorkspaceThemeProvider key={accessEpoch} saved={preferences.theme}>
-      {ownerSession && <SessionPrivacy session={ownerSession} lock={lockOwnerPage} replace={handleAccessChange} />}
+      {ownerSession && capabilities && <SessionPrivacy session={ownerSession} capabilities={capabilities}
+        lock={lockOwnerPage} replace={handleAccessChange} />}
       <SignOut.Provider value={() => void handleLogout()}>
         <WorkspaceToastProvider>{shell}</WorkspaceToastProvider>
       </SignOut.Provider>

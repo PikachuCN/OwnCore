@@ -12,13 +12,14 @@ export async function readAccess(signal?: AbortSignal) {
   if (caps.principalKind !== 'Owner') return { caps, session: undefined };
   const session = await apiClient.session(signal);
   signal?.throwIfAborted();
-  if (!session?.sessionVersion || !Number.isFinite(Date.parse(session.expiresAtUtc) - Date.parse(session.serverUtc))
-    ) throw new Error('Session unavailable');
+  if (!session?.sessionVersion || !Number.isFinite(Date.parse(session.expiresAtUtc) - Date.parse(session.serverUtc)))
+    throw new Error('Session unavailable');
   return { caps, session };
 }
 
-export function SessionPrivacy({ session, lock, replace }: {
-  session: OwnerSession; lock: () => void; replace: (caps: SystemCapabilitiesResponse) => void;
+export function SessionPrivacy({ session, capabilities, lock, replace }: {
+  session: OwnerSession; capabilities: SystemCapabilitiesResponse;
+  lock: () => void; replace: (caps: SystemCapabilitiesResponse) => void;
 }) {
   const { locale, t } = useI18n();
   const [cover, setCover] = useState<'checking' | 'offline' | null>(null);
@@ -45,26 +46,25 @@ export function SessionPrivacy({ session, lock, replace }: {
       if (!Number.isFinite(remaining) || remaining <= 0) return expire();
       timer = window.setTimeout(expire, Math.min(remaining, 2_147_483_647));
     }
-    function check(mask: boolean) {
-      if (mask) shield();
-      if (document.hidden || !navigator.onLine) return;
+    function check() {
+      if (document.hidden) return;
+      // Network hints describe the device, not the loopback Host. Even a timer
+      // or focus event must verify both identity and session before revealing.
+      const masked = html.hasAttribute('data-oc-private');
       controller?.abort();
       controller = new AbortController();
       const { signal } = controller;
-      const current = async () => {
-        if (mask) {
-          const caps = await apiClient.getCapabilities(signal);
-          if (signal.aborted || document.hidden) return;
-          if (caps.principalKind !== 'Owner') { replace(caps); return; }
-        }
-        return apiClient.session(signal);
-      };
-      void current().then(value => {
-        if (!value) return;
+      const current = masked ? readAccess(signal)
+        : apiClient.session(signal).then(session => ({ caps: capabilities, session }));
+      void current.then(({ caps, session: value }) => {
         if (signal.aborted || document.hidden) return;
-        if (value.sessionVersion !== session.sessionVersion) return expire();
+        // A verified Agent gets a fresh projection. Never reveal the previous owner's view.
+        if (caps.principalKind !== 'Owner') return replace(caps);
+        if (!value || value.sessionVersion !== session.sessionVersion ||
+          caps.principalId !== capabilities.principalId) return expire();
         schedule(value);
         if (signal.aborted) return;
+        if (masked && JSON.stringify(caps) !== JSON.stringify(capabilities)) replace(caps);
         if (html.hasAttribute('data-oc-private')) document.title = title.current;
         html.removeAttribute('data-oc-private');
         setCover(null);
@@ -74,44 +74,41 @@ export function SessionPrivacy({ session, lock, replace }: {
         else shield(true);
       });
     }
-    function focus() { if (!document.hidden) check(html.hasAttribute('data-oc-private')); }
     function hide() { controller?.abort(); shield(); }
-    function offline() { controller?.abort(); shield(true); }
     function show() {
-      if (document.hidden) hide();
-      else if (!navigator.onLine) offline();
-      else check(true);
+      hide();
+      check();
     }
     function page(event: PageTransitionEvent) { if (event.persisted) show(); }
     retry.current = show;
     schedule(session);
-    if (document.hidden || !navigator.onLine) show();
+    if (document.hidden) hide();
     const subscription = apiClient.onSessionExpired(expire);
-    const interval = window.setInterval(() => check(false), 30_000);
+    const interval = window.setInterval(check, 30_000);
     document.addEventListener('visibilitychange', show);
-    window.addEventListener('focus', focus);
+    window.addEventListener('focus', check);
     window.addEventListener('pagehide', hide);
     window.addEventListener('pageshow', page);
     window.addEventListener('online', show);
-    window.addEventListener('offline', offline);
+    window.addEventListener('offline', show);
     return () => {
       subscription();
       controller?.abort();
       window.clearTimeout(timer);
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', show);
-      window.removeEventListener('focus', focus);
+      window.removeEventListener('focus', check);
       window.removeEventListener('pagehide', hide);
       window.removeEventListener('pageshow', page);
       window.removeEventListener('online', show);
-      window.removeEventListener('offline', offline);
+      window.removeEventListener('offline', show);
       html.removeAttribute('data-oc-private');
     };
-  }, [session, lock, replace]);
+  }, [session, capabilities, lock, replace]);
 
   return cover && createPortal(<div className="oc-owner-shield" role="status">
     {cover === 'checking' ? t('shell.loading') : <>
-      <p>{locale === 'zh-CN' ? '连接中断。恢复连接后将重新检查会话。' : 'Connection lost. Your session will be checked when you reconnect.'}</p>
+      <p>{locale === 'zh-CN' ? '暂时无法确认会话。请检查本机服务是否运行，然后重试。' : 'Could not verify your session. Check the local service and try again.'}</p>
       <WorkspaceButton onClick={() => retry.current()}>{t('shell.homePendingRetry')}</WorkspaceButton>
     </>}
   </div>, document.body);

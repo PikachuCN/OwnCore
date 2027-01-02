@@ -10,6 +10,7 @@ param(
     [switch]$CheckOnly,
     [switch]$PrepareOnly,
     [switch]$Recover,
+    [switch]$ImportSamples,
     [switch]$C25,
     [switch]$Help
 )
@@ -24,9 +25,11 @@ function Fail-DemoGate([string]$message, [int]$code = 2) {
 }
 
 if ($Help) {
-    Write-Host "本机工作空间  [-Port 5090] [-NoBrowser] [-CheckOnly] [-PrepareOnly] [-Recover] [-Build]"
+    Write-Host "本机工作空间  [-Port 5090] [-NoBrowser] [-CheckOnly] [-PrepareOnly] [-Recover] [-ImportSamples] [-Build]"
     Write-Host "首次启动按本机控制台提示确认新装。恢复请先停机，使用 -Recover 和原机恢复码。"
+    Write-Host "确认前取消或只准备目录后，重新启动并核对空目录。已开始设置时，请按 RESUME 续办。"
     Write-Host "旧实例请先只读检查、停机冷备和演练。更换空白体验库请另解压到新目录。"
+    Write-Host "可选样例：全新工作空间设置完成并停机后，单独运行 -ImportSamples，按提示登录。"
     exit 0
 }
 
@@ -340,8 +343,11 @@ foreach ($entry in @("data", "state", "attachments", "backups", "logs", "tmp")) 
     }
 }
 Assert-DemoInstanceNotActive "打开" $true
+if (($PrepareOnly -and ($Recover -or $ImportSamples)) -or ($ImportSamples -and ($Recover -or $C25))) {
+    Fail-DemoGate "[BLOCKED] 准备目录、原机恢复和导入样例需要分开操作。"
+}
 if ($Reset -or $ResetOnly -or $ConfirmReset -or $SeedAndVerifyExit) {
-    Fail-DemoGate "[BLOCKED] 已禁用清空实例及自动登录。请解压到新的空目录，登录后可自选导入合成样例。"
+    Fail-DemoGate "[BLOCKED] 已禁用清空实例及自动登录。请解压到新的空目录。设置并停机后可单独登录导入样例。"
 }
 
 $dataDir = Join-Path $instanceRoot "data"
@@ -388,33 +394,60 @@ $configObj = [ordered]@{
 
 $witness = Join-Path $instancesParent ("." + $expectedInstanceName + "-local")
 $first = -not (Test-Path -LiteralPath $markerPath)
+$volumes = @($dataDir, $stateDir, $attachmentsDir, $backupsDir, $logsDir, $tmpDir)
+$checkpoint = Join-Path $dataDir ".owncore-local-auth.json"
+$create = $first
+
+# 这张准备回执仅用于识别尚未开始设置的空目录，不能用来证明主人身份。
+# 配置或任一卷在准备后有变化就不再尝试新装。Host 仍需本人确认并在独占锁内再次检查。
+function Get-PreparationReceipt {
+    $stamp = foreach ($volume in $volumes) {
+        $item = Get-Item -LiteralPath $volume -Force
+        "$($item.CreationTimeUtc.Ticks)/$($item.LastWriteTimeUtc.Ticks)"
+    }
+    $algorithm = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = [System.BitConverter]::ToString($algorithm.ComputeHash([System.IO.File]::ReadAllBytes($configPath)))
+    } finally {
+        $algorithm.Dispose()
+    }
+    return "prepared-v1 $hash $($stamp -join ' ')"
+}
+
 if ($first) {
-    if ($Recover -or (Test-Path -LiteralPath $witness)) {
+    if ($Recover -or $ImportSamples -or (Test-Path -LiteralPath $witness)) {
         Fail-DemoGate "[BLOCKED] 找不到先前的实例，请核对目录和卷。未创建替代身份。"
     }
-    # CreateNew 防并发启动和抢占。任何未完成的准备都要求人工核对，绝不接管。
+    # CreateNew 防止并发准备。回执未完整写入时保留现场。
     [System.IO.Directory]::CreateDirectory($instancesParent) | Out-Null
     $guard = [System.IO.File]::Open($witness, [System.IO.FileMode]::CreateNew)
-    $guard.Dispose()
-    [System.IO.Directory]::CreateDirectory($instanceRoot) | Out-Null
-    Assert-DemoPathBoundary
-    if (@(Get-ChildItem -LiteralPath $instanceRoot -Force).Count -ne 0) {
-        Fail-DemoGate "[FAIL] 目录内容发生变化，保留现场。"
-    }
-    foreach ($dir in @($dataDir, $stateDir, $attachmentsDir, $backupsDir, $logsDir, $tmpDir)) {
-        [System.IO.Directory]::CreateDirectory($dir) | Out-Null
-    }
-    $configObj.OwnCore.Modules["blog"] = [ordered]@{ Enabled = $true }
-    $configJson = $configObj | ConvertTo-Json -Depth 6
-    foreach ($pair in @(@{ Path = $configPath; Text = $configJson }, @{ Path = $markerPath; Text = $expectedMarkerContent })) {
-        $outFile = [System.IO.File]::Open($pair.Path, [System.IO.FileMode]::CreateNew)
-        try {
-            $bytes = $utf8NoBom.GetBytes($pair.Text + "`r`n")
-            $outFile.Write($bytes, 0, $bytes.Length)
-            $outFile.Flush($true)
-        } finally {
-            $outFile.Dispose()
+    try {
+        [System.IO.Directory]::CreateDirectory($instanceRoot) | Out-Null
+        Assert-DemoPathBoundary
+        if (@(Get-ChildItem -LiteralPath $instanceRoot -Force).Count -ne 0) {
+            Fail-DemoGate "[FAIL] 目录内容发生变化，保留现场。"
         }
+        foreach ($dir in $volumes) {
+            [System.IO.Directory]::CreateDirectory($dir) | Out-Null
+        }
+        $configObj.OwnCore.Modules["blog"] = [ordered]@{ Enabled = $true }
+        $configJson = $configObj | ConvertTo-Json -Depth 6
+        foreach ($pair in @(@{ Path = $configPath; Text = $configJson }, @{ Path = $markerPath; Text = $expectedMarkerContent })) {
+            $outFile = [System.IO.File]::Open($pair.Path, [System.IO.FileMode]::CreateNew)
+            try {
+                $bytes = $utf8NoBom.GetBytes($pair.Text + "`r`n")
+                $outFile.Write($bytes, 0, $bytes.Length)
+                $outFile.Flush($true)
+            } finally {
+                $outFile.Dispose()
+            }
+        }
+        $receipt = Get-PreparationReceipt
+        $bytes = $utf8NoBom.GetBytes($receipt)
+        $guard.Write($bytes, 0, $bytes.Length)
+        $guard.Flush($true)
+    } finally {
+        $guard.Dispose()
     }
 } else {
     if ($PrepareOnly -or (-not (Test-Path -LiteralPath $configPath -PathType Leaf))) {
@@ -430,16 +463,38 @@ if ($first) {
     if (($saved.Logging.LogDirectory -ine $logsDir) -or ($saved.Network.BindAddress -cne "127.0.0.1") -or $saved.Network.AllowContainerWildcardBind) {
         Fail-DemoGate "[BLOCKED] 日志路径或监听范围异常，拒绝启动。"
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $dataDir ".owncore-local-auth.json") -PathType Leaf)) {
-        Fail-DemoGate "[BLOCKED] 旧版、恢复副本或未完成的准备。请先只读检查，按指南完成冷备与受控维护。"
+    if (-not (Test-Path -LiteralPath $checkpoint -PathType Leaf)) {
+        $expected = @($volumes + @($markerPath, $configPath))
+        $unknown = @(Get-ChildItem -LiteralPath $instanceRoot -Force | Where-Object { $_.FullName -notin $expected })
+        if ($Recover -or $ImportSamples -or $unknown.Count -or
+            (-not (Test-Path -LiteralPath $witness -PathType Leaf)) -or (Test-IsReparsePoint $witness) -or
+            ((Get-Item -LiteralPath $witness -Force).Length -gt 1024) -or
+            ([System.IO.File]::ReadAllText($witness, $utf8NoBom) -cne (Get-PreparationReceipt))) {
+            Fail-DemoGate "[BLOCKED] 无法确认是原样准备的空目录。请保留现场，核对旧版、备份与挂载。只想重新体验时，请把 ZIP 另解压到全新目录。"
+        }
+        foreach ($volume in $volumes) {
+            if (@(Get-ChildItem -LiteralPath $volume -Force).Count -ne 0) {
+                Fail-DemoGate "[BLOCKED] 准备后已写入资料。请保留目录并核对来源，不要删除标记。"
+            }
+        }
+        Write-Host "上次尚未确认新装。准备的配置和空目录已核对，仍需本人确认。"
+        $create = $true
     }
 }
 if ($PrepareOnly) {
-    Write-Host "[PASS] 已准备全新目录与配置。尚未初始化身份或导入样例。"
+    Write-Host "[PASS] 已准备全新目录与配置。尚未初始化身份或导入样例。再次正常启动即可继续。"
     exit 0
 }
 $purpose = "open"
-if ($first) { $purpose = "create" }
+if ($create) { $purpose = "create" }
+if ($ImportSamples) {
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+        Fail-DemoGate "[BLOCKED] 仅导入样例需要 Node.js 24 或更高版本。"
+    }
+    & node (Join-Path $scriptDir "core\import-workspace-samples.mjs") --port $Port
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    exit 0
+}
 if ($Recover) { $purpose = "recover" }
 $hostArgs = @($hostDll, "--owner", $purpose, "--config", $configPath, "--port", [string]$Port)
 if (-not $NoBrowser) { $hostArgs += @("--open", "browser") }
@@ -448,7 +503,7 @@ Push-Location $rootDir
 try {
     & dotnet @hostArgs
     if ($LASTEXITCODE -ne 0) {
-        Fail-DemoGate "[BLOCKED] 无法确认本机身份或操作已取消。请保留数据并查阅指南。" $LASTEXITCODE
+        Fail-DemoGate "[BLOCKED] 本机操作未完成。取消设置后可重新启动，按提示确认新装或续办。若无法确认目录，请保留原件并另解压到全新目录。" $LASTEXITCODE
     }
 } finally {
     Pop-Location

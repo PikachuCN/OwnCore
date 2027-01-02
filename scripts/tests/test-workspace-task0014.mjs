@@ -9,7 +9,7 @@
  *    - 初始化中断幂等恢复：模拟首次预填中途中断（in_progress + 部分助理/空间/记忆/提议 + 残留临时凭据），
  *      重启续传精确补齐至 120 条记忆、14 个空间（6×20 + 8 空）、4 位助理、3 条待审、0 活跃外部凭据且零重复；
  *    - 编辑与主动删除后重启保留（不自动补回）：修改 1 条并清理 2 条（120 -> 118），重启后保持 118 条及修改后正文；
- *    - Windows 默认入口与显式确认重置门禁：未传 -ConfirmReset（或输入非 RESET）拒绝删除且目录哈希不变，标准输入 RESET 显式确认后安全重置；
+ *    - Windows 默认入口与退役重置入口门禁：未传 -ConfirmReset（或输入非 RESET）拒绝删除且目录哈希不变，标准输入 RESET 也不能清空绑定目录；
  * 3. 真实浏览器开箱首页与业务页同源数据 + 必验串联验收全流程：
  *    - 首页与记忆中心读取同一份真实 SQLite 样本数据，仅呈现低干扰“示例数据”标识；
  *    - 全部记忆（120 条，10 条/页）：直接点击数字页码 4（核对服务端 offset=30 真实 10 行）-> 滚动后点击中间记录打开只读详情浮窗 ->
@@ -18,6 +18,7 @@
  * 4. 真实浏览器记忆空间 WorkspaceDataList 列表化、跨第 2 页空空间往返还原、基本信息按需编辑（含契约只读边界）与独立成员权限弹窗；
  * 5. 五端视口（1920 / 1024 / 834 / 414 / 390）与连续拖动零溢出（支持 --screenshots-dir 采集真实运行截图）。
  */
+import { initializeDemo, sampleEntry } from './lib/windows-launcher.mjs';
 import { ensureOwner, fixtureEnvironment } from './lib/owner-fixture.mjs';
 import { createOwnerClient } from '../core/workspace-synthetic-demo-seed.mjs';
 import assert from 'node:assert/strict';
@@ -493,7 +494,7 @@ async function launchCdpBrowser(browserBin, userDataDir) {
   };
 }
 
-console.log('=== OwnCore TASK-0014 空间列表、默认预填样本、详情浮窗与数字分页全链路回归套件 ===');
+console.log('=== OwnCore TASK-0014 空间列表、可选合成样本、详情浮窗与数字分页全链路回归套件 ===');
 
 await test('1. 串跑 TASK-0014 纯模型与样本规格 TDD 单元测试', () => {
   const res = runCommand(process.execPath, [unitTestPath], { cwd: repoRoot });
@@ -508,8 +509,8 @@ if (!browserBin) {
   console.error('[FAIL] 未找到构建产物 OwnCore.Host.dll 或 web/workspace/dist/index.html。');
   failures++;
 } else {
-  // --- 2. WS-07 开发体验默认样本、中断幂等恢复、编辑/删除不补回、显式确认重置与生产空库零注入正反例 ---
-  await test('2. WS-07 隔离与恢复：生产空配置零注入、初始化中断幂等恢复零重复、修改删除后重启不补回、显式确认重置门禁', async () => {
+  // --- 2. WS-07 开发体验默认样本、中断幂等恢复、编辑/删除不补回、退役重置入口与生产空库零注入正反例 ---
+  await test('2. WS-07 隔离与恢复：生产空配置零注入、初始化中断幂等恢复零重复、修改删除后重启不补回、退役重置入口门禁', async () => {
     const tempIsoRoot = createMarkedTempDir(testTempBase, 'task0014-ws07-isolation');
     try {
       const prodDir = path.join(tempIsoRoot, 'prod-clean');
@@ -598,11 +599,6 @@ if (!browserBin) {
         'owncore-workspace-isolated-synthetic-demo-instance\r\n',
         'utf8',
       );
-      fs.writeFileSync(
-        path.join(devDir, 'state', 'demo-seed-state.json'),
-        JSON.stringify({ schemaVersion: 2, status: 'in_progress', startedAtUtc: '2026-12-25T00:00:00Z' }),
-        'utf8',
-      );
       const devSecret = path.join(devDir, 'secrets', 'dev.secret');
       fs.mkdirSync(path.dirname(devSecret), { recursive: true });
       const devCred = `oc-dev-${crypto.randomBytes(16).toString('hex')}`;
@@ -624,6 +620,12 @@ if (!browserBin) {
         const devOwner1 = createOwnerClient(devUrl1);
         await devOwner1.login('SyntheticOwner', devCred);
 
+        // 模拟中断须在身份初始化后写入，已有台账不得被识别成空实例。
+        fs.writeFileSync(
+          path.join(devDir, 'state', 'demo-seed-state.json'),
+          JSON.stringify({ schemaVersion: 2, status: 'in_progress', startedAtUtc: '2026-12-25T00:00:00Z' }),
+          'utf8',
+        );
         const fullCaps = [
           'system.capabilities.read',
           'memory.read',
@@ -778,7 +780,7 @@ if (!browserBin) {
         await devHost.stop();
       }
 
-      // (D) Windows 默认双击入口封装与显式确认重置正反验证
+      // (D) Windows 默认双击入口封装与退役重置入口正反验证
       if (process.platform === 'win32') {
         const tempPkg = path.join(tempIsoRoot, 'win-pkg');
         copyDirSync(path.dirname(hostDllPath), path.join(tempPkg, 'host'));
@@ -811,17 +813,10 @@ if (!browserBin) {
         assert.equal(checkCmd.status, 0, `唯一默认启动入口 -CheckOnly 应通过: ${checkCmd.stderr}`);
 
         const pkgPort = await findFreePort();
-        const bootCmd = spawnSync(
-          'cmd.exe',
-          ['/c', defaultCmd, '-Port', String(pkgPort), '-NoBrowser', '-SeedAndVerifyExit'],
-          {
-            cwd: tempPkg,
-            encoding: 'utf8',
-            timeout: 120_000,
-            env: { ...process.env, OWNCORE_NO_PAUSE: '1' },
-          },
-        );
-        assert.equal(bootCmd.status, 0, `默认入口首次初始化应成功预填数据: ${bootCmd.stderr}\n${bootCmd.stdout}`);
+        fs.copyFileSync(path.join(repoRoot, 'scripts', sampleEntry), path.join(tempPkg, sampleEntry));
+        fs.copyFileSync(path.join(repoRoot, 'scripts/core/import-workspace-samples.mjs'),
+          path.join(tempPkg, 'scripts/core/import-workspace-samples.mjs'));
+        await initializeDemo(tempPkg, pkgPort, tempIsoRoot);
 
         const pkgDemoDir = path.join(tempPkg, 'instances', 'dev-workspace-demo');
         const state = JSON.parse(fs.readFileSync(path.join(pkgDemoDir, 'state/demo-seed-state.json'), 'utf8'));
@@ -842,15 +837,16 @@ if (!browserBin) {
         assert.notEqual(cancelReset.status, 0, '输入非 RESET 时重置入口必须拒绝删除');
         assert.deepEqual(snapshotDirectoryHashes(pkgDemoDir), snapSeeded, '取消重置后全部文件哈希必须不变');
 
-        // 标准输入传入大写 RESET -> 安全清空成功
+        // 即使输入旧版的 RESET，已绑定的实例仍须原样保留
         const confirmedReset = spawnSync('cmd.exe', ['/c', resetCmd], {
           cwd: tempPkg,
           input: 'RESET\r\n',
           encoding: 'utf8',
           env: { ...process.env, OWNCORE_NO_PAUSE: '1' },
         });
-        assert.equal(confirmedReset.status, 0, `输入大写 RESET 显式确认后应成功清空: ${confirmedReset.stderr}`);
-        assert.equal(fs.existsSync(pkgDemoDir), false, '确认重置后隔离开发目录应被清空');
+        assert.equal(confirmedReset.status, 2, '旧 RESET 确认词也不能删除已绑定实例');
+        assert.deepEqual(snapshotDirectoryHashes(pkgDemoDir), snapSeeded);
+        assert.deepEqual(snapshotDirectoryHashes(formalSentinelDir), formalBefore);
       }
     } finally {
       safeRemoveMarkedTempDir(testTempBase, tempIsoRoot);

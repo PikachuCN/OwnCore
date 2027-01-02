@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # OwnCore Linux Docker Compose 全链路实测脚本（供 CI 与 Linux Docker 主机复验）
 # 严格区分：
-#   Part A：原样生产 Host 镜像经 compose.yaml 编排验收（127.0.0.1 端口绑定、宿主机 HTTP、禁公网外发、
+#   Part A：原样生产 Host 镜像经 compose.yaml 编排验收（127.0.0.1 端口绑定、宿主机转发拒绝、容器回环 HTTP、禁公网外发、
 #           活机一致性备份端点、合成 SQLite 数据/附件/备份/旧日志在 restart / force-recreate / down 前后真实读回核验、
 #           重建后旧会话 Cookie 401 与只读日志目录 Fail-Closed 负例）
 #   Part B：同 SHA Release OwnCore.Verifier.dll 在目标容器镜像内断网运行完整 sqlite-real + ops-migration + storage + blog 套件
@@ -35,13 +35,15 @@ if [ ! -f "${VERIFIER_DLL}" ]; then
 fi
 
 IMAGE_REF="${OWNCORE_VERIFY_IMAGE:-owncore:compose-verify}"
-PROJECT_NAME="owncore-verify-$$"
+PROJECT_NAME="owncore-verify-$(cat /proc/sys/kernel/random/uuid)"
 HOST_PORT="${OWNCORE_VERIFY_COMPOSE_PORT:-18580}"
-TEMP_ROOT="${REPO_ROOT}/instances/test/compose-verify-$$"
+TEMP_ROOT="${REPO_ROOT}/instances/test/${PROJECT_NAME}"
 COOKIE_JAR="${TEMP_ROOT}/tmp/verify-cookies.txt"
 
-OWNER_SECRET="compose-verify-owner-secret"
-OWNER_API_TOKEN="compose-verify-owner-api-token"
+OWNER_PASSWORD="$(cat /proc/sys/kernel/random/uuid)"
+# Deliberately invalid old inputs. Neither one provisions or authenticates a Host.
+OWNER_SECRET="obsolete-credential"
+OWNER_API_TOKEN="obsolete-owner-api"
 AGENT_TOKEN_KEEP=""
 AGENT_TOKEN_REVOKED=""
 
@@ -112,10 +114,10 @@ cleanup() {
   if [ "${exit_code}" -ne 0 ]; then
     emit_failure_diagnostics "${exit_code}"
   fi
-  docker rm -f "owncore-log-ctrl-$$" >/dev/null 2>&1 || true
+  docker rm -f "${PROJECT_NAME}-ctrl" >/dev/null 2>&1 || true
   docker compose -f "${REPO_ROOT}/compose.yaml" down --remove-orphans >/dev/null 2>&1 || true
   local cleanup_failed=0
-  if [ -f "${TEMP_ROOT}/.owncore-temp-test-marker" ] && [ "${TEMP_ROOT}" = "${REPO_ROOT}/instances/test/compose-verify-$$" ]; then
+  if grep -Fxq "owner=owncore-devctl" "${TEMP_ROOT}/.owncore-temp-test-marker" && [ "${TEMP_ROOT}" = "${REPO_ROOT}/instances/test/${PROJECT_NAME}" ]; then
     if [ "${USED_SUDO_FOR_PERMS}" -eq 1 ]; then
       sudo -n chown -R "${HOST_UID}:${HOST_GID}" "${TEMP_ROOT}" || cleanup_failed=1
       chmod -R u+rwX "${TEMP_ROOT}" || cleanup_failed=1
@@ -131,13 +133,66 @@ cleanup() {
   fi
   exit "${exit_code}"
 }
+mkdir -p "${REPO_ROOT}/instances/test"
+mkdir -m 0700 "${TEMP_ROOT}"
 trap cleanup EXIT
 
-mkdir -p "${TEMP_ROOT}/data/compose-probe" "${TEMP_ROOT}/state" "${TEMP_ROOT}/attachments/probe" "${TEMP_ROOT}/backups" "${TEMP_ROOT}/logs" "${TEMP_ROOT}/tmp"
-printf 'created_utc=%s\nowner=verify-compose-linux\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${TEMP_ROOT}/.owncore-temp-test-marker"
+mkdir -p "${TEMP_ROOT}/data" "${TEMP_ROOT}/state" "${TEMP_ROOT}/attachments" "${TEMP_ROOT}/backups" "${TEMP_ROOT}/logs" "${TEMP_ROOT}/tmp"
+printf 'created_utc=%s\nowner=owncore-devctl\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${TEMP_ROOT}/.owncore-temp-test-marker"
 # 仅在标记的合成实例里开启原件业务，保留生产模板的显式启用策略。
 sed 's/"Modules": {}/"Modules": {"storage": {"Enabled": true}}/' "${REPO_ROOT}/deploy/owncore.docker.sample.json" > "${TEMP_ROOT}/owncore.json"
-printf 'OWNCORE_OWNER_CREDENTIAL=%s\nOWNCORE_OWNER_API_TOKEN=%s\n' "${OWNER_SECRET}" "${OWNER_API_TOKEN}" > "${TEMP_ROOT}/secrets.env"
+# Retain an empty env-file for the sidecar template. No secrets are passed to the production image.
+: > "${TEMP_ROOT}/secrets.env"
+PRIVILEGE=()
+if [ "${HOST_UID}" -ne 0 ]; then
+  if ! command -v sudo >/dev/null || ! sudo -n true; then
+    echo "[BLOCKED] 本机 Docker 回环验证需能够用 nsenter 进入本轮容器的网络命名空间。" >&2
+    exit 2
+  fi
+  PRIVILEGE=(sudo -n)
+fi
+command -v nsenter >/dev/null && command -v node >/dev/null && command -v curl >/dev/null || { echo "[BLOCKED] 需要 nsenter、Node.js 和 curl" >&2; exit 2; }
+CURL_BIN="$(command -v curl)"
+
+CURRENT_STAGE="uninitialized-refusal"
+if ! docker image inspect "${IMAGE_REF}" >/dev/null 2>&1; then
+  docker build -t "${IMAGE_REF}" .
+fi
+rejected=0
+timeout 25 docker run --rm --network none --read-only --user 1654:1654 --cap-drop ALL \
+  --security-opt no-new-privileges:true --tmpfs /tmp --tmpfs /app/tmp \
+  -v "${TEMP_ROOT}/owncore.json:/app/config/owncore.json:ro" -v "${TEMP_ROOT}/data:/app/data:rw" \
+  -v "${TEMP_ROOT}/state:/app/state:rw" -v "${TEMP_ROOT}/attachments:/app/attachments:rw" \
+  -v "${TEMP_ROOT}/backups:/app/backups:rw" -v "${TEMP_ROOT}/logs:/app/logs:rw" \
+  -e "OWNCORE_CONFIG_PATH=/app/config/owncore.json" \
+  -e "OWNCORE_OWNER_CREDENTIAL="${OWNER_SECRET}" -e "OWNCORE_OWNER_API_TOKEN="${OWNER_API_TOKEN}" \
+  "${IMAGE_REF}" >"${TEMP_ROOT}/tmp/empty.diag" 2>&1 || rejected=$?
+echo "rejected=$rejected"; cat "${TEMP_ROOT}/tmp/empty.diag" | redact_diag; test "$rejected" = "74"
+grep -Fq '[OWNCORE_FATAL][IDENTITY_STORE_MISSING_OR_CORRUPT]' "${TEMP_ROOT}/tmp/empty.diag"
+grep -Fq 'LOCAL_INSTALLATION_UNVERIFIED' "${TEMP_ROOT}/tmp/empty.diag"
+echo "[PASS] 无本机安装的原入口退出 74，旧环境变量不能代替确认"
+
+# Only the test Verifier can provision the marked empty volumes. No test binary is in the Host.
+CURRENT_STAGE="provision-marked-volumes"
+printf '%s' "${OWNER_PASSWORD}" | node --input-type=module -e '
+  import fs from "node:fs";
+  import path from "node:path";
+  const root = process.env.OWNCORE_INSTANCE_DIR;
+  const config = path.join(root, "tmp", "fixture.json");
+  const { OwnCore: options } = JSON.parse(fs.readFileSync(path.join(root,"owncore.json")));
+  options.InstanceName = process.env.OWNCORE_INSTANCE_NAME;
+  options.Network = { BindAddress: "127.0.0.1", Port: 8080, AllowContainerWildcardBind: false };
+  for (const field of ["DataDirectory","StateDirectory","AttachmentsDirectory","BackupDirectory","TempDirectory"])
+    options[field] = path.join(root, path.basename(options[field]));
+  options.Logging.LogDirectory = path.join(root, "logs");
+  delete options.StaticWorkspaceDirectory;
+  fs.writeFileSync(config, JSON.stringify({OwnCore:options}), {flag:"wx"});
+  process.stdout.write(JSON.stringify({config,purpose:"create",password:fs.readFileSync(0,"utf8")}));
+' | dotnet "${VERIFIER_DLL}" --owner-fixture
+test -s "${TEMP_ROOT}/data/.owncore-local-auth.json"
+cp "${TEMP_ROOT}/tmp/fixture.json" "${TEMP_ROOT}/owncore.json"
+mkdir "${TEMP_ROOT}/data/compose-probe" "${TEMP_ROOT}/attachments/probe"
+echo "[PASS] 同版 Verifier 在有标记的空卷完成本机设置"
 
 # 预置合成 SQLite 数据与附件（严格隔离在 instances/test/ 下，绝不触碰真实数据）
 PROBE_DB="${TEMP_ROOT}/data/compose-probe/compose-probe.db"
@@ -159,7 +214,6 @@ chmod 0600 "${TEMP_ROOT}/secrets.env"
 # 2) 确保容器 bind-mount 托管目录对非 root app (UID/GID 1654) 具备读写权限，同时保障非 root Runner 读回与安全清理（严禁 777，严禁改用 root 运行容器）
 CONTAINER_RW_DIRS=(
   "${TEMP_ROOT}/data"
-  "${TEMP_ROOT}/state"
   "${TEMP_ROOT}/attachments"
   "${TEMP_ROOT}/backups"
   "${TEMP_ROOT}/logs"
@@ -188,22 +242,43 @@ else
   exit 2
 fi
 
+# Never make authentication state group-readable, even for a non-root CI runner.
+"${PRIVILEGE[@]}" chown -R 1654:1654 "${TEMP_ROOT}/state"
+"${PRIVILEGE[@]}" chmod 0700 "${TEMP_ROOT}/state"
+"${PRIVILEGE[@]}" find "${TEMP_ROOT}/state" -type f -exec chmod 0600 {} +
+
+# Enter only the current Compose container's network namespace. Drop privilege before curl.
+# Header data (including CSRF and Agent tokens) travels via stdin, never via curl argv.
+local_http() {
+  local -a headers=("Origin: http://127.0.0.1:8080") args=()
+  while (( $# )); do
+    if [ "$1" = "-H" ]; then headers+=("$2"); shift 2
+    else args+=("$1"); shift
+    fi
+  done
+  printf '%s\n' "${headers[@]}" | "${PRIVILEGE[@]}" nsenter --target "${APP_PID}" --net \
+    --setgid "${HOST_GID}" --setuid "${HOST_UID}" -- "${CURL_BIN}" --disable --noproxy '*' \
+    --connect-timeout 2 --max-time 45 -H @- "${args[@]}"
+}
+
 # 确认宿主机调用方对预置合成库与附件仍具备真实可读权限
 test -r "${PROBE_DB}"
 test -r "${PROBE_ATT}"
 
 wait_health() {
+  APP_PID="$(docker inspect --format '{{.State.Pid}}' "$(docker compose -f compose.yaml ps -q owncore)")"
+  test "${APP_PID}" -gt 1
   local bound="$1"
   local ok=0
   for _ in $(seq 1 40); do
-    if curl -fsS "http://${bound}/api/system/health" | grep -q '"status":"ok"'; then
+    if local_http -fsS "http://${bound}/api/system/health" | grep -q '"status":"ok"'; then
       ok=1
       break
     fi
     sleep 0.5
   done
   if [ "${ok}" -ne 1 ]; then
-    echo "[FAIL] 宿主机访问 http://${bound}/api/system/health 未就绪" >&2
+    echo "[FAIL] 容器回环 http://${bound}/api/system/health 未就绪" >&2
     docker compose -f compose.yaml logs --tail=80 --no-color 2>&1 | redact_diag >&2 || true
     exit 1
   fi
@@ -249,21 +324,21 @@ verify_persisted_state() {
   local bkp_db_out
   bkp_db_out="$(dotnet "${VERIFIER_DLL}" --ops-fixture-cli query-raw-sqlite --db-path "${stage_dir}/backup.db" --sql "SELECT val FROM probe_records WHERE id = 'p-1';")"
   printf '%s' "${bkp_db_out}" | grep -q 'compose-persist-check-42'
-  rm -rf "${stage_dir}"
+  # The marked parent and its scratch copies are removed together by cleanup.
 
   # 4. 宿主机旧运行日志与旧审计日志留存且零明文凭据（含 Agent Token）泄漏
   test -s "${TEMP_ROOT}/logs/runtime.jsonl"
   test -s "${TEMP_ROOT}/logs/audit.jsonl"
   grep -Fq "${old_audit_snippet}" "${TEMP_ROOT}/logs/audit.jsonl"
-  if grep -Eq "${OWNER_SECRET}|${OWNER_API_TOKEN}|oc_agt_[0-9a-f]{16,}" "${TEMP_ROOT}/logs/"*.jsonl; then
+  if grep -Eq -f <(printf '%s\n' "${OWNER_PASSWORD}" "${OWNER_SECRET}" "${OWNER_API_TOKEN}" 'oc_agt_[0-9a-f]{16,}') "${TEMP_ROOT}/logs/"*.jsonl; then
     echo "[FAIL] ${phase}: 落盘日志检测到未脱敏明文凭据！" >&2
     exit 1
   fi
-  if [ -n "${AGENT_TOKEN_KEEP}" ] && grep -Fq "${AGENT_TOKEN_KEEP}" "${TEMP_ROOT}/logs/"*.jsonl; then
+  if [ -n "${AGENT_TOKEN_KEEP}" ] && grep -Fq -f <(printf '%s\n' "${AGENT_TOKEN_KEEP}") "${TEMP_ROOT}/logs/"*.jsonl; then
     echo "[FAIL] ${phase}: 落盘日志检测到未脱敏 Agent 明文 Token (keep)！" >&2
     exit 1
   fi
-  if [ -n "${AGENT_TOKEN_REVOKED}" ] && grep -Fq "${AGENT_TOKEN_REVOKED}" "${TEMP_ROOT}/logs/"*.jsonl; then
+  if [ -n "${AGENT_TOKEN_REVOKED}" ] && grep -Fq -f <(printf '%s\n' "${AGENT_TOKEN_REVOKED}") "${TEMP_ROOT}/logs/"*.jsonl; then
     echo "[FAIL] ${phase}: 落盘日志检测到未脱敏 Agent 明文 Token (revoked)！" >&2
     exit 1
   fi
@@ -301,20 +376,26 @@ if ! printf '%s' "${BOUND_PORT}" | grep -Eq '^127\.0\.0\.1:[1-9][0-9]*$'; then
   exit 1
 fi
 
+CURRENT_STAGE="part-a3-ingress-rejection"
+for route in / /api/system/health /api/auth/entry /api/system/capabilities; do
+  test "$(curl --disable --noproxy '*' --retry 4 --retry-connrefused -sS -o /dev/null -w '%{http_code}' "http://${BOUND_PORT}${route}")" = "403"
+done
+echo "[PASS] 转发地址仅监听本机；跨命名空间转发仍非 Host 回环，请求全部返回 403"
+BOUND_PORT="127.0.0.1:8080"
 CURRENT_STAGE="part-a3-http-smoke"
-echo "=== Part A-3. 宿主机 HTTP 实测（health=ok / 匿名 diagnostics=401 / 首页与静态资源 200）==="
+echo "=== Part A-3. 容器回环 HTTP 实测（health=ok / 匿名 diagnostics=401 / 首页与静态资源 200）==="
 wait_health "${BOUND_PORT}"
 
-DIAG_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "http://${BOUND_PORT}/api/system/diagnostics")"
+DIAG_CODE="$(local_http -sS -o /dev/null -w '%{http_code}' "http://${BOUND_PORT}/api/system/diagnostics")"
 test "${DIAG_CODE}" = "401"
 
-SPA_HTML="$(curl -fsS "http://${BOUND_PORT}/")"
+SPA_HTML="$(local_http -fsS "http://${BOUND_PORT}/")"
 printf '%s' "${SPA_HTML}" | grep -q '<title>OwnCore</title>'
 ASSET_PATH="$(printf '%s' "${SPA_HTML}" | sed -n 's/.*\(src\|href\)="\(\/assets\/[^"]*\)".*/\2/p' | head -n 1)"
 test -n "${ASSET_PATH}"
-ASSET_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "http://${BOUND_PORT}${ASSET_PATH}")"
+ASSET_CODE="$(local_http -sS -o /dev/null -w '%{http_code}' "http://${BOUND_PORT}${ASSET_PATH}")"
 test "${ASSET_CODE}" = "200"
-echo "[PASS] 宿主机 HTTP health=ok, diagnostics=401, / & ${ASSET_PATH}=200"
+echo "[PASS] 容器回环 HTTP health=ok, diagnostics=401, / & ${ASSET_PATH}=200"
 
 CURRENT_STAGE="part-a4-egress-isolation"
 echo "=== Part A-4. 验证 owncore 应用容器禁止公网外发（internal: true 无默认路由）==="
@@ -330,44 +411,50 @@ echo "[PASS] owncore 容器出网受阻（exit=${EGRESS_EXIT}）"
 
 CURRENT_STAGE="part-a5-auth-and-live-backup"
 echo "=== Part A-5. 认证会话 + 活机一致性备份端点（缺导出器 409 Fail-Closed / 显式 snapshot-only 200）==="
-CSRF_JSON="$(curl -fsS -c "${COOKIE_JAR}" "http://${BOUND_PORT}/api/auth/antiforgery")"
-CSRF_TOKEN="$(printf '%s' "${CSRF_JSON}" | sed -n 's/.*"requestToken":"\([^"]*\)".*/\1/p')"
-test -n "${CSRF_TOKEN}"
-
-UNLOCK_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
-  -H "Content-Type: application/json" -H "X-CSRF-TOKEN: ${CSRF_TOKEN}" \
-  -d "{\"credential\":\"${OWNER_SECRET}\"}" "http://${BOUND_PORT}/api/auth/unlock")"
-test "${UNLOCK_CODE}" = "200"
-
-AUTH_DIAG_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" "http://${BOUND_PORT}/api/system/diagnostics")"
-test "${AUTH_DIAG_CODE}" = "200"
+login_owner() {
+  : > "${COOKIE_JAR}"
+  local csrf login_code
+  csrf="$(local_http -fsS -c "${COOKIE_JAR}" "http://${BOUND_PORT}/api/auth/antiforgery" | sed -n 's/.*"requestToken":"\([^"]*\)".*/\1/p')"
+  test -n "${csrf}"
+  printf '{"loginName":"SyntheticOwner","password":"%s"}' "${OWNER_PASSWORD}" >"${TEMP_ROOT}/tmp/request"
+  login_code="$(local_http -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
+    -H "Content-Type: application/json" -H "X-CSRF-TOKEN: ${csrf}" \
+    --data-binary "@${TEMP_ROOT}/tmp/request" "http://${BOUND_PORT}/api/auth/login")"
+  : > "${TEMP_ROOT}/tmp/request"
+  test "${login_code}" = "200"
+  test "$(local_http -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" "http://${BOUND_PORT}/api/system/diagnostics")" = "200"
+  CSRF_AUTH_TOKEN="$(local_http -fsS -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" "http://${BOUND_PORT}/api/auth/antiforgery" | sed -n 's/.*"requestToken":"\([^"]*\)".*/\1/p')"
+  test -n "${CSRF_AUTH_TOKEN}"
+}
+login_owner
+test "$(local_http -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${OWNER_API_TOKEN}" "http://${BOUND_PORT}/api/system/capabilities")" = "401"
+old_status="$(local_http -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" -H "X-CSRF-TOKEN: ${CSRF_AUTH_TOKEN}" \
+  -H "Content-Type: application/json" -d "{\"credential\":\"${OWNER_SECRET}\"}" "http://${BOUND_PORT}/api/auth/unlock")"
+test "${old_status}" = 404 || test "${old_status}" = 405
+echo "[PASS] 正常登录和防伪有效，旧解锁入口与全权令牌均无效"
 
 # 0) C1 宿主身份与多凭据实测：Cookie 态防 CSRF、创建 Agent、签发双凭据、单独撤销其一、/app/state 独立落盘
-NO_CSRF_ID_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -b "${COOKIE_JAR}" \
+NO_CSRF_ID_CODE="$(local_http -sS -o /dev/null -w '%{http_code}' -X POST -b "${COOKIE_JAR}" \
   -H "Content-Type: application/json" \
   -d '{"displayName":"Compose Agent A","roleTag":"assistant","allowedCapabilities":["system.capabilities.read"],"resourceRestrictionMode":"unrestricted_by_host"}' \
   "http://${BOUND_PORT}/api/host/identities")"
 test "${NO_CSRF_ID_CODE}" = "403"
 
-CSRF_AUTH_JSON="$(curl -fsS -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" "http://${BOUND_PORT}/api/auth/antiforgery")"
-CSRF_AUTH_TOKEN="$(printf '%s' "${CSRF_AUTH_JSON}" | sed -n 's/.*"requestToken":"\([^"]*\)".*/\1/p')"
-test -n "${CSRF_AUTH_TOKEN}"
-
-AGENT_CREATE_RESP="$(curl -fsS -X POST -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
+AGENT_CREATE_RESP="$(local_http -fsS -X POST -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
   -H "Content-Type: application/json" -H "X-CSRF-TOKEN: ${CSRF_AUTH_TOKEN}" \
   -d '{"displayName":"Compose Agent A","roleTag":"assistant","allowedCapabilities":["system.capabilities.read"],"resourceRestrictionMode":"explicit_set","allowedResourceIds":["res_compose_1"]}' \
   "http://${BOUND_PORT}/api/host/identities")"
 AGENT_ID="$(printf '%s' "${AGENT_CREATE_RESP}" | sed -n 's/.*"principalId":"\([^"]*\)".*/\1/p')"
 test -n "${AGENT_ID}"
 
-CRED1_RESP="$(curl -fsS -X POST -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
+CRED1_RESP="$(local_http -fsS -X POST -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
   -H "Content-Type: application/json" -H "X-CSRF-TOKEN: ${CSRF_AUTH_TOKEN}" \
   -d '{"label":"compose-keep","capabilityCeiling":["system.capabilities.read"],"resourceScopeIds":["res_compose_1"]}' \
   "http://${BOUND_PORT}/api/host/identities/${AGENT_ID}/credentials")"
 AGENT_TOKEN_KEEP="$(printf '%s' "${CRED1_RESP}" | sed -n 's/.*"plainTextTokenOnce":"\([^"]*\)".*/\1/p')"
 test -n "${AGENT_TOKEN_KEEP}"
 
-CRED2_RESP="$(curl -fsS -X POST -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
+CRED2_RESP="$(local_http -fsS -X POST -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
   -H "Content-Type: application/json" -H "X-CSRF-TOKEN: ${CSRF_AUTH_TOKEN}" \
   -d '{"label":"compose-revoke","capabilityCeiling":["system.capabilities.read"]}' \
   "http://${BOUND_PORT}/api/host/identities/${AGENT_ID}/credentials")"
@@ -377,21 +464,21 @@ test -n "${CRED2_ID}"
 test -n "${AGENT_TOKEN_REVOKED}"
 
 # 两凭据初始均有效，且访问 Owner 专属 /api/host/identities 均返回 403
-test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/system/capabilities")" = "200"
-test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_REVOKED}" "http://${BOUND_PORT}/api/system/capabilities")" = "200"
-test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/host/identities")" = "403"
+test "$(local_http -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/system/capabilities")" = "200"
+test "$(local_http -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_REVOKED}" "http://${BOUND_PORT}/api/system/capabilities")" = "200"
+test "$(local_http -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/host/identities")" = "403"
 
 # 单独撤销 cred2：cred2 立即 401（即便附带有效 Owner Cookie 也不回退），cred1 保持 200
-REVOKE_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
+REVOKE_CODE="$(local_http -sS -o /dev/null -w '%{http_code}' -X POST -b "${COOKIE_JAR}" -c "${COOKIE_JAR}" \
   -H "X-CSRF-TOKEN: ${CSRF_AUTH_TOKEN}" \
   "http://${BOUND_PORT}/api/host/identities/${AGENT_ID}/credentials/${CRED2_ID}/revoke")"
 test "${REVOKE_CODE}" = "200"
-test "$(curl -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" -H "Authorization: Bearer ${AGENT_TOKEN_REVOKED}" "http://${BOUND_PORT}/api/system/capabilities")" = "401"
-test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/system/capabilities")" = "200"
+test "$(local_http -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" -H "Authorization: Bearer ${AGENT_TOKEN_REVOKED}" "http://${BOUND_PORT}/api/system/capabilities")" = "401"
+test "$(local_http -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/system/capabilities")" = "200"
 
 # 验证独立宿主机挂载目录落盘：data/host-identity/host-identity.db 与 state/host-auth.db
 test -s "${TEMP_ROOT}/data/host-identity/host-identity.db"
-test -s "${TEMP_ROOT}/state/host-auth.db"
+"${PRIVILEGE[@]}" test -s "${TEMP_ROOT}/state/host-auth.db"
 echo "[PASS] Compose 宿主身份与多凭据实测：CSRF 403、双凭据独立撤销、无效 Bearer 不回退 Cookie、/app/state 物理分离"
 
 # 用业务 API 创建原件，证明元数据和字节均落入各自的持久卷。原文件名不参与磁盘路径。
@@ -400,19 +487,19 @@ ORIGINAL_FILE="${TEMP_ROOT}/tmp/synthetic-original.bin"
 printf 'OwnCore 2026-12-31\n\000original\377\n' > "${ORIGINAL_FILE}"
 ORIGINAL_SIZE="$(wc -c < "${ORIGINAL_FILE}")"
 ORIGINAL_SHA="$(sha256sum "${ORIGINAL_FILE}" | awk '{print $1}')"
-BATCH="$(curl -fsS -H "Authorization: Bearer ${OWNER_API_TOKEN}" -H 'Content-Type: application/json' \
+BATCH="$(local_http -fsS -b "${COOKIE_JAR}" -H "X-CSRF-TOKEN: ${CSRF_AUTH_TOKEN}" -H 'Content-Type: application/json' \
   -d "{\"items\":[{\"originalName\":\"记录.bin\",\"byteLength\":${ORIGINAL_SIZE},\"sha256\":\"${ORIGINAL_SHA}\"}]}" \
   "${ORIGINAL_API}/batches")"
 BATCH_ID="$(printf '%s' "${BATCH}" | sed -n 's/.*"batchId":"\(bat_[0-9a-f]*\)".*/\1/p')"
 ITEM_ID="$(printf '%s' "${BATCH}" | sed -n 's/.*"itemId":"\(itm_[0-9a-f]*\)".*/\1/p')"
 test -n "${BATCH_ID}" && test -n "${ITEM_ID}"
-SAVED="$(curl -fsS -X PUT -H "Authorization: Bearer ${OWNER_API_TOKEN}" -H 'Content-Type: application/octet-stream' \
+SAVED="$(local_http -fsS -X PUT -b "${COOKIE_JAR}" -H "X-CSRF-TOKEN: ${CSRF_AUTH_TOKEN}" -H 'Content-Type: application/octet-stream' \
   --data-binary "@${ORIGINAL_FILE}" "${ORIGINAL_API}/batches/${BATCH_ID}/items/${ITEM_ID}")"
 RESOURCE_ID="$(printf '%s' "${SAVED}" | sed -n 's/.*"resourceId":"\(res_[0-9a-f]*\)".*/\1/p')"
 VERSION_ID="$(printf '%s' "${SAVED}" | sed -n 's/.*"versionId":"\(ver_[0-9a-f]*\)".*/\1/p')"
 test -n "${RESOURCE_ID}" && test -n "${VERSION_ID}"
 ORIGINAL_URL="${ORIGINAL_API}/files/${RESOURCE_ID}/versions/${VERSION_ID}/content"
-test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "${ORIGINAL_URL}")" = "403"
+test "$(local_http -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "${ORIGINAL_URL}")" = "403"
 
 verify_original_bytes() {
   local stage="$1"
@@ -426,21 +513,21 @@ verify_original_bytes() {
     cmp "${ORIGINAL_FILE}" "${dir}"/*.blob
   done
   if [ "${stage}" != "down" ]; then
-    curl -fsS -H "Authorization: Bearer ${OWNER_API_TOKEN}" "${ORIGINAL_URL}" -o "${TEMP_ROOT}/tmp/read-back.bin"
+    local_http -fsS -b "${COOKIE_JAR}" -H "X-CSRF-TOKEN: ${CSRF_AUTH_TOKEN}" "${ORIGINAL_URL}" -o "${TEMP_ROOT}/tmp/read-back.bin"
     cmp "${ORIGINAL_FILE}" "${TEMP_ROOT}/tmp/read-back.bin"
   fi
   echo "[PASS] ${stage} 原件持久卷与快照逐字节一致"
 }
 
 # 1) full-consistent 在存在无导出器的 compose-probe.db 时必须返回 409 BACKUP_INCOMPLETE
-FULL_BKP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
-  -H "Authorization: Bearer ${OWNER_API_TOKEN}" -H "Content-Type: application/json" \
+FULL_BKP_CODE="$(local_http -sS -o /dev/null -w '%{http_code}' -X POST \
+  -b "${COOKIE_JAR}" -H "X-CSRF-TOKEN: ${CSRF_AUTH_TOKEN}" -H "Content-Type: application/json" \
   -d '{"backupMode":"full-consistent"}' "http://${BOUND_PORT}/api/system/maintenance/migration-backup")"
 test "${FULL_BKP_CODE}" = "409"
 
 # 2) 显式 snapshot-only 返回 200 并产出 snapshot-only-manifest.json（含 host-identity.db 且绝不含任何 host-auth 文件）
-SNAP_BKP_RESP="$(curl -fsS -X POST \
-  -H "Authorization: Bearer ${OWNER_API_TOKEN}" -H "Content-Type: application/json" \
+SNAP_BKP_RESP="$(local_http -fsS -X POST \
+  -b "${COOKIE_JAR}" -H "X-CSRF-TOKEN: ${CSRF_AUTH_TOKEN}" -H "Content-Type: application/json" \
   -d '{"backupMode":"snapshot-only"}' "http://${BOUND_PORT}/api/system/maintenance/migration-backup")"
 printf '%s' "${SNAP_BKP_RESP}" | grep -q '"jsonRestoreCapable":false'
 BKP_ID="$(printf '%s' "${SNAP_BKP_RESP}" | sed -n 's/.*"packageId":"\([^"]*\)".*/\1/p')"
@@ -461,7 +548,7 @@ if grep -qi 'host-auth' "${BKP_MANIFEST}"; then
 fi
 echo "[PASS] 活机一致性备份端点验收：缺导出器 409 Fail-Closed，显式 snapshot-only 200 产出 ${BKP_ID}（含 host-identity.db 且零 host-auth）"
 
-OLD_AUDIT_LINE="$(grep -m 1 '"action":"auth.unlock"' "${TEMP_ROOT}/logs/audit.jsonl")"
+OLD_AUDIT_LINE="$(grep -m 1 '"action":"owner.login"' "${TEMP_ROOT}/logs/audit.jsonl")"
 test -n "${OLD_AUDIT_LINE}"
 verify_persisted_state "重启前基线" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
 verify_original_bytes "initial"
@@ -474,8 +561,10 @@ ID_AFTER_RESTART="$(docker compose -f compose.yaml ps -q owncore)"
 test "${ID_BEFORE}" = "${ID_AFTER_RESTART}"
 echo "[PASS] restart 保持容器 ID 不变：${ID_BEFORE}"
 wait_health "${BOUND_PORT}"
-test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/system/capabilities")" = "200"
-test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_REVOKED}" "http://${BOUND_PORT}/api/system/capabilities")" = "401"
+test "$(local_http -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/system/capabilities")" = "200"
+test "$(local_http -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_REVOKED}" "http://${BOUND_PORT}/api/system/capabilities")" = "401"
+test "$(local_http -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" "http://${BOUND_PORT}/api/system/diagnostics")" = "401"
+login_owner
 verify_persisted_state "restart 之后" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
 verify_original_bytes "restart"
 
@@ -485,15 +574,16 @@ test "${ID_BEFORE}" != "${ID_AFTER_RECREATE}"
 echo "[PASS] force-recreate 容器 ID 改变：${ID_BEFORE} -> ${ID_AFTER_RECREATE}"
 wait_health "${BOUND_PORT}"
 
-STALE_COOKIE_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" "http://${BOUND_PORT}/api/system/diagnostics")"
+STALE_COOKIE_CODE="$(local_http -sS -o /dev/null -w '%{http_code}' -b "${COOKIE_JAR}" "http://${BOUND_PORT}/api/system/diagnostics")"
 test "${STALE_COOKIE_CODE}" = "401"
-AGENT_KEEP_AFTER_RECREATE="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/system/capabilities")"
+AGENT_KEEP_AFTER_RECREATE="$(local_http -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/system/capabilities")"
 test "${AGENT_KEEP_AFTER_RECREATE}" = "200"
-AGENT_REVOKED_AFTER_RECREATE="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_REVOKED}" "http://${BOUND_PORT}/api/system/capabilities")"
+AGENT_REVOKED_AFTER_RECREATE="$(local_http -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_REVOKED}" "http://${BOUND_PORT}/api/system/capabilities")"
 test "${AGENT_REVOKED_AFTER_RECREATE}" = "401"
-AGENT_ADMIN_AFTER_RECREATE="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/host/identities")"
+AGENT_ADMIN_AFTER_RECREATE="$(local_http -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${AGENT_TOKEN_KEEP}" "http://${BOUND_PORT}/api/host/identities")"
 test "${AGENT_ADMIN_AFTER_RECREATE}" = "403"
 echo "[PASS] force-recreate 后旧会话 Cookie 返回 401，/app/state 有效 Agent 凭据保留返回 200，已撤销凭据仍 401 且越权仍 403"
+login_owner
 verify_persisted_state "force-recreate 之后" "${BKP_MANIFEST}" "${BKP_DB}" "${OLD_AUDIT_LINE}"
 verify_original_bytes "force-recreate"
 
@@ -504,7 +594,7 @@ verify_original_bytes "down"
 CURRENT_STAGE="part-a7a-ro-log-control"
 echo "=== Part A-7. 同配置对照 + 只读日志目录受控失败负例（仅切 /app/logs 为 :ro，严禁接受 139/125/超时等无关失败）==="
 # 7a. 正向对照：与 compose.yaml 保持一致的 read_only / 1654:1654 / tmpfs(/tmp,/app/tmp) / owncore.json / secrets.env 与全部托管卷，日志可写时必须健康就绪
-CTRL_CONTAINER="owncore-log-ctrl-$$"
+CTRL_CONTAINER="${PROJECT_NAME}-ctrl"
 docker rm -f "${CTRL_CONTAINER}" >/dev/null 2>&1 || true
 docker run -d --name "${CTRL_CONTAINER}" \
   --init --network none --read-only --user 1654:1654 \
@@ -560,7 +650,7 @@ RO_LOG_EXIT=$?
 set -e
 
 echo "--- A-7 只读 /app/logs 负例脱敏诊断（exit=${RO_LOG_EXIT}）---"
-cat "${RO_LOG_DIAG_FILE}"
+cat "${RO_LOG_DIAG_FILE}" | redact_diag
 echo "--- 诊断结束 ---"
 
 if grep -Eq "${OWNER_SECRET}|${OWNER_API_TOKEN}" "${RO_LOG_DIAG_FILE}"; then
@@ -593,11 +683,8 @@ if ! grep -Fq '[OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE]' "${RO_LOG_DIAG_FILE}"; t
 fi
 echo "[PASS] 只读 /app/logs 负例按预期返回受控退出码 73 并输出脱敏 [OWNCORE_FATAL][LOG_STORAGE_UNWRITABLE] 诊断"
 
-# 7c. 只读 /app/state 负例：同配置仅将空 state 目录挂为 :ro，校验退出码=73 与受控状态库不可写标识，拒绝错误初始化
+# 7c. 只读 /app/state 负例：同配置仅将已绑定的 state 目录挂为 :ro，校验退出码=73 与受控状态库不可写标识，拒绝错误初始化
 CURRENT_STAGE="part-a7c-ro-state-negative"
-RO_STATE_DIR="${TEMP_ROOT}/tmp/ro-state-empty"
-mkdir -p "${RO_STATE_DIR}"
-chmod 0555 "${RO_STATE_DIR}"
 RO_STATE_DIAG_FILE="${TEMP_ROOT}/tmp/ro-state-neg.diag"
 set +e
 timeout 20 docker run --rm \
@@ -609,14 +696,13 @@ timeout 20 docker run --rm \
   -e OWNCORE_CONFIG_PATH=/app/config/owncore.json \
   -v "${TEMP_ROOT}/owncore.json:/app/config/owncore.json:ro" \
   -v "${TEMP_ROOT}/data:/app/data:rw" \
-  -v "${RO_STATE_DIR}:/app/state:ro" \
+  -v "${TEMP_ROOT}/state:/app/state:ro" \
   -v "${TEMP_ROOT}/attachments:/app/attachments:rw" \
   -v "${TEMP_ROOT}/backups:/app/backups:rw" \
   -v "${TEMP_ROOT}/logs:/app/logs:rw" \
   "${IMAGE_REF}" >"${RO_STATE_DIAG_FILE}" 2>&1
 RO_STATE_EXIT=$?
 set -e
-chmod 0700 "${RO_STATE_DIR}" || true
 
 echo "--- A-7c 只读 /app/state 负例脱敏诊断（exit=${RO_STATE_EXIT}）---"
 cat "${RO_STATE_DIAG_FILE}" | redact_diag
@@ -684,6 +770,14 @@ if [ -e "${TEMP_ROOT}/data/host-identity" ]; then
 fi
 mv "${MOVED_ID_DIR}" "${TEMP_ROOT}/data/host-identity"
 echo "[PASS] 缺失 /app/data/host-identity 负例按预期返回受控退出码 74、输出脱敏恢复提示且零替代库生成"
+
+CURRENT_STAGE="part-a7e-restart-after-repair"
+docker compose -f compose.yaml up -d --wait owncore
+wait_health "${BOUND_PORT}"
+login_owner
+verify_original_bytes "repaired"
+docker compose -f compose.yaml down --remove-orphans
+echo "[PASS] 放回原身份库后再次登录、健康检查、原件读回"
 
 CURRENT_STAGE="part-b-container-verifier"
 echo "=== Part B. 同 SHA Release Verifier 容器内断网实测（保留全部镜像 OwnCore__* 环境变量，零 unset）==="

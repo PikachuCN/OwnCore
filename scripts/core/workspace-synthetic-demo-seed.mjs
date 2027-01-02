@@ -834,16 +834,13 @@ function parseArgs(argv) {
   }
 
   const instanceDir = path.dirname(path.dirname(resolvedSecret));
-  const hasDemoMarker = fs.existsSync(
-    path.join(instanceDir, '.owncore-dev-workspace-demo-marker'),
-  );
   const hasTestMarker =
     fs.existsSync(path.join(instanceDir, '.owncore-temp-test-marker')) ||
     fs.existsSync(path.join(path.dirname(instanceDir), '.owncore-temp-test-marker'));
 
-  if (!hasDemoMarker && !hasTestMarker) {
+  if (!hasTestMarker) {
     throw new Error(
-      `安全拒绝：口令所在实例目录 ${instanceDir} 缺少 .owncore-dev-workspace-demo-marker 隔离标记，严禁写入非开发示例实例。`,
+      '文件登录仅供临时测试夹具。体验包请使用独立的导入样例入口。',
     );
   }
 
@@ -1763,7 +1760,10 @@ async function main() {
 
   const owner = createOwnerClient(opts.baseUrl);
   await owner.login('SyntheticOwner', ownerCredential);
+  await seedWorkspace(owner, opts);
+}
 
+export async function seedWorkspace(owner, opts) {
   const diag = await owner.request('GET', '/api/system/diagnostics');
   assert.equal(diag.status, 200, `诊断接口校验失败: ${diag.status}`);
   const instName = String(diag.json?.instanceName ?? '');
