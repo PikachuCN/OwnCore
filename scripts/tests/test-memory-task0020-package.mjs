@@ -133,7 +133,9 @@ try {
   console.log('[PASS] Archive integrity and contents, sourceClean=' + manifest.sourceClean);
 
   const prepared = path.join(temp, '单独准备');
-  fs.cpSync(unpacked, prepared, { recursive: true, force: false, errorOnExist: true });
+  runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    "$ErrorActionPreference='Stop'; Copy-Item -LiteralPath $env:EXPERIENCE_SOURCE -Destination $env:EXPERIENCE_PREPARED -Recurse"],
+  { env: { ...process.env, EXPERIENCE_SOURCE: unpacked, EXPERIENCE_PREPARED: prepared } });
   await checkPreparation(prepared);
   const screenshots = path.resolve(values['screenshots-dir'] ?? path.join(temp, 'screenshots'));
   const demo = demoPath(unpacked);
