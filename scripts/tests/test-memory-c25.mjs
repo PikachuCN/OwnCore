@@ -8,7 +8,7 @@
  * 3. 真实 OwnCore.Host 子进程端到端闭环（独立隔离 instances/test/）：
  *    - 正式 Workspace 静态托管与 JSON 404 边界
  *    - Agent A 提议 -> 未审不可见 -> Agent B 越权 403 -> Owner 审批（含 409 保留草稿与预览重签）-> Agent A 可查且 owner_only 来源受限
- *    - Owner 撤权 -> Agent A 指定空间 403 + 泛搜不含目标（主人视角仍保留，区分「看不到」与「已删除」）
+ *    - Owner 撤权 -> Agent A 指定空间 403 + 泛搜不含目标（当前用户视角仍保留，区分「看不到」与「已删除」）
  *    - 单独吊销凭据 401 vs 端口关闭网络错误区分
  *    - 进程重启持久化（空间、记忆、身份、未撤凭据保留；旧 Cookie 与已吊销凭据均 401）
  *    - 禁用 Memory 模块时能力集隐藏与 API 真 404
@@ -189,7 +189,7 @@ await test('状态机：409 审批冲突（REVISION_CONFLICT / REVIEW_SNAPSHOT_S
   const draft = {
     proposalId: 'prop_019c0000000070008000000000000201',
     changeKind: 'fact_change',
-    editedStatement: '主人辛苦编辑的保留草稿正文（周四发布）',
+    editedStatement: '所有者辛苦编辑的保留草稿正文（周四发布）',
     editedDetails: '补充窗口细节',
     validFromPrecision: 'date',
     validFromRaw: '2026-12-28',
@@ -621,7 +621,7 @@ await test('真实 OwnCore.Host C2.5 端到端闭环（双 Agent 独立 HTTP / 4
     assert.ok(previewCompSrc.includes('entry.log.principalId'), 'PrincipalPreviewSection 必须解包 entry.log.principalId');
     assert.ok(previewCompSrc.includes('entry.log.deliveryOutcome'), 'PrincipalPreviewSection 必须解包 entry.log.deliveryOutcome');
 
-    // F. Owner 撤权 Agent A -> 主人视角仍保留（未删除），模拟预览返回 403，演练阶段 3 通过
+    // F. Owner 撤权 Agent A -> 当前用户视角仍保留（未删除），模拟预览返回 403，演练阶段 3 通过
     const revokeSpace = await owner.request('DELETE', `/api/memory/spaces/${spaceId}/grants/${agentAId}`);
     assert.equal(revokeSpace.status, 200);
     assert.equal(revokeSpace.json.revoked, true);
@@ -632,7 +632,7 @@ await test('真实 OwnCore.Host C2.5 端到端闭环（双 Agent 独立 HTTP / 4
       includeSourceRefs: true,
     });
     assert.equal(ownerStillSees.status, 200);
-    assert.ok(ownerStillSees.json.items.some((i) => i.memoryId === confirmedMemoryId), '撤权绝不删除主人记忆');
+    assert.ok(ownerStillSees.json.items.some((i) => i.memoryId === confirmedMemoryId), '撤权绝不删除所有者记忆');
 
     const previewDenied = await owner.request('POST', '/api/memory/preview-as-principal', {
       targetPrincipalId: agentAId,

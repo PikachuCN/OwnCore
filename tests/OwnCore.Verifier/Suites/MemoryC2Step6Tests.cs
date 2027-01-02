@@ -221,7 +221,7 @@ internal static class MemoryC2Step6Tests
                                 sourceSpaceId = commonSpaceId,
                                 excerptShareMode = "owner_only",
                                 sourceKind = "synthetic_record",
-                                locatorRedactedLabel = "端到端主人声明",
+                                locatorRedactedLabel = "端到端用户声明",
                                 excerpt = "端到端公共事实原始摘录"
                             }
                         }

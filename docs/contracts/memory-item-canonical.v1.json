@@ -26,7 +26,7 @@
       "cancelsRevision": null,
       "restoredFromRevision": null,
       "statement": "项目 Apollo 默认周二发布（常规窗口）。",
-      "details": "合成消息 S1 经主人确认。",
+      "details": "合成消息 S1 请确认。",
       "reason": null,
       "verificationState": "owner_confirmed",
       "originKind": "agent_inferred",

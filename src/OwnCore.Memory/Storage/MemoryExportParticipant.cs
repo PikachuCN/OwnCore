@@ -6,7 +6,7 @@ using OwnCore.Memory.Domain;
 namespace OwnCore.Memory.Storage;
 
 /// <summary>
-/// OwnCore.Memory 结构化导出与跨库主体引用核对。按原库版本保留字段，V5 增加主人浏览设置。
+/// OwnCore.Memory 结构化导出与跨库主体引用核对。按原库版本保留字段，V5 增加所有者浏览设置。
 /// - 对未迁移 V1 物理快照（如升级前无侵入冷备或禁用维护态）原样导出 schemaVersion=1（不含 V2 字段，确保旧版二进制严苛反序列化回退兼容）；
 /// - 对 V2 物理快照完整导出多级目录树 memory_folders、条目 folderId 与目录整理审计。
 /// </summary>

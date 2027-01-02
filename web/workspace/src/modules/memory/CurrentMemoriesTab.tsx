@@ -695,7 +695,7 @@ export function CurrentMemoriesTab({
     ],
   );
 
-  // 外部记忆变更（如待我确认页批准新提议或顶栏点击刷新）时自动刷新列表，不重置已打开的编辑会话草稿
+  // 外部记忆变更（如待审核页批准新提议或顶栏点击刷新）时自动刷新列表，不重置已打开的编辑会话草稿
   const lastSeenMutationEpochRef = useRef(memoryMutationEpoch);
   useEffect(() => {
     if (lastSeenMutationEpochRef.current !== memoryMutationEpoch) {

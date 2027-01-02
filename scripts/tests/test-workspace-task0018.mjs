@@ -939,7 +939,7 @@ async function main() {
         await browser.clickTestId('manual-attach-source-checkbox');
         await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-source-excerpt"]'))`, 'source input visible');
         await browser.setInputValue('manual-source-locator', 'R1801日程纪要');
-        await browser.setInputValue('manual-source-excerpt', 'R1801仅主人可见纪要原话：外部报价细节暂不对外开放。');
+        await browser.setInputValue('manual-source-excerpt', 'R1801仅自己可见纪要原话：外部报价细节暂不对外开放。');
 
         await browser.setInputValue('manual-space-select', workSpace.spaceId);
         await browser.waitFor(
@@ -1217,8 +1217,8 @@ async function main() {
       }
     });
 
-    await test('5C. R18-01 二审真实双会话回归：另一主人会话将目标空间或原位空间改为全员共享、前端预检后至落库前微秒级并发竞争拦截、确认前零写入、重确认仅写一次及三助理可见性对照', async () => {
-      // 建立独立第二个主人 HTTP 会话（独立 Cookie 与 CSRF），模拟另一窗口并发修改空间共享模式
+    await test('5C. R18-01 二审真实双会话回归：另一用户会话将目标空间或原位空间改为全员共享、前端预检后至落库前微秒级并发竞争拦截、确认前零写入、重确认仅写一次及三助理可见性对照', async () => {
+      // 建立独立第二个所有者 HTTP 会话（独立 Cookie 与 CSRF），模拟另一窗口并发修改空间共享模式
       const ownerSessionB = createOwnerClient(devUrl);
       await ownerSessionB.login('SyntheticOwner', devCred);
 
@@ -1353,7 +1353,7 @@ async function main() {
 
         const titleCase2 = 'R1801二审跨空间模式变更标题';
         const stmtCase2 = 'R1801二审跨空间改全员唯一句：评审材料改放到协作空间统一归档。';
-        const excerptCase2 = 'R1801二审跨空间仅主人可见原话：含内部预算草算。';
+        const excerptCase2 = 'R1801二审跨空间仅自己可见原话：含内部预算草算。';
         await browser.setInputValue('manual-display-title-input', titleCase2);
         await browser.setInputValue('manual-statement-input', stmtCase2);
         await browser.clickTestId('manual-attach-source-checkbox');
@@ -1369,7 +1369,7 @@ async function main() {
         await browser.clickTestId('manual-audience-widen-confirm');
         assert.equal(await browser.evaluate(`Boolean(document.querySelector('[data-testid="manual-audience-widen-confirm"]')?.checked)`), true);
 
-        // 独立第二主人会话在勾选后、点保存前将「工作与协作」改为 all_enabled_members
+        // 独立第二所有者会话在勾选后、点保存前将「工作与协作」改为 all_enabled_members
         const patchWorkPublic = await ownerSessionB.request('PATCH', `/api/memory/spaces/${workSpace.spaceId}`, {
           sharedAudienceMode: 'all_enabled_members',
         });
@@ -1485,7 +1485,7 @@ async function main() {
         await browser.setInputValue('manual-statement-input', stmtInPlaceWiden);
         await browser.clickTestId('manual-attach-source-checkbox');
         await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="manual-source-excerpt"]'))`, '5C-3b source open');
-        await browser.setInputValue('manual-source-excerpt', 'R1801二审原位仅主人可见票务备注。');
+        await browser.setInputValue('manual-source-excerpt', 'R1801二审原位仅自己可见票务备注。');
 
         const patchTravelPublic = await ownerSessionB.request('PATCH', `/api/memory/spaces/${travelSpace.spaceId}`, {
           sharedAudienceMode: 'all_enabled_members',

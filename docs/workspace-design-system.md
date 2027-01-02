@@ -127,7 +127,7 @@ useWorkspacePageLayout(editor ? 'writing' : undefined);
 
 ## 外观和动效
 
-- 外观入口位于**空间设置 → 外观与个性化**。选中主题即时预览，保存后随主人恢复。轻动效按本机同源偏好生效，系统减少动态优先。分组表单遵循[设置归属与升级](workspace-settings.md)，使用 `form` 布局和公共 `SettingsForm`。
+- 外观入口位于**空间设置 → 外观与个性化**。选中主题即时预览，保存后随所有者恢复。轻动效按本机同源偏好生效，系统减少动态优先。分组表单遵循[设置归属与升级](workspace-settings.md)，使用 `form` 布局和公共 `SettingsForm`。
 - 通过唯一的 [Tailwind 入口](../web/workspace/src/shell/tailwind.css) 加载样式。优先用 [tokens.css](../web/workspace/src/shell/tokens.css) 的 `--oc-surface`、`--oc-ink`、`--oc-accent`、`--oc-field-edge`、`--oc-focus-ring` 和状态角色。字体、间距、圆角、阴影分别取 `--oc-text-*`、`--oc-space-*`、`--oc-radius-*`、`--oc-shadow-*`。新角色同时核对[两套主题](workspace-themes.md)，业务样式不判断主题 ID。
 - 普通文字对比度至少 4.5∶1，必要图标、边界和焦点至少 3∶1。控件常规 38 px，紧凑 34 px，触控目标按 44 px 设计。视觉图标可小于按钮。双语长名称允许换行或提供完整名称。不要把操作藏在悬停状态。
 - [动效样式](../web/workspace/src/shell/themes/motion.css) 默认静止。按钮反馈用 `--oc-motion-fast`（120 ms），菜单和局部展开用 `--oc-motion-normal`（160 ms），弹窗和抽屉用 `--oc-motion-panel`（200 ms）。只过渡明确的属性。弹窗不变换坐标系，避免偏移日期与选择浮层。禁止全页、逐行和编辑器输入动画。焦点、关闭、撤权、锁定与退出无需等待动画事件。

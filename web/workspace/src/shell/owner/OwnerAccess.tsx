@@ -61,7 +61,7 @@ export function OwnerAccess({ section, tabs, onDenied }: {
 
   return <div className="oc-page-stack" data-testid={'access-' + section}>
     <WorkspacePageHeader title={t('shell.navAccessSecurity')} description={section === 'methods'
-      ? (zh ? '管理这次安装的主人登录和恢复方式。' : 'Manage owner sign-in and recovery for this installation.')
+      ? (zh ? '管理这次安装的所有者登录和恢复方式。' : 'Manage owner sign-in and recovery for this installation.')
       : (zh ? '这里只显示当前服务中的活动会话。同一台设备可能有多次登录。' : 'Active browser sessions on this service. One device can have several sessions.')}>
       <WorkspaceButton onClick={() => refresh()} disabled={!!request || (!failed && !data)} data-testid="access-refresh">
         {zh ? '刷新' : 'Refresh'}

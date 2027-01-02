@@ -13,7 +13,7 @@
  *    - 宽屏（1920 / 1024）主辅双栏、窄屏（834 / 390）自动收拢单栏且标题正文优先、底部操作栏不遮挡；
  *    - 短确认弹窗（如删除空文件夹）保持紧凑 confirm 宽度（max-w-md <= 460px），简单快记仍可一句一步保存；
  * 4. WS-13 #3 WorkspaceCheckbox 公共复选框布局与交互统一：
- *    - 核验「仅显示主人已核实」方框与首行文字中心差 <= 1.5px、与同行 40px 筛选控件对齐；
+ *    - 核验「仅显示已核实」方框与首行文字中心差 <= 1.5px、与同行 40px 筛选控件对齐；
  *    - 点击文字单次切换（不双触发）并驱动真实召回与分页刷新、Tab/Space 键盘与焦点环可用；
  *    - 覆盖「访问与安全」多行描述复选框首行对齐与 0018 空间受众扩大二次确认拦截；
  * 5. WS-13 #4/#5 通用资源浏览器自定义文件夹图标及 Memory 持久化：
@@ -146,7 +146,7 @@ try {
   );
 
   await test('2. WS-13 #1/#2/#3 1920×1080 定量前后对比：零快改入口、复选框像素对齐与单次切换、编辑/新建宽屏双栏降滚动及受众扩大确认', async () => {
-    // Scene A (After): 全部记忆列表（零快改按钮 + 仅显示主人已核实复选框对齐测量）
+    // Scene A (After): 全部记忆列表（零快改按钮 + 仅显示已核实复选框对齐测量）
     await browser.clickTestId('explorer-scope-all-memories-btn');
     await browser.waitFor(
       `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelectorAll('[data-testid^="memory-row-"]').length === 10`,
@@ -216,7 +216,7 @@ try {
     await browser.clickTestId('explorer-view-list-btn');
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="memory-list-card"]'))`, 'back to memory list');
 
-    // 核验点击「仅显示主人已核实」文字（.oc-checkbox-label）只切换一次并真实触发服务端召回，无双重反转！
+    // 核验点击「仅显示已核实」文字（.oc-checkbox-label）只切换一次并真实触发服务端召回，无双重反转！
     await browser.evaluate(`(() => {
       window.__recallPayloads = [];
       const orig = window.fetch.bind(window);
@@ -958,7 +958,7 @@ try {
     await browser.clickTestId('memory-edit-modal-confirm-discard-btn');
     await browser.waitFor(`() => !document.querySelector('[data-testid="memory-edit-modal"]')`, 'mobile edit modal closed');
 
-    // 核验 390×844 下「仅显示主人已核实」复选框对齐与零快改
+    // 核验 390×844 下「仅显示已核实」复选框对齐与零快改
     const mobileCbMetrics = await browser.evaluate(`(() => {
       const cb = document.querySelector('[data-testid="memory-only-confirmed-checkbox"]');
       const label = document.querySelector('[data-testid="memory-only-confirmed-pill"]');

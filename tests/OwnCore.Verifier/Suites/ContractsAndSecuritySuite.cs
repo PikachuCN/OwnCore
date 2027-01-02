@@ -471,7 +471,7 @@ public static class ContractsAndSecuritySuite
             ctx,
             """{"reviewTicketId":"revt_019c0000000070008000000000000701","expectedLatestRevision":null,"changeKind":"initial","editedStatement":"修改正文","excerptShareMode":"owner_only","reviewNote":"缺 derivationMode"}""",
             jsonOpts,
-            "R7-01 负向：审批缺失 derivationMode 被拒绝（绝不以枚举零值代替主人决定）");
+            "R7-01 负向：审批缺失 derivationMode 被拒绝（绝不以枚举零值代替用户决定）");
 
         // 直接从正式样例 JSON 节点删除 derivationMode 与 reviewTicketId 复现复审场景（确保 JsonNode.Deserialize 同口径 Fail-Closed）
         var approveFixtureNode = JsonNode.Parse(File.ReadAllText(Path.Combine(contractsDir, "memory-proposal-approve-request.valid.json")))!.AsObject();

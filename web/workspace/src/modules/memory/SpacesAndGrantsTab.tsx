@@ -899,7 +899,7 @@ export function SpacesAndGrantsTab({
     (space: MemorySpaceViewDto): string => {
       const purpose = deriveSpacePurposeMode(space);
       if (purpose === 'for_myself') {
-        return isZh ? '仅主人自己' : 'Owner only';
+        return isZh ? '仅自己可见' : 'Owner only';
       }
       if (purpose === 'for_one_assistant') {
         const ownerName = space.ownerPrincipalId
@@ -907,7 +907,7 @@ export function SpacesAndGrantsTab({
           : isZh
             ? '指定专属助理'
             : 'Dedicated assistant';
-        return isZh ? `主人 + ${ownerName}` : `Owner + ${ownerName}`;
+        return isZh ? `所有者 + ${ownerName}` : `Owner + ${ownerName}`;
       }
       if (purpose === 'for_all_enabled_assistants') {
         const knownGrants = verifiedGrantsCache.get(space.spaceId);
@@ -929,7 +929,7 @@ export function SpacesAndGrantsTab({
       }
       const allowed = knownGrants.filter((g) => g.accessEffect === 'allow');
       if (allowed.length === 0) {
-        return isZh ? '暂未授权助理（仅主人）' : 'No assistants granted';
+        return isZh ? '暂未授权助理（仅所有者）' : 'No assistants granted';
       }
       const names = allowed.slice(0, 2).map((g) => formatPrincipal(g.principalId));
       return allowed.length > 2

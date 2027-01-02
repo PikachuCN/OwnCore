@@ -4,8 +4,8 @@
 
 ## 1. 模块职责边界
 
-- **`OwnCore.Memory`（确定性工具与事实库）**：负责记忆结论、适用条件、时效、核实状态、不可变修订链、来源摘录关联及空间细粒度授权的存储、检索与零正文审计留痕。所有授权校验、时间线有效性、单值事实冲突归并、来源脱敏与审计写入均由服务端强制执行，不依赖也不内置任何大模型调用、提示词拼接、搜索词改写或后台自主调度。关闭 AI 后，主人仍可通过标准 HTTP 接口或工作台手工录入、检索、纠错和追溯。
-- **调用方（Agent / Harness / 普通 HTTP 客户端）**：负责理解当前对话或任务意图，决定何时调用记忆检索、如何拆分或替换关键词、是否在未命中时换词重试、如何控制上下文 Token 预算以及如何组织最终回答。AI 从原始随想或整理稿中提炼候选结论属于调用方动作，须经 `POST /api/memory/proposals` 提交并遵循目标空间审核策略，自动采纳（`auto_accepted`）不等同于主人核实（`owner_confirmed`）。
+- **`OwnCore.Memory`（确定性工具与事实库）**：负责记忆结论、适用条件、时效、核实状态、不可变修订链、来源摘录关联及空间细粒度授权的存储、检索与零正文审计留痕。所有授权校验、时间线有效性、单值事实冲突归并、来源脱敏与审计写入均由服务端强制执行，不依赖也不内置任何大模型调用、提示词拼接、搜索词改写或后台自主调度。关闭 AI 后，所有者仍可通过标准 HTTP 接口或工作台手工录入、检索、纠错和追溯。
+- **调用方（Agent / Harness / 普通 HTTP 客户端）**：负责理解当前对话或任务意图，决定何时调用记忆检索、如何拆分或替换关键词、是否在未命中时换词重试、如何控制上下文 Token 预算以及如何组织最终回答。AI 从原始随想或整理稿中提炼候选结论属于调用方动作，须经 `POST /api/memory/proposals` 提交并遵循目标空间审核策略，自动采纳（`auto_accepted`）不等同于已核实（`owner_confirmed`）。
 
 ---
 
@@ -76,7 +76,7 @@
 - `includeSourceRefs: true`：按每条来源链接逐项校验权限：
   - `excerptShareMode` 默认锁定为 `"owner_only"`。即使调用方具备 `memory.source.read` 能力与空间 `canReadSource: true`，只要链接为 `"owner_only"`，服务端固定返回 `"availability": "restricted"`、`"locatorRedactedLabel": null`、`"excerpt": null`；
   - 来源已软删除时固定返回 `"availability": "deleted"` 及双 `null`；
-  - 仅在主人显式放宽分享模式且调用方同时具备目标空间读权与源空间读源权时，才返回 `"availability": "visible"` 与摘录正文。
+  - 仅在所有者显式放宽分享模式且调用方同时具备目标空间读权与源空间读源权时，才返回 `"availability": "visible"` 与摘录正文。
 
 ### 3.4 待审提议与冲突提示
 
@@ -106,7 +106,7 @@
 |---|---|---|
 | `401` | `UNAUTHENTICATED` | 缺少 Bearer Token、凭据已吊销/过期或所属 Agent 已停用（非网络故障，勿盲目高频重试） |
 | `403` | `FORBIDDEN_CAPABILITY` | 凭据缺少 `memory.read`（常规召回）或 `memory.history.read`（历史时间点追溯） |
-| `403` | `SPACE_ACCESS_DENIED` | 显式 `spaceIds` 或 `workingGroup.spaceId` 含未授权/不存在空间。停止当前查询，核对原范围或请求主人授权，禁止省略原限制重试 |
+| `403` | `SPACE_ACCESS_DENIED` | 显式 `spaceIds` 或 `workingGroup.spaceId` 含未授权/不存在空间。停止当前查询，核对原范围或请求所有者授权，禁止省略原限制重试 |
 | `403` | `FORBIDDEN` | 非 Owner 尝试查询他人 `workingGroup` |
 | `404` | `NOT_FOUND` | `memory` 模块当前已在宿主配置中禁用 |
 | `413` | `REQUEST_BODY_TOO_LARGE` | 宿主拒绝过大的请求体。保留原稿并缩小请求，前置代理也可能直接拒绝 |

@@ -485,7 +485,7 @@ internal static class MemoryC2Step3Tests
                 {
                     changeKind = "initial",
                     editedStatement = "公共回复保持简洁、分点清晰",
-                    editedDetails = "经主人复核修订后的补充说明",
+                    editedDetails = "经用户复核修订后的补充说明",
                     derivationMode = "owner_standalone_conclusion"
                 });
                 var previewDoc = await previewRes.Content.ReadFromJsonAsync<JsonElement>();
@@ -495,7 +495,7 @@ internal static class MemoryC2Step3Tests
                     reviewTicketId = previewTicket,
                     changeKind = "initial",
                     editedStatement = "公共回复保持简洁、分点清晰",
-                    editedDetails = "经主人复核修订后的补充说明",
+                    editedDetails = "经用户复核修订后的补充说明",
                     derivationMode = "owner_standalone_conclusion"
                 });
                 ctx.AssertEqual(HttpStatusCode.OK, approveAfterPreview.StatusCode,

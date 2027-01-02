@@ -613,7 +613,7 @@ if (!browserBin) {
       });
 
       let editedMemoryId = '';
-      const editedText = '跨城出差优先选直飞早班机 · 主人编辑后重启不覆盖不回退核验';
+      const editedText = '跨城出差优先选直飞早班机 · 用户编辑后重启不覆盖不回退核验';
       try {
         const devUrl1 = `http://127.0.0.1:${devPort1}`;
         await waitForHealth(devUrl1);
@@ -764,7 +764,7 @@ if (!browserBin) {
         assert.equal(secondBootSeed.status, 0);
         const secondBootInfo = JSON.parse(secondBootSeed.stdout.trim());
         assert.equal(secondBootInfo.alreadyCompleted, true);
-        assert.equal(secondBootInfo.currentMemories, 118, '重启后严禁把主人已删除的 2 条样本自动补回 120');
+        assert.equal(secondBootInfo.currentMemories, 118, '重启后严禁把所有者已删除的 2 条样本自动补回 120');
 
         const devOwner2 = createOwnerClient(devUrl2);
         await devOwner2.login('SyntheticOwner', devCred);
@@ -773,7 +773,7 @@ if (!browserBin) {
           limit: 10,
           offset: 0,
         });
-        assert.equal(checkEdited.json.totalCount, 1, '重启后主人编辑过的记忆必须完整保留');
+        assert.equal(checkEdited.json.totalCount, 1, '重启后用户编辑过的记忆必须完整保留');
         assert.equal(checkEdited.json.items[0].memoryId, editedMemoryId);
         assert.equal(checkEdited.json.items[0].statement, editedText);
       } finally {
@@ -917,7 +917,7 @@ if (!browserBin) {
       await browser.setInputValue('unlock-credential-input', ownerCred);
       await browser.clickTestId('unlock-submit-btn');
 
-      // 1) 首页直接展示同一份已预填真实样本（3 条待我确认 + 已建立空间列表 + WS-12 不可点击“开发者模式”小标签）
+      // 1) 首页直接展示同一份已预填真实样本（3 条待审核 + 已建立空间列表 + WS-12 不可点击“开发者模式”小标签）
       await browser.waitFor(
         `() => document.querySelector('[data-testid="home-pending-card"]')?.getAttribute('data-pending-count') === '3' && Boolean(document.querySelector('[data-testid="home-spaces-card"]')) && document.querySelector('[data-testid="shell-developer-mode-badge"]')?.tagName === 'SPAN'`,
         'home page populated with real 3 pending proposals, sample spaces, and non-clickable developer mode badge',

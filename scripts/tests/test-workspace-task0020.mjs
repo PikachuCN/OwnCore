@@ -202,7 +202,7 @@ async function run(app, browser, address, requests) {
   await click('toggle-edit-revision-btn');
   await wait('item-edit-statement');
   assert.equal(await value('item-edit-statement'), original);
-  assert.ok((await content('item-edit-section')).includes('仅主人自己可见'));
+  assert.ok((await content('item-edit-section')).includes('仅自己可见'));
   assert.ok(!(await content('item-edit-section')).includes('显式授权共享'));
   const revised = original + '\n## 修订结果\n- 折痕与书脊平行。\n- 这一批改用棉线。\n\n';
   await type('item-edit-statement', revised);

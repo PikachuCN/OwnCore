@@ -280,8 +280,8 @@ public enum ExcerptShareMode
 }
 
 /// <summary>
-/// 跨空间或有源派生结论的独立性语义：区分主人核准独立结论与受源权限约束派生。
-/// 刻意不设 0 值成员，确保 default(DerivationMode) 在审批契约与策略判定中均保守拒绝，绝不由零值替主人放宽为独立结论。
+/// 跨空间或有源派生结论的独立性语义：区分所有者核准独立结论与受源权限约束派生。
+/// 刻意不设 0 值成员，确保 default(DerivationMode) 在审批契约与策略判定中均保守拒绝，绝不由零值替所有者放宽为独立结论。
 /// </summary>
 [JsonConverter(typeof(StrictSnakeCaseEnumConverter<DerivationMode>))]
 public enum DerivationMode

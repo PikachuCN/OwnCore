@@ -126,7 +126,7 @@ async function interrupt({ host, url, request, headers, credential }) {
   await client.login('SyntheticOwner', credential);
   const denied = await client.request('PUT', itemPath(batch), {}, { requireCsrf: false });
   assert.ok([400, 403].includes(denied.status), 'Cookie 无防伪头不能上传');
-  pass('主人 Cookie 缺少防伪头时不能写入原件');
+  pass('所有者 Cookie 缺少防伪头时不能写入原件');
   const upload = http.request(url + itemPath(batch), { method: 'PUT', headers: {
     ...headers, 'content-type': 'application/octet-stream', 'content-length': String(length),
   } });

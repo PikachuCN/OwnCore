@@ -7,22 +7,22 @@
 | 界面与分组 | 以前的来源 | 数据所有者与范围 | 未设置时的行为和生效点 |
 | --- | --- | --- | --- |
 | 基本资料 `profile` | 外壳预留显示名，缺省时用本地化标题 | Host，实例 | 我的空间 / My Space。保存后更新已解锁标题与空间信息。实例 ID、路径、主体名和站点名不变 |
-| 语言与地区 `region` | 语言只在页面内切换。记忆读取 `instance_meta.calendar_timezone`，博客按浏览器本地时间录入 | Host，实例 | 语言跟随解锁页选择（首次中文），时区 UTC。显式保存的界面语言只在主人解锁后应用。时区用于博客文章属性和记忆日历边界 |
-| 外观 `appearance` | 页面内临时主题，重载为松绿 | Host，主人 | 暖白松绿。选择可预览，取消或放弃离开还原，保存后在刷新或重启后继续使用 |
+| 语言与地区 `region` | 语言只在页面内切换。记忆读取 `instance_meta.calendar_timezone`，博客按浏览器本地时间录入 | Host，实例 | 语言跟随解锁页选择（首次中文），时区 UTC。显式保存的界面语言只在登录后后应用。时区用于博客文章属性和记忆日历边界 |
+| 外观 `appearance` | 页面内临时主题，重载为松绿 | Host，所有者 | 暖白松绿。选择可预览，取消或放弃离开还原，保存后在刷新或重启后继续使用 |
 | 动效 | 当前浏览器 IndexedDB | 本机 | 沿用本机值，系统减少动态优先。关闭与跟随系统分开，直接生效，不参加迁移 |
 | 桌面布局 | Host 的 `workspace.layout/` 元数据 | 原实例、主体、桌面与设备档 | 沿用原有布局及窄屏继承规则。换肤或恢复主题不重置布局 |
-| 我的记忆 `browse` | 资源管理器的初始视图 | Memory，主人 | 新进入目录默认网格。明确的搜索、全部记忆、历史位置及当前选择优先 |
-| 文件 `browse` | 资源管理器的初始视图 | Storage，主人 | 默认网格。仅在没有当前浏览状态时应用，不改文件夹和上传目的地 |
-| 我的博客 `writing` | 每篇文章自行设置署名 | Blog，主人 | 新稿不署名。首次写入文章时在同一事务取默认自定义署名。显式清空表示不署名，重置移除覆盖。已有文章、版本、选版和授权均不回填 |
+| 我的记忆 `browse` | 资源管理器的初始视图 | Memory，所有者 | 新进入目录默认网格。明确的搜索、全部记忆、历史位置及当前选择优先 |
+| 文件 `browse` | 资源管理器的初始视图 | Storage，所有者 | 默认网格。仅在没有当前浏览状态时应用，不改文件夹和上传目的地 |
+| 我的博客 `writing` | 每篇文章自行设置署名 | Blog，所有者 | 新稿不署名。首次写入文章时在同一事务取默认自定义署名。显式清空表示不署名，重置移除覆盖。已有文章、版本、选版和授权均不回填 |
 | 端口、根目录、模块开关、连接与凭据 | 部署配置或受保护的认证存储 | 运维或认证设施 | 无普通设置入口。备份不携带认证材料，恢复后重新绑定凭据 |
 
-每组的键由服务端确定。实例组使用本库的 `instance/self`，主人组使用 `owner` 和稳定主体 ID。只有具备所需能力、未收窄范围的主人可以访问。解锁前保留语言选择，不读取私人设置。不同主体不会继承对方的覆盖值。
+每组的键由服务端确定。实例组使用本库的 `instance/self`，所有者组使用 `owner` 和稳定主体 ID。只有具备所需能力、未收窄范围的用户可以访问。解锁前保留语言选择，不读取私人设置。不同主体不会继承对方的覆盖值。
 
 ## 页面和接口契约
 
 [版本 1 样例](contracts/workspace-settings.v1.json)列出各组的路径、字段、作用域、局部修改与重置。GET 返回 `groupId`、`scope`、`schemaVersion`、`revision`、`updatedAtUtc`、`values`、`defaults` 与 `overrides`。最后三项分别为生效值、内置值和显式设置过的字段名。没有记录时更新时间为 `null`。修订号只在同库、同组、同一作用域和主体内比较。
 
-| 设置页 | API | 已解锁主人额外需要的能力 |
+| 设置页 | API | 已解锁所有者额外需要的能力 |
 | --- | --- | --- |
 | `#/settings/profile` | `/api/workspace/settings/profile` | 无 |
 | `#/settings/region` | `/api/workspace/settings/region` | 无 |
@@ -31,7 +31,7 @@
 | `#/settings/modules/storage` | `/api/storage/settings/browse` | `storage.list`、`storage.write` |
 | `#/settings/modules/blog` | `/api/blog/settings/writing` | `blog.draft.read`、`blog.draft.write` |
 
-所有接口还要求 `system.capabilities.read`、主人身份和本人完整资源范围。Cookie 写请求使用现有防伪令牌。PATCH 只接受 JSON，请求不带查询参数，上限 4096 字节。使用刚读取的修订号提交，`changes` 和 `reset: true` 二选一。示例只修改语言，保留已有时区。
+所有接口还要求 `system.capabilities.read`、登录身份和本人完整资源范围。Cookie 写请求使用现有防伪令牌。PATCH 只接受 JSON，请求不带查询参数，上限 4096 字节。使用刚读取的修订号提交，`changes` 和 `reset: true` 二选一。示例只修改语言，保留已有时区。
 
 ```json
 { "schemaVersion": 1, "expectedRevision": 1, "changes": { "language": "en-US" } }

@@ -271,10 +271,10 @@ export function CreateSpaceCard({
     const confirmRuleText =
       plan.request.writePolicy === 'manual_review'
         ? isZh
-          ? '所有新增或修改均需经主人确认后才正式生效'
+          ? '所有新增或修改均需请确认后才正式生效'
           : 'Every new or updated item requires Owner confirmation before taking effect'
         : isZh
-          ? '安全的新增记录允许自动记入供您事后追认；修改已有事实或冲突项仍需主人确认'
+          ? '安全的新增记录允许自动记入供您事后追认；修改已有事实或冲突项仍需请确认'
           : 'Safe new notes auto-accept for later Owner review; updates and conflicts still require Owner confirmation';
 
     if (purpose === 'for_myself') {
@@ -282,17 +282,17 @@ export function CreateSpaceCard({
         <ul className="m-0 flex list-none flex-col gap-1 p-0">
           <li>
             <strong>{isZh ? '适用对象：' : 'Readers: '}</strong>
-            {isZh ? '仅主人自己（默认不向任何助理开放）。' : 'Owner only (no assistants granted).'}
+            {isZh ? '仅自己可见（默认不向任何助理开放）。' : 'Owner only (no assistants granted).'}
           </li>
           <li>
             <strong>{isZh ? '权限范围：' : 'Capabilities: '}</strong>
             {isZh
-              ? '结论、原文摘录、历史版本与导出均仅主人可见；没有助理能在此空间读或提建议。'
+              ? '结论、原文摘录、历史版本与导出均仅自己可见；没有助理能在此空间读或提建议。'
               : 'Conclusions, source excerpts, history, and export remain strictly Owner-only.'}
           </li>
           <li>
             <strong>{isZh ? '谁来确认：' : 'Confirmation: '}</strong>
-            {isZh ? '固定由主人录入或逐条确认。' : 'Locked to manual Owner confirmation.'}
+            {isZh ? '固定为手动录入或逐条确认。' : 'Locked to manual Owner confirmation.'}
           </li>
         </ul>
       );
@@ -309,7 +309,7 @@ export function CreateSpaceCard({
           <li>
             <strong>{isZh ? '开放与不开放：' : 'Capabilities: '}</strong>
             {isZh
-              ? '创建时为该助理同步初始化「可读结论、可提建议、可读历史版本、可读允许共享的原文摘录」，不开放导出（仅主人可导出，且标为仅主人可见的原文仍不对外）。'
+              ? '创建时为该助理同步初始化「可读结论、可提建议、可读历史版本、可读允许共享的原文摘录」，不开放导出（仅用户可导出，且标为仅自己可见的原文仍不对外）。'
               : 'Initializes read conclusions, propose, read history, and read shared sources for this assistant; export remains disabled (Owner-only).'}
           </li>
           <li>
@@ -331,7 +331,7 @@ export function CreateSpaceCard({
         plan.followUpGrantPrincipalIds.length > 0
           ? plan.followUpGrantPrincipalIds.map(formatAgentName).join('、')
           : isZh
-            ? '暂未勾选助理（创建后仅主人可见，可随时在空间授权页添加）'
+            ? '暂未勾选助理（创建后仅自己可见，可随时在空间授权页添加）'
             : 'None checked yet (Owner-only until you add assistants later)';
       return (
         <ul className="m-0 flex list-none flex-col gap-1 p-0">
@@ -376,7 +376,7 @@ export function CreateSpaceCard({
         <li>
           <strong>{isZh ? '谁来确认：' : 'Confirmation: '}</strong>
           {isZh
-            ? '固定为必须经主人确认后才生效，任何助理都不能自行改写全员共同事实。'
+            ? '固定为必须请确认后才生效，任何助理都不能自行改写全员共同事实。'
             : 'Locked to mandatory Owner confirmation; assistants cannot overwrite common facts on their own.'}
         </li>
       </ul>

@@ -145,7 +145,7 @@ export function validateComposeFiles(repoRoot) {
 
   const secretsText = fs.readFileSync(secretsSamplePath, 'utf8');
   if (/^[^#\s].*=/m.test(secretsText) || /^\s*env_file:/m.test(composeText) || /OWNCORE_OWNER_/i.test(composeText)) {
-    errors.push('本机模式不得注入主人凭据或沿用旧的 secrets.env。');
+    errors.push('本机模式不得注入所有者凭据或沿用旧的 secrets.env。');
   }
   checked.push('deploy/secrets.sample.env');
 
@@ -692,7 +692,7 @@ export async function runDeploy({
 
 /**
  * 一致性运维备份（彻底移除对活库的裸文件遍历拷贝）：
- * - 旧 live-host 作业必须先安排停机冷备。网页手动快照仅允许已登录的主人。
+ * - 旧 live-host 作业必须先安排停机冷备。网页手动快照仅允许已登录的所有者。
  * - cold-stopped 模式：先核验实例容器未运行，再经 .NET 排他 OS 文件锁（data/.owncore-host.lock）执行离线维护快照（合并未 checkpoint -wal 且绝不改写源库）；
  * - full-consistent（默认）：存在物理库但缺导出器时必须 Fail-Closed 非零退出且不写清单，绝不静默降级为 snapshot-only；
  * - snapshot-only（须显式指定）：产出 snapshot-only-manifest.json（jsonRestoreCapable=false），绝不产出 migration-manifest.json。
@@ -741,7 +741,7 @@ export async function runBackup({
     : backupSource;
 
   if (resolvedSource === BACKUP_SOURCES.LIVE_HOST) {
-    logError('[BLOCKED] 全权主人令牌和旧在线作业已停用。请确认停机窗口并改用 --backup-source cold-stopped。');
+    logError('[BLOCKED] 全权所有者令牌和旧在线作业已停用。请确认停机窗口并改用 --backup-source cold-stopped。');
     return { exitCode: EXIT_CODES.BLOCKED };
   }
   if (dryRun) {

@@ -2,7 +2,7 @@
 
 ## 从文章管理进入写作
 
-主人解锁后选择 **应用 → 我的博客**。手机点底部 **博客**。入口是文章管理，点标题、**编辑** 或 **新建草稿** 进入写作。写作时点 **‹ 文章管理** 返回。文章和目录只对主人可见。
+登录后后选择 **应用 → 我的博客**。手机点底部 **博客**。入口是文章管理，点标题、**编辑** 或 **新建草稿** 进入写作。写作时点 **‹ 文章管理** 返回。文章和目录仅自己可见。
 
 **第一次归类**　**全部文章** 汇集所有文章，**未分类** 收纳尚未指定分类的文章。两个系统视图的名称和图标固定，不能移除。点名称旁的 **⋯** 查看说明和操作。可先在 **未分类** 新建草稿，返回后勾选它，点 **新建首个分类**。创建后仍需点 **批量归类**，选择目标并确认。单篇也可以从文章的 **⋯ → 移动到分类** 操作。
 
@@ -28,10 +28,10 @@
 - **作者署名**　可留空、选本人、输入自定义名称，或选择有权查看的启用中 Agent。关联署名记录稳定 ID 和当时的显示名。改名、停用不会改动已有署名，停用后不能新建关联。署名不改变实际写入者、文章归属和授权。
 - **文章发布时间**　可留空、选择过去或未来的日期和时分，也可以清空。按[空间设置](workspace-settings.md)中的默认时区录入和显示，保存为 UTC。夏令时跳过或重复的时刻不能直接录入，可切换到 UTC 后指定。切换时区和修改其他属性时保留原始时刻。它不改变创建时间，也不安排定时发布。
 
-- **Slug 和固定链接**　Slug 最多 96 个字母、数字、短横线或下划线。站内路径例如 `travel/spring/`、`notes/river.html`，总长最多 256 个码元，分段按 Slug 规则验证。固定链接留空且有 Slug 时导出 `slug/`，两者都空就不指定网址。标题、目录和网址各自独立。同一主人的草稿与候选稿都为其文章保留所占的地址。
+- **Slug 和固定链接**　Slug 最多 96 个字母、数字、短横线或下划线。站内路径例如 `travel/spring/`、`notes/river.html`，总长最多 256 个码元，分段按 Slug 规则验证。固定链接留空且有 Slug 时导出 `slug/`，两者都空就不指定网址。标题、目录和网址各自独立。同一用户的草稿与候选稿都为其文章保留所占的地址。
 - **候选稿**　先在编辑器保存一个版本并保存需要的属性，再点 **选定已存版本 N**。候选固定该版标题、正文和当时的属性，包括署名、发布时间及分类名路径。后续保稿、存版、改名或移动都不改变它。再次选定会替换候选，**取消选版** 只清除候选。
 - **导出**　在属性里选择最新已存版本搭配当前属性，或选择冻结的候选稿，浏览器下载 `art_…-r修订号-v属性版本.md`，同题文章的文件名不同。只有工作稿时不能选版或导出。工作稿与已存版本有差异时会提示，导出不含工作稿的新输入。尚未保稿、有冲突或版本过期时先处理再导出。若开头已识别到 YAML 或 Hexo JSON 文件头，明确确认才能生成替换头的副本。原稿中的旧字段始终保留在库内，导出副本不合并这些旧字段。普通分隔线、围栏代码和正文换行原样保留。
-- **文件边界**　采用 [Hexo Front Matter](https://hexo.io/docs/front-matter) 常用字段。UTF-8 文件用 `---` 分隔 YAML 和已保存的 Markdown。写入 `layout: post`、`published: false`、`disableNunjucks: true`、`title`、`updated`、`excerpt`、从父到子的 `categories`、平级 `tags`，有值时写入 `author`、`date`、`permalink` 和 `slug`。额外记录 `created`、`keywords`。`author` 只含显示名，`date` 为 UTC 时间。单篇文件不附加主体 ID、实例路径、凭据或其他修订。主人写在正文或属性里的内容也会随文件导出，请妥善保管。此操作不会部署、推送 Git 或调用云端服务。
+- **文件边界**　采用 [Hexo Front Matter](https://hexo.io/docs/front-matter) 常用字段。UTF-8 文件用 `---` 分隔 YAML 和已保存的 Markdown。写入 `layout: post`、`published: false`、`disableNunjucks: true`、`title`、`updated`、`excerpt`、从父到子的 `categories`、平级 `tags`，有值时写入 `author`、`date`、`permalink` 和 `slug`。额外记录 `created`、`keywords`。`author` 只含显示名，`date` 为 UTC 时间。单篇文件不附加主体 ID、实例路径、凭据或其他修订。所有者写在正文或属性里的内容也会随文件导出，请妥善保管。此操作不会部署、推送 Git 或调用云端服务。
 
 ## 写作
 
@@ -80,7 +80,7 @@
 
 | 操作 | 路径 | 成功结果 |
 |---|---|---|
-| 主人查看插件 | `GET /api/system/v1/plugins` | 宿主程序集版本、必需身份服务标识和模块注册信息 |
+| 查看插件 | `GET /api/system/v1/plugins` | 宿主程序集版本、必需身份服务标识和模块注册信息 |
 | 列表 | `GET /api/blog/v1/drafts` | `items`，每项含文章 ID、修订号、标题、保存时间，无正文 |
 | 新建 | `POST /api/blog/v1/drafts` | 201、Location 和保存回执 |
 | 指定新 ID 创建 | `POST /api/blog/v1/drafts/{articleId}` | 201，已存在的本人文章返回 409。客户端在首建前分配 ID，重试复用 |
@@ -94,15 +94,15 @@
 
 标题是非空白单行文本，最多 200 个 UTF-16 码元，不允许控制字符和 Unicode 行、段分隔符。正文可为空，最多 262144 个 UTF-16 码元，不允许 NUL。服务器按收到的字符串原样保存，保留空白和换行。浏览器源码视图显示 LF，局部编辑保持其他段落的原始换行。
 
-要求受信任的主人身份和本人完整资源范围。文章读、写分别要求 `blog.draft.read` 和 `blog.draft.write`，列表和历史读取同样按实际归属过滤。插件目录要求 `system.diagnostics.read`。这些权限均不可授予 Agent。Cookie 写入需要当前会话的防伪令牌。无身份返回 401，无权返回 403，找不到或归属不符返回 404，修订不符返回 409。请求体超过 2 MiB 返回 413，非 JSON 返回 415，未知、缺失、重复字段、非法版本和内容返回 422。错误不回显稿件。
+要求受信任的登录身份和本人完整资源范围。文章读、写分别要求 `blog.draft.read` 和 `blog.draft.write`，列表和历史读取同样按实际归属过滤。插件目录要求 `system.diagnostics.read`。这些权限均不可授予 Agent。Cookie 写入需要当前会话的防伪令牌。无身份返回 401，无权返回 403，找不到或归属不符返回 404，修订不符返回 409。请求体超过 2 MiB 返回 413，非 JSON 返回 415，未知、缺失、重复字段、非法版本和内容返回 422。错误不回显稿件。
 
 ## HTTP v2 文章管理
 
-相对路径统一位于 `/api/blog/v2/library`。请求体见[版本化样例](contracts/blog-library.v2.json)。查询与导出采用 POST，搜索文本不放在 URL 中。所有响应均为 `no-store`。读取需要主人本人完整范围和 `blog.draft.read`，修改还需要 `blog.draft.write`。Cookie 会话的 POST、PUT 均需防伪令牌。禁止传入身份字段、重复字段、未声明的查询参数或不完整的请求体。
+相对路径统一位于 `/api/blog/v2/library`。请求体见[版本化样例](contracts/blog-library.v2.json)。查询与导出采用 POST，搜索文本不放在 URL 中。所有响应均为 `no-store`。读取需要当前用户完整范围和 `blog.draft.read`，修改还需要 `blog.draft.write`。Cookie 会话的 POST、PUT 均需防伪令牌。禁止传入身份字段、重复字段、未声明的查询参数或不完整的请求体。
 
 | 方法和相对路径 | 请求、结果和冲突条件 |
 | --- | --- |
-| `POST /query` | 先按主人范围和条件筛选，再稳定排序、计数、定位和分页。页码从 1 开始。返回 `page`、`pageSize`、`total`、`catalogVersion`、`locatedPage` 和本页 `items`。每行仅含 ID、工作稿标题、工作稿令牌、修订号、属性版本、分类 ID、标签、创建与修改时间、候选修订号 |
+| `POST /query` | 先按所有者范围和条件筛选，再稳定排序、计数、定位和分页。页码从 1 开始。返回 `page`、`pageSize`、`total`、`catalogVersion`、`locatedPage` 和本页 `items`。每行仅含 ID、工作稿标题、工作稿令牌、修订号、属性版本、分类 ID、标签、创建与修改时间、候选修订号 |
 | `GET /catalog` | 返回 `version`、`treeVersion`、总数、未分类数、带直属篇数与可空图标键的分类和词条使用数，无文章 ID 清单或正文。工作台翻页时复用同版本目录 |
 | `POST /categories` | `create / rename / icon / move / merge / remove`，传入 `expectedCatalogVersion`。`icon` 操作用内置键换图标，传 null 恢复默认。父目录为空表示根目录。合并用 `parentId` 指定目标。返回变更篇数和相关分类 ID |
 | `POST /terms` | `tag / keyword`，按精确词条指定 `value`，`replacement` 为空值时移除。核对 `expectedCatalogVersion` |
@@ -117,14 +117,14 @@
 
 ## HTTP v3 工作稿和署名
 
-工作台使用[工作稿契约](contracts/blog-working-draft.v3.json)。鉴权、正文上限、防伪和错误响应沿用上述规则。保稿和手动存版均需主人完整范围及博客读写能力。正文请求体为 `title`、`markdown`、`expectedWorkVersion`、`folder`。首次传 0 并使用客户端生成的稳定文章 ID。仅首次可传 `folder` 对象指定 `categoryId` 和 `expectedTreeVersion`，其他情况传 null。
+工作台使用[工作稿契约](contracts/blog-working-draft.v3.json)。鉴权、正文上限、防伪和错误响应沿用上述规则。保稿和手动存版均需当前用户完整范围及博客读写能力。正文请求体为 `title`、`markdown`、`expectedWorkVersion`、`folder`。首次传 0 并使用客户端生成的稳定文章 ID。仅首次可传 `folder` 对象指定 `categoryId` 和 `expectedTreeVersion`，其他情况传 null。
 
 | 方法和路径 | 语义 |
 | --- | --- |
 | `GET /api/blog/v3/drafts/{id}` | 读唯一工作稿，含标题、正文、文章 ID、`workVersion`、`revision`、`savedAtUtc` 和是否与最新永久版有差异的 `hasUnversionedChanges` |
 | `PUT /api/blog/v3/drafts/{id}` | 原位保稿，允许空标题。不写历史 |
 | `POST /api/blog/v3/drafts/{id}/versions` | 主动存版，要求有效标题。以最新永久版为比较基准，标题或正文有差异才追加 |
-| `GET /api/blog/v3/authors` | 返回当前主人可见的 `kind`、`principalId` 和 `displayName`。读 Agent 名单另需身份管理能力。新增关联必须匹配目录快照，自定义署名用 `custom` 和空 ID，最多 120 个 UTF-16 码元 |
+| `GET /api/blog/v3/authors` | 返回当前所有者可见的 `kind`、`principalId` 和 `displayName`。读 Agent 名单另需身份管理能力。新增关联必须匹配目录快照，自定义署名用 `custom` 和空 ID，最多 120 个 UTF-16 码元 |
 
 两种写入成功均返回 200 和不含标题与正文的回执。实际保稿和增版都会推进工作稿令牌。重复保存无变化的工作稿不推进令牌。旧令牌返回 409，即使正文恰好相同也不能跳过检查。回执丢失时先按原 ID 核对工作稿内容、令牌和修订，再决定是否重送。见 [ADR-017](decisions/ADR-017-blog-working-drafts.md)。
 

@@ -116,7 +116,7 @@ internal static class MemoryC2Step2Tests
                 var ownerPrivSpaceId = (await (await ownerClient.PostAsJsonAsync("/api/memory/spaces", new
                 {
                     spaceKind = "owner_private",
-                    displayName = "主人私有空间",
+                    displayName = "用户私有空间",
                     sensitivityLevel = "sensitive"
                 })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("spaceId").GetString()!;
 
@@ -153,7 +153,7 @@ internal static class MemoryC2Step2Tests
                     displayName = "Agent A 专属空间"
                 })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("spaceId").GetString()!;
 
-                // Owner 直接在公共空间、Apollo 空间与主人私有空间各写一条带来源摘录的已核实记忆
+                // Owner 直接在公共空间、Apollo 空间与用户私有空间各写一条带来源摘录的已核实记忆
                 var pubCreateRes = await ownerClient.PostAsJsonAsync("/api/memory/items", new
                 {
                     spaceId = commonSpaceId,
@@ -163,7 +163,7 @@ internal static class MemoryC2Step2Tests
                     subjectKey = "owner:primary",
                     factKey = "comm.default_language",
                     factCardinality = "single",
-                    statement = "主人默认使用中文沟通",
+                    statement = "所有者默认使用中文沟通",
                     originKind = "owner_statement",
                     validFrom = new { raw = "2026-12-23T00:00:00Z", precision = "exact_utc" },
                     sources = new[]
@@ -219,7 +219,7 @@ internal static class MemoryC2Step2Tests
                     lifecycle = "long_term",
                     subjectKind = "owner",
                     subjectKey = "owner:primary",
-                    statement = "主人私有健康提示：对花生过敏",
+                    statement = "用户私有健康提示：对花生过敏",
                     originKind = "owner_statement",
                     validFrom = new { raw = "2026-12-23T00:00:00Z", precision = "exact_utc" },
                     sources = new[]
@@ -234,7 +234,7 @@ internal static class MemoryC2Step2Tests
                         }
                     }
                 });
-                ctx.AssertEqual(HttpStatusCode.Created, privCreateRes.StatusCode, "C2-S2-5: Owner 写入主人私有空间返回 201");
+                ctx.AssertEqual(HttpStatusCode.Created, privCreateRes.StatusCode, "C2-S2-5: Owner 写入用户私有空间返回 201");
                 var privSourceId = (await privCreateRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("sources")[0].GetProperty("sourceId").GetString()!;
 
                 using var chiefClient = CreateBearerClient(baseUri, chiefToken);

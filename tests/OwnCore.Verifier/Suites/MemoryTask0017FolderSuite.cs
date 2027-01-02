@@ -711,7 +711,7 @@ public static class MemoryTask0017FolderSuite
                     {
                         spaceKind = "owner_private",
                         sharedAudienceMode = "explicit_grants",
-                        displayName = "主人机密日记空间"
+                        displayName = "所有者机密日记空间"
                     }).ConfigureAwait(false)).Content.ReadFromJsonAsync<JsonElement>().ConfigureAwait(false)).GetProperty("spaceId").GetString()!;
 
                     var privSecretFolder = (await (await owner.PostAsJsonAsync($"/api/memory/spaces/{privateSp}/folders", new
@@ -725,7 +725,7 @@ public static class MemoryTask0017FolderSuite
                         folderId = privSecretFolder,
                         memoryKind = "fact",
                         lifecycle = "long_term",
-                        statement = "仅主人可见私密目录记录_白毫银针",
+                        statement = "仅自己可见私密目录记录_白毫银针",
                         originKind = "owner_statement"
                     }).ConfigureAwait(false);
 

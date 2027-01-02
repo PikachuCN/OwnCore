@@ -145,7 +145,7 @@ export interface MemoryRouteEntryMode {
  * WS-06 / MEM-07 统一入口与旧深链兼容映射：
  * - /memory 与旧 /memory/spaces：进入「我的记忆」目录视图（根层展示真实空间文件夹）；
  * - 旧 /memory/current：映射为「我的记忆」全局获准记忆搜索范围（all_spaces）；
- * - 旧 /memory/pending：进入「我的记忆」并自动打开「待我确认」列表浮窗（仅当当前主体具备 memory.review 时）。
+ * - 旧 /memory/pending：进入「我的记忆」并自动打开「待审核」列表浮窗（仅当当前主体具备 memory.review 时）。
  */
 export function resolveMemoryRouteEntryMode(
   routePath: string,
@@ -284,7 +284,7 @@ export function isReviewDraftDirtyAgainstPreview(
 
 /**
  * 审核提交遇到 409（REVISION_CONFLICT / REVIEW_SNAPSHOT_STALE / FINAL_CONTENT_MODIFIED_REQUIRES_PREVIEW）时：
- * 严格完整保留主人草稿（绝不清空或覆盖），返回结构化冲突提示并标记需刷新预览。
+ * 严格完整保留用户草稿（绝不清空或覆盖），返回结构化冲突提示并标记需刷新预览。
  */
 export function preserveProposalDraftOnConflict(
   currentDraft: ProposalReviewDraft,
@@ -1623,18 +1623,18 @@ export function describeMemorySpaceAudienceNotice(
   const isZh = locale === 'zh-CN';
   if (space.spaceKind === 'owner_private') {
     return isZh
-      ? '仅主人自己可见（私人空间，不向任何助理开放）'
+      ? '仅自己可见（私人空间，不向任何助理开放）'
       : 'Owner only (private space, not shared with any assistant)';
   }
   if (space.spaceKind === 'agent_private') {
     const agentName = ownerAgentDisplayLabel?.trim();
     if (agentName && agentName !== '-') {
       return isZh
-        ? `主人与专属助理「${agentName}」按授权可见`
+        ? `所有者与专属助理「${agentName}」按授权可见`
         : `Owner and dedicated assistant "${agentName}" (as granted)`;
     }
     return isZh
-      ? '主人与指定专属助理按授权可见'
+      ? '所有者与指定专属助理按授权可见'
       : 'Owner and dedicated assistant (as granted)';
   }
   if (space.sharedAudienceMode === 'all_enabled_members') {
@@ -1943,7 +1943,7 @@ export function selectManualEntryFolder(
 
 /**
  * MEM-16 空间可见受众宽窄分级与扩大提醒判定：
- * 0 = owner_private（仅主人）；1 = agent_private（单助理）；2 = shared/explicit_grants（显式共享）；3 = shared/all_enabled_members（全员公共）。
+ * 0 = owner_private（仅所有者）；1 = agent_private（单助理）；2 = shared/explicit_grants（显式共享）；3 = shared/all_enabled_members（全员公共）。
  */
 export function getMemorySpaceAudienceRank(
   space: Pick<MemorySpaceViewDto, 'spaceKind' | 'sharedAudienceMode'> | null | undefined,

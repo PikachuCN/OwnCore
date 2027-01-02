@@ -204,7 +204,7 @@ internal static class MemoryC2Step5Tests
                             sourceSpaceId = commonSpaceId,
                             excerptShareMode = "owner_only",
                             sourceKind = "synthetic_message",
-                            locatorRedactedLabel = "主人确认记录",
+                            locatorRedactedLabel = "请确认记录",
                             excerpt = "公共事实原文：日常默认中文。"
                         }
                     }

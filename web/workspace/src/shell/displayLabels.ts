@@ -152,7 +152,7 @@ export function buildPrincipalDisplayMap(
   locale: LocaleCode = 'zh-CN',
 ): ReadonlyMap<string, PrincipalDisplayEntry> {
   const unnamedText = locale === 'zh-CN' ? '未命名助理' : 'Unnamed Assistant';
-  const ownerText = locale === 'zh-CN' ? '主人' : 'Owner';
+  const ownerText = locale === 'zh-CN' ? '所有者' : 'Owner';
   const devicePrefix = locale === 'zh-CN' ? '设备：' : 'Device: ';
   const openParen = locale === 'zh-CN' ? '（' : ' (';
   const closeParen = locale === 'zh-CN' ? '）' : ')';
@@ -367,7 +367,7 @@ export function formatPrincipalReference(
     return hit.label;
   }
   if (principalId === 'owner:primary') {
-    return locale === 'zh-CN' ? '主人' : 'Owner';
+    return locale === 'zh-CN' ? '所有者' : 'Owner';
   }
   const tail = stripEntityPrefix(principalId).slice(-4) || principalId.slice(-4);
   return locale === 'zh-CN'
@@ -381,7 +381,7 @@ function describeSpaceContext(
   locale: LocaleCode,
 ): string {
   if (space.spaceKind === 'owner_private') {
-    return locale === 'zh-CN' ? '主人私密' : 'Owner Private';
+    return locale === 'zh-CN' ? '所有者私密' : 'Owner Private';
   }
   if (space.spaceKind === 'agent_private') {
     const ownerLabel = space.ownerPrincipalId

@@ -7,10 +7,10 @@ import { isExplorerCustomFolderIconKey } from '../../shell/ui/resourceExplorerMo
 
 /**
  * MEM-06 记忆空间四用途选择模型（先问“给谁用”，再用通俗中文说清后果，底层零改权限契约）：
- * 1. for_myself: 留给自己（owner_private，锁定需主人确认）
+ * 1. for_myself: 留给自己（owner_private，锁定需请确认）
  * 2. for_one_assistant: 给一位助理（agent_private，服务端同事务写入含读历史/读共享原文/读结论/提议的初始授权）
  * 3. for_selected_assistants: 和指定助理共享（shared + explicit_grants，创建空间后分步授予勾选助理读结论与提议权）
- * 4. for_all_enabled_assistants: 和所有启用的助理共享（shared + all_enabled_members，锁定需主人确认与标准敏感级）
+ * 4. for_all_enabled_assistants: 和所有启用的助理共享（shared + all_enabled_members，锁定需请确认与标准敏感级）
  */
 export type SpacePurposeMode =
   | 'for_myself'

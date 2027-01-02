@@ -15,7 +15,7 @@ public sealed class BlogMarker : IModuleStorageMarker
     public static string ModuleId => "blog";
 }
 
-/// <summary>随包的独立扩展。组合根提供唯一主人标识，离线恢复无需启动身份服务。</summary>
+/// <summary>随包的独立扩展。组合根提供唯一所有者标识，离线恢复无需启动身份服务。</summary>
 public sealed class BlogModule(string ownerPrincipalId) : IModuleStorageDeclaration<BlogMarker>, IStorageMigrationModule,
     IServiceRegistrarModule, IHttpEndpointModule, IMaintenanceExportModule, ICleanStoreImportModule<BlogMarker>
 {

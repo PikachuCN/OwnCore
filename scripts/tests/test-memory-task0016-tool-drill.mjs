@@ -3,13 +3,13 @@
  * TASK-0016 独立合成 HTTP 工具调用演练（普通 HTTP 客户端，非自主 Agent，零大模型、零外网、零真实私人数据）
  *
  * 演练闭环覆盖：
- * 1. 主人手工录入合成随想结论（附 owner_only 随想原话摘录）+ 授权助理提交候选提议经主人审核采纳（未审前召回不可见）；
+ * 1. 所有者手工录入合成随想结论（附 owner_only 随想原话摘录）+ 授权助理提交候选提议经所有者审核采纳（未审前召回不可见）；
  * 2. 授权助理 Alpha 按关键词（中文连续子串、双字短词、单字、空格多词跨正文与补充说明、精确 factKey、全角标点）调用 POST /api/memory/recall 取回结论；
  * 3. 严格结论与原文分权：即使助理具备 memory.source.read 能力与空间 canReadSource，owner_only 摘录仍返回 availability="restricted"、excerpt=null、locatorRedactedLabel=null，且来源原文绝不并入普通结论关键词检索；
  * 4. 字面检索边界与调用方换词职责：同义不同词（如“铁观音 / 清茗提神饮品”）确定性返回 0 条（不虚构语义匹配），由调用方主动换词（“乌龙茶”、“专注时段”）命中结论；
  * 5. 未获准助理 Beta 隔离：显式指定空间返回 403 SPACE_ACCESS_DENIED，泛搜（省略 spaceIds）完全不含目标空间记录；
  * 6. 纠错更正（correction）、短期记忆自然到期（expiresAtUtc）、服务进程重启（含内存派生索引重建）与双时间/修订链原始版本追溯；
- * 7. 撤销空间授权后再查：Alpha 显式空间与历史追溯立即 403 SPACE_ACCESS_DENIED、泛搜归零，主人视角原记录完整保留（区分“看不到”与“已删除”）。
+ * 7. 撤销空间授权后再查：Alpha 显式空间与历史追溯立即 403 SPACE_ACCESS_DENIED、泛搜归零，当前用户视角原记录完整保留（区分“看不到”与“已删除”）。
  *
  * 用法：
  *   node scripts/tests/test-memory-task0016-tool-drill.mjs [--fts on|off|both] [--json]
@@ -307,8 +307,8 @@ async function runSingleModeDrill(enableFts, jsonOutput) {
     let alpha = createBearerToolClient(baseUrl, alphaToken);
     let beta = createBearerToolClient(baseUrl, betaToken);
 
-    // 2. 主人手工录入合成随想结论 M1 + 助理提交候选随想提议 P2 经主人审核采纳为 M2
-    const secretOwnerExcerpt = '合成随想原话片段-私密口述991：昨晚散步觉得通知太吵，仅主人本人可见。';
+    // 2. 所有者手工录入合成随想结论 M1 + 助理提交候选随想提议 P2 经所有者审核采纳为 M2
+    const secretOwnerExcerpt = '合成随想原话片段-私密口述991：昨晚散步觉得通知太吵，仅当前用户可见。';
     const secretSourceLabel = '合成私密随想手记-20261227';
 
     const ownerCreateM1 = await owner.request('POST', '/api/memory/items', {
@@ -385,7 +385,7 @@ async function runSingleModeDrill(enableFts, jsonOutput) {
 
     recordStep(
       'S1',
-      '主人录入与审核合成随想结论',
+      '手动录入与审核合成随想结论',
       `手工录入 ${m1Id}(v1) + 审核采纳提议 ${proposalId} -> ${m2Id}(v1)，未审前 0 召回`,
     );
 
@@ -615,7 +615,7 @@ async function runSingleModeDrill(enableFts, jsonOutput) {
     assert.equal(histShortRecall.json.totalCount, 1);
     assert.equal(histShortRecall.json.items[0].memoryId, shortMemId);
 
-    // 主人侧通过导出与审计留痕查看完整不可变修订链（v1 -> v2 invalidatesRevision=1）及零正文召回记录
+    // 用户侧通过导出与审计留痕查看完整不可变修订链（v1 -> v2 invalidatesRevision=1）及零正文召回记录
     const ownerExport = await owner.request('POST', '/api/memory/export', {
       spaceIds: [spaceId],
     });
@@ -635,7 +635,7 @@ async function runSingleModeDrill(enableFts, jsonOutput) {
       '重启后 v2 正常命中、v1 旧词仍不复活；历史时间点精准追溯 v1(postHocAudit->v2) 与已到期短期记录，原话仍受限',
     );
 
-    // 8. 撤销 Alpha 空间授权后再查（显式空间与历史查询均 403，泛搜为 0，主人仍可查）
+    // 8. 撤销 Alpha 空间授权后再查（显式空间与历史查询均 403，泛搜为 0，所有者仍可查）
     const revokeRes = await owner.request('DELETE', `/api/memory/spaces/${spaceId}/grants/${alphaId}`);
     assert.equal(revokeRes.status, 200);
 
@@ -673,8 +673,8 @@ async function runSingleModeDrill(enableFts, jsonOutput) {
 
     recordStep(
       'S7',
-      '撤权后即时阻断与主人原件保留',
-      '撤权后 Alpha 显式查与历史追溯均 403、泛搜 0 条；主人仍可读 v2 结论与 visible 原话摘录',
+      '撤权后即时阻断与用户原件保留',
+      '撤权后 Alpha 显式查与历史追溯均 403、泛搜 0 条；所有者仍可读 v2 结论与 visible 原话摘录',
     );
 
     return {

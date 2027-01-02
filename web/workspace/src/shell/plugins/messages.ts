@@ -7,7 +7,7 @@ const zh = {
   type: '类型', filter: '按类型筛选', name: '名称与说明', state: '状态', version: '版本', origin: '来源',
   required: '运行中 · 不可停用', active: '已启用', inactive: '未启用', selected: '当前预览', available: '可用',
   bundled: '随主程序编译', builtin: '宿主内置', workspace: '工作台内置', identity: '身份与凭据',
-  identityInfo: '验证主人身份，管理会话、助理身份与访问凭据。', noVersion: '无独立版本',
+  identityInfo: '验证登录身份，管理会话、助理身份与访问凭据。', noVersion: '无独立版本',
   details: '详情', back: '返回列表', id: '标识', contract: '契约版本', requires: '依赖',
   entries: '提供的入口', widgets: '提供的组件', noDeps: '不依赖其他业务模块', noEntries: '当前没有可用入口',
   requiredDep: '必需', optionalDep: '可选', provider: '提供方', format: '格式版本', desktop: '桌面布局',

@@ -296,7 +296,7 @@ internal static class MemoryTopicSuite
         ctx.AssertTrue(linked.TryGetProperty("promotedFromRefs", out var refs) && refs.GetArrayLength() == 1
             && refs.EnumerateArray().Single().GetProperty("memoryId").GetString() == temporary
             && refs.EnumerateArray().Single().GetProperty("revision").GetInt64() == 1,
-            "主人按需取回提炼依据的原始版本引用，不复制原文");
+            "所有者按需取回提炼依据的原始版本引用，不复制原文");
         var topic = await PostAsync(agent, Recall, new { memoryId = topicId });
         var obsolete = await PostAsync(agent, Recall, new { query = "临时绕行南岸" });
         ctx.AssertTrue(topic.GetProperty("items").EnumerateArray().Single().GetProperty("statement").GetString() == proposal.statement

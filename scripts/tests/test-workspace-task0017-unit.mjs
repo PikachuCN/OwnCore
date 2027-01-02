@@ -430,7 +430,7 @@ await test('6. R17-01 新建记忆归属会话状态机、四类空间受众提�
   // (A) 四类空间受众文案：owner_private 绝不误标为“显式授权共享”
   const noticePrivateZh = ms.describeMemorySpaceAudienceNotice(spPrivate, 'zh-CN');
   assert.ok(
-    noticePrivateZh.includes('仅主人自己可见') && !noticePrivateZh.includes('显式授权共享'),
+    noticePrivateZh.includes('仅自己可见') && !noticePrivateZh.includes('显式授权共享'),
     `owner_private 受众提示错误: ${noticePrivateZh}`,
   );
   const noticeAgentZh = ms.describeMemorySpaceAudienceNotice(
@@ -438,7 +438,7 @@ await test('6. R17-01 新建记忆归属会话状态机、四类空间受众提�
     'zh-CN',
     '出行助理（行程规划）',
   );
-  assert.ok(noticeAgentZh.includes('主人与专属助理「出行助理（行程规划）」'));
+  assert.ok(noticeAgentZh.includes('所有者与专属助理「出行助理（行程规划）」'));
   const noticeSharedZh = ms.describeMemorySpaceAudienceNotice(spShared, 'zh-CN');
   assert.ok(noticeSharedZh.includes('共享空间') && noticeSharedZh.includes('显式授权'));
   const noticeCommonZh = ms.describeMemorySpaceAudienceNotice(spCommon, 'zh-CN');

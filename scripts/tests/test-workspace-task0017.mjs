@@ -14,7 +14,7 @@
  *    - 钻取「项目档案 -> 灯塔项目 -> 当前迭代」（二级子文件夹）：核验直属子目录固定排在直属记忆上方且不混算分页；
  *    - 桌面单击仅选中、双击只进一级、收起左树仍可进入且展开自动定位、图标网格 <-> 详细列表同源切换；
  *    - 三档搜索范围实测：「本层」（灯塔项目本层直属 0 条）<->「含下级」（灯塔项目含下级 10 条及关键词检索）
- *      <->「全部获准记忆」（全局 120 条；搜“直飞”精确 10 条并带完整目录路径，叠加“短期”精确 0 条；第 4 页开待我确认浮窗关闭回原位；后退按历史回原目录）；
+ *      <->「全部获准记忆」（全局 120 条；搜“直飞”精确 10 条并带完整目录路径，叠加“短期”精确 0 条；第 4 页开待审核浮窗关闭回原位；后退按历史回原目录）；
  * 4. 可逆目录整理与记忆移动全生命周期 + 行内快改防丢保护 + 页面刷新与 Host 进程重启持久化：
  *    - 非空文件夹隐藏删除按钮（只显示可执行动作）；
  *    - 新建多级文件夹（含空间权限继承说明：旅行与出行 -> 2027春运出行 -> 候补预案）；
@@ -787,7 +787,7 @@ if (!browserBin) {
       );
       await browser.saveScreenshot('03-subtree-scope-search-1920x1080.png');
 
-      // 切换到「全部获准记忆」范围：验证搜“直飞”精确 10 条、叠加“短期”精确 0 条、清空后第 4 页打开待我确认浮窗关闭保页码，以及「后退」回原目录！
+      // 切换到「全部获准记忆」范围：验证搜“直飞”精确 10 条、叠加“短期”精确 0 条、清空后第 4 页打开待审核浮窗关闭保页码，以及「后退」回原目录！
       await browser.clickTestId('explorer-scope-all-memories-btn');
       await browser.waitFor(
         `() => document.querySelector('[data-testid="explorer-scope-all-memories-btn"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('120')`,
@@ -816,7 +816,7 @@ if (!browserBin) {
         'search "直飞" + short_term matched exact 0 items',
       );
 
-      // 清空筛选恢复 120 条，跳至第 4 页，打开「待我确认 (3)」浮窗截图并关闭，验证仍留在第 4 页
+      // 清空筛选恢复 120 条，跳至第 4 页，打开「待审核 (3)」浮窗截图并关闭，验证仍留在第 4 页
       await browser.setInputValue('memory-lifecycle-filter', '');
       await browser.setInputValue('memory-search-input', '');
       await browser.evaluate(
@@ -848,7 +848,7 @@ if (!browserBin) {
           `document.querySelector('[data-testid="memory-list-page-btn-4"]')?.getAttribute('aria-current')`,
         ),
         'page',
-        '关闭待我确认浮窗后必须保持在第 4 页不丢位置',
+        '关闭待审核浮窗后必须保持在第 4 页不丢位置',
       );
 
       // 点击「后退（按访问历史）」：从全局搜索返回刚才的「灯塔项目（含下级）」视图！
@@ -1483,9 +1483,9 @@ if (!browserBin) {
         );
         assert.ok(
           afterEmptySelectPrivate.notice.includes('个人生活（空间根层）') &&
-            afterEmptySelectPrivate.notice.includes('仅主人自己可见') &&
+            afterEmptySelectPrivate.notice.includes('仅自己可见') &&
             !afterEmptySelectPrivate.notice.includes('显式授权共享'),
-          `私人空间受众提示必须明确为仅主人自己可见，不得误写为显式授权共享，实际=${afterEmptySelectPrivate.notice}`,
+          `私人空间受众提示必须明确为仅自己可见，不得误写为显式授权共享，实际=${afterEmptySelectPrivate.notice}`,
         );
 
         // 正文仍为空时进一步选择子目录「日常习惯」
@@ -1520,7 +1520,7 @@ if (!browserBin) {
         );
         assert.ok(
           afterClearCheck.notice.includes('个人生活 / 日常习惯') &&
-            afterClearCheck.notice.includes('仅主人自己可见'),
+            afterClearCheck.notice.includes('仅自己可见'),
         );
 
         // 全空格：不仅提交按钮禁用、form.requestSubmit() 0 请求，且归属位置仍保持「个人生活 / 日常习惯」
@@ -1749,7 +1749,7 @@ if (!browserBin) {
         await browser.setInputValue('manual-source-share-select', 'owner_only');
         await browser.setInputValue(
           'manual-source-excerpt',
-          '合成仅主人可见票根细节：R1701同空间切目录不泄露原话。',
+          '合成仅自己可见票根细节：R1701同空间切目录不泄露原话。',
         );
         const stmtSameSpace = 'R1701同根改目录唯一句_清空重写后归入交通偏好不落候补预案';
         await browser.setInputValue('manual-statement-input', stmtSameSpace);

@@ -281,8 +281,8 @@ public sealed record PendingProposalSummaryResponse(
 
 /// <summary>
 /// Owner 审批采纳候选提议请求。
-/// 必须由主人显式提供服务端签发的 reviewTicketId 及合法的精确 snake_case changeKind 与 derivationMode
-/// （缺失、null、空对象一律拒绝，绝不以枚举零值代替主人决定）；
+/// 必须由所有者显式提供服务端签发的 reviewTicketId 及合法的精确 snake_case changeKind 与 derivationMode
+/// （缺失、null、空对象一律拒绝，绝不以枚举零值代替用户决定）；
 /// excerptShareMode 仅允许缺省时保守回落为 owner_only（显式 null 亦拒绝）。
 /// </summary>
 public sealed record ApproveMemoryProposalRequest

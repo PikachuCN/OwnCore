@@ -1397,11 +1397,11 @@ public static class HostAuthAndStaticSuite
                 }
             }
 
-            // 12. 落盘日志零明文泄漏核验（runtime.jsonl + audit.jsonl 均不含任何明文 Token 或 Owner 口令）
+            // 12. 落盘日志零明文泄漏核验（runtime.jsonl + audit.jsonl 均不含任何明文 Token 或 登录密码）
             var allLogs = string.Concat(Directory.GetFiles(logDir, "*.jsonl").Select(File.ReadAllText));
             ctx.AssertTrue(
                 leakedTokenWatchList.All(secret => !allLogs.Contains(secret, StringComparison.Ordinal)),
-                "C1 日志脱敏实证：runtime.jsonl 与 audit.jsonl 全程零 Owner 口令与 Agent 明文凭据泄漏");
+                "C1 日志脱敏实证：runtime.jsonl 与 audit.jsonl 全程零 登录密码与 Agent 明文凭据泄漏");
             ctx.AssertTrue(
                 allLogs.Contains("\"action\":\"host.identity.create\"", StringComparison.Ordinal)
                 && allLogs.Contains("\"action\":\"host.credential.issue\"", StringComparison.Ordinal)

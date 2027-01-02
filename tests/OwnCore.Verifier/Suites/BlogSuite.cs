@@ -135,7 +135,7 @@ internal static partial class BlogSuite
             && app.Descriptor.DeclaredCapabilities.All(c => !c.AgentGrantable && c.OwnerAutoGrant
                 && trusted.OwnerAutoGrantedCapabilities.Contains(c.Name) == enabled
                 && !trusted.AgentGrantableCapabilities.Contains(c.Name)),
-            "Blog 无其他业务依赖，读写只在启用时授予主人");
+            "Blog 无其他业务依赖，读写只在启用时授予所有者");
         ctx.AssertTrue((services.GetService<IBlogAuthorDirectory>() is not null) == enabled,
             "署名目录仅随博客启用注册，停用和未配置时不提供该服务");
         ctx.AssertTrue((services.GetService<IModuleSqlExecutor<BlogMarker>>() is not null) == enabled

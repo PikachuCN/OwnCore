@@ -1995,7 +1995,7 @@ async function main() {
       };
       fs.writeFileSync(path.join(srcDir, 'owncore.json'), `${JSON.stringify(nativeSrcCfg, null, 2)}\n`, 'utf8');
 
-      // (b) 使用主人会话创建 Agent、签发本机凭据，触发 full-consistent 活机备份
+      // (b) 使用所有者会话创建 Agent、签发本机凭据，触发 full-consistent 活机备份
       const srcHost = await startRealHost(srcDir, { ownerSecret, ownerToken });
       let agentId;
       let oldAgentToken;

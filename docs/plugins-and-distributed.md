@@ -14,7 +14,7 @@
 | 外观主题 | 工作台注册的外观，标明当前预览 | 临时预览，刷新后恢复已保存的外观 |
 | 桌面组件 | 当前主体可用的组件类型、提供方、格式版本与默认尺寸 | 进入工作台，按需编辑自己的桌面 |
 
-只有主人在具备 `system.diagnostics.read` 和本人完整资源范围时才能访问管理页与 `GET /api/system/v1/plugins`。接口返回 `hostVersion`、`identityServiceId` 和 `modules`。模块项包含 `id`、`type`、`source`、`version`、`contractVersion`、`enabled` 和 `dependencies`。依赖列出 `moduleId`、`minContractVersion` 与 `required`。类型和来源独立，版本取自当前程序集和模块描述。未独立发版的条目会明确注明。工作台按稳定 ID 关联导航、主题与经授权的组件注册表，重复摆放同一类型的组件只列一次。浏览和预览不会修改配置或桌面。
+只有所有者在具备 `system.diagnostics.read` 和本人完整资源范围时才能访问管理页与 `GET /api/system/v1/plugins`。接口返回 `hostVersion`、`identityServiceId` 和 `modules`。模块项包含 `id`、`type`、`source`、`version`、`contractVersion`、`enabled` 和 `dependencies`。依赖列出 `moduleId`、`minContractVersion` 与 `required`。类型和来源独立，版本取自当前程序集和模块描述。未独立发版的条目会明确注明。工作台按稳定 ID 关联导航、主题与经授权的组件注册表，重复摆放同一类型的组件只列一次。浏览和预览不会修改配置或桌面。
 
 模块注册 `settingsEntry` 声明路由、作用域、能力和页面加载器。行内配置、详情设置与模块标题旁的设置按钮复用[同一受权页面](workspace-settings.md)。缺少所需权限时不会加载该页。停用保留数据，重新启用后恢复设置。
 

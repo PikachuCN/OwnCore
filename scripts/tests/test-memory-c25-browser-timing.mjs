@@ -860,7 +860,7 @@ try {
     assert.ok(pendingApi.json.proposals.some((p) => p.proposalId === p1Id), 'P1 必须仍为 pending 状态');
     assert.ok(!pendingApi.json.proposals.some((p) => p.proposalId === p2Id), 'P2 必须已离开 pending 队列');
 
-    // 关闭待我确认浮窗并切换到全局记忆视图：点击目标行打开详情浮窗核对 UI 与数据库落库正文严格为周五（绝非周二）
+    // 关闭待审核浮窗并切换到全局记忆视图：点击目标行打开详情浮窗核对 UI 与数据库落库正文严格为周五（绝非周二）
     await browser.clickTestId('memory-pending-modal-close-btn');
     await browser.waitFor(`() => !document.querySelector('[data-testid="memory-pending-modal"]')`, {
       label: 'pending modal closed after P2 approval',
@@ -1025,7 +1025,7 @@ try {
       }`,
       { label: 'P1 loaded' },
     );
-    const p1DraftEdited = '项目 Apollo 发布窗口：主人修订保留草稿（周四下午）';
+    const p1DraftEdited = '项目 Apollo 发布窗口：所有者修订保留草稿（周四下午）';
     await browser.setInputValue('proposal-edit-statement', p1DraftEdited);
 
     // 切到 P5：P5 绝不可被 P1 草稿污染
@@ -1054,7 +1054,7 @@ try {
     await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="proposal-conflict-box"]'))`, {
       label: 'P1 409 conflict box visible',
     });
-    assert.equal(await browser.getValue('proposal-edit-statement'), p1DraftEdited, '同条 409 后必须保留主人草稿');
+    assert.equal(await browser.getValue('proposal-edit-statement'), p1DraftEdited, '同条 409 后必须保留用户草稿');
 
     // 按冲突框按钮刷新预览并采纳 P1
     await browser.clickTestId('proposal-conflict-refresh-btn');

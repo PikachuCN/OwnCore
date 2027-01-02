@@ -4,7 +4,7 @@ const HOST_IDENTITIES_MESSAGES: Record<LocaleCode, Record<string, string>> = {
   'zh-CN': {
     'identities.navLabel': '身份与凭据',
     'identities.title': '身份与凭据管理',
-    'identities.subtitle': '查看主人和助理的授权范围，管理助理身份与钥匙。',
+    'identities.subtitle': '查看所有者和助理的授权范围，管理助理身份与钥匙。',
     'identities.missing': '当前身份已不在可管理列表中。请重新选择。',
     'identities.instanceId': '源实例标识',
     'identities.timezone': '实例默认时区',
@@ -30,7 +30,7 @@ const HOST_IDENTITIES_MESSAGES: Record<LocaleCode, Record<string, string>> = {
     'identities.modeBadgeUnrestricted': '未额外收窄',
     'identities.modeBadgeExplicit': '指定资源 ({count})',
     'identities.modeBadgeDenyAll': '显式空集合（禁止全部）',
-    'identities.modeBadgeOwnerAll': '主人范围',
+    'identities.modeBadgeOwnerAll': '所有者范围',
     'identities.allowedResources': '指定允许的资源 ID（每行或逗号分隔，至少填写 1 个）',
     'identities.allowedResourcesPlaceholder': '例如：spc_project_x, res_alpha',
     'identities.explicitListRequiresOne': '选择「仅限指定资源 ID 集合」时请至少输入 1 个资源 ID，或改选「显式禁止所有资源（空集合）」。',
@@ -66,12 +66,12 @@ const HOST_IDENTITIES_MESSAGES: Record<LocaleCode, Record<string, string>> = {
     'identities.createdSuccess': '已创建助理身份「{name}」。',
     'identities.statusEnabled': '已启用',
     'identities.statusDisabled': '已禁用',
-    'identities.kindOwner': '主人',
+    'identities.kindOwner': '所有者',
     'identities.kindAgent': '助理',
     'identities.activeCredCount': '{count} 条生效凭据',
 
     'identities.ownerProtectedNote':
-      '主人身份受保护，无法在此停用、修改权限或签发助理钥匙。',
+      '登录身份受保护，无法在此停用、修改权限或签发助理钥匙。',
     'identities.profileHeading': '身份配置与实时交集上限',
     'identities.saveProfile': '保存身份配置',
     'identities.saving': '保存中...',

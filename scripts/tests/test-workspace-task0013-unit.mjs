@@ -306,7 +306,7 @@ await test('MEM-06 四用途空间创建映射与分步部分成功恢复：绝�
   });
   assert.equal(allAgentsPlan.request.spaceKind, 'shared');
   assert.equal(allAgentsPlan.request.sharedAudienceMode, 'all_enabled_members');
-  assert.equal(allAgentsPlan.request.writePolicy, 'manual_review', '全员共享空间必须锁定为需主人确认');
+  assert.equal(allAgentsPlan.request.writePolicy, 'manual_review', '全员共享空间必须锁定为需请确认');
   assert.equal(allAgentsPlan.request.sensitivityLevel, 'standard', '全员共享空间不得设为敏感级别');
 
   // 2) 和指定助理共享：分步创建 + 显式授权，模拟第二个助理失败 -> 返回 partial_success，重试仅补失败项且不重复建空间！

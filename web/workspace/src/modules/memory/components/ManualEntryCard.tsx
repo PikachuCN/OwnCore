@@ -1464,7 +1464,7 @@ export function ManualEntryCard({
                       ownerAgentLabel,
                     );
                     return isZh
-                      ? `将直接保存为「主人已核实」记忆，归入位置「${fullTargetPath}」（受众范围：${audienceSummary}）。`
+                      ? `将直接保存为「已核实」记忆，归入位置「${fullTargetPath}」（受众范围：${audienceSummary}）。`
                       : `Will be saved directly as Owner-Confirmed in "${fullTargetPath}" (Audience: ${audienceSummary}).`;
                   })()}
                 </div>

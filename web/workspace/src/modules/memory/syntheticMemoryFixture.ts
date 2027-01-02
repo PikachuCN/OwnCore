@@ -87,7 +87,7 @@ const NON_EMPTY_SPACE_DEFS: ReadonlyArray<{
     spaceKind: 'shared',
     sharedAudienceMode: 'all_enabled_members',
     ownerPrincipalId: null,
-    longTemplates: ['所有整理纪要统一使用年-月-日标准日期格式', '涉及对外发送的正式摘要发出前先请主人确认'],
+    longTemplates: ['所有整理纪要统一使用年-月-日标准日期格式', '涉及对外发送的正式摘要发出前先请确认'],
     shortTemplates: ['本周例行复盘统一汇总到周五下午四点前', '近期临时调研备注先标明消息出处日期'],
     thumbVariant: 'sunset_ridge',
   },

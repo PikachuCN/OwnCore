@@ -11,7 +11,7 @@
  *    - 未解锁态不暴露私人自定义空间名
  *    - 优先采用已配置的安全显示名，拒绝实例文件系统路径/盘符/穿越符，缺省回退「我的空间 / My Space」
  * 3. 多层导航树、面包屑与 24 插件规模夹具（navigationTree.ts）：
- *    - 真实记忆中心嵌套子菜单（待我审核 / 当前记忆与检索 / 空间与授权）
+ *    - 真实记忆中心嵌套子菜单（待审核 / 当前记忆与检索 / 空间与授权）
  *    - 设置 → 访问与安全（兼容 #/settings/access 与旧 #/identities 深链）及关于页（OwnCore 署名）
  *    - 存储与文件扩展槽位分离（文件内容 files vs 数据中心存储位置/共享范围/备份恢复，不混同记忆空间）
  *    - 24 个合成插件（含三级嵌套子菜单、禁用模块、缺能力项、缺特性项）：零泄露，空分组零占位
@@ -1122,7 +1122,7 @@ if (!browserBin) {
           excerptShareMode: 'owner_only',
           sourceKind: 'owner_manual_note',
           locatorRedactedLabel: '写作偏好记录 S0',
-          excerpt: '主人确认：日常纪要与博客草稿标题少用感叹号。',
+          excerpt: '请确认：日常纪要与博客草稿标题少用感叹号。',
         },
       ],
     });
@@ -1413,7 +1413,7 @@ if (!browserBin) {
         await browser.waitFor(`() => !document.querySelector('[data-testid="memory-detail-modal"]')`, `detail closed ${w}`);
       }
 
-      // 手机底部触控导航回首页：核对手机独立任务首页（「今天想记点什么？」+ 记一笔 + 找记忆 + 待我确认 + 设置）
+      // 手机底部触控导航回首页：核对手机独立任务首页（「今天想记点什么？」+ 记一笔 + 找记忆 + 待审核 + 设置）
       await browser.clickTestId('mobile-tab-home');
       await browser.waitFor(`() => Boolean(document.querySelector('[data-testid="mobile-task-home"]'))`, 'mobile task home');
       const mobileHomeCheck = await browser.evaluate(`(() => {
@@ -1886,7 +1886,7 @@ if (!browserBin) {
       })()`);
       assert.equal(confirmStateA.principalId, collideAgentAId);
       assert.equal(confirmStateB.principalId, collideAgentBId);
-      assert.notEqual(confirmStateA.innerText, confirmStateB.innerText, 'R12-03 在 A 与 B 之间切换时确认框可见文字必须明确变化，防止主人误选');
+      assert.notEqual(confirmStateA.innerText, confirmStateB.innerText, 'R12-03 在 A 与 B 之间切换时确认框可见文字必须明确变化，防止所有者误选');
       assert.equal(confirmStateB.mainExposesRawId, false, '技术详情收起时页面仍不得直接铺开完整 36 位 ID');
 
       // 保存 B 的授权，核对服务端授权回读与 A(403) / B(200) 独立真实 HTTP 召回

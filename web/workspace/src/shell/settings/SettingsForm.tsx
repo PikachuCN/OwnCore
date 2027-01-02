@@ -155,7 +155,7 @@ export function SettingsForm<T extends Values>({ group, title, description, rese
         <WorkspaceFormHint data-testid="settings-source">
           {dirty ? tr('有未保存的更改', 'Unsaved changes') : saved.overrides.length
             ? tr('已自定义', 'Customized') : tr('使用内置默认值', 'Using built-in defaults')}
-          {' · '}{group.scope === 'owner' ? tr('仅当前主人', 'This owner only') : tr('当前空间', 'This space')}
+          {' · '}{group.scope === 'owner' ? tr('仅当前所有者', 'This owner only') : tr('当前空间', 'This space')}
         </WorkspaceFormHint>
       </form>}
     {confirm && saved && <WorkspaceModal open testId="settings-confirm" title={confirm === 'reset' ? reset : reload}

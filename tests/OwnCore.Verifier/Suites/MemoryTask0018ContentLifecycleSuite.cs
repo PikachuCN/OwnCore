@@ -582,7 +582,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                             sourceSpaceId = spaceId,
                             sourceKind = "owner_manual_note",
                             locatorRedactedLabel = "绝密私密定位标记-LOC99",
-                            excerpt = $"原文摘录：内部备忘包含敏感字样 {secretSourceCanary}，仅主人可见。",
+                            excerpt = $"原文摘录：内部备忘包含敏感字样 {secretSourceCanary}，仅自己可见。",
                             excerptShareMode = "owner_only"
                         }
                     }
@@ -1202,7 +1202,7 @@ public static class MemoryTask0018ContentLifecycleSuite
                     // 创建合法的短期记忆（expiresAtUtc = T+24h, validFrom = T-24h，含标题、来源与目录）
                     var initTitle = "R1802短期门禁排班";
                     var initStatement = "R1802初始结论：明日十点前走临时北门通道。";
-                    var initSourceExcerpt = "R1802仅主人可见原始通知：北门施工期间开放刷卡。";
+                    var initSourceExcerpt = "R1802仅自己可见原始通知：北门施工期间开放刷卡。";
                     var createRes = await owner.PostAsJsonAsync("/api/memory/items", new
                     {
                         spaceId = spcId,

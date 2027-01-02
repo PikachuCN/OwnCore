@@ -130,7 +130,7 @@ function MemoryBrowser({
   const [movingFolderId, setMovingFolderId] = useState<string | null>(null);
   const [deletingFolderId, setDeletingFolderId] = useState<string | null>(null);
 
-  // 待我确认列表浮窗状态（WS-12：已移除所有面向用户的测试/原型/夹具入口）
+  // 待审核列表浮窗状态（WS-12：已移除所有面向用户的测试/原型/夹具入口）
   const [pendingModalOpen, setPendingModalOpen] = useState<boolean>(initialEntry.openPendingModal);
   const [rootManualModalOpen, setRootManualModalOpen] = useState(false);
   const [rootManualBusy, setRootManualBusy] = useState<string | null>(null);
@@ -1257,7 +1257,7 @@ function MemoryBrowser({
         />
       )}
 
-      {/* 多级记忆目录治理弹窗（仅具备空间管理权的主人渲染，服务端独立鉴权） */}
+      {/* 多级记忆目录治理弹窗（仅具备空间管理权的所有者渲染，服务端独立鉴权） */}
       {canManageSpaces && createFolderDialog && (() => {
         const spObj = spaces.find((s) => s.spaceId === createFolderDialog.spaceId);
         const spLabel = formatSpaceReference(createFolderDialog.spaceId, spaceDisplayMap, locale);
@@ -1383,7 +1383,7 @@ function MemoryBrowser({
         );
       })()}
 
-      {/* 待我确认单层列表与详情对照浮窗（关闭不丢原目录、页码、筛选与滚动位置） */}
+      {/* 待审核单层列表与详情对照浮窗（关闭不丢原目录、页码、筛选与滚动位置） */}
       {canReview && (
         <PendingReviewModal
           open={pendingModalOpen}

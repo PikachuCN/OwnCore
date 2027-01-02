@@ -41,7 +41,7 @@
 
 ### 2.3 `host-identity.db` 真实 V1→V2 零扩大迁移、无侵入冷备与回滚兼容
 
-1. 新增 `HostIdentityMigrationV2`：向 `identities` 追加 `resource_restriction_mode TEXT NOT NULL DEFAULT 'explicit_set'` 与 `identity_version INTEGER NOT NULL DEFAULT 1`，并将 `Owner` 行回填为 `owner_all_owned`。**所有旧版 C1 Agent（含旧 `allowed_resource_ids_json = '[]'`）一律落入 `explicit_set`（零意外扩大）**，由主人在工作台显式确认后才可切换为 `unrestricted_by_host`。
+1. 新增 `HostIdentityMigrationV2`：向 `identities` 追加 `resource_restriction_mode TEXT NOT NULL DEFAULT 'explicit_set'` 与 `identity_version INTEGER NOT NULL DEFAULT 1`，并将 `Owner` 行回填为 `owner_all_owned`。**所有旧版 C1 Agent（含旧 `allowed_resource_ids_json = '[]'`）一律落入 `explicit_set`（零意外扩大）**，由所有者在工作台显式确认后才可切换为 `unrestricted_by_host`。
 2. 架构版本探测统一同时校验 `__owncore_migrations` 最高版本号与 `PRAGMA table_info(identities)` 精确列集合（V1=9 列，V2=11 列），任何未知高版本、缺失迁移表或版本号与列集合矛盾均 Fail-Closed 拒绝（启动守卫报 `HOST_IDENTITY_STORE_CORRUPT` / 退出码 `74`，备份非零拒绝）。
 3. 离线/冷备导出保持严格只读无侵入：对尚未升级的 V1 源库执行新二进制冷备时绝不原地修改源库，导出仍生成 `schemaVersion: 1` 且省略 `resourceRestrictionMode` 字段，确保升级前备份可由原版 C1 二进制在干净空目录中按快照或纯 JSON 双路完整回滚；纯 JSON 导入端同时支持 `schemaVersion: 1`（非 Owner 一律保守导入为 `explicit_set`，零扩大）与 `schemaVersion: 2`（严格校验角色与模式一致性，失败清理半成品库）。
 

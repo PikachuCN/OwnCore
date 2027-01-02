@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * OwnCore TASK-0015 Workspace 第四批全链路真实浏览器回归套件
- * （通用 TreeView + ResourceExplorer 资源浏览器、我的记忆统一入口、待我确认同层列表浮窗、简洁详情与隔离多级/预览原型）
+ * （通用 TreeView + ResourceExplorer 资源浏览器、我的记忆统一入口、待审核同层列表浮窗、简洁详情与隔离多级/预览原型）
  *
  * 验收覆盖：
  * 1. 串跑 TASK-0015 纯模型与静态边界 TDD 单元测试（6/6）；
@@ -14,8 +14,8 @@
  *      历史/版本/可见性模拟/内部标识默认折叠且可按需展开、风险保持可见），关闭回原位，记忆行双击不抢占；
  *    - 左树跳另一分支后：「后退」按访问历史回原分支（还原视图、页码、滚动与焦点），「前进」与「上一级」（回父目录）语义严格区分；
  *    - 全局搜索范围搜 120 条样本中“直飞”精确命中 10 条（带可见路径）-> 清空搜索词（10 条/页，120 条）->
- *      数字分页直达第 4 页 -> 工具栏打开「待我确认（3）」列表浮窗再关闭 -> 保持原第 4 页、原范围、原滚动位置与回焦；
- * 3. 「待我确认」列表浮窗完整闭环 + 旧深链兼容 + 快改防丢草稿保护：
+ *      数字分页直达第 4 页 -> 工具栏打开「待审核（3）」列表浮窗再关闭 -> 保持原第 4 页、原范围、原滚动位置与回焦；
+ * 3. 「待审核」列表浮窗完整闭环 + 旧深链兼容 + 快改防丢草稿保护：
  *    - 旧深链 #/memory/spaces、#/memory/current、#/memory/pending 与首页提醒直达兼容；
  *    - 同一浮窗内列表 <-> 详情对照切换（零叠层），逐条处理全部 3 条待审至 0（2 条采纳 + 1 条否决），
  *      核对计数 3->2->1->0 同步（归零隐藏角标）、“已全部处理”空态清晰，以及服务端 SQLite 真实写入读回（120->122）；
@@ -539,7 +539,7 @@ async function launchCdpBrowser(browserBin, userDataDir) {
   };
 }
 
-console.log('=== OwnCore TASK-0015 通用 ResourceExplorer、我的记忆统一入口与待我确认浮窗全链路实测 ===');
+console.log('=== OwnCore TASK-0015 通用 ResourceExplorer、我的记忆统一入口与待审核浮窗全链路实测 ===');
 
 await test('1. 串跑 TASK-0015 纯模型与架构边界 TDD 单元测试套件', () => {
   const res = spawnSync(process.execPath, [unitTestPath], {
@@ -642,7 +642,7 @@ if (!browserBin) {
       }))()`);
       assert.equal(navEntryAudit.memoryNavLabel, '我的记忆', '主导航必须统一为唯一「我的记忆」入口');
       assert.equal(navEntryAudit.hasOldSubmenus, false, '不得再保留独立待确认/全部记忆/记忆空间侧栏子项');
-      assert.equal(navEntryAudit.hasTopbarPendingMenu, false, '待我确认仅保留页内工具栏按钮与首页提醒直达');
+      assert.equal(navEntryAudit.hasTopbarPendingMenu, false, '待审核仅保留页内工具栏按钮与首页提醒直达');
 
       // 监控进入「我的记忆」根目录时的 /api/memory/recall 调用次数：必须为 0（严禁逐空间 N+1 全量拉取！）
       await browser.evaluate(`(() => {
@@ -684,7 +684,7 @@ if (!browserBin) {
       })()`);
       assert.equal(rootAudit.recallCalls, 0, '进入我的记忆根目录严禁逐空间调用 recall');
       assert.equal(rootAudit.hasOldSubtabs, false, '页内不得再渲染旧三页签栏');
-      assert.equal(rootAudit.toolbarPendingBadge, '3', '工具栏「待我确认」按钮应显示全局获准待审数 3');
+      assert.equal(rootAudit.toolbarPendingBadge, '3', '工具栏「待审核」按钮应显示全局获准待审数 3');
       assert.equal(rootAudit.viewMode, 'grid', '桌面进入根目录默认呈现文件夹图标网格视图');
       assert.equal(rootAudit.locationKey, 'root');
       assert.equal(rootAudit.treeSpaceNodes, 14, '左侧目录树应展示全部 14 个获准空间目录');
@@ -864,7 +864,7 @@ if (!browserBin) {
       const scrollBeforePending = await browser.evaluate(`window.scrollY`);
       assert.ok(scrollBeforePending > 40);
 
-      // 在第 4 页点击工具栏「待我确认（3）」打开列表浮窗，截图后再关闭 -> 验证不丢原位置、第 4 页与滚动位！
+      // 在第 4 页点击工具栏「待审核（3）」打开列表浮窗，截图后再关闭 -> 验证不丢原位置、第 4 页与滚动位！
       await browser.clickTestId('memory-toolbar-pending-btn');
       await browser.waitFor(
         `() => Boolean(document.querySelector('[data-testid="memory-pending-modal"]')) && document.querySelectorAll('[data-testid^="proposal-row-"]').length === 3`,
@@ -873,7 +873,7 @@ if (!browserBin) {
       assert.equal(
         await browser.evaluate(`document.querySelectorAll('[role="dialog"]').length`),
         1,
-        '待我确认列表浮窗必须为单层模态，严禁叠窗',
+        '待审核列表浮窗必须为单层模态，严禁叠窗',
       );
 
       await browser.setViewport(1920, 1080, false);
@@ -891,16 +891,16 @@ if (!browserBin) {
         totalText: document.querySelector('[data-testid="memory-list-total-count"]')?.textContent || '',
         scrollY: window.scrollY,
       }))()`);
-      assert.equal(afterPendingClose.p4Current, 'page', '关闭待我确认浮窗后必须保持在第 4 页');
-      assert.ok(afterPendingClose.totalText.includes('120'), '关闭待我确认浮窗后原查询范围不变');
+      assert.equal(afterPendingClose.p4Current, 'page', '关闭待审核浮窗后必须保持在第 4 页');
+      assert.ok(afterPendingClose.totalText.includes('120'), '关闭待审核浮窗后原查询范围不变');
       assert.ok(
         Math.abs(afterPendingClose.scrollY - scrollBeforePending) <= 4,
-        `关闭待我确认浮窗后滚动位置不得丢失：前=${scrollBeforePending}, 后=${afterPendingClose.scrollY}`,
+        `关闭待审核浮窗后滚动位置不得丢失：前=${scrollBeforePending}, 后=${afterPendingClose.scrollY}`,
       );
       await browser.setViewport(1920, 1080, false);
     });
 
-    await test('3. 待我确认浮窗 3 条逐项处理至 0（真实写入读回 120->122）、旧深链兼容与统一编辑弹窗防丢保护', async () => {
+    await test('3. 待审核浮窗 3 条逐项处理至 0（真实写入读回 120->122）、旧深链兼容与统一编辑弹窗防丢保护', async () => {
       // 1) TASK-0019 WS-13 #1 统一编辑防丢保护：零快改入口；在第 4 页开启完整编辑弹窗输入草稿后，尝试路由跳回空间根目录或点击遮罩 -> 必须拦截提示，点继续编辑保留草稿！
       assert.equal(
         await browser.evaluate(`document.querySelectorAll('[data-testid^="memory-quick-edit-"]').length`),
@@ -940,7 +940,7 @@ if (!browserBin) {
         'unified edit modal closed cleanly',
       );
 
-      // 2) 旧深链兼容核验：#/memory/spaces -> 根目录 14 空间；#/memory/current -> 全局范围；#/memory/pending -> 自动打开待我确认列表浮窗！
+      // 2) 旧深链兼容核验：#/memory/spaces -> 根目录 14 空间；#/memory/current -> 全局范围；#/memory/pending -> 自动打开待审核列表浮窗！
       await browser.send('Page.navigate', { url: `${baseUrl}/#/memory/spaces` });
       await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-resource-explorer"]')?.getAttribute('data-location-key') === 'root' && document.querySelector('[data-testid="space-list-total-count"]')?.textContent?.includes('14')`,
@@ -980,7 +980,7 @@ if (!browserBin) {
         assert.equal(
           await browser.evaluate(`document.querySelectorAll('[role="dialog"]').length`),
           1,
-          '待我确认从列表进详情必须同层切换，严禁出现双层弹窗叠加',
+          '待审核从列表进详情必须同层切换，严禁出现双层弹窗叠加',
         );
 
         if (step === 0) {
@@ -1374,7 +1374,7 @@ if (!browserBin) {
       );
 
       // 场景 1（Hermes 首审精确复现 + 叠加关键词/仅已核实/容量）：
-      // 在「写作素材」选长期（long_term -> 10 条）+ 勾选仅主人已核实 + 搜索词“标题”（5 条）+ 每页 20 条 -> 左树跳「出行偏好」（恢复默认无筛选，22 条）-> 点「后退」
+      // 在「写作素材」选长期（long_term -> 10 条）+ 勾选仅已核实 + 搜索词“标题”（5 条）+ 每页 20 条 -> 左树跳「出行偏好」（恢复默认无筛选，22 条）-> 点「后退」
       await browser.setInputValue('memory-lifecycle-filter', 'long_term');
       await browser.waitFor(
         `() => document.querySelector('[data-testid="memory-list-card"]')?.getAttribute('data-loading') === 'false' && document.querySelector('[data-testid="memory-list-total-count"]')?.textContent?.includes('10')`,
@@ -1426,7 +1426,7 @@ if (!browserBin) {
         activeTestId: document.activeElement?.getAttribute('data-testid') || '',
       }))()`);
       assert.equal(restoredFilterSnap.lc, 'long_term', 'R15-01 后退必须恢复长短期筛选');
-      assert.equal(restoredFilterSnap.oc, true, 'R15-01 后退必须恢复仅主人已核实勾选');
+      assert.equal(restoredFilterSnap.oc, true, 'R15-01 后退必须恢复仅已核实勾选');
       assert.equal(restoredFilterSnap.q, '标题', 'R15-01 后退必须恢复关键词');
       assert.equal(restoredFilterSnap.ps, '20', 'R15-01 后退必须恢复分页容量');
       assert.deepEqual(restoredFilterSnap.rowIds, expectedFilteredRowIds, 'R15-01 后退恢复的行键必须与离开前完全一致');

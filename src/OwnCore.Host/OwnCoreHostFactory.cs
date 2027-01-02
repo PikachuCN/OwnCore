@@ -64,6 +64,11 @@ public static class OwnCoreHostFactory
         string[] args, OwnCoreHostOverrides? overrides)
     {
         var builder = WebApplication.CreateBuilder(args);
+        // OwnCore writes redacted file/audit logs itself. Keep console diagnostics
+        // while removing platform-default providers such as Windows EventLog, whose
+        // permission failure can turn an otherwise valid framework response into 500.
+        builder.Logging.ClearProviders();
+        builder.Logging.AddConsole();
 
         if (overrides?.IsolateFromProcessEnvironment == true)
         {

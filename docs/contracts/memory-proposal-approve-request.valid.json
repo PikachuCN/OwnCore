@@ -11,5 +11,5 @@
   "validTo": null,
   "derivationMode": "owner_standalone_conclusion",
   "excerptShareMode": "owner_only",
-  "reviewNote": "已核对 S1，结论开放给空间成员，原文摘录保持仅主人可见。"
+  "reviewNote": "已核对 S1，结论开放给空间成员，原文摘录保持仅自己可见。"
 }

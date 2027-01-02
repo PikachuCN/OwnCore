@@ -81,7 +81,7 @@ function formatFuzzyTime(
 /**
  * MEM-08 / MEM-16 记忆详情浮窗：
  * - 首屏直接呈现当前生效结论、独立标题（未填绝不编造）、有效期/到期时间（本地展示+精确 UTC）、来源与核实状态；
- * - 清晰区分手填 / 助理提议 / 自动采纳 / 主人核实，明示「补充说明仅作背景参考，不保证随标准召回返回」；
+ * - 清晰区分手填 / 助理提议 / 自动采纳 / 已核实，明示「补充说明仅作背景参考，不保证随标准召回返回」；
  * - 原文摘录严格按真实授权呈现并说明未来音视频版本化引用方向；
  * - 支持短期记忆手动结束 / 关闭所属工作组，以及严格受 ReadHistory 保护的完整修订历史回溯。
  */
@@ -217,7 +217,7 @@ export function MemoryDetailModal({
   const provenanceLabel =
     item.originKind === 'owner_statement'
       ? isZh
-        ? '主人手填'
+        ? '手动录入'
         : 'Owner Manual Entry'
       : item.originKind === 'agent_inferred'
         ? isZh
@@ -467,7 +467,7 @@ export function MemoryDetailModal({
               {item.verificationState !== 'owner_confirmed' && (
                 <div>
                   {isZh
-                    ? '提示：该条记录为系统自动采纳，尚未经过主人显式核实。'
+                    ? '提示：该条记录为系统自动采纳，尚未经过明确核实。'
                     : 'Notice: Auto-accepted record; not yet explicitly confirmed by Owner.'}
                 </div>
               )}

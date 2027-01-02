@@ -13,7 +13,7 @@
   "factKey": "apollo.release.default_day",
   "factCardinality": "single",
   "statement": "项目 Apollo 默认周二发布。",
-  "details": "来源于合成项目例会决议 S1，待主人审核确认。",
+  "details": "来源于合成项目例会决议 S1，待所有者审核确认。",
   "originKind": "agent_inferred",
   "toolEvidenceRef": null,
   "proposedValidFrom": {

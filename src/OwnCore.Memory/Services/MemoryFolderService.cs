@@ -698,7 +698,7 @@ internal sealed class MemoryFolderService
         ArgumentNullException.ThrowIfNull(actor);
         ArgumentNullException.ThrowIfNull(request);
 
-        // 目录整理与记忆移动严格只给具备 memory.space.manage 的主人，不因可读或可提议授予整理权
+        // 目录整理与记忆移动严格只给具备 memory.space.manage 的所有者，不因可读或可提议授予整理权
         MemorySpaceService.EnsureOwnerSpaceManage(actor);
 
         if (!MemoryId.TryParse(rawMemoryId, out var memoryId))

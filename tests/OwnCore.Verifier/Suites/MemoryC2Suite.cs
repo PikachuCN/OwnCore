@@ -129,7 +129,7 @@ public static class MemoryC2Suite
                     var createSpaceRes = await client.PostAsJsonAsync("/api/memory/spaces", new
                     {
                         spaceKind = "owner_private",
-                        displayName = "主人私有测试空间",
+                        displayName = "用户私有测试空间",
                         sensitivityLevel = "sensitive"
                     });
                     ctx.AssertEqual(HttpStatusCode.Created, createSpaceRes.StatusCode, "C2-S1-6: Owner 创建 owner_private 空间返回 201");

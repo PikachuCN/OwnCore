@@ -209,7 +209,7 @@ internal static partial class BlogSuite
             var db = services.GetRequiredService<IModuleSqlExecutor<BlogMarker>>();
             await db.ExecuteInTransactionAsync((tx, ct) => tx.ExecuteNonQueryAsync(
                 "UPDATE articles SET owner_id='other' WHERE article_id=@id", [new("@id", a)], ct));
-            ctx.AssertEqual(1, (await Post("/query", query)).GetProperty("total").GetInt32(), "只统计主人文章");
+            ctx.AssertEqual(1, (await Post("/query", query)).GetProperty("total").GetInt32(), "只统计用户文章");
             await Reject(owner.GetAsync(article + a), HttpStatusCode.NotFound, "属性不越权");
             await Reject(owner.PostAsJsonAsync(article + a + "/export", samples["export"]), HttpStatusCode.NotFound, "导出不越权");
             var visible = (await Meta(b)).GetProperty("version").GetInt32();

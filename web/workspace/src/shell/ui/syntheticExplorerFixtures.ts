@@ -576,7 +576,7 @@ export function createIsolatedAssistantOrgFixture(): SyntheticExplorerDataset {
       itemKey: 'ofx_member_01',
       folderKey: 'ofx_dept_tech',
       title: '技术部主管（架构与任务拆解）',
-      summary: '汇总本部门子任务成果与分歧向主人汇报；不因此自动获得成员独立空间读权。',
+      summary: '汇总本部门子任务成果与分歧向所有者汇报；不因此自动获得成员独立空间读权。',
       categoryBadge: '主管岗位',
       updatedLabel: '常规在岗',
       updatedSortKey: '2026-12-26',
@@ -584,7 +584,7 @@ export function createIsolatedAssistantOrgFixture(): SyntheticExplorerDataset {
       thumbnailDataUri: null,
       textContent: '职责：拆解工程任务、核对测试证据与汇总交付摘要；权限由宿主与各模块显式授权独立决定。',
       metaRows: [
-        { label: '常规汇报对象', value: '直属主人 / 总协调角色' },
+        { label: '常规汇报对象', value: '直属所有者 / 总协调角色' },
         { label: '权限边界', value: '汇报线 ≠ 共享私人记忆（AGENT-03）' },
       ],
     },

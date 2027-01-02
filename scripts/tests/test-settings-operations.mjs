@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Exercise real stopped databases and the production migration CLI, always under a marked, disposable root.
-import { approveTransfer, fixturePassword, loginFixture } from './lib/owner-fixture.mjs';
+import { approveTransfer, approveTransferFrom, approveUpgrade, fixturePassword, loginFixture } from './lib/owner-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -20,7 +20,7 @@ for (const dll of [current, baseline].filter(Boolean)) assert.ok(fs.existsSync(d
 const repoRoot = findRepoRoot();
 const parent = path.join(repoRoot, 'instances/test');
 const root = createMarkedTempDir(parent, 'settings');
-const source = path.join(root, 'source');
+let source = path.join(root, 'source');
 const all = { enableMemory: true, enableStorage: true, enableBlog: true };
 const none = { enableMemory: false, enableStorage: false, enableBlog: false };
 const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, 'docs/contracts/workspace-settings.v1.json'), 'utf8'));
@@ -38,6 +38,10 @@ const secrets = [];
 const log = { log() {}, logError: console.error };
 const digest = p => createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 const database = (dir, name) => path.join(dir, 'data', name, name + '.db');
+const baselineSchemaVersions = {};
+let baselineHasWorkspaceSettings = false;
+let baselineCalendarMoved = false;
+let baselineLegacyCalendarPresent = false;
 
 function stopped(dir, name, fn, write = false) {
   assert.match(fs.readFileSync(path.join(root, TEMP_MARKER_NAME), 'utf8'), /^owner=owncore-devctl$/m);
@@ -95,22 +99,35 @@ async function backup(dir, name, hostDllPath = current) {
   scan(result.backupDir);
   for (const [name, version] of Object.entries(versions)) {
     const doc = JSON.parse(fs.readFileSync(path.join(result.backupDir, 'export', name + '.export.json'), 'utf8'));
-    assert.equal(doc.schemaVersion, hostDllPath === baseline ? version - 1 : version);
-    assert.equal(Array.isArray(doc.settings), hostDllPath !== baseline);
-    if (name === 'host-identity') assert.equal(doc.instanceMeta.some(x => x.metaKey === 'calendar_timezone'), hostDllPath === baseline);
+    const expectedVersion = hostDllPath === baseline ? baselineSchemaVersions[name] : version;
+    assert.equal(doc.schemaVersion, expectedVersion);
+    assert.equal(Array.isArray(doc.settings), hostDllPath !== baseline || baselineHasWorkspaceSettings);
+    if (name === 'host-identity') {
+      assert.equal(doc.instanceMeta.some(x => x.metaKey === 'calendar_timezone'),
+        hostDllPath === baseline && baselineLegacyCalendarPresent);
+    }
   }
   return result;
 }
 
-async function restore(pkg, name, mode, hostDllPath = current) {
+async function restore(pkg, name, mode, hostDllPath = current, transferSource = source, transferPassword = fixturePassword(source)) {
   const targetInstanceDir = path.join(root, name);
   assert.ok(!fs.existsSync(targetInstanceDir));
   const result = await runRestore({ repoRoot, backupDir: pkg.backupDir, hostDllPath, targetInstanceDir, ...log,
     targetInstanceName: name, nonInteractive: true, confirmValue: pkg.backupId + ':' + name, mode });
   assert.equal(result.exitCode, 0, name);
   assert.equal(result.copiedAnyDb, mode === 'snapshot');
-  if (hostDllPath === current) approveTransfer(source, pkg.backupDir, targetInstanceDir);
+  if (hostDllPath === current) approveTransferFrom(transferSource, transferPassword, pkg.backupDir, targetInstanceDir);
   return targetInstanceDir;
+}
+
+async function cancelRestore(pkg, name, mode, hostDllPath = current) {
+  const targetInstanceDir = path.join(root, name);
+  const result = await runRestore({ repoRoot, backupDir: pkg.backupDir, hostDllPath, targetInstanceDir,
+    targetInstanceName: name, ...log, nonInteractive: true, confirmValue: 'CANCELLED', mode });
+  assert.equal(result.exitCode, 130, `${name} cancellation`);
+  assert.equal(result.canceled, true, `${name} cancellation receipt`);
+  assert.ok(!fs.existsSync(targetInstanceDir), `${name} cancellation must not create a target`);
 }
 
 const content = Buffer.from('合成原件 ' + randomUUID());
@@ -203,7 +220,7 @@ async function unconfigured(owner) {
     const { groupId, scope } = contract.groups[key];
     assert.deepEqual([group.groupId, group.scope, group.schemaVersion], [groupId, scope, contract.schemaVersion]);
     assert.deepEqual(group.defaults, defaults[key]);
-    const moved = key === 'region' && !!baseline;
+    const moved = key === 'region' && baselineCalendarMoved;
     assert.equal(group.revision, moved ? 1 : 0);
     assert.deepEqual(group.overrides, moved ? ['timeZone'] : []);
     if (moved) assert.ok(Number.isFinite(Date.parse(group.updatedAtUtc)));
@@ -222,7 +239,7 @@ async function write(owner, raw) {
   for (const invalid of contract.invalid) await expectStatus(owner, 'PATCH', paths.appearance, invalid, 400);
   assert.deepEqual(await get(owner, paths.appearance), winner);
   await patch(owner, 'appearance', 1, { theme: 'tide' });
-  const version = baseline ? 1 : 0;
+  const version = baselineCalendarMoved ? 1 : 0;
   await patch(owner, 'region', version, { timeZone: 'America/New_York' });
   const region = await expectStatus(owner, 'PATCH', paths.region,
     { ...contract.regionPatch, expectedRevision: version + 1 });
@@ -323,17 +340,41 @@ async function rejectDamagedSettings(pkg) {
 async function exercise() {
   await serve(source, { ...all, hostDll: baseline || current }, seed);
   let old;
+  let legacyCredential;
   if (baseline) {
-    for (const name of Object.keys(versions)) stopped(source, name, db =>
-      assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='workspace_settings'").get(), undefined));
-    stopped(source, 'host-identity', db => assert.equal(db.prepare(
-      "UPDATE instance_meta SET meta_value='Asia/Shanghai' WHERE meta_key='calendar_timezone'").run().changes, 1), true);
+    legacyCredential = fixturePassword(source);
+    for (const name of Object.keys(versions)) stopped(source, name, db => {
+      const schema = db.prepare('SELECT max(version) AS version FROM __owncore_migrations').get().version;
+      baselineSchemaVersions[name] = Number(schema);
+      const hasSettings = db.prepare("SELECT 1 FROM sqlite_master WHERE name='workspace_settings'").get() !== undefined;
+      if (name === 'host-identity') {
+        baselineHasWorkspaceSettings = hasSettings;
+        baselineLegacyCalendarPresent = db.prepare(
+          "SELECT 1 FROM instance_meta WHERE meta_key='calendar_timezone'").get() !== undefined;
+      }
+      return hasSettings;
+    });
+    if (!baselineHasWorkspaceSettings) {
+      baselineCalendarMoved = true;
+      baselineLegacyCalendarPresent = true;
+      stopped(source, 'host-identity', db => assert.equal(db.prepare(
+        "UPDATE instance_meta SET meta_value='Asia/Shanghai' WHERE meta_key='calendar_timezone'").run().changes, 1), true);
+    }
     old = await backup(source, 'prior', baseline);
+    for (const mode of ['snapshot', 'json-export'])
+      await cancelRestore(old, 'cancel-old-' + mode, mode, baseline);
+    console.log('[PASS] Restore confirmation cancellation leaves both legacy routes untouched');
+    const upgradeDrill = path.join(root, 'legacy-upgrade-drill');
+    fs.mkdirSync(upgradeDrill);
+    approveUpgrade(source, old.backupDir, upgradeDrill, legacyCredential);
+    console.log('[PASS] Real previous-version upgrade, maintenance claim, migration rehearsal and restart completed');
     const dormant = await restore(old, 'legacy-disabled', 'snapshot', baseline);
     const original = modules.map(name => digest(database(dormant, name)));
+    approveTransferFrom(source, fixturePassword(source), old.backupDir, dormant);
     await serve(dormant, none, async owner => {
       for (const key of modules) await expectStatus(owner, 'GET', paths[key], undefined, 404);
-      assert.equal((await get(owner, paths.region)).values.timeZone, 'Asia/Shanghai');
+      assert.equal((await get(owner, paths.region)).values.timeZone,
+        baselineCalendarMoved ? 'Asia/Shanghai' : defaults.region.timeZone);
     });
     const cold = await runBackup({ repoRoot, instanceName: 'legacy-disabled', instanceDir: dormant, hostDllPath: current,
       outputDir: path.join(root, 'legacy-disabled-package'), backupSource: 'cold-stopped', backupMode: 'full-consistent',
@@ -342,8 +383,8 @@ async function exercise() {
     scan(cold.backupDir);
     for (const name of modules) {
       const doc = JSON.parse(fs.readFileSync(path.join(cold.backupDir, 'export', name + '.export.json'), 'utf8'));
-      assert.equal(doc.schemaVersion, versions[name] - 1);
-      assert.ok(!('settings' in doc));
+      assert.equal(doc.schemaVersion, baselineSchemaVersions[name]);
+      assert.equal('settings' in doc, baselineHasWorkspaceSettings);
     }
     assert.deepEqual(modules.map(name => digest(database(dormant, name))), original);
     await serve(dormant, all, async (owner, raw) => { await unconfigured(owner); await history(owner, raw); });
@@ -382,8 +423,6 @@ async function exercise() {
         fs.renameSync(path.join(pkg.backupDir, 'db'), path.join(root, 'held-' + pkg.backupId));
     }
     if (old) {
-      const upgraded = await restore(old, 'upgrade-' + mode, mode);
-      await serve(upgraded, { keepConfig: true }, async (owner, raw) => { await unconfigured(owner); await history(owner, raw); });
       const rollback = await restore(old, 'rollback-' + mode, mode, baseline);
       await serve(rollback, { hostDll: baseline, keepConfig: true }, history);
     }

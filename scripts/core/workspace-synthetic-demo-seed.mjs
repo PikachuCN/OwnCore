@@ -8,7 +8,7 @@
  *    .owncore-dev-workspace-demo-marker 或 .owncore-temp-test-marker，且 /api/system/diagnostics
  *    返回的 instanceName 必须为受保护的独立开发或测试实例，严禁污染普通/正式实例；
  * 3. 中断恢复与不重复补回（WS-07 / TASK-0014 / TASK-0017）：
- *    - state/demo-seed-state.json 标记 status="completed" 后，后续重启绝不重复灌入，即使主人编辑或主动清空了记录也绝不自动补回，更不擅自重分区旧实例；
+ *    - state/demo-seed-state.json 标记 status="completed" 后，后续重启绝不重复灌入，即使用户编辑或主动清空了记录也绝不自动补回，更不擅自重分区旧实例；
  *    - 若首次初始化中途被中断（status="in_progress" 或未落盘完成标记），重启后按确定性业务键逐项比对已存在的助理、空间、多级文件夹、记忆与提议，
  *      仅补齐缺失项（零重复创建），并在 finally 中吊销全部临时签发的 seed-ephemeral-* 钥匙（activeExternalTokens = 0）；
  * 4. 新隔离实例由启动器签发新建标记，默认写入 V3（五个档案空间，100 条当前、10 条已结束、10 条待审）。
@@ -561,7 +561,7 @@ export const NON_EMPTY_SPACE_TEMPLATES = [
     ownerAgentKey: null,
     writePolicy: 'manual_review',
     sensitivityLevel: 'standard',
-    longTemplates: ['所有整理纪要统一使用年-月-日标准日期格式', '涉及对外发送的正式摘要发出前先请主人确认'],
+    longTemplates: ['所有整理纪要统一使用年-月-日标准日期格式', '涉及对外发送的正式摘要发出前先请确认'],
     shortTemplates: ['本周例行复盘统一汇总到周五下午四点前', '近期临时调研备注先标明消息出处日期'],
   },
   {
@@ -639,7 +639,7 @@ export const PAGE1_EMPTY_SPACE_TEMPLATES = [
   },
   {
     key: 'emptyLongOwnerReading',
-    displayName: '年度专题书单与跨学科研究长文摘录私人笔记本（仅主人可见长名称空间）',
+    displayName: '年度专题书单与跨学科研究长文摘录私人笔记本（仅自己可见长名称空间）',
     spaceKind: 'owner_private',
     sharedAudienceMode: 'explicit_grants',
     ownerAgentKey: null,
@@ -1756,7 +1756,7 @@ async function seedLegacy14SpacesDataset(owner, opts, anchorStartedAtUtc, fullMe
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const ownerCredential = fs.readFileSync(opts.secretFile, 'utf8').trim();
-  assert.ok(ownerCredential.length > 0, 'Owner 口令文件为空');
+  assert.ok(ownerCredential.length > 0, '登录密码文件为空');
 
   const owner = createOwnerClient(opts.baseUrl);
   await owner.login('SyntheticOwner', ownerCredential);
@@ -1794,7 +1794,7 @@ export async function seedWorkspace(owner, opts) {
       console.log(JSON.stringify(quickSummary, null, 2));
     } else {
       console.log(
-        `[OK] 独立开发实例已完成首次样本初始化（当前保留主人实际数据：${quickSummary.currentMemories} 条记忆 / ${quickSummary.currentSpaces} 个空间），不重复注入、不覆盖改动。`,
+        `[OK] 独立开发实例已完成首次样本初始化（当前保留所有者实际数据：${quickSummary.currentMemories} 条记忆 / ${quickSummary.currentSpaces} 个空间），不重复注入、不覆盖改动。`,
       );
     }
     return;

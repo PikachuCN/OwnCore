@@ -115,7 +115,7 @@ function buildValidFromDto(precision: TimePrecision, raw: string): FuzzyTimeValu
 }
 
 /**
- * WS-06 / TASK-0015 待我确认单层列表与详情对照浮窗：
+ * WS-06 / TASK-0015 待审核单层列表与详情对照浮窗：
  * - 取消独立模块菜单与页签，由「我的记忆」工具栏按钮（及首页提醒、旧 /memory/pending 深链）统一打开本浮窗；
  * - 在同一浮窗内完成「列表浏览（复用 WorkspaceDataList 表格/分页/窄屏卡片）<-> 详情对照与采纳/否决」同层切换，严禁叠窗；
  * - 完整保留 R10-01 迟到响应拦截、同条 409 冲突草稿保留、未保存草稿关闭保护、撤权即时清理与服务端真实写入读回；
@@ -1039,10 +1039,10 @@ export function PendingReviewModal({
       title={
         viewStep === 'detail' && selectedProposal
           ? isZh
-            ? '待我确认 · 核对与决定'
+            ? '待审核 · 核对与决定'
             : 'Awaiting Confirmation · Review & Decide'
           : isZh
-            ? `待我确认（${proposals.length}）`
+            ? `待审核（${proposals.length}）`
             : `Awaiting Confirmation (${proposals.length})`
       }
       subtitle={
@@ -1059,7 +1059,7 @@ export function PendingReviewModal({
       fallbackFocusSelector='[data-testid="memory-toolbar-pending-btn"]:not([disabled]), [data-testid="memory-search-input"]:not([disabled])'
       onClose={onClose}
       labels={{
-        closeAriaLabel: isZh ? '关闭待我确认浮窗' : 'Close pending review dialog',
+        closeAriaLabel: isZh ? '关闭待审核浮窗' : 'Close pending review dialog',
         discardPrompt: isZh
           ? '存在尚未提交的提议审阅修改草稿，关闭浮窗将放弃未保存内容。'
           : 'Unsaved proposal review edits will be discarded if you close.',

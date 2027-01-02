@@ -143,7 +143,7 @@ internal static partial class BlogSuite
                 var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
                 ctx.AssertTrue(response.StatusCode == (client == agent ? HttpStatusCode.Forbidden : HttpStatusCode.Unauthorized)
                     && response.Headers.CacheControl?.NoStore == true && payload.EnumerateObject().Single().Name == "errorCode",
-                    $"匿名和受限主体不得伪造主人，解析正文前拒绝 {method}，无私稿回显");
+                    $"匿名和受限主体不得伪造所有者，解析正文前拒绝 {method}，无私稿回显");
             }
         }
         foreach (var cap in new[] { "blog.draft.read", "blog.draft.write", "system.diagnostics.read" })

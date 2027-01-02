@@ -21,8 +21,13 @@ export function fixtureEnvironment() {
 }
 
 export function runOwnerFixture(request, expectSuccess = true) {
+  const fixtureHome = path.join(path.dirname(request.config), '.owner-fixture-home');
+  fs.mkdirSync(fixtureHome, { recursive: true });
   const result = spawnSync('dotnet', [verifierDll, '--owner-fixture'], {
-    input: JSON.stringify(request), encoding: 'utf8', windowsHide: true, env: fixtureEnvironment(), timeout: 120_000,
+    input: JSON.stringify(request), encoding: 'utf8', windowsHide: true,
+    env: { ...fixtureEnvironment(), HOME: fixtureHome, USERPROFILE: fixtureHome,
+      HOMEDRIVE: '', HOMEPATH: fixtureHome, DOTNET_CLI_HOME: fixtureHome,
+      APPDATA: path.join(fixtureHome, 'Roaming'), LOCALAPPDATA: path.join(fixtureHome, 'Local') }, timeout: 120_000,
   });
   if (result.error) throw result.error;
   const detail = (result.stderr || '').split(/\\r?\\n/).find(line => line.includes('[FAIL] Isolated owner fixture')) ?? 'Provisioning failed';
@@ -41,9 +46,13 @@ export function ensureOwner(config, secretFile) {
 }
 
 export function approveTransfer(source, backup, target) {
+  approveTransferFrom(source, fixturePassword(source), backup, target);
+}
+
+export function approveTransferFrom(source, original, backup, target) {
   const config = path.join(target, 'owncore.json');
   runOwnerFixture({ config, password: fixturePassword(target), purpose: 'migrate', confirmed: true,
-    source: path.join(source, 'owncore.json'), original: fixturePassword(source), backup });
+    source: path.join(source, 'owncore.json'), original, backup });
 }
 
 export function approveUpgrade(source, backup, drill, original) {

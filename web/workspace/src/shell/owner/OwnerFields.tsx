@@ -81,7 +81,7 @@ export function RecoveryGuide() {
     <p>{zh ? '先保存编辑，停止服务。在原机启动窗口选择「原机恢复」，准备设置码和单独保存的原机恢复码。重设后需重新登录。'
       : 'Save your work and stop the service. Choose local recovery in the launcher. Use the setup code and your saved local recovery code, then sign in again.'}</p>
     <h2 className="oc-section-title">{zh ? '准备换机' : 'Moving to another computer'}</h2>
-    <p>{zh ? '保留原机和完整冷备。在原机离线核对两条恢复路径，重新验证主人密码并批准本次迁移。新安装需重新发放 Agent 钥匙。'
+    <p>{zh ? '保留原机和完整冷备。在原机离线核对两条恢复路径，重新验证登录密码并批准本次迁移。新安装需重新发放 Agent 钥匙。'
       : 'Keep the original and a full offline backup. Test both restore paths and verify the owner password on the original to approve this transfer. Reissue agent keys on the new installation.'}</p>
     <p>{zh ? '无法在原机验证时，请保留全部资料，检查原有磁盘和挂载。仅凭备份无法接管。'
       : 'If verification is unavailable, preserve the data and check the original volumes. A backup alone cannot grant access.'}</p>

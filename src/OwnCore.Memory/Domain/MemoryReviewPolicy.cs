@@ -116,7 +116,7 @@ internal static class MemoryReviewPolicy
             reasons.Add("public_space_memory");
         }
 
-        // 2. 修改主人已核实事实
+        // 2. 修改已核实事实
         if (modifiesOwnerConfirmedFact)
         {
             reasons.Add("modifies_owner_confirmed_fact");
