@@ -139,6 +139,7 @@ try {
   { env: { ...process.env, EXPERIENCE_SOURCE: unpacked, EXPERIENCE_PREPARED: prepared } });
   await checkPreparation(prepared);
   const screenshots = path.resolve(values['screenshots-dir'] ?? path.join(temp, 'screenshots'));
+  fs.mkdirSync(screenshots, { recursive: true });
   const demo = demoPath(unpacked);
   const ledger = path.join(demo, 'state/demo-seed-state.json');
   const configFile = path.join(demo, 'owncore.json');
