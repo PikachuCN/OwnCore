@@ -398,7 +398,7 @@ $volumes = @($dataDir, $stateDir, $attachmentsDir, $backupsDir, $logsDir, $tmpDi
 $checkpoint = Join-Path $dataDir ".owncore-local-auth.json"
 $create = $first
 
-# 这张准备回执仅用于识别尚未开始设置的空目录，不能用来证明主人身份。
+# 这张准备回执仅用于识别尚未开始设置的空目录，不能用来证明所有者身份。
 # 配置或任一卷在准备后有变化就不再尝试新装。Host 仍需本人确认并在独占锁内再次检查。
 function Get-PreparationReceipt {
     $stamp = foreach ($volume in $volumes) {
