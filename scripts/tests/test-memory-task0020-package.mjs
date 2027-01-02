@@ -92,8 +92,9 @@ async function checkPreparation(root) {
   // Simulate a missing mount on a known disposable copy. Keep the displaced file.
   fs.renameSync(cp, cp + '.saved');
   const digest = await sha256File(cp + '.saved');
-  cmd = launch(root, port);
-  try { assert.ok((await cmd.exit()) > 0); } finally { await cmd.stop(); }
+  const refused = runCommand('cmd.exe', ['/d', '/c', '启动-C2.5开发体验.cmd', '-NoBrowser', '-Port', String(port)],
+    { cwd: root, allowFailure: true, timeoutMs: 120_000 });
+  assert.notEqual(refused.status, 0, 'missing checkpoint must be refused');
   assert.equal(fs.existsSync(cp), false);
   assert.equal(await sha256File(cp + '.saved'), digest);
   assert.equal(await sha256File(config), pristine);
