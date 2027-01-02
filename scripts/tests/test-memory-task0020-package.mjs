@@ -75,6 +75,7 @@ async function checkPreparation(root) {
   const port = await findFreePort();
   const config = path.join(demoPath(root), 'owncore.json');
   const cp = path.join(demoPath(root), 'data/.owncore-local-auth.json');
+  let cmd;
   const prepared = runCommand('cmd.exe', ['/d', '/c', '启动-C2.5开发体验.cmd', '-PrepareOnly', '-NoBrowser', '-Port', String(port)],
     { cwd: root, allowFailure: true, timeoutMs: 120_000 });
   assert.equal(prepared.status, 0, 'PrepareOnly must exit cleanly');
