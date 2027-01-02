@@ -109,6 +109,8 @@ try {
   { env: { ...process.env, EXPERIENCE_ZIP: archive, EXPERIENCE_DIR: unpacked } });
 
   const files = fs.readdirSync(unpacked, { recursive: true, withFileTypes: true });
+  // The extracted archive is an isolated test root. The ConPTY driver requires this explicit marker.
+  fs.writeFileSync(path.join(unpacked, '.owncore-temp-test-marker'), 'owner=owncore-devctl\n', { flag: 'wx' });
   const forbidden = /^(?:instances|\.git|\.env|owncore\.json|.*DemoLauncher.*|.*\.(?:db(?:-wal|-shm)?|pdb|secret|sqlite))$/i;
   for (const file of files) {
     assert.ok(!forbidden.test(file.name) && !file.isSymbolicLink(), 'Unexpected archive entry');
